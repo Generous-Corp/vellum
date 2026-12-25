@@ -251,10 +251,20 @@ index 87aa27d35de1201e0168b7d59549fd1db04d35d3..d7da388791a7303bfc21c5a0ec23e163
  `Contents/<arch>-win/` slice is a consumer unit: keep its VST3 binary adjacent
  to the matching `*.pulp-build-info.json` and, when the built product/provider
 diff --git a/.agents/skills/upgrade/SKILL.md b/.agents/skills/upgrade/SKILL.md
-index ca04baeda46867a5bc778e877ab96efb9f442ad6..5c1c5bed13c0412a600ce3fa43e0639c35080183 100644
+index ca04baeda46867a5bc778e877ab96efb9f442ad6..22ef4db8c3c7c0c2de5528a326be6a4dc856698b 100644
 --- a/.agents/skills/upgrade/SKILL.md
 +++ b/.agents/skills/upgrade/SKILL.md
-@@ -166,6 +166,11 @@ New projects created via `pulp create` default to floating mode
+@@ -68,6 +68,9 @@ refuse to run `tar` unless the archive's digest equals its manifest entry
+ on success. Refusals name the expected and observed digests, or say the
+ manifest had no entry / could not be fetched.
+ 
++- `install.sh` and `install.ps1` check the first download the same way, without
++  a floor: a wrong or missing entry stops, and a release without the file
++  installs only with `PULP_ALLOW_UNVERIFIED=1`.
+ - The floor is `checksum_manifest_floor` in
+   `tools/scripts/release_product_matrix.json`, the only place it is written:
+   C++ gets it through `tools/cmake/PulpReleaseMatrix.cmake` into the generated
+@@ -166,6 +169,11 @@ New projects created via `pulp create` default to floating mode
  automatically. `pulp create --pin` writes the exact version instead
  for users who want reproducibility from day one.
  
@@ -389,10 +399,10 @@ index 0000000000000000000000000000000000000000..1f3e298b5619a5587c63dfb7e7766580
 +}
 diff --git a/.github/vellum-export-events/20261225-pulp-own-dev-switches.json b/.github/vellum-export-events/20261225-pulp-own-dev-switches.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..c3094e103d8df0162a6967905fde2678312e5c39
+index 0000000000000000000000000000000000000000..58923c944ba7927b7efac979a480117aba281cd5
 --- /dev/null
 +++ b/.github/vellum-export-events/20261225-pulp-own-dev-switches.json
-@@ -0,0 +1,20 @@
+@@ -0,0 +1,16 @@
 +{
 +  "schema_version": 1,
 +  "event_id": "20261225-pulp-own-dev-switches",
@@ -407,11 +417,7 @@ index 0000000000000000000000000000000000000000..c3094e103d8df0162a6967905fde2678
 +  "vellum_inherits": false,
 +  "rationale": "Pulp compiles its own copies of the capture variable and the macOS window host's debug variables only with PULP_DEV_BUILD. Vellum gates the same code behind its own option, VELLUM_ENABLE_DEV_HOOKS, so its copy keeps that form.",
 +  "vellum_needs_basis": "vellum_ref",
-+  "vellum_ref": "Generous-Corp/vellum@887ea3e8f685b424905ae0c16a26788462e5b6bf",
-+  "covers_commits": [
-+    "903be4bed77235ac735f758fc6d1186f02ef4acd",
-+    "e54a766857c07bf1c29a13a9f43b1b2b8019b2de"
-+  ]
++  "vellum_ref": "Generous-Corp/vellum@887ea3e8f685b424905ae0c16a26788462e5b6bf"
 +}
 diff --git a/.github/workflows/install-consumer-smoke.yml b/.github/workflows/install-consumer-smoke.yml
 index 79c74f2a97ad202faec901b1189955e2fba05153..432e52cf217a1e0d44b36b34ee15c4e4af80b626 100644
@@ -1373,10 +1379,18 @@ index c2229bda491f9a7c70f3f231523366ffc426a788..e3fb3c11ed5ae29034f9994e9440e869
  
              // Shared NSWindow construction (style, released-when-closed,
 diff --git a/docs/guides/getting-started.md b/docs/guides/getting-started.md
-index 41511caa3d3dda5f037fbdd420818a8f5c9fab45..44d93bac3f917ad706e85ccc555d1b323fffb4d0 100644
+index 41511caa3d3dda5f037fbdd420818a8f5c9fab45..1c08255c619c87db68761a695644086e5dd7bf6c 100644
 --- a/docs/guides/getting-started.md
 +++ b/docs/guides/getting-started.md
-@@ -59,8 +59,10 @@ add yourself.
+@@ -55,12 +55,18 @@ add yourself.
+     powershell -ExecutionPolicy Bypass -File .\install.ps1
+     ```
+ 
++    The installer checks the download against the checksums of its release. A
++    release that is too old to have them installs only with
++    `PULP_ALLOW_UNVERIFIED=1`.
++
+     Release assets can also be checked with `gh release verify` and
      `gh release verify-asset`.
  
  You need a C++20 compiler and CMake 3.24 or later. On macOS, install the Xcode
@@ -2837,6 +2851,21 @@ index 5fe373773fa1140d1f6ccec1ecc242bb6f75d5da..5d14f01ed9724ea1166d2ace7b27bd1b
      nsi << "SectionEnd\n";
  
      return nsi.str();
+diff --git a/test/cmake/cmake_smoke_tests.cmake b/test/cmake/cmake_smoke_tests.cmake
+index 44fa39dac85f269141cc1d204a01544b83d6ddc6..3c096836f8ed81cf7084fa2ab3bc77adf4dffa7e 100644
+--- a/test/cmake/cmake_smoke_tests.cmake
++++ b/test/cmake/cmake_smoke_tests.cmake
+@@ -1264,6 +1264,10 @@ if(UNIX)
+     # It cannot mask a hang: every subprocess the script spawns is a bounded
+     # shell, awk, or sed invocation, with no network, sleep, or polling.
+     set_tests_properties(pulp-installer-mcp-contract PROPERTIES TIMEOUT 120)
++    add_test(NAME pulp-installer-checksums
++        COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/test_installer_checksums.sh)
++    set_tests_properties(pulp-installer-checksums PROPERTIES
++        LABELS "tooling;installer" TIMEOUT 120)
+     add_test(NAME install-control-broker-activation
+         COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/test_install_control_broker_activation.sh)
+     set_tests_properties(install-control-broker-activation PROPERTIES
 diff --git a/test/cmake/core_audio_platform_format_tests.cmake b/test/cmake/core_audio_platform_format_tests.cmake
 index 8469a64c51f3035bc9093d3b3dc9b103cfa05b37..4d487eae70c36934a700c873674c2e551eb7c333 100644
 --- a/test/cmake/core_audio_platform_format_tests.cmake
@@ -2935,6 +2964,19 @@ index 0d8fb814abdbf15bb1c081ea6c9a8a299b657d8c..5904aa9094e8fab91d84ad1686da3294
          target_link_libraries(pulp-test-skia-surface PRIVATE pulp::render pulp::view Catch2::Catch2WithMain)
          if(PULP_HAS_SKIA)
              target_compile_definitions(pulp-test-skia-surface PRIVATE PULP_HAS_SKIA=1)
+diff --git a/test/cmake/script_canvas_render_tests.cmake b/test/cmake/script_canvas_render_tests.cmake
+index b54a84f0fc7b4d2b45e44e704fdd52d4ceb94aae..40531352f4c2081b73fdbdba3365283c46f6dfcc 100644
+--- a/test/cmake/script_canvas_render_tests.cmake
++++ b/test/cmake/script_canvas_render_tests.cmake
+@@ -190,6 +190,8 @@ if(PULP_HAS_SKIA AND NOT APPLE AND NOT ANDROID AND NOT _pulp_retired)
+     endif()
+     if(_pulp_has_platform_pvh)
+         add_executable(pulp-test-plugin-view-host-factory test_plugin_view_host_factory.cpp)
++        target_compile_definitions(pulp-test-plugin-view-host-factory PRIVATE
++            PULP_DEV_BUILD=$<BOOL:${PULP_DEV_BUILD}>)
+         target_link_libraries(pulp-test-plugin-view-host-factory PRIVATE pulp::view Catch2::Catch2WithMain)
+         # The fixture creates a real GPU device on every platform, including
+         # Windows where there is no Xvfb wrapper to provide serialization.
 diff --git a/test/cmake/test_ui_script_embed.cmake b/test/cmake/test_ui_script_embed.cmake
 index 34917f050e1742a22c161af51cd149ce1c7a9c11..23f90b7d815520c49c7b4975fa356c0488484cbe 100644
 --- a/test/cmake/test_ui_script_embed.cmake
@@ -3006,6 +3048,24 @@ index 34917f050e1742a22c161af51cd149ce1c7a9c11..23f90b7d815520c49c7b4975fa356c04
  _binary_contains("${_dev_bin}" "${_script_marker}" _dev_has_script)
  _binary_contains("${_dev_bin}" "${_script_abs}" _dev_has_path)
  _binary_contains("${_dev_bin}" "${_assets_abs}" _dev_has_roots)
+diff --git a/test/ctest_script_inputs/tests/pulp-installer-checksums.json b/test/ctest_script_inputs/tests/pulp-installer-checksums.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..82039e260dc291c209cd55083527084ab1799d50
+--- /dev/null
++++ b/test/ctest_script_inputs/tests/pulp-installer-checksums.json
+@@ -0,0 +1,12 @@
++{
++ "name": "pulp-installer-checksums",
++ "record": {
++  "entry": "test/test_installer_checksums.sh",
++  "inputs": [
++   "test/test_installer_checksums.sh",
++   "tools/install/install.ps1",
++   "tools/install/install.sh"
++  ],
++  "kind": "shell"
++ }
++}
 diff --git a/test/test_audio_io_timing.cpp b/test/test_audio_io_timing.cpp
 index 08848d5af1f7a64c55e8e1bd57e14903831d9a7d..579f8dce071c3282f37955cd5f0657a2fed30113 100644
 --- a/test/test_audio_io_timing.cpp
@@ -3228,6 +3288,137 @@ index c3313384c28e258aa98d2c7eeaa01c6e45de5299..27cd2e98643943316a150941cb24c090
 +    fs::remove_all(root);
 +}
 +#endif
+diff --git a/test/test_install_control_broker_activation.sh b/test/test_install_control_broker_activation.sh
+index afe8d69c3b328eb8ac6a76eec7551497d7e8682f..3f05500ed15b8da53bf74d996deb6665ff899ca6 100644
+--- a/test/test_install_control_broker_activation.sh
++++ b/test/test_install_control_broker_activation.sh
+@@ -112,14 +112,26 @@ EOF
+     cat > "$mock_bin/curl" <<'EOF'
+ #!/bin/sh
+ output=
++url=
+ while [ "$#" -gt 0 ]; do
+     if [ "$1" = "-o" ]; then
+         shift
+         output="$1"
+     fi
++    url="$1"
+     shift
+ done
+ [ -n "$output" ] || exit 2
++case "$url" in
++    */SHA256SUMS)
++        sum=$(shasum -a 256 < "$MOCK_ARCHIVE")
++        for name in darwin-arm64 darwin-x64 linux-x64 linux-arm64; do
++            echo "${sum%% *}  pulp-$name.tar.gz"
++        done > "$output"
++        printf 200
++        exit 0
++        ;;
++esac
+ cp "$MOCK_ARCHIVE" "$output"
+ EOF
+ 
+diff --git a/test/test_installer_checksums.sh b/test/test_installer_checksums.sh
+new file mode 100755
+index 0000000000000000000000000000000000000000..0050edfeab42ff9a9435b801cedc0a81c7fbbcdb
+--- /dev/null
++++ b/test/test_installer_checksums.sh
+@@ -0,0 +1,94 @@
++#!/usr/bin/env bash
++# install.sh and install.ps1 install a download only when it has the checksum
++# its release lists. No network: curl and Invoke-WebRequest serve local files.
++# The PowerShell half needs pwsh and says so when it is missing.
++set -uo pipefail
++root=$(cd "$(dirname "$0")/.." && pwd)
++work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
++failures=0
++mkdir -p "$work/bin" "$work/payload"
++printf '#!/bin/sh\necho 0.0.0-test\n' > "$work/payload/pulp"; chmod +x "$work/payload/pulp"
++cp "$work/payload/pulp" "$work/payload/pulp.exe"
++tar -czf "$work/archive" -C "$work/payload" pulp
++sha=$(shasum -a 256 < "$work/archive"); sha=${sha%% *}
++
++cat > "$work/bin/uname" <<'EOF'
++#!/bin/sh
++[ "${1:-}" = "-m" ] && echo x86_64 || echo Linux
++EOF
++cat > "$work/bin/curl" <<'EOF'
++#!/bin/sh
++output=
++while [ "$#" -gt 0 ]; do
++    [ "$1" = "-o" ] && { shift; output="$1"; }
++    url="$1"; shift
++done
++case "$url" in
++    */SHA256SUMS)
++        [ "$SUMS_STATUS_MOCK" != 000 ] || exit 6
++        cp "$SUMS_MOCK" "$output"; printf %s "$SUMS_STATUS_MOCK" ;;
++    *) cp "$ARCHIVE_MOCK" "$output" ;;
++esac
++EOF
++chmod +x "$work/bin/uname" "$work/bin/curl"
++
++# check NAME EXPECTED(installed|refused) MESSAGE OUTPUT DIR
++check() {
++    local result=refused
++    [ -n "$(find "$5" -type f 2>/dev/null | head -1)" ] && result=installed
++    if [ "$result" = "$2" ] && grep -q "$3" "$4"; then echo "  PASS  $1"; return; fi
++    echo "  FAIL  $1: $result, wanted $2 and '$3'"; sed 's/^/        /' "$4"; failures=$((failures + 1))
++}
++
++# scenario NAME STATUS SUMS_LINE ALLOW EXPECTED MESSAGE
++sh_scenario() {
++    local dir="$work/sh-$RANDOM"; mkdir -p "$dir"
++    printf '%s\n' "$3" > "$work/sums"
++    env HOME="$dir" PATH="$work/bin:$PATH" SUMS_MOCK="$work/sums" SUMS_STATUS_MOCK="$2" \
++        ARCHIVE_MOCK="$work/archive" PULP_ALLOW_UNVERIFIED="$4" PULP_VERSION=0.0.0-test \
++        PULP_SKIP_SDK_INSTALL=1 PULP_NO_MODIFY_PATH=1 PULP_INSTALL_DIR="$dir/pulp" \
++        sh "$root/tools/install/install.sh" > "$dir/out" 2>&1
++    check "install.sh: $1" "$5" "$6" "$dir/out" "$dir/pulp"
++}
++wrong=$(printf '%064d' 0)
++cases() {
++    "$1" "right checksum" 200 "$2  $3" 0 installed "Checksum verified"
++    "$1" "wrong checksum" 200 "$wrong  $3" 0 refused "is wrong"
++    "$1" "wrong checksum with the option for old releases" 200 "$wrong  $3" 1 refused "is wrong"
++    "$1" "no entry for the archive" 200 "$2  other-$3" 0 refused "does not list"
++    "$1" "no checksum file" 404 "" 0 refused "no SHA256SUMS file"
++    "$1" "no checksum file, allowed" 404 "" 1 installed "without a check"
++    "$1" "checksum file cannot be fetched" 503 "" 1 refused "ould not download SHA256SUMS"
++}
++cases sh_scenario "$sha" pulp-linux-x64.tar.gz
++sh_scenario "no connection" 000 "" 1 refused "ould not download SHA256SUMS"
++
++if command -v pwsh >/dev/null 2>&1; then
++    # The archive must be a .zip, and its name follows this machine.
++    pwsh -NoProfile -Command "Compress-Archive '$work/payload/pulp.exe' '$work/archive.zip'"
++    zip_sha=$(shasum -a 256 < "$work/archive.zip"); zip_sha=${zip_sha%% *}
++    zip_name=pulp-windows-$(pwsh -NoProfile -Command "[System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLower()").zip
++    cat > "$work/run.ps1" <<'EOF'
++function Invoke-WebRequest($Uri, $OutFile, [switch]$UseBasicParsing) {
++    if ($Uri -notlike '*/SHA256SUMS') { Copy-Item $env:ARCHIVE_MOCK $OutFile; return }
++    if ($env:SUMS_STATUS_MOCK -eq '200') { Copy-Item $env:SUMS_MOCK $OutFile; return }
++    $response = [System.Net.Http.HttpResponseMessage]::new([int]$env:SUMS_STATUS_MOCK)
++    throw [Microsoft.PowerShell.Commands.HttpResponseException]::new('refused', $response)
++}
++Get-Content -Raw $env:INSTALLER | Invoke-Expression
++EOF
++    ps_scenario() {
++        local dir="$work/ps-$RANDOM"; mkdir -p "$dir"
++        printf '%s\n' "$3" > "$work/sums"
++        env INSTALLER="$root/tools/install/install.ps1" SUMS_MOCK="$work/sums" SUMS_STATUS_MOCK="$2" \
++            ARCHIVE_MOCK="$work/archive.zip" PULP_ALLOW_UNVERIFIED="$4" PULP_VERSION=0.0.0-test \
++            PULP_NO_MODIFY_PATH=1 PULP_INSTALL_DIR="$dir/pulp" NO_COLOR=1 \
++            pwsh -NoProfile -File "$work/run.ps1" > "$dir/out" 2>&1
++        check "install.ps1: $1" "$5" "$6" "$dir/out" "$dir/pulp"
++    }
++    cases ps_scenario "$zip_sha" "$zip_name"
++else
++    echo "  NOT RUN  install.ps1: pwsh is not installed"
++fi
++echo "$failures failed"
++[ "$failures" = 0 ]
 diff --git a/test/test_jack_device.cpp b/test/test_jack_device.cpp
 index 68baa2c94dc21566f8f25fadcea60131b209cc71..cc306cdc969b07ea23ef4ac16041da671850f3de 100644
 --- a/test/test_jack_device.cpp
@@ -3554,6 +3745,71 @@ index 2d6c7eebfb076ef89b76f7932bd72c7d8f28cd83..97c231df227e42b8ccb2d5ced960e456
 +    REQUIRE_THAT(uninstall, !ContainsSubstring("RMDir \"$COMMONFILES64\\CLAP\"") &&
 +                                !ContainsSubstring("CLAP\\icudtl.dat"));
 +}
+diff --git a/test/test_plugin_view_host_factory.cpp b/test/test_plugin_view_host_factory.cpp
+index a1f1ca57b490fd840c03f8eef412c963bcd17c42..461e863f750e2629b799392fe64e6e4bf82a5c66 100644
+--- a/test/test_plugin_view_host_factory.cpp
++++ b/test/test_plugin_view_host_factory.cpp
+@@ -1196,7 +1196,9 @@ TEST_CASE("Windows attached editor requires detach before changing parent",
+         CHECK(host->gpu_surface_status().surface == original_surface.surface);
+         CHECK(surface_notifications == 1);
+     };
+-    for (int force_timer_failure = 0; force_timer_failure != 2; ++force_timer_failure) {
++    // The host reads the variable in a development build only.
++    constexpr int kTimerRounds = PULP_DEV_BUILD ? 2 : 1;
++    for (int force_timer_failure = 0; force_timer_failure != kTimerRounds; ++force_timer_failure) {
+         INFO("new timer installation forced to fail: " << force_timer_failure);
+         REQUIRE(SetEnvironmentVariableW(L"PULP_TEST_FORCE_WIN_FRAME_TIMER_FAILURE",
+                                         force_timer_failure ? L"1" : nullptr));
+@@ -1212,7 +1214,7 @@ TEST_CASE("Windows attached editor requires detach before changing parent",
+         check_preserved_attachment();
+     }
+ 
+-    // New timer installation is still refused. Delivery after draining the
++    // A development build still refuses a new timer here. Delivery after draining the
+     // queue proves that the existing attachment kept its installed timer.
+     bool timer_received = false;
+     const auto timer_deadline = GetTickCount64() + 2000;
+@@ -1236,10 +1238,12 @@ TEST_CASE("Windows attached editor requires detach before changing parent",
+         CHECK(host->gpu_surface() == nullptr);
+         CHECK(surface_notifications == 2);
+     }
++#if PULP_DEV_BUILD
+     // Once detached, a fresh attachment must install a new timer and may fail.
+     REQUIRE_FALSE(host->try_attach_to_parent(second_parent.hwnd));
+     CHECK_FALSE(host->is_attached());
+     CHECK(GetParent(child) == nullptr);
++#endif
+     REQUIRE(SetEnvironmentVariableW(L"PULP_TEST_FORCE_WIN_FRAME_TIMER_FAILURE", nullptr));
+     REQUIRE(host->try_attach_to_parent(second_parent.hwnd));
+     CHECK(GetParent(child) == second_parent.hwnd);
+diff --git a/test/test_pulp_installer_mcp_contract.sh b/test/test_pulp_installer_mcp_contract.sh
+index 523db9224e1682bef8e5c61d51b04665ae2536fd..3a09af731674a059d4fba38d364704c6205e22ba 100644
+--- a/test/test_pulp_installer_mcp_contract.sh
++++ b/test/test_pulp_installer_mcp_contract.sh
+@@ -79,13 +79,23 @@ EOF
+     cat > "$mock_bin/curl" <<'EOF'
+ #!/bin/sh
+ output=
++url=
+ while [ "$#" -gt 0 ]; do
+     if [ "$1" = "-o" ]; then
+         shift
+         output="$1"
+     fi
++    url="$1"
+     shift
+ done
++case "$url" in
++    */SHA256SUMS)
++        # The archive is empty; this is the checksum of no bytes.
++        echo "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  pulp-linux-x64.tar.gz" > "$output"
++        printf 200
++        exit 0
++        ;;
++esac
+ if [ -n "$output" ]; then
+     : > "$output"
+ fi
 diff --git a/test/test_ship_artifact_scan_guard.cpp b/test/test_ship_artifact_scan_guard.cpp
 index d84e596ac83b32708c9a7b3a526afa08e2be7855..9ba8b1ea909bda8ccac53c78fc74626988733555 100644
 --- a/test/test_ship_artifact_scan_guard.cpp
@@ -3859,10 +4115,10 @@ index a86b618af578829cc37a03345667901115b1115c..b5d71729e99fc06d8976efde793c83fb
  }
 diff --git a/tools/ci/published_sdk_smoke.ps1 b/tools/ci/published_sdk_smoke.ps1
 new file mode 100644
-index 0000000000000000000000000000000000000000..990128d6d2936a260683b2cd2c75bbaad089de62
+index 0000000000000000000000000000000000000000..1bfb144acca79cc2cdc7edae8f82d1fb6a0e42ff
 --- /dev/null
 +++ b/tools/ci/published_sdk_smoke.ps1
-@@ -0,0 +1,120 @@
+@@ -0,0 +1,130 @@
 +# published_sdk_smoke.ps1
 +#
 +# Runs every ```powershell block of docs/guides/platforms/windows-sdk.md in
@@ -3912,7 +4168,12 @@ index 0000000000000000000000000000000000000000..990128d6d2936a260683b2cd2c75bbaa
 +    New-Item -ItemType Directory -Force (Join-Path $pulp 'sdk') | Out-Null
 +    Move-Item (Join-Path $work 'pulp-sdk') (Join-Path $pulp "sdk\$version")
 +
-+    $env:PULP_INSTALL_ARCHIVE = $env:PULP_SMOKE_CLI
++    $altered = Join-Path $work 'altered.zip'
++    Copy-Item $env:PULP_SMOKE_CLI $altered
++    Add-Content $altered 'x'
++    $env:PULP_INSTALL_CHECKSUMS = Join-Path $work 'SHA256SUMS'
++    "$((Get-FileHash $env:PULP_SMOKE_CLI -Algorithm SHA256).Hash)  $(Split-Path -Leaf $env:PULP_SMOKE_CLI)" |
++        Set-Content $env:PULP_INSTALL_CHECKSUMS
 +    $installer = Join-Path $root 'tools\install\install.ps1'
 +    $userPath = [Environment]::GetEnvironmentVariable('PATH', 'User')
 +    foreach ($shell in "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe",
@@ -3922,7 +4183,12 @@ index 0000000000000000000000000000000000000000..990128d6d2936a260683b2cd2c75bbaa
 +        [Environment]::SetEnvironmentVariable('PATH', $userPath, 'User')
 +        Write-Host "== install.ps1 in $shell"
 +        # The same way `irm ... | iex` runs it.
-+        $said = & $shell -NoProfile -Command "Get-Content -Raw '$installer' | Invoke-Expression"
++        $run = "Get-Content -Raw '$installer' | Invoke-Expression"
++        $env:PULP_INSTALL_ARCHIVE = $altered
++        & $shell -NoProfile -Command $run
++        if ($LASTEXITCODE -eq 0 -or (Test-Path $bin)) { throw 'install.ps1 accepted an altered archive' }
++        $env:PULP_INSTALL_ARCHIVE = $env:PULP_SMOKE_CLI
++        $said = & $shell -NoProfile -Command $run
 +        $code = $LASTEXITCODE
 +        $said | Write-Host
 +        if ($code -ne 0) { throw "install.ps1 ended with $code" }
@@ -3985,10 +4251,10 @@ index 0000000000000000000000000000000000000000..990128d6d2936a260683b2cd2c75bbaa
 +exit 0
 diff --git a/tools/ci/published_sdk_smoke.sh b/tools/ci/published_sdk_smoke.sh
 new file mode 100755
-index 0000000000000000000000000000000000000000..8cd8a78a7fde15fed85a7c93fc8e6e278cdf9fa4
+index 0000000000000000000000000000000000000000..194b56f89eb3e2ebdd9f1d365cb87d39cf2ee2ef
 --- /dev/null
 +++ b/tools/ci/published_sdk_smoke.sh
-@@ -0,0 +1,105 @@
+@@ -0,0 +1,116 @@
 +#!/usr/bin/env bash
 +# published_sdk_smoke.sh ubuntu|fedora|arch|macos
 +#
@@ -4040,6 +4306,17 @@ index 0000000000000000000000000000000000000000..8cd8a78a7fde15fed85a7c93fc8e6e27
 +    mkdir -p "$HOME/.pulp/sdk"; mv "$unpacked/pulp-sdk" "$HOME/.pulp/sdk/$version"
 +fi
 +echo "== install Pulp"
++if [ -n "${PULP_SMOKE_SDK:-}" ]; then
++    echo "== an altered download is refused"
++    sha() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi; }
++    altered=$(mktemp -d); cp "$PULP_SMOKE_CLI" "$altered/cli"; printf x >> "$altered/cli"
++    export PULP_INSTALL_CHECKSUMS=$altered/SHA256SUMS
++    sha "$PULP_SMOKE_CLI" | awk -v name="${PULP_SMOKE_CLI##*/}" '{ print $1 "  " name }' > "$PULP_INSTALL_CHECKSUMS"
++    if PULP_INSTALL_ARCHIVE=$altered/cli PULP_INSTALL_DIR=$altered/bin sh "$root/tools/install/install.sh"; then
++        echo "error: install.sh accepted an altered archive" >&2; exit 1
++    fi
++    [ ! -e "$altered/bin" ] || { echo "error: the refused archive was unpacked" >&2; exit 1; }
++fi
 +case $distro in macos) export SHELL=/bin/zsh ;; *) export SHELL=/bin/bash ;; esac
 +installed=$(mktemp); sh "$root/tools/install/install.sh" | tee "$installed"
 +if [ -n "${version:-}" ] && ! grep -qx "Installed: pulp $version" "$installed"; then
@@ -5163,6 +5440,20 @@ index eac9aa5eb330641ab0538ed78d58adc40ef92f24..7d15ac43d764579028c41e2bc8924c4e
  #else
      auto dl = pulp::platform::exec("curl", {"-sSfL", "-o", archive_path.string(), url}, 300000);
  #endif
+diff --git a/tools/cmake/PulpLinkObjects.cmake b/tools/cmake/PulpLinkObjects.cmake
+index a659f302a288ff8e8cbfe3f0c6bd688e96b78c39..e880835138f98136e55ef89d24df8d737e6c841c 100644
+--- a/tools/cmake/PulpLinkObjects.cmake
++++ b/tools/cmake/PulpLinkObjects.cmake
+@@ -11,6 +11,9 @@ function(pulp_link_objects_behind imported object_target)
+     if(NOT TARGET ${carrier})
+         add_library(${carrier} INTERFACE)
+         target_link_libraries(${carrier} INTERFACE "$<TARGET_OBJECTS:${object_target}>")
++        # Visual Studio does not build the objects first on account of the link
++        # line alone: a program built by itself then stops with LNK1181.
++        add_dependencies(${carrier} ${object_target})
+     endif()
+     set_property(TARGET ${imported} APPEND PROPERTY
+         INTERFACE_LINK_LIBRARIES "$<TARGET_NAME_IF_EXISTS:${carrier}>")
 diff --git a/tools/cmake/PulpPlugin.cmake b/tools/cmake/PulpPlugin.cmake
 index ef3036e3cf8a1df6753797442a54ec11511ac265..b0260d598716d79be3454bee51236fe870aba5f7 100644
 --- a/tools/cmake/PulpPlugin.cmake
@@ -5313,27 +5604,30 @@ index 0c9fa641f4eefe74d839f4f44fdc31ef1f26a51e..23605e3a5c9f3134f8b7a3df06f31cd1
          target_compile_definitions(${target} PRIVATE PULP_VIEW_LITE_HOST=1)
          target_sources(${target} PRIVATE
 diff --git a/tools/install/SHA256SUMS b/tools/install/SHA256SUMS
-index 1cafab05c714c2679bda963348185e618cb43039..e6ef5473e33926649199e8d3023fb96627f3236d 100644
+index 1cafab05c714c2679bda963348185e618cb43039..d9e6767a651a32274ea474f87b68e1ff3f9b3326 100644
 --- a/tools/install/SHA256SUMS
 +++ b/tools/install/SHA256SUMS
 @@ -1,2 +1,2 @@
- 56e84a27366b30482b05286a3e52aa5eab9c7a82e9a599aff3c8a584e402bf27  install.sh
+-56e84a27366b30482b05286a3e52aa5eab9c7a82e9a599aff3c8a584e402bf27  install.sh
 -b513a647d24112c9284c8d49175bce490e3e054c86ca4a4dfdd9371f2b1a809b  install.ps1
-+229ca684710e2b61d7af875e52f88ea7981bc7c2ae1ffdc3b13a538abc31e877  install.ps1
++be785dc4a70f55ba783d7f7453c9c1b9fbf3d826c94f99906d71889d2d8f130e  install.sh
++2288f3ab52fbe1f19403540d3fd6420a0981031b085acd825a3c8b0c19952d2f  install.ps1
 diff --git a/tools/install/install.ps1 b/tools/install/install.ps1
-index 28326e3752a13575d6606378d71eb94ba20bb92e..79d8b9e7a75e37f36c0ee75e81d94c0ce57e3ab2 100644
+index 28326e3752a13575d6606378d71eb94ba20bb92e..f624e0556314617b74a31dfdebb91a683b519158 100644
 --- a/tools/install/install.ps1
 +++ b/tools/install/install.ps1
-@@ -6,6 +6,8 @@
+@@ -6,6 +6,10 @@
  # Or with options:
  #   $env:PULP_VERSION = "0.1.0"; irm https://www.generouscorp.com/pulp/install.ps1 | iex
  #
-+# PULP_INSTALL_ARCHIVE installs a release .zip that is already on disk.
++# PULP_INSTALL_ARCHIVE installs a release .zip that is already on disk;
++# PULP_INSTALL_CHECKSUMS checks it against this SHA256SUMS file.
++# PULP_ALLOW_UNVERIFIED=1 installs a release too old to have a SHA256SUMS file.
 +#
  # Scope:
  #   Installs Pulp CLI artifacts only. It does not install Shipyard or the
  #   GitHub CLI (`gh`); those are optional source-checkout contributor tools.
-@@ -19,6 +21,7 @@ $InstallDir = if ($env:PULP_INSTALL_DIR) { $env:PULP_INSTALL_DIR } else { "$env:
+@@ -19,6 +23,7 @@ $InstallDir = if ($env:PULP_INSTALL_DIR) { $env:PULP_INSTALL_DIR } else { "$env:
  $InstallDir = [System.IO.Path]::GetFullPath($InstallDir)
  $Version = if ($env:PULP_VERSION) { $env:PULP_VERSION } else { "latest" }
  $NoModifyPath = $env:PULP_NO_MODIFY_PATH -eq "1"
@@ -5341,7 +5635,7 @@ index 28326e3752a13575d6606378d71eb94ba20bb92e..79d8b9e7a75e37f36c0ee75e81d94c0c
  
  # ── Platform detection ───────────────────────────────────────────────────────
  
-@@ -36,7 +39,12 @@ Write-Host "Installing Pulp CLI for $Platform..." -ForegroundColor Cyan
+@@ -36,7 +41,12 @@ Write-Host "Installing Pulp CLI for $Platform..." -ForegroundColor Cyan
  
  # ── Download ─────────────────────────────────────────────────────────────────
  
@@ -5355,7 +5649,7 @@ index 28326e3752a13575d6606378d71eb94ba20bb92e..79d8b9e7a75e37f36c0ee75e81d94c0c
      Write-Host "Fetching latest release..."
      $ReleaseUrl = "https://api.github.com/repos/$Repo/releases/latest"
      try {
-@@ -50,7 +58,7 @@ if ($Version -eq "latest") {
+@@ -50,7 +60,7 @@ if ($Version -eq "latest") {
      $DownloadUrl = "https://github.com/$Repo/releases/download/v$Version/pulp-$Platform.zip"
  }
  
@@ -5364,7 +5658,29 @@ index 28326e3752a13575d6606378d71eb94ba20bb92e..79d8b9e7a75e37f36c0ee75e81d94c0c
      Write-Host ""
      Write-Host "Error: could not find release for $Platform" -ForegroundColor Red
      Write-Host ""
-@@ -67,8 +75,18 @@ New-Item -ItemType Directory -Path $TmpDir -Force | Out-Null
+@@ -60,6 +70,21 @@ if (-not $DownloadUrl) {
+     exit 1
+ }
+ 
++# Stops unless $Archive has the checksum that the file $Sums lists for $Name.
++function Confirm-PulpArchive($Archive, $Name, $Sums) {
++    $Expected = $null
++    foreach ($Line in Get-Content -LiteralPath $Sums) {
++        $Fields = $Line.Trim() -split '\s+', 2
++        if ($Fields.Count -eq 2 -and $Fields[1].TrimStart('*') -ceq $Name) { $Expected = $Fields[0]; break }
++    }
++    if (-not $Expected) { throw "SHA256SUMS does not list $Name; nothing was installed." }
++    $Actual = (Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash
++    if ($Actual -ne $Expected) {
++        throw "The checksum of $Name is wrong; nothing was installed. Expected $Expected, got $Actual."
++    }
++    Write-Host "Checksum verified."
++}
++
+ # ── Install ──────────────────────────────────────────────────────────────────
+ 
+ $TmpDir = Join-Path ([System.IO.Path]::GetTempPath()) "pulp-install-$(Get-Random)"
+@@ -67,8 +92,38 @@ New-Item -ItemType Directory -Path $TmpDir -Force | Out-Null
  
  try {
      $ZipPath = Join-Path $TmpDir "pulp.zip"
@@ -5373,6 +5689,9 @@ index 28326e3752a13575d6606378d71eb94ba20bb92e..79d8b9e7a75e37f36c0ee75e81d94c0c
 +    if ($LocalArchive) {
 +        Write-Host "Using local archive $LocalArchive"
 +        Copy-Item -LiteralPath $LocalArchive -Destination $ZipPath
++        if ($env:PULP_INSTALL_CHECKSUMS) {
++            Confirm-PulpArchive $ZipPath "pulp-$Platform.zip" $env:PULP_INSTALL_CHECKSUMS
++        }
 +    } else {
 +        Write-Host "Downloading $DownloadUrl..."
 +        # The progress bar of Windows PowerShell 5 makes a large download many
@@ -5381,11 +5700,28 @@ index 28326e3752a13575d6606378d71eb94ba20bb92e..79d8b9e7a75e37f36c0ee75e81d94c0c
 +            $ProgressPreference = "SilentlyContinue"
 +            Invoke-WebRequest -Uri $DownloadUrl -OutFile $ZipPath -UseBasicParsing
 +        }
++        $SumsPath = Join-Path $TmpDir "SHA256SUMS"
++        $HasSums = $true
++        try {
++            Invoke-WebRequest -Uri ($DownloadUrl -replace '[^/]+$', 'SHA256SUMS') -OutFile $SumsPath -UseBasicParsing
++        } catch {
++            if (-not $_.Exception.Response -or [int]$_.Exception.Response.StatusCode -ne 404) {
++                throw "Could not download SHA256SUMS; nothing was installed. $_"
++            }
++            $HasSums = $false
++        }
++        if ($HasSums) {
++            Confirm-PulpArchive $ZipPath ($DownloadUrl -split '/')[-1] $SumsPath
++        } elseif ($env:PULP_ALLOW_UNVERIFIED -eq "1") {
++            Write-Host "Warning: this release has no SHA256SUMS file; installing it without a check." -ForegroundColor Yellow
++        } else {
++            throw "This release has no SHA256SUMS file, so its download cannot be checked. Install a newer release, or set PULP_ALLOW_UNVERIFIED=1 to install it anyway."
++        }
 +    }
  
      # Create install directory
      New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-@@ -79,7 +97,11 @@ try {
+@@ -79,7 +134,11 @@ try {
      # Verify
      $PulpExe = Join-Path $InstallDir "pulp.exe"
      if (Test-Path $PulpExe) {
@@ -5398,6 +5734,90 @@ index 28326e3752a13575d6606378d71eb94ba20bb92e..79d8b9e7a75e37f36c0ee75e81d94c0c
          Write-Host "Installed: pulp $InstalledVersion" -ForegroundColor Green
      }
  
+diff --git a/tools/install/install.sh b/tools/install/install.sh
+index ac837bb4e21c8cc0ea653f2915aed92813b34b2f..1e447442456448998f4cac8fb5b17ae40e0c320f 100755
+--- a/tools/install/install.sh
++++ b/tools/install/install.sh
+@@ -13,6 +13,9 @@
+ #   PULP_NO_MODIFY_PATH — set to 1 to skip shell-profile modification
+ #   PULP_INSTALL_ARCHIVE — install this local release archive instead of
+ #     downloading one (used by the release smoke)
++#   PULP_INSTALL_CHECKSUMS: check that archive against this SHA256SUMS file
++#   PULP_ALLOW_UNVERIFIED: set to 1 to install a release that is too old to
++#     have a SHA256SUMS file
+ #   PULP_ACCEPT_CONTROL_BROKER_CUSTOM_INSTALL_ROOT — set to 1 to allow the
+ #     macOS health-only broker LaunchAgent when using a custom install root
+ #
+@@ -50,6 +53,8 @@ for arg in "$@"; do
+             echo "  PULP_VERSION       Version to install"
+             echo "  PULP_NO_MODIFY_PATH"
+             echo "                       Don't modify the shell profile"
++            echo "  PULP_ALLOW_UNVERIFIED=1"
++            echo "                       Install an old release that has no SHA256SUMS file"
+             echo "  PULP_ACCEPT_CONTROL_BROKER_CUSTOM_INSTALL_ROOT"
+             echo "                       Allow macOS broker activation from a custom root"
+             echo ""
+@@ -106,6 +111,29 @@ echo "Installing Pulp CLI for $PLATFORM..."
+ 
+ # ── Download ─────────────────────────────────────────────────────────────────
+ 
++# verify_archive ARCHIVE NAME SHA256SUMS: stops unless ARCHIVE has the checksum
++# that SHA256SUMS lists for NAME.
++verify_archive() {
++    EXPECTED_SHA=$(awk -v name="$2" '$2 == name || $2 == "*" name { print $1; exit }' "$3")
++    if [ -z "$EXPECTED_SHA" ]; then
++        echo "Error: SHA256SUMS does not list $2; nothing was installed." >&2
++        exit 1
++    fi
++    if command -v sha256sum >/dev/null 2>&1; then
++        ACTUAL_SHA=$(sha256sum < "$1")
++    else
++        ACTUAL_SHA=$(shasum -a 256 < "$1")
++    fi
++    ACTUAL_SHA=${ACTUAL_SHA%% *}
++    if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
++        echo "Error: the checksum of $2 is wrong; nothing was installed." >&2
++        echo "  expected $EXPECTED_SHA" >&2
++        echo "  got      ${ACTUAL_SHA:-none}" >&2
++        exit 1
++    fi
++    echo "Checksum verified."
++}
++
+ # PULP_INSTALL_ARCHIVE installs an archive that is already on disk, with no
+ # network: the release smoke uses it to install the artifact it is about to
+ # publish through this same script, before any download URL exists.
+@@ -118,6 +146,9 @@ if [ -n "${PULP_INSTALL_ARCHIVE:-}" ]; then
+     trap "rm -rf $TMP_DIR" EXIT
+     echo "Using local archive $PULP_INSTALL_ARCHIVE"
+     cp "$PULP_INSTALL_ARCHIVE" "$TMP_DIR/pulp.tar.gz"
++    if [ -n "${PULP_INSTALL_CHECKSUMS:-}" ]; then
++        verify_archive "$TMP_DIR/pulp.tar.gz" "pulp-$PLATFORM.tar.gz" "$PULP_INSTALL_CHECKSUMS"
++    fi
+ else
+     if [ "$VERSION" = "latest" ]; then
+         RELEASE_URL="https://api.github.com/repos/$REPO/releases/latest"
+@@ -158,6 +189,20 @@ else
+         echo "  git clone https://github.com/$REPO.git && cd pulp && ./setup.sh"
+         exit 1
+     fi
++
++    SUMS_STATUS=$(curl -sSL -w '%{http_code}' -o "$TMP_DIR/SHA256SUMS" "${DOWNLOAD_URL%/*}/SHA256SUMS") || SUMS_STATUS=failed
++    if [ "$SUMS_STATUS" = "200" ]; then
++        verify_archive "$TMP_DIR/pulp.tar.gz" "${DOWNLOAD_URL##*/}" "$TMP_DIR/SHA256SUMS"
++    elif [ "$SUMS_STATUS" != "404" ]; then
++        echo "Error: could not download SHA256SUMS ($SUMS_STATUS); nothing was installed." >&2
++        exit 1
++    elif [ "${PULP_ALLOW_UNVERIFIED:-0}" = "1" ]; then
++        echo "Warning: this release has no SHA256SUMS file; installing it without a check." >&2
++    else
++        echo "Error: this release has no SHA256SUMS file, so its download cannot be checked." >&2
++        echo "Install a newer release, or set PULP_ALLOW_UNVERIFIED=1 to install it anyway." >&2
++        exit 1
++    fi
+ fi
+ 
+ # ── Install ──────────────────────────────────────────────────────────────────
 diff --git a/tools/scripts/release_build_matrix.py b/tools/scripts/release_build_matrix.py
 index d4fae2f8301f7f24f3edb5ec31e0316860b90f62..af2d912f063fad1a0da2c1e594462728af456dad 100644
 --- a/tools/scripts/release_build_matrix.py

@@ -4,6 +4,7 @@
 # An SDK built outside a release is refused for packaging, so the released one is
 # the base and only what the patch changes is replaced in it.
 set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
 names='PULP_DEV_HOT_RELOAD|PULP_PARTIAL_REPAINT'
 cd pulp; git diff --name-only HEAD -- core/format integrations tools/cmake | grep -v tests/ > ../changed; cat ../changed
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPULP_PROFILE=release > ../configure.log 2>&1 || { tail -60 ../configure.log; exit 1; }
@@ -25,7 +26,13 @@ mv build build-old; mv build-ship build-ship-old; bad=0
 "$old" ship package --version 1.0.0 > ../p1.log 2>&1; rc=$?; echo "ship package exit $rc"; [ $rc = 0 ] || { bad=1; tail -20 ../p1.log; }
 grep -E 'scan|Created|\.deb' ../p1.log; grep 'scan clean' ../p1.log | grep -q dev-env-off || { echo "the scan did not run"; bad=1; }; ls -l artifacts
 scan() { find "$1" -type f \( -name '*.so' -o -name '*.clap' -o -name demo \) | while read -r f; do echo "$(grep -aoE "$names" "$f" | sort -u | tr '\n' ' ') : $f"; done; }
-echo "--- plain pulp build (development)"; scan build | tee ../dev; grep -q '^PULP_DEV_HOT_RELOAD' ../dev || bad=1
+echo "--- plain pulp build (development)"; scan build; echo "(this C++ editor has no script to reload)"
 echo "--- shipping build"; scan build-ship | tee ../rel; grep -q '^PULP' ../rel && bad=1
 mkdir ../deb; for d in artifacts/*.deb; do dpkg-deb -x "$d" ../deb; dpkg-deb -c "$d" | grep -E 'so|clap' ; done; echo "--- in the package"; scan ../deb | tee ../pkg; [ -s ../pkg ] || bad=1; grep -q '^PULP' ../pkg && bad=1
+echo "=== the same plug-in with a scripted editor"
+mkdir -p ui; cp "$here/main.js" ui/; sed -i 's|^\( *\)PLUGIN_NAME |\1UI_SCRIPT "ui/main.js"\n&|' CMakeLists.txt; grep -n UI_SCRIPT CMakeLists.txt || bad=1; rm -rf ../deb artifacts
+"$old" build > ../b2.log 2>&1 || { grep -E 'error|undefined|Error' ../b2.log | head -20; tail -10 ../b2.log; exit 1; }
+echo "--- plain pulp build (development)"; scan build | tee ../dev; grep -q '^PULP_DEV_HOT_RELOAD' ../dev || bad=1
+"$old" ship package --version 1.0.0 > ../p2.log 2>&1; rc=$?; echo "ship package exit $rc"; [ $rc = 0 ] || { bad=1; tail -20 ../p2.log; }; grep -E 'scan|Created' ../p2.log
+mkdir ../deb; dpkg-deb -x artifacts/*.deb ../deb; echo "--- in the package"; scan ../deb | tee ../pkg; [ -s ../pkg ] || bad=1; grep -q '^PULP' ../pkg && bad=1
 exit $bad
