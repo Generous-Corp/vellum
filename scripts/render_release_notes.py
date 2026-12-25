@@ -44,6 +44,8 @@ MACOS_CHANGES = {
         "host. The GPU editor could be lost, or the host could crash. Plug-ins built with this release no longer do this; "
         "rebuild yours. Tested on Apple silicon beside v0.2.3 to v0.2.6, v0.2.8 and v0.2.12.",
         "A GPU plug-in editor no longer has to register Dawn itself.",
+        "Resizing a plug-in editor could abort a host that is linked against an older macOS SDK. This was seen with v0.2.12 "
+        "and a VST3 plug-in in REAPER. The cause is fixed.",
         "Plug-ins built with Pulp get these fixes with the Pulp release that contains this version.",
     ),
 }
