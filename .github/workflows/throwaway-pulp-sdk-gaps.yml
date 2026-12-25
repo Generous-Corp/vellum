@@ -351,3 +351,16 @@ jobs:
         with: { persist-credentials: false }
       - shell: powershell
         run: .github\pulp-sdk-gaps\windows-times.ps1
+  windows-g:
+    if: "contains(github.event.head_commit.message, '[g]')"
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env: { FIX: fix-g }
+    steps:
+      - shell: bash
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - shell: bash
+        working-directory: ${{ runner.temp }}
+        run: bash "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps/fetch.sh" && bash "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps/windows-g.sh"
