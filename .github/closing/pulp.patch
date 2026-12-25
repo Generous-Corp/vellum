@@ -1604,10 +1604,10 @@ index 0000000000..93300405fd
 +}
 diff --git a/test/test_editor_formats_x11.cpp b/test/test_editor_formats_x11.cpp
 new file mode 100644
-index 0000000000..1f2baffaa0
+index 0000000000..94ffa6e71e
 --- /dev/null
 +++ b/test/test_editor_formats_x11.cpp
-@@ -0,0 +1,1234 @@
+@@ -0,0 +1,1248 @@
 +// Scripted editors in both plug-in formats, opened through the real CLAP and VST3
 +// code in a real X11 window, and followed from open to close.
 +//
@@ -2066,10 +2066,11 @@ index 0000000000..1f2baffaa0
 +    std::function<void()> close_on_next_edit;
 +    /// The same, and drop the plug-in there too.
 +    std::function<void()> close_all_on_next_edit;
-+    /// Edits the host heard after it closed the editor.
-+    std::function<int()> late_edits;
-+    /// Edits the plug-in began and has not ended.
-+    std::function<int()> open_edits;
++    /// Calls about an edit that came after the host closed the editor.
++    std::function<int()> late_calls;
++    /// What the host heard of edits: B for a begin, V for a value, E for an
++    /// end. The plug-in must still be there.
++    std::function<std::string()> edits;
 +    std::function<bool()> closed;
 +    std::function<void()> close;
 +};
@@ -2264,15 +2265,20 @@ index 0000000000..1f2baffaa0
 +    cause(side);
 +    REQUIRE(soon([&] { return side.closed(); }));
 +    CHECK(side.window->editor_size() == std::pair{0, 0});
-+    CHECK(side.loop->empty());
 +    side.window->let_go();
-+    if (!plugin_too) {
-+        // A host records automation until the edit ends.
-+        CHECK(side.open_edits() == 0);
++    if (!plugin_too)
 +        side.set_parameter(0.7);
-+    }
 +    side.loop->run_for(std::chrono::milliseconds(200));
-+    CHECK(side.late_edits() == 0);
++    if (plugin_too) {
++        CHECK(side.late_calls() == 0);
++    } else {
++        // The edit that closed the editor still ends, because a host records
++        // automation until it does. The closed editor begins no other.
++        const auto edits = side.edits();
++        CAPTURE(edits);
++        CHECK(std::count(edits.begin(), edits.end(), 'B') == 1);
++        CHECK(std::count(edits.begin(), edits.end(), 'E') == 1);
++    }
 +    CHECK(g_x_errors == 0);
 +}
 +
@@ -2313,7 +2319,7 @@ index 0000000000..1f2baffaa0
 +     [](const HostSide& side) {
 +         side.window->press(kDialX, kDialY);
 +         side.loop->run_for(std::chrono::milliseconds(100));
-+         REQUIRE(side.open_edits() == 1);
++         REQUIRE(side.edits() == "B");
 +     }},
 +};
 +
@@ -2469,16 +2475,20 @@ index 0000000000..1f2baffaa0
 +    };
 +    struct Heard {
 +        double value = -1.0;
-+        int open = 0;
++        std::string edits;
 +    } heard;
 +    clap_output_events_t from_plugin{};
 +    from_plugin.ctx = &heard;
 +    from_plugin.try_push = [](const clap_output_events_t* self, const clap_event_header_t* event) {
 +        auto& to = *static_cast<Heard*>(self->ctx);
-+        if (event->type == CLAP_EVENT_PARAM_VALUE)
++        if (event->type == CLAP_EVENT_PARAM_VALUE) {
 +            to.value = reinterpret_cast<const clap_event_param_value*>(event)->value;
-+        to.open += event->type == CLAP_EVENT_PARAM_GESTURE_BEGIN;
-+        to.open -= event->type == CLAP_EVENT_PARAM_GESTURE_END;
++            to.edits += 'V';
++        } else if (event->type == CLAP_EVENT_PARAM_GESTURE_BEGIN) {
++            to.edits += 'B';
++        } else if (event->type == CLAP_EVENT_PARAM_GESTURE_END) {
++            to.edits += 'E';
++        }
 +        return true;
 +    };
 +    HostSide side;
@@ -2527,9 +2537,9 @@ index 0000000000..1f2baffaa0
 +        params->flush(plugin, &nothing, &from_plugin);
 +        return heard.value;
 +    };
-+    side.open_edits = [&] {
++    side.edits = [&] {
 +        side.heard();
-+        return heard.open;
++        return heard.edits;
 +    };
 +    side.close_on_next_edit = [&] {
 +        host.on_edit = [&] {
@@ -2546,7 +2556,7 @@ index 0000000000..1f2baffaa0
 +            host.on_edit = count_late;
 +        };
 +    };
-+    side.late_edits = [&] { return late; };
++    side.late_calls = [&] { return late; };
 +    side.closed = [&] { return closed; };
 +    side.close = [&] {
 +        gui->destroy(plugin);
@@ -2638,7 +2648,7 @@ index 0000000000..1f2baffaa0
 +                       public Steinberg::Vst::IComponentHandler {
 +  public:
 +    double heard = -1.0;
-+    int open_edits = 0;
++    std::string edits;
 +    std::function<void()> on_edit;
 +
 +    Steinberg::tresult PLUGIN_API getName(Steinberg::Vst::String128 name) override {
@@ -2652,18 +2662,19 @@ index 0000000000..1f2baffaa0
 +        return Steinberg::kNotImplemented;
 +    }
 +    Steinberg::tresult PLUGIN_API beginEdit(Steinberg::Vst::ParamID) override {
-+        ++open_edits;
++        edits += 'B';
 +        return Steinberg::kResultOk;
 +    }
 +    Steinberg::tresult PLUGIN_API performEdit(Steinberg::Vst::ParamID,
 +                                              Steinberg::Vst::ParamValue value) override {
 +        heard = value;
++        edits += 'V';
 +        if (const auto edit = std::exchange(on_edit, {}))
 +            edit();
 +        return Steinberg::kResultOk;
 +    }
 +    Steinberg::tresult PLUGIN_API endEdit(Steinberg::Vst::ParamID) override {
-+        --open_edits;
++        edits += 'E';
 +        return Steinberg::kResultOk;
 +    }
 +    Steinberg::tresult PLUGIN_API restartComponent(Steinberg::int32) override {
@@ -2769,7 +2780,6 @@ index 0000000000..1f2baffaa0
 +        host.on_edit = count_late;
 +    };
 +    const auto drop_plugin = [&] {
-+        CHECK(view->setFrame(nullptr) == Steinberg::kResultTrue);
 +        view->release();
 +        vst3.terminate();
 +        vst3.release();
@@ -2806,12 +2816,13 @@ index 0000000000..1f2baffaa0
 +        host.on_edit = [&] {
 +            CHECK(view->removed() == Steinberg::kResultOk);
 +            closed = true;
++            CHECK(view->setFrame(nullptr) == Steinberg::kResultTrue);
 +            drop_plugin();
 +            host.on_edit = count_late;
 +        };
 +    };
-+    side.open_edits = [&] { return host.open_edits; };
-+    side.late_edits = [&] { return late; };
++    side.edits = [&] { return host.edits; };
++    side.late_calls = [&] { return late; };
 +    side.closed = [&] { return closed; };
 +    side.close = [&] {
 +        CHECK(view->removed() == Steinberg::kResultOk);
@@ -2821,6 +2832,9 @@ index 0000000000..1f2baffaa0
 +
 +    if (!closed)
 +        view->removed();
++    // The view uses the frame's loop until it loses the frame.
++    if (!gone)
++        CHECK(view->setFrame(nullptr) == Steinberg::kResultTrue);
 +    CHECK(fixture.loop.empty());
 +    if (!gone)
 +        drop_plugin();

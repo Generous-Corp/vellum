@@ -140,7 +140,7 @@ jobs:
           cd "$RUNNER_TEMP" && git clone -q --filter=blob:none https://github.com/Generous-Corp/pulp pulp && cd pulp
           git checkout -q b6b9ec7dcf7e42a2da66449d1a46851fe58a2c72
           git apply --index "$GITHUB_WORKSPACE/.github/closing/pulp.patch"
-          git write-tree; test "$(git write-tree)" = efa45b365b5447a1c296da065597e13768e526de
+          git write-tree; test "$(git write-tree)" = 7ea07e78e020d6ec54b5d7b79f003f258d74e501
           git diff --cached --stat
           ./setup.sh --ci --deps-only > "$RUNNER_TEMP/setup.log" 2>&1 || { tail -60 "$RUNNER_TEMP/setup.log"; exit 1; }
 
@@ -195,6 +195,10 @@ jobs:
             echo "CASE exit $rc $(grep -a 'All tests passed' "$RUNNER_TEMP/r.log"): $t"; if [ $rc != 0 ]; then bad=1; tail -60 "$RUNNER_TEMP/r.log" | cut -c1-240; fi
           done; done
           bash "$RUNNER_TEMP/close.sh" fixed 5 || bad=1
+          for f in CLAP VST3; do for c in "a click" "a drag" "a timer" "an animation frame" "a key" "a pressed control"; do
+            timeout 300 xvfb-run -a "$exe" "a host may close a $f editor inside the editor's own callback" -c "from $c" -s > "$RUNNER_TEMP/s.log" 2>&1 || true
+            echo "EDITS $f from $c: $(grep -aoE 'edits := "[BVE]*"' "$RUNNER_TEMP/s.log" | sort -u | tr '\n' ' ')"
+          done; done
           exit $bad
 
       - name: Every close under valgrind
@@ -277,7 +281,7 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP/pulp"
           git apply --index "$GITHUB_WORKSPACE/.github/closing/without-hand-over.patch"
-          test "$(git write-tree)" = 8427f9cdd3143188d0273ffb0b690a9f42e4740c
+          test "$(git write-tree)" = 6173734a28a0951acdd190e55f6600131f51c5e3
           bash "$RUNNER_TEMP/b.sh" control
           if bash "$RUNNER_TEMP/close.sh" control 1; then echo "CLOSE control passed: this run proves nothing"; exit 1; fi
           echo "CLOSE control failed as it must"
