@@ -53,6 +53,9 @@ include(FetchContent)
 FetchContent_Declare(vellum_draco
     URL "https://github.com/google/draco/archive/refs/tags/${VELLUM_DRACO_VERSION}.tar.gz"
     URL_HASH "SHA256=${VELLUM_DRACO_SHA256}"
+    # Without it a connection that goes silent hangs the configure, and
+    # CMake's own retries never start (scripts/test_download_limits.py).
+    INACTIVITY_TIMEOUT 60
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     EXCLUDE_FROM_ALL)
 
