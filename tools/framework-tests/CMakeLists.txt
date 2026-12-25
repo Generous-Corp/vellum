@@ -1128,6 +1128,18 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET
         set_tests_properties(vellum.framework.plugin-view-host-pointer-move PROPERTIES
             TIMEOUT 60)
         vellum_framework_gpu_probe(plugin-view-host-pointer-move)
+        # Synthetic file and text drags onto a plug-in editor's view, including
+        # a drop handler that closes the editor; freed memory is scribbled so
+        # a read after the close crashes. The window is never ordered in.
+        vellum_add_framework_test(plugin-view-host-file-drop
+            SOURCES plugin_view_host_file_drop_test.mm
+            UNITS Vellum::MirrorView_core Vellum::MirrorRender_2d)
+        target_compile_options(vellum-framework-plugin-view-host-file-drop-test PRIVATE -fobjc-arc)
+        target_link_libraries(vellum-framework-plugin-view-host-file-drop-test PRIVATE
+            "-framework AppKit")
+        set_tests_properties(vellum.framework.plugin-view-host-file-drop PROPERTIES
+            TIMEOUT 60
+            ENVIRONMENT "MallocScribble=1")
     else()
         set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
             "gpu_surface_swapchain_macos_test.mm" "plugin_view_host_offscreen_test.mm"
@@ -1138,7 +1150,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET
             "gpu_window_host_paint_request_test.mm" "plugin_view_host_reentrant_paint_test.mm"
             "plugin_view_host_live_resize_test.mm"
             "plugin_view_host_idle_after_click_test.mm" "editor_trace_slices_test.mm"
-            "plugin_view_host_frame_driver_test.mm" "plugin_view_host_teardown_test.mm" "plugin_view_host_pointer_move_test.mm")
+            "plugin_view_host_frame_driver_test.mm" "plugin_view_host_teardown_test.mm" "plugin_view_host_pointer_move_test.mm"
+            "plugin_view_host_file_drop_test.mm")
     endif()
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
@@ -1150,7 +1163,8 @@ else()
         "gpu_window_host_paint_request_test.mm" "plugin_view_host_reentrant_paint_test.mm"
         "plugin_view_host_live_resize_test.mm"
         "plugin_view_host_idle_after_click_test.mm" "editor_trace_slices_test.mm"
-        "plugin_view_host_frame_driver_test.mm" "plugin_view_host_teardown_test.mm" "plugin_view_host_pointer_move_test.mm")
+        "plugin_view_host_frame_driver_test.mm" "plugin_view_host_teardown_test.mm" "plugin_view_host_pointer_move_test.mm"
+            "plugin_view_host_file_drop_test.mm")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         "runtime_effect_names_gpu_test.cpp")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES

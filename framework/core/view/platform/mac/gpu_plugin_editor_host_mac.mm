@@ -855,6 +855,7 @@ public:
             // drag motion is delivered by the stop, and the editor it reaches
             // may destroy this host: nothing below runs then.
             if (!stop_frame_link()) return;
+            if (!end_drag_session()) return;
             [view_ removeFromSuperview];
             // A new parent composites this layer from scratch: its first
             // frame goes out with the transaction that inserts it.
@@ -897,6 +898,7 @@ public:
         // this host from it.
         if (!stop_frame_link()) return;
         if (!remove_frame_clock()) return;
+        if (!end_drag_session()) return;
         [view_ removeFromSuperview];
     }
     // A repaint never goes through AppKit's invalidation: the view draws
@@ -1708,6 +1710,13 @@ private:
     }
     void mark_waiting_for_window(NSView* view) {
         objc_setAssociatedObject(view, &kPaintWaitsForWindowKey, @YES, OBJC_ASSOCIATION_RETAIN);
+    }
+    // Before the view leaves its superview. A hovered drop receiver is left
+    // here, and it may destroy this host: false then, and the caller returns.
+    bool end_drag_session() {
+        const std::shared_ptr<std::atomic<bool>> alive = alive_;
+        [view_ pulpEndDragSession];
+        return alive->load(std::memory_order_acquire);
     }
     bool has_design_viewport() const {
         return design_width_ > 0.0f && design_height_ > 0.0f;
