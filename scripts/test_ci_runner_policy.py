@@ -133,8 +133,12 @@ BROWSER_JOBS = {
 # runs take the merge-group class variable when it is set, and everything else
 # (push included, so a main re-proof never queues ahead of a merge-queue entry)
 # is the reviewed local variable with a hosted fallback.
+# A class of its own counts only while the local selector names the fleet.
+# Shipyard moves an unhealthy lane by writing the hosted value there, so that
+# one variable must move every class with it.
+ON_FLEET = "contains(vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON, 'vellum-build-macos')"
 GPU_RUNS_ON = (
-    "runs-on: ${{ fromJSON((github.event_name == 'merge_group' && "
+    "runs-on: ${{ fromJSON((github.event_name == 'merge_group' && " + ON_FLEET + " && "
     "vars.VELLUM_LOCAL_MACOS_MERGE_GROUP_RUNS_ON_JSON) "
     "|| vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON || '[\"macos-15\"]') }}"
 )
@@ -162,7 +166,7 @@ GPU_JOB_RUNS_ON = (
 # VELLUM_LOCAL_MACOS_STERILE_RUNS_ON_JSON when that is set, for every event;
 # unset, exactly the GPU selector.
 STERILE_CLASS_WHEN = (
-    "(vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON != '' && "
+    "(" + ON_FLEET + " && "
     "vars.VELLUM_LOCAL_MACOS_STERILE_RUNS_ON_JSON)"
 )
 STERILE_HOSTED_WHEN = (
@@ -325,12 +329,13 @@ def evaluate_actions_expression(expression: str, context: dict[str, str]) -> str
     """Evaluate the GitHub Actions expression subset a runs-on selector uses.
 
     Strings, `github.event_name`, `vars.NAME` and `needs.JOB.outputs.NAME`
-    (unset reads as ''), `==`, `!=`, `&&`, `||` and parentheses, with the
+    (unset reads as ''), `==`, `!=`, `&&`, `||`, parentheses and `contains` of
+    two strings (case-insensitive), with the
     documented semantics: `a && b` is `a` when `a` is falsy, else `b`;
     `a || b` is `a` when `a` is truthy, else `b`; the empty string is falsy;
     `==` and `!=` yield 'true' or ''.
     """
-    tokens = re.findall(r"'(?:[^']|'')*'|==|!=|&&|\|\||[()]|[A-Za-z_][A-Za-z0-9_.-]*", expression)
+    tokens = re.findall(r"'(?:[^']|'')*'|==|!=|&&|\|\||[(),]|[A-Za-z_][A-Za-z0-9_.-]*", expression)
     if "".join(tokens) != re.sub(r"\s+", "", expression):
         raise ValueError(f"unsupported expression: {expression}")
     position = 0
@@ -350,6 +355,16 @@ def evaluate_actions_expression(expression: str, context: dict[str, str]) -> str
             if take() != ")":
                 raise ValueError("unbalanced parentheses")
             return value
+        if token == "contains":
+            if take() != "(":
+                raise ValueError("contains needs arguments")
+            text = disjunction()
+            if take() != ",":
+                raise ValueError("contains needs two arguments")
+            wanted = disjunction()
+            if take() != ")":
+                raise ValueError("contains needs two arguments")
+            return "true" if wanted.lower() in text.lower() else ""
         if token.startswith("'"):
             return token[1:-1].replace("''", "'")
         if token == "github.event_name":
@@ -2618,7 +2633,7 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn("--platform linux-arm64 ", job[fetch:smoke])
         self.assertIn('"$VELLUM_VIEW_AUDIO_ARCHIVE" <<\'PY\'', job[smoke:])
         self.assertIn("view_audio_archive=Path(sys.argv[5])", job[smoke:])
-        self.assertIn("software Vulkan adapter", job)
+        self.assertIn("frame_readback_has_pixels", job)
         self.assertIn("-L linux-host --no-tests=error", job)
         index = json.loads(
             (ROOT / "provenance/framework/platforms/index.json").read_text(encoding="utf-8")
@@ -3137,7 +3152,7 @@ class RunnerPolicyTests(unittest.TestCase):
                     self.assertEqual(evaluate_actions_expression(expression, context),
                                      evaluate_actions_expression(before, context))
                     context["vars.VELLUM_LOCAL_MACOS_MERGE_GROUP_RUNS_ON_JSON"] = merge
-                    expected = (merge if event == "merge_group"
+                    expected = (merge if event == "merge_group" and local_value
                                 else evaluate_actions_expression(before, context))
                     self.assertEqual(evaluate_actions_expression(expression, context), expected)
         # Control: the evaluator is not reading every selector as the fallback.
@@ -3146,6 +3161,29 @@ class RunnerPolicyTests(unittest.TestCase):
             evaluate_actions_expression(before, {"event_name": "push",
                                                  "vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON": local}),
             local)
+
+    def test_the_local_selector_alone_moves_every_class_to_hosted_runners(self) -> None:
+        gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
+        fleet = '["self-hosted","macOS","ARM64","%s"]'
+        classes = {"vars.VELLUM_LOCAL_MACOS_MERGE_GROUP_RUNS_ON_JSON": fleet % "vellum-build-macos-merge-group",
+                   "vars.VELLUM_LOCAL_MACOS_STERILE_RUNS_ON_JSON": fleet % "vellum-sterile-consumer"}
+        for job in ("gpu-macos-arm64", "sterile-consumer"):
+            (line,) = [line.strip() for line in workflow_jobs(gpu)[job].splitlines()
+                       if line.strip().startswith("runs-on:")]
+            expression = line[len("runs-on: ${{ fromJSON("):-len(") }}")]
+            for event in ("pull_request", "merge_group", "push", "schedule", "workflow_dispatch"):
+                context = {"event_name": event, **classes}
+                # Cleared, or the hosted value Shipyard restores for an unhealthy lane.
+                for value in ("", '["macos-15"]'):
+                    with self.subTest(job=job, event=event, local=value):
+                        self.assertEqual(evaluate_actions_expression(
+                            expression, {**context, "vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON": value}), '["macos-15"]')
+                # Control: with the reviewed local value the classes are used.
+                chosen = evaluate_actions_expression(
+                    expression, {**context, "vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON": fleet % "vellum-build-macos"})
+                self.assertEqual(chosen, fleet % (
+                    "vellum-sterile-consumer" if job == "sterile-consumer" else
+                    "vellum-build-macos-merge-group" if event == "merge_group" else "vellum-build-macos"))
 
     def test_sterile_consumer_reports_a_reused_or_uncovered_proof_on_a_hosted_runner(self) -> None:
         gpu_expression = GPU_RUNS_ON[len("runs-on: ${{ fromJSON("):-len(") }}")]
@@ -3244,6 +3282,13 @@ class RunnerPolicyTests(unittest.TestCase):
                     if re.match(r"\s+(?:python3|tar|shasum|test -x)\b", line)
                     and "sterile_proof_vm.py\" exec" not in line]
         self.assertEqual(commands, [], "a journey command bypasses sterile_proof_vm.py exec")
+        # The browser's control socket lies in the journey's TMPDIR, and macOS
+        # allows 103 bytes for its path. The seal creates that directory with
+        # a short name outside RUNNER_TEMP, and the journey uses exactly it.
+        (template,) = re.findall(r'(?m)^          mktemp -d (\S+) > "\$stage/tmpdir"$', by_name[sealed[0]])
+        self.assertRegex(template, r"\A/tmp/[a-z]+\.X{6}\Z")
+        self.assertIn('journey_tmp="$(cat "$stage/tmpdir")"\n', journey)
+        self.assertEqual(re.findall(r'--tmpdir (\S+)', journey), ['"$journey_tmp"'])
         # The baseline holds runner tokens; nothing may upload it.
         self.assertNotIn("baseline.env", by_name["Retain the in-VM journey evidence"])
         # sterile-consumer's Mac journey steps all stand down only for a
@@ -3618,6 +3663,26 @@ class RunnerPolicyTests(unittest.TestCase):
             self.assertIn(f"path: ${{{{ runner.temp }}}}/sdk-android-{abi}/*", upload)
             self.assertIn("if-no-files-found: error", upload)
             self.assertIn("retention-days: 90", upload)
+
+    def test_every_release_leg_also_runs_nightly_and_on_request(self) -> None:
+        gpu = (WORKFLOWS / "gpu-macos.yml").read_text()
+        jobs = workflow_jobs(gpu)
+        legs = [name for name in jobs if name.startswith("sdk-")]
+        self.assertEqual(legs, ["sdk-intel-release"])
+        for name in legs:
+            with self.subTest(leg=name):
+                self.assertIn(
+                    "    if: >-\n      (github.event_name == 'push' &&\n"
+                    "      (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/dry-run/v'))) ||\n"
+                    "      github.event_name == 'schedule' || inputs.release_legs\n", jobs[name])
+                # A request can name any branch, so a leg holds no secret and only a hosted runner.
+                self.assertNotIn("secrets.", jobs[name])
+                self.assertNotIn("    environment:", jobs[name])
+                self.assertRegex(jobs[name], r"(?m)^    runs-on: (?:ubuntu-latest|macos-15|macos-15-intel)$")
+        self.assertIn("      release_legs:\n", gpu)
+        self.assertIn("        type: boolean\n        default: false\n", gpu)
+        # The four-hourly proof dispatches this workflow too, and must not pay for the legs.
+        self.assertNotIn("release_legs", (ROOT / "scripts/gpu_proof_periodic.py").read_text())
 
     def test_release_selects_intel_from_the_tagged_source(self) -> None:
         finalizer = (WORKFLOWS / "sdk-release.yml").read_text()
@@ -6584,7 +6649,7 @@ class BareBracketGuardTests(unittest.TestCase):
                     self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
                     self.assertNotIn("REACHED", done.stdout)
                     self.assertIn("::error::", done.stdout)
-        self.assertEqual(count, 39)
+        self.assertEqual(count, 40)
 
     def test_the_bare_form_does_not_stop_bash_before_4_1(self) -> None:
         # Why the explicit form exists. Runs only where /bin/bash is older

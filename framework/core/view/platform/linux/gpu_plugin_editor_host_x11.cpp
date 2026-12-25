@@ -1,6 +1,8 @@
 #include <vellum/view/plugin_view_host.hpp>
 #include <vellum/view/window_host.hpp>
+#include <vellum/render/gpu_proc_installer.hpp>
 #include <vellum/render/gpu_surface.hpp>
+#include <vellum/runtime/log.hpp>
 #include <vellum/render/skia_surface.hpp>
 #include "include/core/SkMilestone.h"
 
@@ -11,6 +13,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <string>
 
 namespace vellum::view::detail {
 namespace {
@@ -37,7 +40,12 @@ public:
         XSelectInput(display_, window_, ExposureMask | StructureNotifyMask);
         XSetWindowBackground(display_, window_, background_rgb_);
 
-        gpu_ = render::GpuSurface::create_dawn();
+        std::string proc_error;
+        if (!render::ensure_editor_dawn_procs(&proc_error))
+            runtime::log_error("Plug-in editor: no GPU painting, Dawn is not available: {}",
+                               proc_error);
+        else
+            gpu_ = render::GpuSurface::create_dawn();
         if (gpu_) {
             render::GpuSurface::Config config;
             config.width = size_.width;
@@ -57,6 +65,12 @@ public:
             gpu_ready_ = true;
             publish_gpu_surface(gpu_.get(), GpuSurfaceState::ready);
         } else {
+            if (proc_error.empty())
+                runtime::log_error("Plug-in editor: no GPU painting, {}",
+                                   !gpu_   ? "this build has no Dawn device"
+                                   : !skia_ ? "the X11 surface did not initialize or Skia "
+                                              "could not draw on it"
+                                            : "Skia could not draw on the surface");
             invalidate_gpu_surface();
             skia_.reset();
             gpu_.reset();

@@ -1837,10 +1837,12 @@ public:
         @autoreleasepool {
             root_.set_frame_clock(&frame_clock_);
 
-            // arm the dirty tracker for the first frame and
-            // optionally enable debug-printing of the per-frame union rect.
+            // arm the dirty tracker for the first frame and, in a build with
+            // development hooks, optionally enable debug-printing of the
+            // per-frame union rect.
             tracker_.invalidate_all();
             tracker_.set_viewport(options.width, options.height);
+#if VELLUM_DEV_HOOKS
             if (const char* env = std::getenv("PULP_PARTIAL_RENDERING_DEBUG")) {
                 partial_rendering_debug_ = (env[0] == '1');
             }
@@ -1853,6 +1855,7 @@ public:
             }
             test_pointer_drag_ = mac_test_drag::parse_test_pointer_drag(
                 std::getenv("PULP_TEST_POINTER_DRAG"));
+#endif // VELLUM_DEV_HOOKS
             NSRect frame = NSMakeRect(100, 100, options.width, options.height);
 
             // Shared NSWindow construction (style, released-when-closed,

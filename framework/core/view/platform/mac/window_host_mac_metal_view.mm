@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <objc/runtime.h>
 #include <objc/message.h>
+#include <pthread.h>
 
 // Metal drops its last reference to a presented drawable from the command
 // buffer's scheduled handler, on a dispatch worker thread, and the drawable's
@@ -24,6 +25,13 @@
 // still touch the layer on the worker after the handler returns; the next
 // presented handler to run on that worker commits that, so a closed layer
 // can linger until then but closed layers do not accumulate.
+//
+// The handler must not flush on the main thread. -[CAMetalLayer
+// setDrawableSize:] can run a waiting drawable's presented handler there, while
+// it holds the layer's lock (seen in a host linked against an older macOS SDK).
+// A flush then commits, AppKit lays out, the host resizes the editor again, the
+// same layer takes its lock a second time and the process aborts. The main run
+// loop commits the thread's transaction itself.
 namespace {
 
 id<CAMetalDrawable> next_drawable_committing_on_present(id self, SEL cmd) {
@@ -32,7 +40,7 @@ id<CAMetalDrawable> next_drawable_committing_on_present(id self, SEL cmd) {
         reinterpret_cast<id (*)(objc_super*, SEL)>(objc_msgSendSuper)(&super_layer, cmd);
     // The handler captures nothing, so it cannot keep the drawable alive.
     [drawable addPresentedHandler:^(id<MTLDrawable>) {
-        [CATransaction flush];
+        if (pthread_main_np() == 0) [CATransaction flush];
     }];
     return drawable;
 }
