@@ -783,7 +783,7 @@ RUN_ALLOWLIST: dict[tuple[str, str], list[list[dict]]] = {
             },
             'job': {
                 'if': "github.event_name == 'push'",
-                'runs-on': 'ubuntu-latest',
+                'runs-on': 'ubuntu-24.04',
                 'permissions': {
                     'actions': 'read',
                     'checks': 'read',
@@ -869,7 +869,7 @@ printf 'tag=%s\n' "$TAG" >> "$GITHUB_OUTPUT"'''),
                    'concurrency': {'group': "${{ github.event_name == 'push' && 'release-tag' || 'release-dry-run' }}",
                                    'cancel-in-progress': 'false'}},
       'job': {'if': "github.event_name == 'push'",
-              'runs-on': 'ubuntu-latest',
+              'runs-on': 'ubuntu-24.04',
               'permissions': {'actions': 'read', 'checks': 'read', 'contents': 'read', 'pull-requests': 'read'},
               'outputs': {'tag': '${{ steps.release.outputs.tag }}'}}},
      {'uses': 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
@@ -923,7 +923,7 @@ printf 'tag=%s\n' "$TAG" >> "$GITHUB_OUTPUT"'''),
                 'concurrency': {'group': "${{ github.event_name == 'push' && 'release-tag' || 'release-dry-run' }}",
                                 'cancel-in-progress': 'false'}},
    'job': {'if': "github.event_name == 'push'",
-           'runs-on': 'ubuntu-latest',
+           'runs-on': 'ubuntu-24.04',
            'permissions': {'actions': 'read', 'checks': 'read', 'contents': 'read', 'pull-requests': 'read'},
            'outputs': {'tag': '${{ steps.release.outputs.tag }}',
                        'snapshot-sha256': '${{ steps.snapshot.outputs.sha256 }}'}}},
@@ -1016,7 +1016,7 @@ printf 'tag=%s\n' "$TAG" >> "$GITHUB_OUTPUT"'''),
             'job': {
                 'needs': 'select-release-commit',
                 'if': "needs.select-release-commit.outputs.tag != ''",
-                'runs-on': 'ubuntu-latest',
+                'runs-on': 'ubuntu-24.04',
                 'permissions': {
                     'contents': 'read',
                 },
@@ -1077,7 +1077,7 @@ set -euo pipefail
                     'release-policy-check',
                 ],
                 'if': "needs.select-release-commit.outputs.tag != ''",
-                'runs-on': 'ubuntu-latest',
+                'runs-on': 'ubuntu-24.04',
                 'environment': 'release',
             },
         },
@@ -1299,7 +1299,7 @@ echo "signed, pushed and froze $TAG at $OBJECT" >> "$GITHUB_STEP_SUMMARY"'''),
                                    'cancel-in-progress': 'false'}},
       'job': {'needs': ['select-release-commit', 'release-policy-check'],
               'if': "needs.select-release-commit.outputs.tag != ''",
-              'runs-on': 'ubuntu-latest',
+              'runs-on': 'ubuntu-24.04',
               'environment': 'release'}},
      {'uses': 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
       'with': {'ref': '${{ github.sha }}', 'fetch-depth': '0', 'persist-credentials': 'false'}},
@@ -1475,7 +1475,7 @@ echo "signed, pushed and froze $TAG at $OBJECT" >> "$GITHUB_STEP_SUMMARY"'''),
                                 'cancel-in-progress': 'false'}},
    'job': {'needs': ['select-release-commit', 'release-policy-check'],
            'if': "needs.select-release-commit.outputs.tag != ''",
-           'runs-on': 'ubuntu-latest',
+           'runs-on': 'ubuntu-24.04',
            'environment': 'release'}},
   {'uses': 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
    'with': {'ref': '${{ github.sha }}', 'fetch-depth': '0', 'persist-credentials': 'false'}},
@@ -1678,7 +1678,7 @@ echo "signed, pushed and froze $TAG at $OBJECT" >> "$GITHUB_STEP_SUMMARY"'''),
                 },
             },
             'job': {
-                'runs-on': 'ubuntu-latest',
+                'runs-on': 'ubuntu-24.04',
                 'permissions': {
                     'actions': 'read',
                     'contents': 'read',
@@ -1758,7 +1758,7 @@ echo "dry run: $run ($(head -n 1 "$RUNNER_TEMP/gate-reason.txt"))" >> "$GITHUB_S
             'job': {
                 'needs': 'dry-run-gate',
                 'if': "needs.dry-run-gate.outputs.run == 'true'",
-                'runs-on': 'ubuntu-latest',
+                'runs-on': 'ubuntu-24.04',
                 'permissions': {
                     'contents': 'read',
                 },
@@ -1831,7 +1831,7 @@ printf 'commit=%s\n' "$commit" >> "$GITHUB_OUTPUT"'''),
                     'dry-run-policy-check',
                 ],
                 'if': "needs.dry-run-gate.outputs.run == 'true'",
-                'runs-on': 'ubuntu-latest',
+                'runs-on': 'ubuntu-24.04',
                 'environment': 'release',
             },
         },
@@ -1944,7 +1944,7 @@ echo "pushed the dry-run tag $TAG at $OBJECT; sdk-release deletes it and its dra
                                 'cancel-in-progress': 'false'}},
    'job': {'needs': ['dry-run-gate', 'dry-run-policy-check'],
            'if': "needs.dry-run-gate.outputs.run == 'true'",
-           'runs-on': 'ubuntu-latest',
+           'runs-on': 'ubuntu-24.04',
            'environment': 'release'}},
   {'uses': 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
    'with': {'ref': '${{ github.sha }}', 'fetch-depth': '0', 'persist-credentials': 'false'}},
@@ -2581,15 +2581,6 @@ fi'''),
         )}]],
 
 }
-
-# Main's policy must accept the pinned runner before the tag jobs can use it.
-for (_workflow, _job), _variants in RUN_ALLOWLIST.items():
-    if _workflow == SIGNING_WORKFLOW:
-        _variants.extend(
-            [{**context, "job": {**context["job"], "runs-on": "ubuntu-24.04"}}, *steps]
-            for context, *steps in list(_variants)
-            if context["job"]["runs-on"] == "ubuntu-latest"
-        )
 
 
 def run_body_problems(name: str, workflow: str, allowlist: dict | None = None) -> list[str]:

@@ -78,7 +78,7 @@ EXPECTED_RUNNERS = {
         "VELLUM_AUTHORITY_RUNS_ON_JSON",
         '["ubuntu-latest"]',
     ),
-    "release-tag.yml": ("__hosted__", "ubuntu-latest"),
+    "release-tag.yml": ("__hosted__", "ubuntu-24.04"),
     "release-watchdog.yml": ("__hosted__", "ubuntu-latest"),
     "readme-quick-start.yml": (
         "VELLUM_MACOS_RUNS_ON_JSON",
@@ -1060,7 +1060,7 @@ INTEL_RUNNER_SCOPE = {("gpu-macos-intel.yml", "darwin-x64"), ("gpu-macos.yml", "
 # so its job-level runs-on is this exact expression and nothing else.
 INTEL_CONDITIONAL_RUNS_ON = {
     ("sdk-release.yml", "validate-sdk-artifacts"):
-        "${{ fromJSON(startsWith(matrix.platform, 'android-') && '[\"ubuntu-latest\"]' || "
+        "${{ fromJSON(startsWith(matrix.platform, 'android-') && '[\"ubuntu-24.04\"]' || "
         "matrix.platform == 'darwin-x64' && '[\"macos-15-intel\"]' || "
         "vars.VELLUM_MACOS_RUNS_ON_JSON || '[\"macos-15\"]') }}",
 }
@@ -2831,15 +2831,25 @@ class RunnerPolicyTests(unittest.TestCase):
                 document = load_workflow_strict(text)
                 self.assertEqual({job: body["runs-on"] for job, body in document["jobs"].items()}, MOBILE_SDK_JOBS)
                 continue
-            if path.name == "sdk-release.yml":
-                jobs = workflow_jobs(text)
-                selector = "runs-on: ${{ fromJSON(vars.VELLUM_MACOS_RUNS_ON_JSON || '[\"macos-15\"]') }}"
-                lines = [line.strip() for line in jobs["validate-universal-sdk"].splitlines()
-                         if line.strip().startswith("runs-on:")]
-                self.assertEqual(lines, [selector], "validate-universal-sdk")
-                self.assertEqual(sum(line.strip() == selector for line in text.splitlines()), 1,
-                                 "the universal runner selector appears outside its validation job")
-                hosted_helpers.add(selector)
+            if variable == "__mixed__":
+                jobs = load_workflow_strict(text)["jobs"]
+                self.assertEqual({job: body["runs-on"] for job, body in jobs.items()}, {
+                    "release-platforms": "ubuntu-24.04",
+                    "validate-sdk-artifacts": INTEL_CONDITIONAL_RUNS_ON[
+                        ("sdk-release.yml", "validate-sdk-artifacts")],
+                    "validate-universal-sdk":
+                        "${{ fromJSON(vars.VELLUM_MACOS_RUNS_ON_JSON || '[\"macos-15\"]') }}",
+                    "finalize-sdk-release": "ubuntu-24.04",
+                    "clean-dry-run": "ubuntu-24.04",
+                })
+                continue
+            if path.name == "rmlui.yml":
+                cpu = load_workflow_strict(text)["jobs"]["rmlui-cpu"]
+                self.assertEqual(cpu["runs-on"], "${{ fromJSON(matrix.runs_on) }}")
+                self.assertCountEqual(cpu["strategy"]["matrix"]["include"], [
+                    {"name": "Linux", "runs_on": '["ubuntu-24.04"]'},
+                    {"name": "Windows", "runs_on": '["windows-2022"]'},
+                ])
             runs_on_lines = [
                 line.strip()
                 for line in text.splitlines()
@@ -2851,18 +2861,6 @@ class RunnerPolicyTests(unittest.TestCase):
                     "runs-on: ${{ fromJSON(vars.VELLUM_LINUX_RUNS_ON_JSON || '[\"ubuntu-latest\"]') }}",
                     "runs-on: ${{ fromJSON(vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON || '[\"ubuntu-24.04-arm\"]') }}",
                 })
-                continue
-            if variable == "__mixed__":
-                self.assertEqual(
-                    set(runs_on_lines),
-                    {
-                        "runs-on: ${{ fromJSON(startsWith(matrix.platform, 'android-') && '[\"ubuntu-latest\"]' || "
-                        "matrix.platform == 'darwin-x64' && '[\"macos-15-intel\"]' || "
-                        "vars.VELLUM_MACOS_RUNS_ON_JSON || '[\"macos-15\"]') }}",
-                        "runs-on: ${{ fromJSON(vars.VELLUM_AUTHORITY_RUNS_ON_JSON || "
-                        "'[\"ubuntu-latest\"]') }}",
-                    },
-                )
                 continue
             for line in runs_on_lines:
                 with self.subTest(workflow=path.name, selector=line):
@@ -3606,7 +3604,7 @@ class RunnerPolicyTests(unittest.TestCase):
                 # A request can name any branch, so a leg holds no secret and only a hosted runner.
                 self.assertNotIn("secrets.", jobs[name])
                 self.assertNotIn("    environment:", jobs[name])
-                self.assertRegex(jobs[name], r"(?m)^    runs-on: (?:ubuntu-latest|macos-15|macos-15-intel)$")
+                self.assertRegex(jobs[name], r"(?m)^    runs-on: (?:ubuntu-24.04|macos-15|macos-15-intel)$")
         self.assertIn("      release_legs:\n", gpu)
         self.assertIn("        type: boolean\n        default: false\n", gpu)
         # The four-hourly proof dispatches this workflow too, and must not pay for the legs.
