@@ -20,7 +20,7 @@
         "isolated": true
       },
       {
-        "script": "scripts/test_linux_arm64_release.py",
+        "script": "scripts/test_desktop_sdk_release.py",
         "isolated": true
       },
       {
