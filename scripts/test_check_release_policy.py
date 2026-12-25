@@ -1620,6 +1620,60 @@ class RunAllowlist(unittest.TestCase):
         missing = {key: value for key, value in policy.RUN_ALLOWLIST.items() if key != (name, "sign-release-tag")}
         self.assert_unsupported(policy.run_body_problems(name, text, missing))
 
+    def test_only_the_gate_step_of_the_dry_run_gate_may_gain_the_read_only_token(self) -> None:
+        name, job = policy.GATE_JOB
+        text = self.workflows[name]
+        start = text.index(f"\n  {job}:\n")
+        end = text.index("\n  dry-run-policy-check:\n")
+
+        def edit(old: str, new: str, source: str = text) -> list[str]:
+            body = source[start:end + len(source) - len(text)]
+            self.assertEqual(body.count(old), 1, old)
+            return policy.run_body_problems(name, source.replace(body, body.replace(old, new)))
+
+        gate = "          EVENT: ${{ github.event_name }}\n"
+        token = "          GH_TOKEN: ${{ github.token }}\n"
+        with_token = text[:start] + text[start:end].replace(gate, token + gate) + text[end:]
+        # Both shapes pass, and they differ by that one entry.
+        for shape in (text, with_token):
+            self.assertEqual(policy.run_body_problems(name, shape), [])
+        before, after = policy.RUN_ALLOWLIST[policy.GATE_JOB]
+        self.assertEqual(before, policy.allowlist_entries(name, text)[job])
+        self.assertEqual(after, policy.allowlist_entries(name, with_token)[job])
+        changed = [(old, new) for old, new in zip(before, after, strict=True) if old != new]
+        self.assertEqual([(old["id"], new) for old, new in changed],
+                         [("gate", {**before[3], "env": {**before[3]["env"], "GH_TOKEN": "${{ github.token }}"}})])
+        self.assertEqual(before[0]["job"]["permissions"], {"actions": "read", "contents": "read"})
+        refused = {
+            "token on the checkout": edit("          persist-credentials: false\n",
+                                          "          persist-credentials: false\n        env:\n" + token),
+            "token on the job": edit("    runs-on: ubuntu-latest\n",
+                                     "    runs-on: ubuntu-latest\n    env:\n      GH_TOKEN: ${{ github.token }}\n"),
+            "token on a new step": edit("      - name: Decide whether", "      - name: Extra\n        env:\n" + token
+                                        + "        run: echo hi\n\n      - name: Decide whether"),
+            "another name": edit(gate, token.replace("GH_TOKEN", "GITHUB_TOKEN") + gate),
+            "a second token": edit(gate, "          OTHER: ${{ github.token }}\n" + gate, with_token),
+        }
+        for value in ("${{ secrets.GITHUB_TOKEN }}", "${{ secrets.OTHER }}", "${{ steps.app-token.outputs.token }}",
+                      "${{ github.token || secrets.OTHER }}", "${{github.token}}", "literal"):
+            refused[value] = edit(gate, token.replace("${{ github.token }}", value) + gate)
+        for shape, label in ((text, "without"), (with_token, "with")):
+            for old, new in (("      actions: read\n", "      actions: write\n"),
+                             ("      contents: read\n", "      contents: write\n"),
+                             ("      contents: read\n", "      contents: read\n      checks: read\n"),
+                             ("      contents: read\n", "      contents: read\n      issues: write\n")):
+                refused[f"{new!r} {label} the token"] = edit(old, new, shape)
+        for case, problems in refused.items():
+            with self.subTest(case=case):
+                self.assert_unsupported(problems)
+        # No other job of the workflow may add the token to a step.
+        for other in ("select-release-commit", "release-policy-check", "sign-release-tag", "dry-run-policy-check",
+                      "sign-dry-run-tag"):
+            at = text.index("          persist-credentials: false\n", text.index(f"\n  {other}:\n"))
+            at += len("          persist-credentials: false\n")
+            with self.subTest(job=other):
+                self.assert_unsupported(policy.run_body_problems(name, text[:at] + "        env:\n" + token + text[at:]))
+
     def test_a_checkout_that_persists_credentials_makes_the_job_reviewed(self) -> None:
         # The HOLD at 5f84d49dd: actions/checkout leaves the Actions token in
         # Git's config unless persist-credentials is false.

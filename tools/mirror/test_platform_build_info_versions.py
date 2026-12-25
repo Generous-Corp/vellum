@@ -18,6 +18,7 @@ spec.loader.exec_module(mirror_package)
 WINDOWS_EXPORT_SHA = "f3f5ad76870cfc2fa7e03181c969f9e3395d68b6"  # Pulp closure run 49550815072
 ANDROID_EXPORT_SHA = "5f4faf4d03d91e7c6f99989c49330a5f411eb877"
 ANDROID_X86_EXPORT_SHA = "b6e63c404d49778cae843cee5ad4ab2adc3091a4"
+LINUX_EXPORT_SHA = "c7de27c5224eaa47fce71ec8cdb49b636b593318"
 MACOS_EXPORT_SHA = "1a5a21161cc746a9b67f67b3ff438ead0602dbc6"  # Pulp closure run 51228238004
 
 
@@ -51,6 +52,9 @@ class PlatformBuildInfoVersionsTest(unittest.TestCase):
                 mock.patch.object(mirror_package, "STAGED_PIN_EXPORTS", frozenset()), \
                 self.assertRaisesRegex(mirror_package.PlanError, "does not match the closure digest"):
             mirror_package.prepare_generated(repo, build_receipt, headers, Path(generated))
+
+    def test_the_linux_export_commit_has_its_sdk_version(self) -> None:
+        self.assertEqual(mirror_package.PLATFORM_BUILD_INFO_VERSIONS.get(LINUX_EXPORT_SHA), "1.307.0")
 
     def test_the_windows_x64_export_commit_has_its_sdk_version(self) -> None:
         self.assertEqual(mirror_package.PLATFORM_BUILD_INFO_VERSIONS.get(WINDOWS_EXPORT_SHA), "1.294.6")
