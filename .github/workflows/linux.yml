@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: "all, or vellum for the Vellum-mode consumer alone"
+        description: "all, vellum for the Vellum-mode consumer alone, or drive for the app of run 51726491955"
         default: all
 
 permissions:
@@ -17,7 +17,7 @@ env:
 
 jobs:
   standalone:
-    if: inputs.only != 'vellum'
+    if: inputs.only == 'all'
     strategy:
       fail-fast: false
       matrix:
@@ -65,6 +65,7 @@ jobs:
         run: bash "$GITHUB_WORKSPACE/.github/pulp-standalone/run.sh" commits
 
   consumer:
+    if: inputs.only != 'drive'
     strategy:
       fail-fast: false
       matrix:
@@ -118,3 +119,32 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: ${{ !cancelled() && matrix.mode == 'vellum' }}
         with: {name: vellum-app, path: "${{ runner.temp }}/outside/build/Vellum App*", retention-days: 3}
+
+  # Drives the app that an earlier run built, without building anything.
+  drive:
+    if: inputs.only == 'drive'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends xvfb xauth libasound2t64 libjack-jackd2-0 libegl1 libgl1 \
+            libfontconfig1 libfreetype6 libpng16-16t64 libx11-6 libxext6 libxfixes3 libxi6 libxinerama1 libxrandr2 \
+            libxrender1 libxss1 libxtst6 libxcursor1 libxkbcommon0 libvulkan1 mesa-vulkan-drivers \
+            dbus-x11 openbox wmctrl xdotool imagemagick x11-utils
+      - name: drive
+        shell: bash
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP" && mkdir app out
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/17826755128/zip > app.zip && unzip -q app.zip -d app
+          ls -la app; chmod +x "app/Vellum App"
+          "$GITHUB_WORKSPACE/.github/pulp-standalone/drive.sh" "$RUNNER_TEMP/app/Vellum App" "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: ${{ !cancelled() }}
+        with: {name: standalone-shots, path: "${{ runner.temp }}/out/shots", retention-days: 3}

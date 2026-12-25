@@ -2,6 +2,8 @@
 # Drive an app with a real Vellum editor in the SDL window under Xvfb and a
 # window manager. Usage: drive.sh APP OUT_DIR
 set -uo pipefail
+# The title has a long dash, which xdotool cannot match in the C locale.
+export LC_ALL=C.UTF-8
 app=$1; out=$2/shots; mkdir -p "$out"
 export VK_DRIVER_FILES VK_ICD_FILENAMES PULP_AUDIO_DEVICE=null
 VK_DRIVER_FILES=$(find /usr/share/vulkan -name 'lvp_icd*.json' | head -1); VK_ICD_FILENAMES=$VK_DRIVER_FILES
