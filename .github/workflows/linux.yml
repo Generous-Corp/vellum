@@ -140,7 +140,7 @@ jobs:
           cd "$RUNNER_TEMP" && git clone -q --filter=blob:none https://github.com/Generous-Corp/pulp pulp && cd pulp
           git checkout -q b6b9ec7dcf7e42a2da66449d1a46851fe58a2c72
           git apply --index "$GITHUB_WORKSPACE/.github/closing/pulp.patch"
-          git write-tree; test "$(git write-tree)" = 
+          git write-tree; test "$(git write-tree)" = 56d99889ac9c8d3336ac2596dd61228a11614c6b
           git diff --cached --stat
           ./setup.sh --ci --deps-only > "$RUNNER_TEMP/setup.log" 2>&1 || { tail -60 "$RUNNER_TEMP/setup.log"; exit 1; }
 
