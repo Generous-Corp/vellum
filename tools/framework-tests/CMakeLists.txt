@@ -1395,9 +1395,38 @@ if(WIN32)
         SOURCES windows_accessibility_test.cpp
         UNITS Vellum::MirrorView_core)
     target_link_libraries(vellum-framework-windows-accessibility-test PRIVATE ole32 oleaut32)
+    vellum_add_framework_test(windows-editor-pointer
+        SOURCES windows_editor_pointer_test.cpp
+        UNITS Vellum::MirrorView_core)
+    # These share the desktop's cursor, focus and topmost windows.
+    set_tests_properties(vellum.framework.windows-editor-pointer
+        PROPERTIES RESOURCE_LOCK windows-desktop)
+    vellum_add_framework_test(windows-editor-keyboard
+        SOURCES windows_editor_keyboard_test.cpp
+        UNITS Vellum::MirrorView_core)
+    set_tests_properties(vellum.framework.windows-editor-keyboard
+        PROPERTIES RESOURCE_LOCK windows-desktop)
+    vellum_add_framework_test(windows-editor-frames
+        SOURCES windows_editor_frames_test.cpp
+        UNITS Vellum::MirrorView_core)
+    set_tests_properties(vellum.framework.windows-editor-frames
+        PROPERTIES RESOURCE_LOCK windows-desktop)
+    vellum_add_framework_test(windows-editor-cpu-paint
+        SOURCES windows_editor_cpu_paint_test.cpp
+        UNITS Vellum::MirrorView_core)
+    set_tests_properties(vellum.framework.windows-editor-cpu-paint
+        PROPERTIES RESOURCE_LOCK windows-desktop SKIP_RETURN_CODE 77)
+    vellum_add_framework_test(windows-editor-drop
+        SOURCES windows_editor_drop_test.cpp
+        UNITS Vellum::MirrorView_core)
+    set_tests_properties(vellum.framework.windows-editor-drop
+        PROPERTIES RESOURCE_LOCK windows-desktop TIMEOUT 120)
+    target_link_libraries(vellum-framework-windows-editor-drop-test PRIVATE ole32 shell32)
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
-        windows_accessibility_test.cpp)
+        windows_accessibility_test.cpp windows_editor_pointer_test.cpp
+        windows_editor_keyboard_test.cpp windows_editor_frames_test.cpp
+        windows_editor_cpu_paint_test.cpp windows_editor_drop_test.cpp)
 endif()
 
 # The Windows editor's pointer, keyboard and surface-lifecycle logic carries no
@@ -1410,6 +1439,9 @@ vellum_add_framework_test(host-window-input
     SOURCES host_window_input_test.cpp
     UNITS Vellum::MirrorView_core)
 
+vellum_add_framework_test(editor-keyboard
+    SOURCES editor_keyboard_test.cpp
+    UNITS Vellum::MirrorView_core)
 vellum_add_framework_test(win-pointer-input
     SOURCES win_pointer_input_test.cpp
     UNITS Vellum::MirrorView_core)

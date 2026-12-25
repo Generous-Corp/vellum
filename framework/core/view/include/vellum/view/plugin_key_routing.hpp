@@ -23,6 +23,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 
 #include <vellum/view/input_events.hpp>
 
@@ -116,5 +117,72 @@ View* plugin_key_focus(View& root);
 /// chord modifier removes a key from the set, because a chord belongs to the
 /// host or to the global hook.
 bool is_plugin_navigation_key(KeyCode key, std::uint16_t modifiers);
+
+// ── The embedded editor's keyboard ───────────────────────────────────────────
+//
+// An editor window takes the native keyboard focus only while a text field, a
+// navigation interaction or an open overlay needs it, and gives it back
+// afterwards. While it holds the focus it keeps some keys and hands the rest to
+// the window it is embedded in. The rules are here so every platform's editor
+// window keeps and hands on the same keys.
+
+/// Whether the editor needs the native keyboard focus now. A focused knob or
+/// button never qualifies.
+bool editor_needs_keyboard(View& root);
+
+/// Whether a focused text field owns the keys: no dialog is open, or the field
+/// is inside it. A field left focused behind a dialog is inert.
+bool text_field_owns_keys(View& root);
+
+/// The open dialog that has the keyboard, or nullptr when there is none or when
+/// a menu or navigation view inside the dialog has it instead.
+View* dialog_holding_keys(View& root);
+
+/// The keys an open dialog keeps: Tab, Shift-Tab, Space, Enter, Escape and the
+/// arrows. No chord is kept.
+bool is_modal_dialog_key(KeyCode key, std::uint16_t modifiers);
+
+/// While the editor holds the keyboard, does it keep this key or hand it on?
+///
+/// - A focused text field keeps every key except a Command or Control chord,
+///   because any printable character is its content.
+/// - An open menu, list box or combo popup, or a scripted navigation claim,
+///   keeps only the arrows, Home, End, Enter and Escape. It is a transient
+///   choice, so typed notes, Tab and Space for transport still leave the
+///   editor. A key in the set belongs to the open interaction even when it does
+///   not act on that key.
+/// - A dialog keeps the keys of `is_modal_dialog_key`, so its controls can be
+///   operated from the keyboard. A menu opened inside it takes the menu rule.
+bool editor_keeps_key(View& root, KeyCode key, std::uint16_t modifiers);
+
+/// Offers a press the editor keeps to the open dialog, if there is one.
+///
+/// Tab and Shift-Tab go to the focused control inside the dialog first; if it
+/// declines, focus moves to the dialog's next or previous control and wraps
+/// inside the dialog. Any other dialog key while the focus is behind the dialog
+/// goes nowhere, except Escape. Returns false when the host's own handling
+/// should run.
+///
+/// `editor_open` answers whether the editor still shows this root. Handlers may
+/// close it, so it is asked after each one, and nothing is touched once it says
+/// no.
+bool route_modal_key(View& root, const KeyEvent& key, const std::function<bool()>& editor_open);
+
+/// Routes a key that reached an editor window holding the keyboard, for a host
+/// whose platform delivers each press once. A press answers as
+/// `route_plugin_key` does, under the rules above. A release is delivered to the
+/// root's hook and the focused view and is always `consumed`: call this only
+/// for a release whose press the editor kept, wherever the focus is by then.
+///
+/// `shares_keyboard` is false for an editor that is the application's own
+/// window. It has nobody to hand plain keys to and keeps every one.
+PluginKeyDisposition route_editor_key(View& root, const PluginKeyOffer& offer,
+                                      const std::function<bool()>& editor_open,
+                                      bool shares_keyboard = true);
+
+/// Ends the input of a focused text field or navigation view because the
+/// keyboard moved to another window, so the editor does not take it straight
+/// back. Returns whether there was one. The focus callback may close the editor.
+bool end_editor_key_input(View& root);
 
 } // namespace vellum::view
