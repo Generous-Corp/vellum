@@ -2582,6 +2582,15 @@ fi'''),
 
 }
 
+# Main's policy must accept the pinned runner before the tag jobs can use it.
+for (_workflow, _job), _variants in RUN_ALLOWLIST.items():
+    if _workflow == SIGNING_WORKFLOW:
+        _variants.extend(
+            [{**context, "job": {**context["job"], "runs-on": "ubuntu-24.04"}}, *steps]
+            for context, *steps in list(_variants)
+            if context["job"]["runs-on"] == "ubuntu-latest"
+        )
+
 
 def run_body_problems(name: str, workflow: str, allowlist: dict | None = None) -> list[str]:
     """Credential-holding jobs of release workflows run only allowlisted steps,
