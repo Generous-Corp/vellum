@@ -222,12 +222,12 @@ def early_proof(paths: list[str], classes_text: str | None) -> tuple[bool, str]:
     return False, f"none of the {len(paths)} changed paths needs a GPU adapter"
 
 
-# Paths whose change the cheap lane cannot judge on a Mac: every cheap-lane test
-# that reads one also runs in a required Linux check of the same pull request
-# (product-quality, release-policy), or no cheap-lane test reads it at all. The
-# list is closed: a path that is not on it, a new directory included, takes the
-# Mac. test_classify_gpu_proof.py holds it to the CMake files and to
-# scripts/ci_lanes.json, so a test that becomes Mac-only cannot stay on it.
+# Paths whose change a pull request's Mac run is not needed for: their own tests
+# run in required Linux checks, and no test that only the Mac runs names them.
+# The list is closed: a path that is not on it, a new directory included, takes
+# the Mac. test_classify_gpu_proof.py compares it with the CMake files, with
+# scripts/ci_lanes.json and with what the Mac-only test scripts import and name.
+# It does not follow indirect reads; the merge group's full proof covers those.
 NO_MAC = (
     re.compile(r"docs/.*"),
     re.compile(r"decisions/.*"),
@@ -235,24 +235,22 @@ NO_MAC = (
     re.compile(r"(?:AGENTS|CHANGELOG|README|RECONCILE)\.md"),
     re.compile(r"provenance/pulp-observatory/(?:cursor\.json|(?:reports|events)/[^/]+)"),
     re.compile(r"provenance/importers/[^/]+\.json"),
-    # Checked by the required forbidden-deps and provenance-verify jobs.
-    re.compile(r"tools/provenance/(?:test_)?verify_(?:extraction|import_receipts|authority_expansion)\.py"),
-    re.compile(r"tools/provenance/(?:review_generated_paths|git_test_environment)\.py"),
-    # Workflows no Mac proof runs. The proof's own and the release's are not here.
-    re.compile(r"\.github/workflows/(?!gpu-|sdk-release)[^/]+\.yml"),
+    # Workflows no Mac test reads. The proof's own, the release's, and the iOS and
+    # Windows ones, which Mac-only contract tests read, are not here.
+    re.compile(r"\.github/workflows/(?!gpu-|sdk-release|ios\.|windows)[^/]+\.yml"),
     # Node-only capture and import code; its C++ and Python neighbours are not here.
     re.compile(r"authoring/chromium/.*\.m?js"),
     re.compile(r"authoring/figma/.*\.m?js"),
     re.compile(r"authoring/adapters/[^/]+\.js"),
     re.compile(r"authoring/source-(?:detect|router)(?:\.test)?\.js"),
-    # All but the C++ generator, the modules it imports and the two files a native
-    # drift test compares; the package's fixtures, which native tests read, are
+    # All but the C++ generator, the modules it imports, the .fig decoder the
+    # native emit test runs and the two files a native drift test compares; the package's fixtures, which native tests read, are
     # not here either.
     re.compile(r"packages/vellum-design-ir/package\.json"),
     re.compile(r"packages/vellum-design-ir/(?:bin|scripts)/[^/]+\.m?js"),
     re.compile(r"packages/vellum-design-ir/src/(?!(?:generate-cpp|stable-json|tokens|"
                r"(?:limits|feature-versions)\.generated)\.js$)"
-               r"(?:fig-file/)?[^/]+\.(?:m?js|d\.ts)"),
+               r"[^/]+\.(?:m?js|d\.ts)"),
     re.compile(r"packages/vellum-design-ir/test/(?!generate-cpp)[^/]+\.test\.js"),
     re.compile(r"packages/vellum-design-ir/test/support/[^/]+\.js"),
     # The browser side of the CLI and the CLI tests CMake does not register.
@@ -263,9 +261,9 @@ NO_MAC = (
     re.compile(r"tools/visual/.*\.py"),
     # Release and gate tooling that only Linux jobs and people run.
     re.compile(r"scripts/(?:linux_arm64_release|release_dry_run|release_request|render_release_notes|"
-               r"pretag_checks|renderer_platform_evidence|sdk_installed_consumer|sdk_release_matrix|select_sdk_release_platforms|gates_ci_coverage)\.py"),
+               r"pretag_checks|renderer_platform_evidence|select_sdk_release_platforms|gates_ci_coverage)\.py"),
     re.compile(r"scripts/(?:gates|install_linux_arm64_sdk_deps|verify_sdk_renderer_platform)\.sh"),
-    re.compile(r"scripts/test_(?:build_sdk_artifact|ci_lanes|ci_runner_policy|gates|gates_ci_coverage|linux_arm64_release|"
+    re.compile(r"scripts/test_(?:build_sdk_artifact|ci_lanes|gates|gates_ci_coverage|linux_arm64_release|"
                r"linux_arm64_sdk_workflow|parallel_unittest|pretag_checks|release_dry_run|release_request|"
                r"renderer_platform_evidence|sdk_release_draft_lookup|sdk_release_evidence_retention)\.py"),
 )

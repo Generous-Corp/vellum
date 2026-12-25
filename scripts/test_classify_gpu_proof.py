@@ -254,6 +254,10 @@ class NoMacListTests(unittest.TestCase):
                      "provenance/pulp-observatory/provenance.lock", ".github/actions/x/action.yml",
                      ".github/workflows/gpu-macos.yml", ".github/workflows/gpu-proof-guard.yml",
                      ".github/workflows/sdk-release.yml", ".shipyard/config.toml",
+                     ".github/workflows/ios.yml", ".github/workflows/windows.yml",
+                     "scripts/sdk_release_matrix.py", "scripts/test_ci_runner_policy.py",
+                     "tools/provenance/verify_extraction.py",
+                     "packages/vellum-design-ir/src/fig-file/fig_decode.mjs",
                      "/docs/a.md", "docs/../CMakeLists.txt", "docs//a.md", ""):
             with self.subTest(path=path):
                 self.assertTrue(classifier.pr_needs_mac([*free, path])[0])
@@ -265,6 +269,7 @@ class NoMacListTests(unittest.TestCase):
         self.assertGreater(len(free), 100)
         lanes = json.loads((ROOT / "scripts/ci_lanes.json").read_text(encoding="utf-8"))["lanes"]
         linux = [entry for lane in ("product-quality", "release-policy") for entry in lanes[lane]]
+        linux += [entry for entry in lanes["release-source"] if "linux_covered" in entry]
 
         def runs(entries: list[dict], path: str) -> bool:
             directory, _, name = path.rpartition("/")
@@ -278,15 +283,41 @@ class NoMacListTests(unittest.TestCase):
                     and not any(entry.get("discover") and entry["discover"] == other.get("discover")
                                 for other in linux)]
         self.assertTrue(mac_only)  # control: the lane still has entries of its own
-        provenance = (ROOT / ".github/workflows/provenance.yml").read_text(encoding="utf-8")
         cmake = "\n".join(re.sub(r"(?m)#.*$", "", (ROOT / path).read_text(encoding="utf-8"))
                           for path in tracked if re.search(r"(?:CMakeLists\.txt|\.cmake(?:\.in)?)$", path))
         self.assertIn("packages/vellum-design-ir/test/generate-cpp.test.js", cmake)  # control
         for path in free:
             self.assertFalse(runs(mac_only, path), f"{path}: only the Mac's release-source lane runs it")
             if re.search(r"(?<![\w./-])" + re.escape(path) + r"(?![\w-])", cmake) or f"}}/{path}" in cmake:
-                self.assertTrue(runs(linux, path) or f"python3 -I {path}" in provenance,
+                self.assertTrue(runs(linux, path),
                                 f"{path}: a CMake file names it and no required Linux check runs it")
+        # What a Mac-only test script imports, or names as a file or a whole
+        # directory. The CMake tests of native tools skip on Linux, where no
+        # tool is built, so they count as Mac-only although a Linux lane lists them.
+        native = [path for path in tracked if re.search(r"(?:^|/)test_[^/]+\.py$", path)
+                  and (path in cmake or path[:-3].replace("/", ".") in cmake)
+                  and (not runs(linux, path) or "skipUnless(TOOL" in (ROOT / path).read_text(encoding="utf-8")
+                       or "skipUnless(PREFIX or TOOL" in (ROOT / path).read_text(encoding="utf-8"))]
+        self.assertIn("cli/tests/test_design_emit.py", native)  # control
+        scripts = sorted({path for path in tracked if path.endswith(".py") and runs(mac_only, path)} | set(native))
+        named: dict[str, str] = {}
+        for script in scripts:
+            text = (ROOT / script).read_text(encoding="utf-8")
+            # An import path is no read of its directory; the imports are below.
+            for variable in re.findall(r"sys\.path\.insert\(0, str\((\w+)\)\)", text):
+                text = re.sub(rf"(?m)^\s*{variable} = .*$", "", text)
+            text = re.sub(r"(?m)^.*\bsys\.path\b.*$", "", text)
+            for literal in re.findall(r"""["']([^"'\n]+)["']""", re.sub(r"""["'] / ["']""", "/", text)):
+                named.setdefault(literal, script)
+            for module in re.findall(r"(?m)^\s*(?:from|import) ([\w.]+)", text):
+                for directory in (script.rpartition("/")[0], "scripts", "cli", "tools/provenance"):
+                    named.setdefault(f"{directory}/{module}.py", script)
+                named.setdefault(module.replace(".", "/") + ".py", script)
+        self.assertIn(".github/workflows/windows.yml", named)  # controls
+        self.assertIn("tools/provenance", named)
+        self.assertIn("scripts/sdk_release_matrix.py", named)
+        self.assertEqual([], [f"{path}: the Mac-only {named[name]} names {name}" for path in free
+                              for name in (path, path.rpartition("/")[0]) if "/" in path and name in named])
 
     def test_the_cpp_generator_and_all_it_imports_stay_on_the_mac(self) -> None:
         source = ROOT / "packages/vellum-design-ir/src"

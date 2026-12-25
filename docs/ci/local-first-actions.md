@@ -345,10 +345,11 @@ still runs the full GPU proof and the sterile-consumer journey on the merged
 tree.
 
 The list is closed: a path that is not on it takes the Mac. It holds files
-that no cheap-lane test reads, or whose tests also run in a required Linux
-check. `scripts/test_classify_gpu_proof.py` compares it with the CMake files
-and `scripts/ci_lanes.json` and fails when a listed file belongs to a test
-only the Mac runs. To take a file off the Mac, first add its test to
+whose own tests run in required Linux checks and which no Mac-only test names.
+`scripts/test_classify_gpu_proof.py` compares it with the CMake files,
+`scripts/ci_lanes.json` and what the Mac-only test scripts import and name. It
+does not follow indirect reads, so a failure can still appear first in the
+merge group. To take a file off the Mac, first add its test to
 `product-quality`, then list it.
 
 The skip needs `VELLUM_GPU_PR_GATING=merge-queue` and is off while
