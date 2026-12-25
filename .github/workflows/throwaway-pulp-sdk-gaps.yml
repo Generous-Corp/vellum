@@ -12,6 +12,7 @@ permissions:
 
 jobs:
   linux-tests:
+    if: "!contains(github.event.head_commit.message, '[windows only]')"
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
@@ -27,6 +28,7 @@ jobs:
       - run: bash "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps/linux-tests.sh"
         working-directory: ${{ runner.temp }}
   linux-sdk:
+    if: "!contains(github.event.head_commit.message, '[windows only]')"
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     steps:

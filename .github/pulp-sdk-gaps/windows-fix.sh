@@ -14,7 +14,23 @@ export PULP_TEST_NATIVE_DIALOGS=1
 no_redefinition() { if grep -n "C4005" ../build*.log | grep -i NOMINMAX | head -5 | grep .; then echo "NOMINMAX is redefined"; bad=1; else echo "no NOMINMAX redefinition warning"; fi; }
 no_redefinition
 say "native dialogs"
-timeout 180 "$(exe pulp-test-windows-native-dialogs)" --durations yes 2>&1 | tail -60; [ "${PIPESTATUS[0]}" = 0 ] || bad=1
+dialogs=$(exe pulp-test-windows-native-dialogs)
+one() { # one case by itself, so a hang names its test and shows its threads
+  echo "--- $1"; "$dialogs" "$1" -r compact -s > ../one.log 2>&1 & local p=$! i rc=0
+  for i in $(seq 75); do kill -0 $p 2>/dev/null || break; sleep 1; done
+  if kill -0 $p 2>/dev/null; then
+    local w; w=$(cat /proc/$p/winpid); echo "HANGS after 75 s (process $w)"; bad=1
+    timeout 240 powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$here/hang.ps1")" "$w" || true
+    taskkill //F //PID "$w" || true
+  fi
+  wait $p || rc=$?; echo "exit $rc"; [ $rc = 0 ] || bad=1
+  tail -40 ../one.log | cut -c1-300
+}
+one "the wait for a dialog's thread*"
+one "open_async shows*"
+one "destroying the scope closes the save*"
+one "a chosen file name*"
+one "destroying the scope also*"
 for n in pulp-test-platform-dialog-delivery pulp-test-platform-win32-main-thread pulp-test-group-core-platform pulp-test-nsis-installer; do say $n; a=(); [ $n != pulp-test-group-core-platform ] || a=("[file-dialog]"); timeout 180 "$(exe $n)" ${a[@]+"${a[@]}"} > ../t.log 2>&1 || { echo "FAILED"; bad=1; }; tail -25 ../t.log; done
 b pulp-cli
 no_redefinition
