@@ -1,6 +1,7 @@
 # The View tree and its browser host as one WebAssembly static library.
 #
-# VELLUM_SKIA_ARCHIVE names the wasm32 archive gpu-runtime/renderer-lock.json pins.
+# VELLUM_SKIA_ARCHIVE names the wasm32 archive gpu-runtime/renderer-lock.json
+# pins, or its wasm32-simd one with VELLUM_WEB_SKIA_SIMD. SDKs carry the first.
 # Emscripten must be the release that archive was built with: the static library
 # and its C++ runtime are linked together.
 
@@ -12,7 +13,12 @@ if(NOT EMSCRIPTEN_VERSION VERSION_EQUAL VELLUM_WEB_EMSCRIPTEN_VERSION)
 endif()
 
 include("${PROJECT_SOURCE_DIR}/gpu-runtime/cmake/GpuRuntimeRendererLock.cmake")
-gpu_runtime_read_renderer_lock(PLATFORM wasm32 PREFIX _vellum_web_skia)
+option(VELLUM_WEB_SKIA_SIMD "Use the SIMD Skia archive, for the raster benchmark" OFF)
+set(_vellum_web_platform wasm32)
+if(VELLUM_WEB_SKIA_SIMD)
+    set(_vellum_web_platform wasm32-simd)
+endif()
+gpu_runtime_read_renderer_lock(PLATFORM ${_vellum_web_platform} PREFIX _vellum_web_skia)
 if(NOT EXISTS "${VELLUM_SKIA_ARCHIVE}")
     message(FATAL_ERROR
         "Vellum: VELLUM_ENABLE_WEB_VIEW needs VELLUM_SKIA_ARCHIVE, a local copy of "
@@ -21,7 +27,7 @@ endif()
 file(SHA256 "${VELLUM_SKIA_ARCHIVE}" _vellum_web_skia_actual)
 if(NOT _vellum_web_skia_actual STREQUAL _vellum_web_skia_SHA256)
     message(FATAL_ERROR
-        "Vellum: ${VELLUM_SKIA_ARCHIVE} is not the locked wasm32 Skia archive; expected "
+        "Vellum: ${VELLUM_SKIA_ARCHIVE} is not the locked ${_vellum_web_platform} Skia archive; expected "
         "${_vellum_web_skia_SHA256}, got ${_vellum_web_skia_actual}")
 endif()
 set(_vellum_web_skia_dir "${CMAKE_CURRENT_BINARY_DIR}/skia-${_vellum_web_skia_SHA256}")
@@ -41,6 +47,9 @@ foreach(_archive IN ITEMS
     endif()
     target_link_libraries(vellum-web-skia INTERFACE "${_path}")
 endforeach()
+if(VELLUM_WEB_SKIA_SIMD)
+    target_link_options(vellum-web-skia INTERFACE "-msimd128")
+endif()
 target_include_directories(vellum-web-skia SYSTEM INTERFACE "${_vellum_web_skia_dir}/build/include")
 # The archive is built with is_trivial_abi. Without the same setting here,
 # every sk_sp passed to Skia links to a trapping stub.
@@ -248,6 +257,10 @@ target_link_libraries(vellum-web-view PUBLIC
 target_compile_options(vellum-web-view PUBLIC $<$<COMPILE_LANGUAGE:CXX>:-fexceptions>)
 target_link_options(vellum-web-view INTERFACE "-fexceptions")
 set_target_properties(vellum-web-view PROPERTIES OUTPUT_NAME vellum_web_view)
+
+# As an SDK's consumer has them.
+add_library(Vellum::WebView ALIAS vellum-web-view)
+include(cmake/VellumWebViewEditor.cmake)
 
 if(VELLUM_BUILD_TESTS)
     add_subdirectory(tests)

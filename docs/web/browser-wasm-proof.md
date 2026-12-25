@@ -66,6 +66,21 @@ CPU surface, so it says nothing about WebGL. It also links every object of the
 library, which fails if a listed source needs one that is not. The archive
 carries its own ICU data, so no `icudtl.dat` is shipped or loaded.
 
+### Comparing the scalar and SIMD archives
+
+`gpu-runtime/renderer-lock.json` also pins a SIMD build of Skia, which SDKs do
+not carry. `raster_benchmark.py` checks that both paint the same pixels, and
+prints how long module startup and CPU painting take with each. Startup times are
+rough: they include the browser's own loading and caching. It is not part of
+ctest. Configure one more build with `-DVELLUM_WEB_SKIA_SIMD=ON` and the
+archive that `scripts/fetch_pinned_renderer.py --platform wasm32-simd` fetches,
+then build `vellum-web-raster-benchmark` in both:
+
+```sh
+VELLUM_CHROME_PATH=/path/to/chrome python3 web/host/tests/raster_benchmark.py \
+  build-web-view/web/host/tests/raster build-web-view-simd/web/host/tests/raster
+```
+
 ## Installed application lane
 
 Release assembly is deliberately split into two toolchains. First build a
