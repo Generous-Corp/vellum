@@ -452,7 +452,7 @@ class ReleaseNotesTest(unittest.TestCase):
         self.assertEqual(release_notes.NO_PARITY_CLAIM,
                          {tag for tag in MIRROR_PROMOTION_RELEASE_TAGS if version(tag) > (0, 2, 12)})
         disclaimer = "This release does not claim that Vellum matches Pulp's own UI"
-        for tag, stated in (("v0.2.13", True), ("v0.2.14", False)):
+        for tag, stated in (("v0.2.13", True), ("v0.2.14", True), ("v0.2.15", False)):
             with self.subTest(tag=tag):
                 assets = {name.replace("0.2.8", tag[1:]) for name in self.DARWIN_ASSETS}
                 self.assertEqual(disclaimer in release_notes.render(self.REPOSITORY, tag, assets), stated)

@@ -35,7 +35,7 @@ PLATFORMS = (
 ARCHIVE_EXTENSIONS = ("tar.gz", "zip")
 # Releases that ship without a parity record. This file runs on its own in the
 # finalizer, so a test holds the list to verify_authority_expansion.py's.
-NO_PARITY_CLAIM = frozenset({"v0.2.13"})
+NO_PARITY_CLAIM = frozenset({"v0.2.13", "v0.2.14"})
 PACKAGES = (
     ("vellum-sdk", "Vellum SDK", "the `vellum` CLI and libraries for apps and plug-ins, with Skia and [Dawn](https://dawn.googlesource.com/dawn) for GPU rendering and your own GPU work."),
     ("vellum-gpu-runtime", "GPU runtime", "Dawn with a simple surface and compute API, safe to share across plug-ins in one host. For GPU work without Vellum, such as an audio plug-in that processes on the GPU and has no UI."),
