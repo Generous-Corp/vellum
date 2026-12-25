@@ -24,13 +24,47 @@ index dcd3a47f3c0e501a7c88ec21f976330bde706699..961370bc1760317a8a217d43eef7141c
  ## Common pitfalls
  
  1. **Forgetting `notify_attached()` after a successful attach.** The
+diff --git a/.github/vellum-export-events/20261225-pulp-font-release-on-editor-close.json b/.github/vellum-export-events/20261225-pulp-font-release-on-editor-close.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..6f934efb92e6ab49671bdf3bcb189642213283d5
+--- /dev/null
++++ b/.github/vellum-export-events/20261225-pulp-font-release-on-editor-close.json
+@@ -0,0 +1,16 @@
++{
++  "schema_version": 1,
++  "event_id": "20261225-pulp-font-release-on-editor-close",
++  "kind": "exported-path-change",
++  "created_at": "2026-12-25T04:37:10Z",
++  "receipt_export_id": "20261107-f0ac0a4ff392",
++  "paths": [
++    "core/canvas/CMakeLists.txt",
++    "core/canvas/include/pulp/canvas/font_lifetime.hpp"
++  ],
++  "vellum_inherits": true,
++  "rationale": "Windows: process-wide DirectWrite font objects are released when the last editor closes instead of at DLL unload. A bug fix in the exported canvas text code; Vellum's editors should carry it with the next re-export.",
++  "covers_commits": [
++    "18a53036e64a467129ce06d938cfc4605cab836f"
++  ]
++}
+diff --git a/core/canvas/CMakeLists.txt b/core/canvas/CMakeLists.txt
+index 8381c20e74f72da3ba90b3254ec507c8df46bde3..2eea4cc39dd1bdf9d8b60b78e7031d2194cf8a25 100644
+--- a/core/canvas/CMakeLists.txt
++++ b/core/canvas/CMakeLists.txt
+@@ -443,6 +443,7 @@ set(PULP_CANVAS_UNIT_HEADERS
+     include/pulp/canvas/drawlist_format.hpp
+     include/pulp/canvas/emoji_segmenter.hpp
+     include/pulp/canvas/font_flight_recorder.hpp
++    include/pulp/canvas/font_lifetime.hpp
+     include/pulp/canvas/font_options.hpp
+     include/pulp/canvas/font_resolver.hpp
+     include/pulp/canvas/font_scope.hpp
 diff --git a/core/canvas/include/pulp/canvas/font_lifetime.hpp b/core/canvas/include/pulp/canvas/font_lifetime.hpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..23641795a78d34e65bc956afc44e41b248e6bd05
+index 0000000000000000000000000000000000000000..41d023d0506637c8eda69e0e229f86965ee47c09
 --- /dev/null
 +++ b/core/canvas/include/pulp/canvas/font_lifetime.hpp
 @@ -0,0 +1,31 @@
-+// font_lifetime.hpp — when process-wide platform font objects are let go.
++// font_lifetime.hpp: when process-wide platform font objects are let go.
 +//
 +// The canvas keeps the platform font manager and the typefaces built from it in
 +// process-wide state. In a plug-in that state would otherwise be destroyed while
@@ -45,7 +79,7 @@ index 0000000000000000000000000000000000000000..23641795a78d34e65bc956afc44e41b2
 +/// Held by each open editor. On Windows, destroying the last one calls
 +/// release_platform_font_objects().
 +class FontPlatformUse {
-+public:
++  public:
 +    FontPlatformUse();
 +    ~FontPlatformUse();
 +    FontPlatformUse(const FontPlatformUse&) = delete;
@@ -60,9 +94,9 @@ index 0000000000000000000000000000000000000000..23641795a78d34e65bc956afc44e41b2
 +/// Number of platform font objects the process-wide caches hold right now.
 +std::size_t live_platform_font_objects();
 +
-+}  // namespace pulp::canvas
++} // namespace pulp::canvas
 diff --git a/core/canvas/include/pulp/canvas/text_font_context.hpp b/core/canvas/include/pulp/canvas/text_font_context.hpp
-index a6d6f0e840cf22f4a12b05af4f6635614737dc72..922a7fb235fd27e78e1d9544136c031ae92979d9 100644
+index a6d6f0e840cf22f4a12b05af4f6635614737dc72..6321bd362d07f8b0e71322ab885e7b63ee1873b6 100644
 --- a/core/canvas/include/pulp/canvas/text_font_context.hpp
 +++ b/core/canvas/include/pulp/canvas/text_font_context.hpp
 @@ -32,6 +32,7 @@
@@ -86,6 +120,9 @@ index a6d6f0e840cf22f4a12b05af4f6635614737dc72..922a7fb235fd27e78e1d9544136c031a
      sk_sp<SkTypeface> typeface_for_run(FontRunRole role,
                                         const sk_sp<SkTypeface>& primary) const;
  
+-private:
+-    sk_sp<SkFontMgr> font_mgr_;
+-    sk_sp<SkTypeface> emoji_typeface_;
 +    /// Drop the cached `FontCollection` and the emoji typeface. The emoji
 +    /// face is rebuilt from a copy of its bytes on its next use.
 +    void release_platform_objects();
@@ -93,19 +130,17 @@ index a6d6f0e840cf22f4a12b05af4f6635614737dc72..922a7fb235fd27e78e1d9544136c031a
 +    /// Number of platform font objects this context holds right now.
 +    std::size_t live_platform_objects() const;
 +
- private:
--    sk_sp<SkFontMgr> font_mgr_;
--    sk_sp<SkTypeface> emoji_typeface_;
++  private:
 +    void restore_emoji_locked() const;
 +
 +    mutable sk_sp<SkTypeface> emoji_typeface_;
-+    mutable sk_sp<SkData> emoji_data_;  ///< Bytes kept across a release.
++    mutable sk_sp<SkData> emoji_data_; ///< Bytes kept across a release.
 +    mutable int emoji_ttc_index_ = 0;
      std::string emoji_family_name_;
  
      mutable std::mutex mutex_;
 diff --git a/core/canvas/src/bundled_fonts.cpp b/core/canvas/src/bundled_fonts.cpp
-index ce14d5cb99b470683314351193f407bee6c421a2..e402ce3c644a3733426405b3a43037d11ba876fe 100644
+index ce14d5cb99b470683314351193f407bee6c421a2..89889e9f5a6e0e3afe1f362719282c8a3d186985 100644
 --- a/core/canvas/src/bundled_fonts.cpp
 +++ b/core/canvas/src/bundled_fonts.cpp
 @@ -14,6 +14,7 @@
@@ -136,7 +171,7 @@ index ce14d5cb99b470683314351193f407bee6c421a2..e402ce3c644a3733426405b3a43037d1
  
  // Platform font manager used by the public `register_font` API so plugin
  // authors can register .ttf/.otf bytes without callers injecting a manager.
-@@ -154,22 +159,32 @@ sk_sp<SkTypeface> best_style_match(const std::vector<sk_sp<SkTypeface>>& faces,
+@@ -154,22 +159,33 @@ sk_sp<SkTypeface> best_style_match(const std::vector<sk_sp<SkTypeface>>& faces,
  // degradation), `call_once` would burn the once-flag and the *next* caller
  // with a real mgr would see an empty cache forever. Use a guard flag that
  // only flips on success.
@@ -146,8 +181,7 @@ index ce14d5cb99b470683314351193f407bee6c421a2..e402ce3c644a3733426405b3a43037d1
 -    static bool initialized = false;
 -    static std::unordered_map<std::string, std::vector<sk_sp<SkTypeface>>>
 -        by_family;
-+using FacesByFamily =
-+    std::unordered_map<std::string, std::vector<sk_sp<SkTypeface>>>;
++using FacesByFamily = std::unordered_map<std::string, std::vector<sk_sp<SkTypeface>>>;
  
 -    std::lock_guard<std::mutex> guard(lock);
 -    if (initialized || !mgr) return by_family;
@@ -165,9 +199,11 @@ index ce14d5cb99b470683314351193f407bee6c421a2..e402ce3c644a3733426405b3a43037d1
 +std::shared_ptr<const FacesByFamily> ensure_registered(SkFontMgr* mgr) {
 +    auto& cache = bundled_cache();
 +    std::lock_guard<std::mutex> guard(cache.lock);
-+    if (cache.faces) return cache.faces;
++    if (cache.faces)
++        return cache.faces;
 +    auto by_family = std::make_shared<FacesByFamily>();
-+    if (!mgr) return by_family;
++    if (!mgr)
++        return by_family;
  
      for (const auto& blob : bundled_blobs()) {
          if (!blob.data || blob.size == 0) continue;
@@ -179,7 +215,7 @@ index ce14d5cb99b470683314351193f407bee6c421a2..e402ce3c644a3733426405b3a43037d1
          auto sk_data = SkData::MakeWithoutCopy(blob.data, blob.size);
          sk_sp<SkTypeface> face = mgr->makeFromData(std::move(sk_data));
          if (!face) continue;
-@@ -186,11 +201,11 @@ ensure_registered(SkFontMgr* mgr) {
+@@ -186,11 +202,11 @@ ensure_registered(SkFontMgr* mgr) {
          // weight match then misses and a 600 heading falls past the bundle to
          // a platform substitute. Order follows `bundled_blobs()`, so style
          // matching among equally-good candidates is deterministic.
@@ -194,7 +230,7 @@ index ce14d5cb99b470683314351193f407bee6c421a2..e402ce3c644a3733426405b3a43037d1
  }
  
  } // namespace
-@@ -198,9 +213,9 @@ ensure_registered(SkFontMgr* mgr) {
+@@ -198,9 +214,10 @@ ensure_registered(SkFontMgr* mgr) {
  sk_sp<SkTypeface> match_bundled_typeface(SkFontMgr* mgr,
                                           const std::string& family,
                                           SkFontStyle style) {
@@ -203,11 +239,12 @@ index ce14d5cb99b470683314351193f407bee6c421a2..e402ce3c644a3733426405b3a43037d1
 -    if (it == cache.end()) return nullptr;
 +    const auto cache = ensure_registered(mgr);
 +    auto it = cache->find(family);
-+    if (it == cache->end()) return nullptr;
++    if (it == cache->end())
++        return nullptr;
  
      // Style-match across the family's faces rather than against a single one.
      // A request the bundle cannot serve from its own weights still returns
-@@ -217,9 +232,9 @@ std::vector<RegisteredTypeface> bundled_typefaces_snapshot() {
+@@ -217,9 +234,9 @@ std::vector<RegisteredTypeface> bundled_typefaces_snapshot() {
      std::vector<RegisteredTypeface> out;
      sk_sp<SkFontMgr> mgr = platform_font_manager();
      if (!mgr) return out;
@@ -219,7 +256,7 @@ index ce14d5cb99b470683314351193f407bee6c421a2..e402ce3c644a3733426405b3a43037d1
          for (const auto& face : faces) {
              if (face) out.push_back(RegisteredTypeface{family, face});
          }
-@@ -251,16 +266,16 @@ bool platform_font_db_usable() {
+@@ -251,16 +268,18 @@ bool platform_font_db_usable() {
  sk_sp<SkTypeface> bundled_fallback_typeface() {
      sk_sp<SkFontMgr> mgr = platform_font_manager();
      if (!mgr) return nullptr;
@@ -228,9 +265,11 @@ index ce14d5cb99b470683314351193f407bee6c421a2..e402ce3c644a3733426405b3a43037d1
 -    auto inter = cache.find("Inter");
 -    if (inter != cache.end() && !inter->second.empty()) return inter->second.front();
 +    const auto cache = ensure_registered(mgr.get());
-+    if (cache->empty()) return nullptr;
++    if (cache->empty())
++        return nullptr;
 +    auto inter = cache->find("Inter");
-+    if (inter != cache->end() && !inter->second.empty()) return inter->second.front();
++    if (inter != cache->end() && !inter->second.empty())
++        return inter->second.front();
      // No Inter in this build: pick the lexicographically first family so the
      // choice is deterministic (the cache is an unordered_map). Within a
      // family the first face is the one `bundled_blobs()` declares first.
@@ -241,7 +280,7 @@ index ce14d5cb99b470683314351193f407bee6c421a2..e402ce3c644a3733426405b3a43037d1
          if (faces.empty()) continue;
          if (!best || family < *best) { best = &family; best_faces = &faces; }
      }
-@@ -298,6 +313,16 @@ std::unordered_map<std::string, RegisteredEntry>& registered_fonts() {
+@@ -298,6 +317,17 @@ std::unordered_map<std::string, RegisteredEntry>& registered_fonts() {
      return map;
  }
  
@@ -249,7 +288,8 @@ index ce14d5cb99b470683314351193f407bee6c421a2..e402ce3c644a3733426405b3a43037d1
 +// Caller holds registered_mutex().
 +void restore_faces(RegisteredEntry& entry) {
 +    for (std::size_t i = 0; i < entry.faces.size(); ++i) {
-+        if (entry.faces[i] || !entry.sources[i]) continue;
++        if (entry.faces[i] || !entry.sources[i])
++            continue;
 +        if (auto mgr = platform_font_manager())
 +            entry.faces[i] = mgr->makeFromData(entry.sources[i]);
 +    }
@@ -258,7 +298,7 @@ index ce14d5cb99b470683314351193f407bee6c421a2..e402ce3c644a3733426405b3a43037d1
  // Monotonic counter exposed via `font_registration_generation()`. Every
  // successful mutation of process-global font state bumps it so downstream
  // typeface caches (skia_canvas.cpp, text_shaper.cpp) can invalidate
-@@ -318,32 +343,94 @@ void bump_generation() noexcept {
+@@ -318,32 +348,98 @@ void bump_generation() noexcept {
  // `bundled_fonts.hpp`, so canvas/font code shares one OS switch for CoreText,
  // DirectWrite, Android, fontconfig, and custom-empty (Emscripten) managers.
  //
@@ -323,7 +363,8 @@ index ce14d5cb99b470683314351193f407bee6c421a2..e402ce3c644a3733426405b3a43037d1
 +sk_sp<SkFontMgr> platform_font_manager() {
 +    auto& slot = manager_slot();
 +    std::lock_guard<std::mutex> guard(slot.lock);
-+    if (!slot.mgr) slot.mgr = make_platform_font_manager();
++    if (!slot.mgr)
++        slot.mgr = make_platform_font_manager();
 +    return slot.mgr;
 +}
 +
@@ -338,7 +379,8 @@ index ce14d5cb99b470683314351193f407bee6c421a2..e402ce3c644a3733426405b3a43037d1
 +    {
 +        std::lock_guard<std::mutex> guard(registered_mutex());
 +        for (auto& [family, entry] : registered_fonts())
-+            for (auto& face : entry.faces) face.reset();
++            for (auto& face : entry.faces)
++                face.reset();
 +    }
 +    // Shaping and glyph caches hold their own references to the typefaces.
 +    SkShapers::HB::PurgeCaches();
@@ -359,12 +401,14 @@ index ce14d5cb99b470683314351193f407bee6c421a2..e402ce3c644a3733426405b3a43037d1
 +        auto& cache = bundled_cache();
 +        std::lock_guard<std::mutex> guard(cache.lock);
 +        if (cache.faces)
-+            for (const auto& [family, faces] : *cache.faces) live += faces.size();
++            for (const auto& [family, faces] : *cache.faces)
++                live += faces.size();
 +    }
 +    {
 +        std::lock_guard<std::mutex> guard(registered_mutex());
 +        for (const auto& [family, entry] : registered_fonts())
-+            for (const auto& face : entry.faces) live += face ? 1u : 0u;
++            for (const auto& face : entry.faces)
++                live += face ? 1u : 0u;
 +    }
 +    auto& slot = manager_slot();
 +    std::lock_guard<std::mutex> guard(slot.lock);
@@ -372,7 +416,7 @@ index ce14d5cb99b470683314351193f407bee6c421a2..e402ce3c644a3733426405b3a43037d1
  }
  
  bool face_wght_axis(const SkTypeface* face,
-@@ -378,6 +465,7 @@ sk_sp<SkTypeface> match_registered_typeface(const std::string& family,
+@@ -378,6 +474,7 @@ sk_sp<SkTypeface> match_registered_typeface(const std::string& family,
      auto& map = registered_fonts();
      auto it = map.find(family);
      if (it == map.end() || it->second.faces.empty()) return nullptr;
@@ -380,7 +424,7 @@ index ce14d5cb99b470683314351193f407bee6c421a2..e402ce3c644a3733426405b3a43037d1
      if (auto match = best_style_match(it->second.faces, style))
          return match;
      // A page @font-face family never yields to another family over weight:
-@@ -405,8 +493,8 @@ sk_sp<SkTypeface> match_registered_typeface(const std::string& family,
+@@ -405,8 +502,8 @@ sk_sp<SkTypeface> match_registered_typeface(const std::string& family,
  std::vector<RegisteredTypeface> registered_typefaces_snapshot() {
      std::vector<RegisteredTypeface> out;
      std::lock_guard<std::mutex> guard(registered_mutex());
@@ -391,7 +435,7 @@ index ce14d5cb99b470683314351193f407bee6c421a2..e402ce3c644a3733426405b3a43037d1
          for (const auto& f : entry.faces) {
              if (f) out.push_back({family, f});
          }
-@@ -418,7 +506,7 @@ bool register_font(const std::uint8_t* data, std::size_t size,
+@@ -418,7 +515,7 @@ bool register_font(const std::uint8_t* data, std::size_t size,
                     const std::string& family_override) {
      if (!data || size == 0) return false;
  
@@ -401,7 +445,7 @@ index ce14d5cb99b470683314351193f407bee6c421a2..e402ce3c644a3733426405b3a43037d1
          // No platform font manager → no way to materialise an SkTypeface
          // from raw bytes (the prebuilt Skia we ship doesn't link FreeType
 diff --git a/core/canvas/src/font_registry_stubs.cpp b/core/canvas/src/font_registry_stubs.cpp
-index 79ad0af65cd0e62e2df6a3d290231eaecbb3e402..fb02b05297a9eefde609610cc1fa2ae27546428e 100644
+index 79ad0af65cd0e62e2df6a3d290231eaecbb3e402..a9405387a529700631fe2eb3e88523772b88c0fd 100644
 --- a/core/canvas/src/font_registry_stubs.cpp
 +++ b/core/canvas/src/font_registry_stubs.cpp
 @@ -10,6 +10,7 @@
@@ -412,7 +456,7 @@ index 79ad0af65cd0e62e2df6a3d290231eaecbb3e402..fb02b05297a9eefde609610cc1fa2ae2
  
  #if !defined(PULP_HAS_SKIA) && defined(__APPLE__)
  #include "coretext_text.hpp"
-@@ -55,6 +56,40 @@ namespace pulp::canvas {
+@@ -55,6 +56,43 @@ namespace pulp::canvas {
  
  namespace {
  
@@ -426,7 +470,7 @@ index 79ad0af65cd0e62e2df6a3d290231eaecbb3e402..fb02b05297a9eefde609610cc1fa2ae2
 +    return uses;
 +}
 +
-+}  // namespace
++} // namespace
 +
 +FontPlatformUse::FontPlatformUse() {
 +    auto& uses = font_platform_uses();
@@ -439,13 +483,16 @@ index 79ad0af65cd0e62e2df6a3d290231eaecbb3e402..fb02b05297a9eefde609610cc1fa2ae2
 +    std::lock_guard<std::mutex> guard(uses.lock);
 +    --uses.count;
 +#if defined(_WIN32)
-+    if (uses.count == 0) release_platform_font_objects();
++    if (uses.count == 0)
++        release_platform_font_objects();
 +#endif
 +}
 +
 +#ifndef PULP_HAS_SKIA
 +void release_platform_font_objects() {}
-+std::size_t live_platform_font_objects() { return 0; }
++std::size_t live_platform_font_objects() {
++    return 0;
++}
 +#endif
 +
 +namespace {
@@ -454,7 +501,7 @@ index 79ad0af65cd0e62e2df6a3d290231eaecbb3e402..fb02b05297a9eefde609610cc1fa2ae2
  // Returns {0,1} on malformed input so the walker advances by 1 byte
  // rather than getting stuck — matches the leniency of the legacy
 diff --git a/core/canvas/src/text_font_context.cpp b/core/canvas/src/text_font_context.cpp
-index 50157a3e9ed19245daa55202acde9dc3c6b913bb..4961b1e5654f569127117a7973d33a85ad23dde3 100644
+index 50157a3e9ed19245daa55202acde9dc3c6b913bb..87c734c376c8235b360c863f6394b7fc4ba8919e 100644
 --- a/core/canvas/src/text_font_context.cpp
 +++ b/core/canvas/src/text_font_context.cpp
 @@ -49,8 +49,7 @@ const char* platform_emoji_family() {
@@ -467,7 +514,7 @@ index 50157a3e9ed19245daa55202acde9dc3c6b913bb..4961b1e5654f569127117a7973d33a85
  
  TextFontContext::~TextFontContext() = default;
  
-@@ -60,8 +59,38 @@ std::shared_ptr<TextFontContext> TextFontContext::shared() {
+@@ -60,8 +59,40 @@ std::shared_ptr<TextFontContext> TextFontContext::shared() {
      return instance;
  }
  
@@ -480,7 +527,8 @@ index 50157a3e9ed19245daa55202acde9dc3c6b913bb..4961b1e5654f569127117a7973d33a85
 +    std::lock_guard<std::mutex> guard(mutex_);
 +    font_collection_.reset();
 +    typeface_provider_.reset();
-+    if (!emoji_typeface_) return;
++    if (!emoji_typeface_)
++        return;
 +    int ttc_index = 0;
 +    if (auto stream = emoji_typeface_->openStream(&ttc_index)) {
 +        emoji_data_ = SkData::MakeFromStream(stream.get(), stream->getLength());
@@ -495,7 +543,8 @@ index 50157a3e9ed19245daa55202acde9dc3c6b913bb..4961b1e5654f569127117a7973d33a85
 +}
 +
 +void TextFontContext::restore_emoji_locked() const {
-+    if (emoji_typeface_ || !emoji_data_) return;
++    if (emoji_typeface_ || !emoji_data_)
++        return;
 +    if (auto mgr = platform_font_manager())
 +        emoji_typeface_ = mgr->makeFromData(emoji_data_, emoji_ttc_index_);
 +}
@@ -506,7 +555,7 @@ index 50157a3e9ed19245daa55202acde9dc3c6b913bb..4961b1e5654f569127117a7973d33a85
      return emoji_typeface_;
  }
  
-@@ -72,7 +101,7 @@ std::string TextFontContext::emoji_family_name() const {
+@@ -72,7 +103,7 @@ std::string TextFontContext::emoji_family_name() const {
  
  bool TextFontContext::has_emoji_typeface() const {
      std::lock_guard<std::mutex> guard(mutex_);
@@ -515,7 +564,7 @@ index 50157a3e9ed19245daa55202acde9dc3c6b913bb..4961b1e5654f569127117a7973d33a85
  }
  
  void TextFontContext::set_emoji_typeface(sk_sp<SkTypeface> face) {
-@@ -87,6 +116,7 @@ void TextFontContext::set_emoji_typeface(sk_sp<SkTypeface> face) {
+@@ -87,6 +118,7 @@ void TextFontContext::set_emoji_typeface(sk_sp<SkTypeface> face) {
      {
          std::lock_guard<std::mutex> guard(mutex_);
          emoji_typeface_ = std::move(face);
@@ -523,7 +572,7 @@ index 50157a3e9ed19245daa55202acde9dc3c6b913bb..4961b1e5654f569127117a7973d33a85
          emoji_family_name_ = std::move(family_name);
          // Drop the cached FontCollection so the next `font_collection()`
          // call rebuilds it with the new asset manager wiring.
-@@ -108,6 +138,8 @@ sk_sp<skia::textlayout::FontCollection> TextFontContext::font_collection() const
+@@ -108,6 +140,8 @@ sk_sp<skia::textlayout::FontCollection> TextFontContext::font_collection() const
          return font_collection_;
      }
  
@@ -532,7 +581,7 @@ index 50157a3e9ed19245daa55202acde9dc3c6b913bb..4961b1e5654f569127117a7973d33a85
      auto provider = sk_make_sp<skia::textlayout::TypefaceFontProvider>();
      if (emoji_typeface_) {
          // Register under both the actual family name and a stable alias
-@@ -222,11 +254,11 @@ sk_sp<skia::textlayout::FontCollection> TextFontContext::font_collection() const
+@@ -222,11 +256,11 @@ sk_sp<skia::textlayout::FontCollection> TextFontContext::font_collection() const
          defaults.emplace_back("Pulp Emoji");
      }
  
@@ -546,7 +595,7 @@ index 50157a3e9ed19245daa55202acde9dc3c6b913bb..4961b1e5654f569127117a7973d33a85
          if (defaults.empty()) {
              collection->setDefaultFontManager(css_mgr);
          } else {
-@@ -253,6 +285,7 @@ sk_sp<SkTypeface> TextFontContext::typeface_for_run(FontRunRole role,
+@@ -253,6 +287,7 @@ sk_sp<SkTypeface> TextFontContext::typeface_for_run(FontRunRole role,
                                                      const sk_sp<SkTypeface>& primary) const {
      if (role == FontRunRole::Emoji) {
          std::lock_guard<std::mutex> guard(mutex_);
@@ -555,10 +604,10 @@ index 50157a3e9ed19245daa55202acde9dc3c6b913bb..4961b1e5654f569127117a7973d33a85
      }
      return primary;
 diff --git a/core/canvas/src/text_shaper.cpp b/core/canvas/src/text_shaper.cpp
-index 3f068c3f1d928ecaa5523f66db2d35f522c84c2f..a0b2670b5d2b47a13d780ca4504c5ecbc8ac787a 100644
+index 3f068c3f1d928ecaa5523f66db2d35f522c84c2f..d656308973f6a00322ad2fe26ae7c75757946791 100644
 --- a/core/canvas/src/text_shaper.cpp
 +++ b/core/canvas/src/text_shaper.cpp
-@@ -555,28 +555,9 @@ struct TextShaper::Impl {
+@@ -555,26 +555,9 @@ struct TextShaper::Impl {
          return SkFontStyle::kUpright_Slant;
      }
  
@@ -570,7 +619,9 @@ index 3f068c3f1d928ecaa5523f66db2d35f522c84c2f..a0b2670b5d2b47a13d780ca4504c5ecb
 -    // returns no typefaces and `font.measureText()` reports near-zero
 -    // advance, collapsing Label::intrinsic_width().
 -
--    Impl() {
++    // No font objects are held here: each use asks platform_font_manager(),
++    // so release_platform_font_objects() has nothing of this shaper's to find.
+     Impl() {
 -        font_mgr = platform_font_manager();
 -        if (!font_mgr) {
 -            font_mgr = SkFontMgr::RefEmpty();
@@ -582,26 +633,25 @@ index 3f068c3f1d928ecaa5523f66db2d35f522c84c2f..a0b2670b5d2b47a13d780ca4504c5ecb
 -        font_collection = sk_sp<skia::textlayout::FontCollection>(
 -            new skia::textlayout::FontCollection());
 -        font_collection->setDefaultFontManager(font_mgr);
--        has_real_shaping = true;
--    }
-+    // No font objects are held here: each use asks platform_font_manager(),
-+    // so release_platform_font_objects() has nothing of this shaper's to find.
-+    Impl() { has_real_shaping = true; }
+         has_real_shaping = true;
+     }
  #else
-     Impl() { has_real_shaping = false; }
- #endif
-@@ -957,8 +938,9 @@ struct TextShaper::Impl {
+@@ -957,10 +940,11 @@ struct TextShaper::Impl {
          // at the requested weight: a fallback face is the wrong family already,
          // and drawing it at the wrong weight too is a second error, not a
          // smaller one.
 -        if (!typeface && font_mgr && platform_font_db_usable()) {
 -            typeface = font_mgr->matchFamilyStyle(
+-                nullptr, SkFontStyle(font_weight, SkFontStyle::kNormal_Width,
+-                                     SkFontStyle::kUpright_Slant));
 +        if (const sk_sp<SkFontMgr> mgr = platform_font_manager();
 +            !typeface && mgr && platform_font_db_usable()) {
-+            typeface = mgr->matchFamilyStyle(
-                 nullptr, SkFontStyle(font_weight, SkFontStyle::kNormal_Width,
-                                      SkFontStyle::kUpright_Slant));
++            typeface =
++                mgr->matchFamilyStyle(nullptr, SkFontStyle(font_weight, SkFontStyle::kNormal_Width,
++                                                           SkFontStyle::kUpright_Slant));
          }
+         // No system font database at all (browser): the platform default is a
+         // glyph-less face that measures every string at zero. Use a bundled
 diff --git a/core/format/include/pulp/format/view_bridge.hpp b/core/format/include/pulp/format/view_bridge.hpp
 index a8e91b853edbb3a8d27f21756af66073be05c7a5..dd0104acd4651eecc663229964b4f439e6fd97dc 100644
 --- a/core/format/include/pulp/format/view_bridge.hpp
@@ -698,10 +748,10 @@ index 8469a64c51f3035bc9093d3b3dc9b103cfa05b37..c25fc740aa94bbb0d912745449c9e831
          ${CMAKE_SOURCE_DIR}/core/format/src/clap_remote_controls.cpp
 diff --git a/test/fixtures/font_unload/font_unload_clap.cpp b/test/fixtures/font_unload/font_unload_clap.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..4f18124d3d1cad73cefdcd3370a84464a520701b
+index 0000000000000000000000000000000000000000..0619d910b1202ea7af5085482fe7b5ed84cfe8e1
 --- /dev/null
 +++ b/test/fixtures/font_unload/font_unload_clap.cpp
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,63 @@
 +// A Pulp-built CLAP plug-in whose editor draws text, with one export that says
 +// how many platform font objects the module holds. Loaded and unloaded by
 +// font_unload_host.cpp.
@@ -712,6 +762,8 @@ index 0000000000000000000000000000000000000000..4f18124d3d1cad73cefdcd3370a84464
 +#include <pulp/format/clap_entry.hpp>
 +#include <pulp/format/processor.hpp>
 +#include <pulp/view/widgets.hpp>
++
++#include "modules/skparagraph/include/FontCollection.h"
 +
 +#include <cstddef>
 +#include <memory>
@@ -765,10 +817,10 @@ index 0000000000000000000000000000000000000000..4f18124d3d1cad73cefdcd3370a84464
 +PULP_CLAP_PLUGIN_WITH_DESCRIPTOR(create_fixture, fixture_descriptor)
 diff --git a/test/fixtures/font_unload/font_unload_host.cpp b/test/fixtures/font_unload/font_unload_host.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..5ac4bfdac6547f1da71a82636ac93da7d6753e77
+index 0000000000000000000000000000000000000000..0ed63a9cc0ae3ccde3f13a013ca92e87df80660f
 --- /dev/null
 +++ b/test/fixtures/font_unload/font_unload_host.cpp
-@@ -0,0 +1,108 @@
+@@ -0,0 +1,124 @@
 +// Loads a CLAP module the way a Windows host does, opens its editor in a window
 +// that is never shown, closes it, unloads the module, ten times over. A hang
 +// while the module unloads is caught by the ctest timeout.
@@ -778,6 +830,7 @@ index 0000000000000000000000000000000000000000..5ac4bfdac6547f1da71a82636ac93da7
 +
 +#include <cstddef>
 +#include <cstdio>
++#include <initializer_list>
 +
 +namespace {
 +
@@ -788,7 +841,9 @@ index 0000000000000000000000000000000000000000..5ac4bfdac6547f1da71a82636ac93da7
 +    return 1;
 +}
 +
-+const void* host_get_extension(const clap_host_t*, const char*) { return nullptr; }
++const void* host_get_extension(const clap_host_t*, const char*) {
++    return nullptr;
++}
 +void host_request(const clap_host_t*) {}
 +
 +void pump_messages() {
@@ -804,18 +859,22 @@ index 0000000000000000000000000000000000000000..5ac4bfdac6547f1da71a82636ac93da7
 +
 +int run_cycle(int cycle, const char* module_path, HWND parent) {
 +    HMODULE module = LoadLibraryA(module_path);
-+    if (module == nullptr) return fail(cycle, "LoadLibrary");
++    if (module == nullptr)
++        return fail(cycle, "LoadLibrary");
 +
 +    const auto* entry =
 +        reinterpret_cast<const clap_plugin_entry_t*>(GetProcAddress(module, "clap_entry"));
-+    const auto live = reinterpret_cast<std::size_t (*)()>(
-+        GetProcAddress(module, "pulp_test_live_font_objects"));
-+    if (entry == nullptr || live == nullptr) return fail(cycle, "missing export");
-+    if (!entry->init(module_path)) return fail(cycle, "entry init");
++    const auto live =
++        reinterpret_cast<std::size_t (*)()>(GetProcAddress(module, "pulp_test_live_font_objects"));
++    if (entry == nullptr || live == nullptr)
++        return fail(cycle, "missing export");
++    if (!entry->init(module_path))
++        return fail(cycle, "entry init");
 +
-+    const auto* factory = static_cast<const clap_plugin_factory_t*>(
-+        entry->get_factory(CLAP_PLUGIN_FACTORY_ID));
-+    if (factory == nullptr) return fail(cycle, "no factory");
++    const auto* factory =
++        static_cast<const clap_plugin_factory_t*>(entry->get_factory(CLAP_PLUGIN_FACTORY_ID));
++    if (factory == nullptr)
++        return fail(cycle, "no factory");
 +    clap_host_t host{};
 +    host.clap_version = CLAP_VERSION;
 +    host.name = "font-unload";
@@ -827,59 +886,68 @@ index 0000000000000000000000000000000000000000..5ac4bfdac6547f1da71a82636ac93da7
 +    host.request_process = host_request;
 +    host.request_callback = host_request;
 +
-+    const clap_plugin_t* plugin = factory->create_plugin(
-+        factory, &host, factory->get_plugin_descriptor(factory, 0)->id);
-+    if (plugin == nullptr || !plugin->init(plugin)) return fail(cycle, "create plug-in");
++    const clap_plugin_t* plugin =
++        factory->create_plugin(factory, &host, factory->get_plugin_descriptor(factory, 0)->id);
++    if (plugin == nullptr || !plugin->init(plugin))
++        return fail(cycle, "create plug-in");
 +
 +    const auto* gui =
 +        static_cast<const clap_plugin_gui_t*>(plugin->get_extension(plugin, CLAP_EXT_GUI));
-+    if (gui == nullptr) return fail(cycle, "no clap.gui");
-+    if (!gui->create(plugin, CLAP_WINDOW_API_WIN32, false)) return fail(cycle, "gui create");
++    if (gui == nullptr)
++        return fail(cycle, "no clap.gui");
++    if (!gui->create(plugin, CLAP_WINDOW_API_WIN32, false))
++        return fail(cycle, "gui create");
 +    clap_window_t window{};
 +    window.api = CLAP_WINDOW_API_WIN32;
 +    window.win32 = parent;
-+    if (!gui->set_parent(plugin, &window)) return fail(cycle, "gui set_parent");
++    if (!gui->set_parent(plugin, &window))
++        return fail(cycle, "gui set_parent");
 +    pump_messages();
 +    const std::size_t open = live();
 +    // The control: without this a zero after closing would prove nothing.
-+    if (open == 0) return fail(cycle, "the open editor holds no font objects");
++    if (open == 0)
++        return fail(cycle, "the open editor holds no font objects");
 +
 +    gui->destroy(plugin);
 +    const std::size_t closed = live();
-+    std::printf("[font-unload] cycle %d: %zu font objects open, %zu closed\n", cycle, open,
-+                closed);
-+    if (closed != 0) return fail(cycle, "font objects outlive the last editor");
++    std::printf("[font-unload] cycle %d: %zu font objects open, %zu closed\n", cycle, open, closed);
++    if (closed != 0)
++        return fail(cycle, "font objects outlive the last editor");
 +
 +    plugin->destroy(plugin);
 +    entry->deinit();
 +    pump_messages();
-+    if (!FreeLibrary(module)) return fail(cycle, "FreeLibrary");
++    if (!FreeLibrary(module))
++        return fail(cycle, "FreeLibrary");
 +    // A module that stays mapped never ran its unload path.
-+    if (GetModuleHandleA(module_path) != nullptr) return fail(cycle, "module still loaded");
++    if (GetModuleHandleA(module_path) != nullptr)
++        return fail(cycle, "module still loaded");
 +    return 0;
 +}
 +
 +} // namespace
 +
 +int main(int argc, char** argv) {
-+    if (argc != 2) return fail(0, "usage: font-unload-host <module.clap>");
++    if (argc != 2)
++        return fail(0, "usage: font-unload-host <module.clap>");
 +    // An editor does not open when the environment says this is a test run.
-+    for (const char* name : {"CI", "PULP_HEADLESS", "PULP_TEST_MODE",
-+                             "PULP_DISABLE_PLUGIN_EDITOR"})
++    for (const char* name : {"CI", "PULP_HEADLESS", "PULP_TEST_MODE", "PULP_DISABLE_PLUGIN_EDITOR"})
 +        SetEnvironmentVariableA(name, nullptr);
 +
-+    HWND parent = CreateWindowExW(0, L"STATIC", L"font-unload", WS_OVERLAPPEDWINDOW, 0, 0, 640,
-+                                  480, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
-+    if (parent == nullptr) return fail(0, "no parent window");
++    HWND parent = CreateWindowExW(0, L"STATIC", L"font-unload", WS_OVERLAPPEDWINDOW, 0, 0, 640, 480,
++                                  nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
++    if (parent == nullptr)
++        return fail(0, "no parent window");
 +    for (int cycle = 1; cycle <= kCycles; ++cycle)
-+        if (const int status = run_cycle(cycle, argv[1], parent)) return status;
++        if (const int status = run_cycle(cycle, argv[1], parent))
++            return status;
 +    DestroyWindow(parent);
 +    std::printf("[font-unload] ok: %d load, open, close, unload cycles\n", kCycles);
 +    return 0;
 +}
 diff --git a/test/test_font_platform_release.cpp b/test/test_font_platform_release.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..6bf83e03f7fd1a6845eeda558ea5edb48b69d261
+index 0000000000000000000000000000000000000000..5909f215a709e1c324ed8759b44812d8b1373c76
 --- /dev/null
 +++ b/test/test_font_platform_release.cpp
 @@ -0,0 +1,68 @@
@@ -894,8 +962,8 @@ index 0000000000000000000000000000000000000000..6bf83e03f7fd1a6845eeda558ea5edb4
 +#include <pulp/canvas/text_shaper.hpp>
 +
 +#include "include/core/SkString.h"
-+#include "modules/skparagraph/include/FontCollection.h"
 +#include "include/core/SkTypeface.h"
++#include "modules/skparagraph/include/FontCollection.h"
 +
 +#include <cstdint>
 +#include <fstream>
@@ -918,7 +986,7 @@ index 0000000000000000000000000000000000000000..6bf83e03f7fd1a6845eeda558ea5edb4
 +    return shaper.layout(prepared, 10000.0f).total_width;
 +}
 +
-+}  // namespace
++} // namespace
 +
 +TEST_CASE("released font objects rebuild on their next use", "[canvas][fonts][lifetime]") {
 +    const auto bytes = read_font(PULP_TEST_FONT_PATH);
