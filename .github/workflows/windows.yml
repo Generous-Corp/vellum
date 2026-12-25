@@ -146,7 +146,7 @@ jobs:
           sdk_root="$(cygpath -u "${WindowsSdkDir:?missing WindowsSdkDir}")"
           sdk_version="${WindowsSDKVersion%\\}"
           lib_arch="${WINDOWS_ARCH,,}"
-          python3 -I - "$sdk_root/Lib/$sdk_version/um/$lib_arch" "$(command -v dumpbin)" <<'PY'
+          python3 - "$sdk_root/Lib/$sdk_version/um/$lib_arch" "$(command -v dumpbin)" <<'PY'
           import sys
           from pathlib import Path
           from tools.mirror.pe_symbols import SYSTEM_ORDINALS, validate_system_ordinals
