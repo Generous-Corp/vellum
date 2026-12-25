@@ -33,6 +33,7 @@
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <string>
 #include <thread>
@@ -54,19 +55,22 @@
 // deleted meanwhile then crashes, rather than finding stale data or another
 // object that reused the block. The replacements below take every image's
 // new and delete, the framework's included.
+// Any thread may delete: the lock keeps a block that another thread is adding
+// apart from the ones disarm() frees.
 namespace quarantine {
 constexpr std::size_t kCapacity = 1 << 16;
 std::atomic<bool> g_armed{false};
-std::atomic<std::size_t> g_count{0};
+std::mutex g_mutex;  // guards the two below
+std::size_t g_count = 0;
 void* g_blocks[kCapacity];
 
 void release(void* block) noexcept {
     if (block == nullptr) return;
     if (g_armed.load(std::memory_order_acquire)) {
-        const std::size_t slot = g_count.fetch_add(1, std::memory_order_acq_rel);
-        if (slot < kCapacity) {
+        const std::lock_guard lock(g_mutex);
+        if (g_armed.load(std::memory_order_relaxed) && g_count < kCapacity) {
             std::memset(block, 0x55, malloc_size(block));
-            g_blocks[slot] = block;
+            g_blocks[g_count++] = block;
             return;
         }
     }
@@ -74,21 +78,16 @@ void release(void* block) noexcept {
 }
 
 bool holds(const void* block) {
-    const std::size_t count = std::min(g_count.load(std::memory_order_acquire), kCapacity);
-    for (std::size_t i = 0; i < count; ++i)
-        if (g_blocks[i] == block) return true;
-    return false;
+    const std::lock_guard lock(g_mutex);
+    return std::find(g_blocks, g_blocks + g_count, block) != g_blocks + g_count;
 }
 
-void arm() {
-    g_count.store(0, std::memory_order_release);
-    g_armed.store(true, std::memory_order_release);
-}
+void arm() { g_armed.store(true, std::memory_order_release); }
 
 void disarm() {
+    const std::lock_guard lock(g_mutex);
     g_armed.store(false, std::memory_order_release);
-    const std::size_t count = std::min(g_count.exchange(0, std::memory_order_acq_rel), kCapacity);
-    for (std::size_t i = 0; i < count; ++i) std::free(g_blocks[i]);
+    while (g_count > 0) std::free(g_blocks[--g_count]);
 }
 }  // namespace quarantine
 
@@ -916,6 +915,27 @@ void destroy_host_from_held_drag(Leave leave) {
 
 FRAMEWORK_TEST(destroying_the_host_from_held_drag_motion_during_detach_is_safe) {
     destroy_host_from_held_drag(Leave::detach);
+}
+
+// The GPU's threads delete while a case holds an editor's storage.
+FRAMEWORK_TEST(other_threads_may_delete_while_storage_is_held) {
+    std::atomic<bool> stop{false};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 3; ++t)
+        threads.emplace_back([&stop] {
+            while (!stop.load(std::memory_order_relaxed)) ::operator delete(::operator new(64));
+        });
+    int held = 0;
+    for (int i = 0; i < 2000; ++i) {
+        quarantine::arm();
+        void* block = ::operator new(64);
+        ::operator delete(block);
+        held += quarantine::holds(block);
+        quarantine::disarm();
+    }
+    stop.store(true, std::memory_order_relaxed);
+    for (std::thread& thread : threads) thread.join();
+    CHECK(held == 2000);
 }
 
 // A view whose clock-change hook closes the editor, as a plug-in that tears
