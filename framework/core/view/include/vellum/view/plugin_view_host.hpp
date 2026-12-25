@@ -236,8 +236,14 @@ public:
             owned,
         };
         /// Defaults to a plug-in host's sharing. A standalone or app window
-        /// that embeds this host sets `owned`. macOS honours it; other
-        /// platform hosts deliver keys as before.
+        /// that embeds this host sets `owned`. macOS and Linux honour it;
+        /// other platform hosts deliver keys as before.
+        ///
+        /// On Linux the editor's own X window then takes the keyboard when it
+        /// is attached or clicked, and whenever the parent window gets it, so
+        /// the application must not focus its window while the editor is open.
+        /// Keys nothing in the editor takes are sent on to the parent window as
+        /// synthetic X events, for the application's own shortcuts.
         Keyboard keyboard = Keyboard::shared_with_host;
 
         /// The caller presents the open frame. attach_to_parent() parents the
