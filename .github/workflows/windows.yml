@@ -146,7 +146,7 @@ jobs:
   # What the released Pulp shows, before any of this work.
   released:
     if: inputs.only == 'released'
-    runs-on: windows-2022
+    runs-on: windows-latest # the image that builds the release
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

@@ -171,7 +171,7 @@ jobs:
             libasound2-dev libdbus-1-dev libdrm-dev libegl1-mesa-dev libfontconfig1-dev libgbm-dev \
             libgl1-mesa-dev libjack-jackd2-dev libwayland-dev libx11-dev libxext-dev libxfixes-dev \
             libxi-dev libxinerama-dev libxkbcommon-dev libxrandr-dev libxrender-dev libxss-dev \
-            libxtst-dev libxcursor-dev libvulkan-dev libvulkan1 mesa-vulkan-drivers \
+            libxtst-dev libxcursor-dev libsm-dev libice-dev libvulkan-dev libvulkan1 mesa-vulkan-drivers \
             libfreetype-dev libpng-dev libglib2.0-dev dbus-x11 openbox wmctrl xdotool imagemagick x11-utils
       - name: released
         shell: bash
