@@ -7,13 +7,14 @@ cd pulp
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPULP_BUILD_TESTS=ON -DPULP_BUILD_EXAMPLES=OFF -DPULP_ENABLE_GPU=ON \
   -DFETCHCONTENT_BASE_DIR="$PWD/fc" -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl > ../configure.log 2>&1 || { tail -60 ../configure.log; exit 1; }
 b() { cmake --build build --parallel 4 --target "$@" -- -k 0 > ../build.log 2>&1 || { grep -nE "error|FAILED|unresolved|ninja:" ../build.log | cut -c1-400 | head -40; return 1; }; }
-b pulp-test-windows-native-dialogs pulp-test-platform-dialog-delivery pulp-test-platform-win32-main-thread pulp-test-group-core-platform pulp-test-nsis-installer pulp-cli
+b pulp-test-windows-native-dialogs pulp-test-platform-dialog-delivery pulp-test-platform-win32-main-thread pulp-test-group-core-platform pulp-test-nsis-installer
 exe() { find build -name "$1.exe" -type f | head -1; }
 bad=0
 export PULP_TEST_NATIVE_DIALOGS=1
 say "native dialogs"
 timeout 180 "$(exe pulp-test-windows-native-dialogs)" --durations yes 2>&1 | tail -60; [ "${PIPESTATUS[0]}" = 0 ] || bad=1
 for n in pulp-test-platform-dialog-delivery pulp-test-platform-win32-main-thread pulp-test-group-core-platform pulp-test-nsis-installer; do say $n; a=(); [ $n != pulp-test-group-core-platform ] || a=("[file-dialog]"); timeout 180 "$(exe $n)" ${a[@]+"${a[@]}"} > ../t.log 2>&1 || { echo "FAILED"; bad=1; }; tail -25 ../t.log; done
+b pulp-cli
 say "installer: an old x86 install first, then the new one over it"
 command -v makensis || export PATH="/c/Program Files (x86)/NSIS:$PATH"; makensis //VERSION || { choco install nsis -y --no-progress | tail -2; makensis //VERSION; }
 w=/c/w; mkdir -p $w/cli "$w/ship/build/VST3/Gain Demo.vst3/Contents/x86_64-win" $w/ship/build/CLAP

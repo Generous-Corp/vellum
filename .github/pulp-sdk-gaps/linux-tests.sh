@@ -40,7 +40,7 @@ dpkg-deb --field "$deb" Depends | grep -q libfontconfig1
 sudo dpkg -i "$deb"; test -f "/usr/lib/clap/Gain Demo.clap"; dpkg -L gain-demo; sudo dpkg -r gain-demo; test ! -e "/usr/lib/clap/Gain Demo.clap"
 echo; echo "=== and with a version dpkg-deb refuses"
 (cd "$s" && "$cpp" ship package --version bad_version 2>&1 | tee ../bad.txt) || true
-grep -q "creation failed: .*version" "$RUNNER_TEMP/bad.txt" || { echo "the reason is missing"; bad=1; }
+grep -q "version number does not start with digit" "$RUNNER_TEMP/bad.txt" || { echo "the reason is missing"; bad=1; }
 echo; echo "=== control: the library path is passed on"
 sed -i 's/unset LD_LIBRARY_PATH\\n/:\\n/' core/platform/platform/linux/open_url_linux.cpp; git diff --stat; test -n "$(git diff --name-only)"
 b pulp-test-linux-native-dialogs

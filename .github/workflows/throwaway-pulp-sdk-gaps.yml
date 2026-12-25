@@ -63,7 +63,7 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
       - run: docker run --rm -v "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps:/gaps:ro" -v "$GITHUB_WORKSPACE/sdk:/sdk:ro" ${{ matrix.image }} bash /gaps/linux-consumer.sh ${{ matrix.distro }}
   windows:
-    runs-on: windows-2022
+    runs-on: windows-latest
     timeout-minutes: 300
     steps:
       - shell: bash

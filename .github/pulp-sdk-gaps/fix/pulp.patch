@@ -1,3 +1,41 @@
+diff --git a/.agents/skills/ci/SKILL.md b/.agents/skills/ci/SKILL.md
+index d6e8f616eb5d767b33589f244a041bdae010ef91..4805e25e17b3cc0d04f0c3c61f0dea43d734c996 100644
+--- a/.agents/skills/ci/SKILL.md
++++ b/.agents/skills/ci/SKILL.md
+@@ -11624,6 +11624,16 @@ prefix, then configures a minimal downstream `find_package(Pulp)` +
+ `pulp_add_plugin(...)` project against that prefix. Failures here
+ match what a real downstream (e.g. Spectr) would hit.
+ 
++On Linux it also runs `tools/ci/documented_packages_smoke.sh`, which builds an
++editor plug-in in a clean `ubuntu:24.04` container with exactly the packages the
++`apt-get install` line of `docs/guides/platforms/linux.md` names. If that fails
++because a library is missing, either stop the SDK from needing it (load it at
++run time, as Pulp does with libjack) or add it to the guide and to
++`kDevPackages` in `tools/cli/cli_doctor_helpers.cpp`. Adding it to the runner's
++own package set hides the fault from users. The target check beside it rejects
++a system library named by full path: `${X11_LIBRARIES}` and most `Find*` results
++are paths, and a static library passes its link line on to every consumer.
++
+ Defense-in-depth guard: greps the installed CMake config files for
+ `${CMAKE_SOURCE_DIR}/tools/cmake/...` or `${CMAKE_SOURCE_DIR}/core/...` —
+ those patterns inside files that ship in the SDK tarball resolve to
+diff --git a/.agents/skills/cli-maintenance/SKILL.md b/.agents/skills/cli-maintenance/SKILL.md
+index 9b583669ab1c6e96af2b3f44ca591f0e61287936..779db54bd86e257e38c52c9b80f3212c39c019dc 100644
+--- a/.agents/skills/cli-maintenance/SKILL.md
++++ b/.agents/skills/cli-maintenance/SKILL.md
+@@ -86,6 +86,12 @@ the Rust crate would ship a check nobody reaches. Verify the split rather than
+ assuming it: run the built `./build/pulp doctor` and confirm the C++ check names
+ appear in its output.
+ 
++The Linux development packages an SDK user needs are one table there,
++`kDevPackages`. Each row is checked by preprocessing its headers with the
++compiler, not with `pkg-config`, which a machine with only the documented
++packages does not have. Keep the table and the install lines of
++`docs/guides/platforms/linux.md` the same; the install consumer smoke runs both.
++
+ The WidgetBridge doctor row keeps its own list of the generator's input files
+ (`input_rels`). When the generator reads a capability table from a new header,
+ mirror the path there too, or the row reports a stale surface as current.
 diff --git a/.agents/skills/ship/SKILL.md b/.agents/skills/ship/SKILL.md
 index 87aa27d35de1201e0168b7d59549fd1db04d35d3..d3a91e4a9c63d5b62a007e0aa5eb79150b273b46 100644
 --- a/.agents/skills/ship/SKILL.md
@@ -37,6 +75,36 @@ index 87aa27d35de1201e0168b7d59549fd1db04d35d3..d3a91e4a9c63d5b62a007e0aa5eb7915
  (or `$LOCALAPPDATA\Programs\Common\...` for `--per-user`), and **standalone
  apps get a Start-menu shortcut** under `$SMPROGRAMS\<publisher>` (removed on
  uninstall); plugins get none. When you touch the generator, add/extend the
+diff --git a/.github/vellum-expansion-watch-events/20261224-pulp-sdk-consumer-gaps-watch.json b/.github/vellum-expansion-watch-events/20261224-pulp-sdk-consumer-gaps-watch.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..60ec0d1b3786670ac246fb6396c22873a310ccf1
+--- /dev/null
++++ b/.github/vellum-expansion-watch-events/20261224-pulp-sdk-consumer-gaps-watch.json
+@@ -0,0 +1,24 @@
++{
++  "schema_version": 1,
++  "kind": "authority-expansion-watch-change",
++  "event_id": "20261224-pulp-sdk-consumer-gaps-watch",
++  "created_at": "2026-12-24T23:53:08Z",
++  "acceptance_id": "full-design-import-render-v1-pulp-watch",
++  "acceptance_sha256": "1535d76e34dfc80eda55247c1b0d47b9f47b3e58a08b6f1ab4b749692e6056fd",
++  "capability_families": [
++    "render-assets-and-backends"
++  ],
++  "rationale": "The packaging paths change what a finished Pulp SDK or installer contains: libjack is loaded at run time, X11 is linked by name, and the Windows and Debian packagers use the right folders and names. No design import, Chromium, rendering or Vellum packaging authority moves.",
++  "tests": [
++    "ctest --test-dir build -R pulp-test-audio-io-timing",
++    "ctest --test-dir build -R pulp-test-jack-device",
++    "ctest --test-dir build -R pulp-test-linux-native-dialogs",
++    "ctest --test-dir build -R pulp-test-linux-packaging",
++    "ctest --test-dir build -R pulp-test-nsis-installer",
++    "ctest --test-dir build -R pulp-test-windows-native-dialogs",
++    "python3 tools/scripts/vellum_expansion_watch_check.py --base <merge-base origin/main HEAD> --head <HEAD>",
++    "vellum-expansion-watch"
++  ],
++  "disposition": "watch-only-no-authority",
++  "authority_effect": "none"
++}
 diff --git a/.github/workflows/install-consumer-smoke.yml b/.github/workflows/install-consumer-smoke.yml
 index 79c74f2a97ad202faec901b1189955e2fba05153..432e52cf217a1e0d44b36b34ee15c4e4af80b626 100644
 --- a/.github/workflows/install-consumer-smoke.yml
@@ -103,10 +171,10 @@ index 547a684587cfd63924636eab7292030c669b2b27..c7404bdecf7ca8b3430ae3f378816f0d
          # so the JACK-only test target is registered only when the backend
 diff --git a/core/audio/platform/linux/jack_api.cpp b/core/audio/platform/linux/jack_api.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..6e7394d5da52118c5a57d9a138248f45bd65bb01
+index 0000000000000000000000000000000000000000..ad04acc09798088a360735986c36214268cb0873
 --- /dev/null
 +++ b/core/audio/platform/linux/jack_api.cpp
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,57 @@
 +#include "jack_api.hpp"
 +
 +#include <dlfcn.h>
@@ -115,8 +183,7 @@ index 0000000000000000000000000000000000000000..6e7394d5da52118c5a57d9a138248f45
 +
 +namespace {
 +
-+template <typename Fn>
-+bool resolve(void* library, const char* name, Fn& out) noexcept {
++template <typename Fn> bool resolve(void* library, const char* name, Fn& out) noexcept {
 +    out = reinterpret_cast<Fn>(dlsym(library, name));
 +    return out != nullptr;
 +}
@@ -127,24 +194,23 @@ index 0000000000000000000000000000000000000000..6e7394d5da52118c5a57d9a138248f45
 +    if (!lib)
 +        return false;
 +
-+    const bool complete =
-+        resolve(lib, "jack_client_open", api.client_open) &&
-+        resolve(lib, "jack_client_close", api.client_close) &&
-+        resolve(lib, "jack_set_process_callback", api.set_process_callback) &&
-+        resolve(lib, "jack_on_shutdown", api.on_shutdown) &&
-+        resolve(lib, "jack_activate", api.activate) &&
-+        resolve(lib, "jack_deactivate", api.deactivate) &&
-+        resolve(lib, "jack_port_register", api.port_register) &&
-+        resolve(lib, "jack_port_name", api.port_name) &&
-+        resolve(lib, "jack_port_connected", api.port_connected) &&
-+        resolve(lib, "jack_port_get_buffer", api.port_get_buffer) &&
-+        resolve(lib, "jack_port_get_latency_range", api.port_get_latency_range) &&
-+        resolve(lib, "jack_port_set_latency_range", api.port_set_latency_range) &&
-+        resolve(lib, "jack_get_ports", api.get_ports) &&
-+        resolve(lib, "jack_connect", api.connect) &&
-+        resolve(lib, "jack_free", api.free) &&
-+        resolve(lib, "jack_get_sample_rate", api.get_sample_rate) &&
-+        resolve(lib, "jack_get_buffer_size", api.get_buffer_size);
++    const bool complete = resolve(lib, "jack_client_open", api.client_open) &&
++                          resolve(lib, "jack_client_close", api.client_close) &&
++                          resolve(lib, "jack_set_process_callback", api.set_process_callback) &&
++                          resolve(lib, "jack_on_shutdown", api.on_shutdown) &&
++                          resolve(lib, "jack_activate", api.activate) &&
++                          resolve(lib, "jack_deactivate", api.deactivate) &&
++                          resolve(lib, "jack_port_register", api.port_register) &&
++                          resolve(lib, "jack_port_name", api.port_name) &&
++                          resolve(lib, "jack_port_connected", api.port_connected) &&
++                          resolve(lib, "jack_port_get_buffer", api.port_get_buffer) &&
++                          resolve(lib, "jack_port_get_latency_range", api.port_get_latency_range) &&
++                          resolve(lib, "jack_port_set_latency_range", api.port_set_latency_range) &&
++                          resolve(lib, "jack_get_ports", api.get_ports) &&
++                          resolve(lib, "jack_connect", api.connect) &&
++                          resolve(lib, "jack_free", api.free) &&
++                          resolve(lib, "jack_get_sample_rate", api.get_sample_rate) &&
++                          resolve(lib, "jack_get_buffer_size", api.get_buffer_size);
 +    if (!complete) {
 +        dlclose(lib);
 +        return false;
@@ -219,7 +285,7 @@ index 0000000000000000000000000000000000000000..e71ffcf32b18774d9cedc93519c759c9
 +
 +} // namespace pulp::audio::linux_platform
 diff --git a/core/audio/platform/linux/jack_device.cpp b/core/audio/platform/linux/jack_device.cpp
-index 23a2a30cfec58325c2c192a2b25cdcac4d9e7c8b..d867128b4e2ded9ab6c96677ddb44357de9cc9ce 100644
+index 23a2a30cfec58325c2c192a2b25cdcac4d9e7c8b..341cd4137e1cc32a2afd3b1c7ad265835c1977a6 100644
 --- a/core/audio/platform/linux/jack_device.cpp
 +++ b/core/audio/platform/linux/jack_device.cpp
 @@ -4,9 +4,6 @@
@@ -266,24 +332,28 @@ index 23a2a30cfec58325c2c192a2b25cdcac4d9e7c8b..d867128b4e2ded9ab6c96677ddb44357
          runtime::log_error("JACK: could not register latency callback");
          close();
          return false;
-@@ -106,7 +105,7 @@ bool JackDevice::open(const DeviceConfig& config) {
+@@ -106,8 +105,8 @@ bool JackDevice::open(const DeviceConfig& config) {
      output_ports_.resize(out_channels);
      for (int i = 0; i < out_channels; ++i) {
          std::string port_name = "output_" + std::to_string(i + 1);
 -        output_ports_[i] = jack_port_register(client_, port_name.c_str(),
-+        output_ports_[i] = api_->port_register(client_, port_name.c_str(),
-             JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput, 0);
+-            JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput, 0);
++        output_ports_[i] = api_->port_register(client_, port_name.c_str(), JACK_DEFAULT_AUDIO_TYPE,
++                                               JackPortIsOutput, 0);
          if (!output_ports_[i]) {
              runtime::log_error("JACK: could not register output port {}", i);
-@@ -120,7 +119,7 @@ bool JackDevice::open(const DeviceConfig& config) {
+             close();
+@@ -120,8 +119,8 @@ bool JackDevice::open(const DeviceConfig& config) {
      input_ports_.resize(in_channels);
      for (int i = 0; i < in_channels; ++i) {
          std::string port_name = "input_" + std::to_string(i + 1);
 -        input_ports_[i] = jack_port_register(client_, port_name.c_str(),
-+        input_ports_[i] = api_->port_register(client_, port_name.c_str(),
-             JACK_DEFAULT_AUDIO_TYPE, JackPortIsInput, 0);
+-            JACK_DEFAULT_AUDIO_TYPE, JackPortIsInput, 0);
++        input_ports_[i] = api_->port_register(client_, port_name.c_str(), JACK_DEFAULT_AUDIO_TYPE,
++                                              JackPortIsInput, 0);
          if (!input_ports_[i]) {
              runtime::log_error("JACK: could not register input port {}", i);
+             close();
 @@ -130,8 +129,8 @@ bool JackDevice::open(const DeviceConfig& config) {
      }
  
@@ -315,20 +385,20 @@ index 23a2a30cfec58325c2c192a2b25cdcac4d9e7c8b..d867128b4e2ded9ab6c96677ddb44357
      if (err != 0) {
          runtime::log_error("JACK: could not activate client (error {})", err);
          callback_ = nullptr;
-@@ -174,34 +173,33 @@ bool JackDevice::start(AudioCallback callback) {
+@@ -174,34 +173,28 @@ bool JackDevice::start(AudioCallback callback) {
      is_running_.store(true, std::memory_order_release);
  
      // Auto-connect to system playback ports
 -    const char** playback_ports = jack_get_ports(client_, nullptr, nullptr,
-+    const char** playback_ports = api_->get_ports(client_, nullptr, nullptr,
-         JackPortIsPhysical | JackPortIsInput);
+-        JackPortIsPhysical | JackPortIsInput);
++    const char** playback_ports =
++        api_->get_ports(client_, nullptr, nullptr, JackPortIsPhysical | JackPortIsInput);
      if (playback_ports) {
          for (size_t i = 0; i < output_ports_.size() && playback_ports[i]; ++i) {
 -            jack_connect(client_,
 -                jack_port_name(output_ports_[i]),
-+            api_->connect(client_,
-+                api_->port_name(output_ports_[i]),
-                 playback_ports[i]);
+-                playback_ports[i]);
++            api_->connect(client_, api_->port_name(output_ports_[i]), playback_ports[i]);
          }
 -        jack_free(playback_ports);
 +        api_->free(playback_ports);
@@ -336,15 +406,15 @@ index 23a2a30cfec58325c2c192a2b25cdcac4d9e7c8b..d867128b4e2ded9ab6c96677ddb44357
  
      // Auto-connect from system capture ports
 -    const char** capture_ports = jack_get_ports(client_, nullptr, nullptr,
-+    const char** capture_ports = api_->get_ports(client_, nullptr, nullptr,
-         JackPortIsPhysical | JackPortIsOutput);
+-        JackPortIsPhysical | JackPortIsOutput);
++    const char** capture_ports =
++        api_->get_ports(client_, nullptr, nullptr, JackPortIsPhysical | JackPortIsOutput);
      if (capture_ports) {
          for (size_t i = 0; i < input_ports_.size() && capture_ports[i]; ++i) {
 -            jack_connect(client_,
-+            api_->connect(client_,
-                 capture_ports[i],
+-                capture_ports[i],
 -                jack_port_name(input_ports_[i]));
-+                api_->port_name(input_ports_[i]));
++            api_->connect(client_, capture_ports[i], api_->port_name(input_ports_[i]));
          }
 -        jack_free(capture_ports);
 +        api_->free(capture_ports);
@@ -355,12 +425,11 @@ index 23a2a30cfec58325c2c192a2b25cdcac4d9e7c8b..d867128b4e2ded9ab6c96677ddb44357
 -    if (jack_set_latency_callback != nullptr &&
 -        jack_recompute_total_latencies != nullptr &&
 -        jack_recompute_total_latencies(client_) != 0)
-+    if (api_->recompute_total_latencies != nullptr &&
-+        api_->recompute_total_latencies(client_) != 0)
++    if (api_->recompute_total_latencies != nullptr && api_->recompute_total_latencies(client_) != 0)
          invalidate_audio_io_timing();
  
      return true;
-@@ -213,7 +211,7 @@ void JackDevice::stop() {
+@@ -213,7 +206,7 @@ void JackDevice::stop() {
      is_running_.store(false, std::memory_order_release);
  
      if (client_) {
@@ -369,7 +438,7 @@ index 23a2a30cfec58325c2c192a2b25cdcac4d9e7c8b..d867128b4e2ded9ab6c96677ddb44357
      }
  
      callback_ = nullptr;
-@@ -230,8 +228,8 @@ DeviceInfo JackDevice::info() const {
+@@ -230,8 +223,8 @@ DeviceInfo JackDevice::info() const {
      if (client_) {
          info.max_output_channels = static_cast<int>(output_ports_.size());
          info.max_input_channels = static_cast<int>(input_ports_.size());
@@ -380,34 +449,37 @@ index 23a2a30cfec58325c2c192a2b25cdcac4d9e7c8b..d867128b4e2ded9ab6c96677ddb44357
      } else {
          info.max_output_channels = 2;
          info.max_input_channels = 2;
-@@ -242,12 +240,12 @@ DeviceInfo JackDevice::info() const {
+@@ -242,12 +235,14 @@ DeviceInfo JackDevice::info() const {
  }
  
  double JackDevice::sample_rate() const {
 -    if (client_) return static_cast<double>(jack_get_sample_rate(client_));
-+    if (client_) return static_cast<double>(api_->get_sample_rate(client_));
++    if (client_)
++        return static_cast<double>(api_->get_sample_rate(client_));
      return config_.sample_rate;
  }
  
  int JackDevice::buffer_size() const {
 -    if (client_) return static_cast<int>(jack_get_buffer_size(client_));
-+    if (client_) return static_cast<int>(api_->get_buffer_size(client_));
++    if (client_)
++        return static_cast<int>(api_->get_buffer_size(client_));
      return config_.buffer_size;
  }
  
-@@ -314,9 +312,9 @@ void JackDevice::publish_latency(jack_latency_callback_mode_t mode) noexcept {
+@@ -314,9 +309,10 @@ void JackDevice::publish_latency(jack_latency_callback_mode_t mode) noexcept {
      jack_latency_range_t aggregate{};
      const auto& ports = mode == JackCaptureLatency ? input_ports_ : output_ports_;
      for (auto* port : ports) {
 -        if (jack_port_connected(port) <= 0) continue;
-+        if (api_->port_connected(port) <= 0) continue;
++        if (api_->port_connected(port) <= 0)
++            continue;
          jack_latency_range_t range{};
 -        jack_port_get_latency_range(port, mode, &range);
 +        api_->port_get_latency_range(port, mode, &range);
          if (!present) {
              aggregate = range;
          } else {
-@@ -331,7 +329,7 @@ void JackDevice::publish_latency(jack_latency_callback_mode_t mode) noexcept {
+@@ -331,7 +327,7 @@ void JackDevice::publish_latency(jack_latency_callback_mode_t mode) noexcept {
      const auto& destinations =
          mode == JackCaptureLatency ? output_ports_ : input_ports_;
      for (auto* port : destinations)
@@ -416,7 +488,7 @@ index 23a2a30cfec58325c2c192a2b25cdcac4d9e7c8b..d867128b4e2ded9ab6c96677ddb44357
  
      if (mode == JackCaptureLatency) {
          staged_input_total_latency_frames_ = aggregate.max;
-@@ -352,8 +350,8 @@ void JackDevice::publish_latency(jack_latency_callback_mode_t mode) noexcept {
+@@ -352,8 +348,8 @@ void JackDevice::publish_latency(jack_latency_callback_mode_t mode) noexcept {
          return;
      }
      timing_sequence_.fetch_add(1, std::memory_order_acq_rel);
@@ -427,7 +499,7 @@ index 23a2a30cfec58325c2c192a2b25cdcac4d9e7c8b..d867128b4e2ded9ab6c96677ddb44357
      input_total_latency_frames_.store(
          staged_input_total_latency_frames_, std::memory_order_relaxed);
      output_total_latency_frames_.store(
-@@ -371,7 +369,7 @@ int JackDevice::process_callback(jack_nframes_t nframes, void* arg) {
+@@ -371,7 +367,7 @@ int JackDevice::process_callback(jack_nframes_t nframes, void* arg) {
      if (!self->callback_ || !self->is_running_.load(std::memory_order_relaxed)) {
          // Silence all outputs
          for (auto* port : self->output_ports_) {
@@ -436,17 +508,20 @@ index 23a2a30cfec58325c2c192a2b25cdcac4d9e7c8b..d867128b4e2ded9ab6c96677ddb44357
              std::memset(buf, 0, nframes * sizeof(float));
          }
          return 0;
-@@ -383,18 +381,18 @@ int JackDevice::process_callback(jack_nframes_t nframes, void* arg) {
+@@ -382,19 +378,19 @@ int JackDevice::process_callback(jack_nframes_t nframes, void* arg) {
+     const float* in_ptrs[8] = {};
  
      for (size_t i = 0; i < self->output_ports_.size() && i < 8; ++i) {
-         out_ptrs[i] = static_cast<float*>(
+-        out_ptrs[i] = static_cast<float*>(
 -            jack_port_get_buffer(self->output_ports_[i], nframes));
-+            self->api_->port_get_buffer(self->output_ports_[i], nframes));
++        out_ptrs[i] =
++            static_cast<float*>(self->api_->port_get_buffer(self->output_ports_[i], nframes));
      }
      for (size_t i = 0; i < self->input_ports_.size() && i < 8; ++i) {
-         in_ptrs[i] = static_cast<const float*>(
+-        in_ptrs[i] = static_cast<const float*>(
 -            jack_port_get_buffer(self->input_ports_[i], nframes));
-+            self->api_->port_get_buffer(self->input_ports_[i], nframes));
++        in_ptrs[i] =
++            static_cast<const float*>(self->api_->port_get_buffer(self->input_ports_[i], nframes));
      }
  
      BufferView<const float> input(in_ptrs, self->input_ports_.size(), nframes);
@@ -458,14 +533,15 @@ index 23a2a30cfec58325c2c192a2b25cdcac4d9e7c8b..d867128b4e2ded9ab6c96677ddb44357
      ctx.buffer_size = static_cast<int>(nframes);
      ctx.sample_position = self->sample_position_;
  
-@@ -413,10 +411,12 @@ void JackDevice::shutdown_callback(void* arg) {
+@@ -413,10 +409,13 @@ void JackDevice::shutdown_callback(void* arg) {
  }
  
  bool jack_is_available() {
 -    jack_status_t status;
 -    jack_client_t* client = jack_client_open("pulp_probe", JackNoStartServer, &status);
 +    const JackApi* api = jack_api();
-+    if (!api) return false;
++    if (!api)
++        return false;
 +    jack_status_t status{};
 +    jack_client_t* client = api->client_open("pulp_probe", JackNoStartServer, &status);
      if (client) {
@@ -474,7 +550,7 @@ index 23a2a30cfec58325c2c192a2b25cdcac4d9e7c8b..d867128b4e2ded9ab6c96677ddb44357
          return true;
      }
      return false;
-@@ -437,13 +437,14 @@ std::vector<DeviceInfo> JackSystem::enumerate_devices() {
+@@ -437,13 +436,14 @@ std::vector<DeviceInfo> JackSystem::enumerate_devices() {
      info.buffer_sizes = {64, 128, 256, 512, 1024};
      info.is_default_input = true;
      info.is_default_output = true;
@@ -485,8 +561,8 @@ index 23a2a30cfec58325c2c192a2b25cdcac4d9e7c8b..d867128b4e2ded9ab6c96677ddb44357
 -        int bs = static_cast<int>(jack_get_buffer_size(probe));
 +    const JackApi* api = jack_api();
 +    jack_status_t status{};
-+    if (jack_client_t* probe = api ? api->client_open(
-+            "pulp_enum", JackNoStartServer, &status) : nullptr) {
++    if (jack_client_t* probe =
++            api ? api->client_open("pulp_enum", JackNoStartServer, &status) : nullptr) {
 +        info.sample_rates = {static_cast<double>(api->get_sample_rate(probe))};
 +        int bs = static_cast<int>(api->get_buffer_size(probe));
          if (bs > 0) info.buffer_sizes = {bs};
@@ -496,7 +572,7 @@ index 23a2a30cfec58325c2c192a2b25cdcac4d9e7c8b..d867128b4e2ded9ab6c96677ddb44357
      return {info};
  }
 diff --git a/core/audio/platform/linux/jack_device.hpp b/core/audio/platform/linux/jack_device.hpp
-index 4d5c6184ee8b43d969afc213d1b40830ddac305d..71606670a94326fc1c6f77ea5cbeab61ed78d907 100644
+index 4d5c6184ee8b43d969afc213d1b40830ddac305d..6157e0f51781b9d7bcae31326c5ed0fe65dc8a1a 100644
 --- a/core/audio/platform/linux/jack_device.hpp
 +++ b/core/audio/platform/linux/jack_device.hpp
 @@ -6,7 +6,7 @@
@@ -512,7 +588,7 @@ index 4d5c6184ee8b43d969afc213d1b40830ddac305d..71606670a94326fc1c6f77ea5cbeab61
      void invalidate_audio_io_timing() noexcept;
  
      std::string client_name_;
-+    const JackApi* api_ = nullptr;  // set before client_, and valid while it is
++    const JackApi* api_ = nullptr; // set before client_, and valid while it is
      jack_client_t* client_ = nullptr;
      std::vector<jack_port_t*> output_ports_;
      std::vector<jack_port_t*> input_ports_;
@@ -590,7 +666,7 @@ index 55aedf755209530c6dfad0e912276e7234d98de5..0096871ced5ea47bd49812270ff0d2df
  
  /// Replaces the platform opener (for tests). It receives URLs that passed the
 diff --git a/core/platform/platform/linux/file_dialog_portal_linux.cpp b/core/platform/platform/linux/file_dialog_portal_linux.cpp
-index 29cd14dc945e9670b326f12fc72091a8eeda0342..1549c63db39252960c8319737e1a71fd43965ae8 100644
+index 29cd14dc945e9670b326f12fc72091a8eeda0342..7474c92008d47e42b79643711310661c8ad58360 100644
 --- a/core/platform/platform/linux/file_dialog_portal_linux.cpp
 +++ b/core/platform/platform/linux/file_dialog_portal_linux.cpp
 @@ -20,6 +20,9 @@
@@ -603,7 +679,7 @@ index 29cd14dc945e9670b326f12fc72091a8eeda0342..1549c63db39252960c8319737e1a71fd
  #include <pulp/platform/dbus.hpp>
  #include <pulp/platform/file_dialog.hpp>
  
-@@ -49,8 +52,129 @@ std::vector<std::string> run_chooser(
+@@ -49,8 +52,127 @@ std::vector<std::string> run_chooser(
      return paths;
  }
  
@@ -647,10 +723,9 @@ index 29cd14dc945e9670b326f12fc72091a8eeda0342..1549c63db39252960c8319737e1a71fd
 +    // names the request. Nothing is delivered until dispatch() below.
 +    std::map<std::string, std::vector<std::string>> answers;
 +    if (bus.add_signal_handler(kRequest, "Response",
-+                               [&](const std::string& path, const std::string&,
-+                                   const std::string&, DBus::Reader& args) {
-+                                   answers[path] = read_response(args);
-+                               }) == 0)
++                               [&](const std::string& path, const std::string&, const std::string&,
++                                   DBus::Reader& args) { answers[path] = read_response(args); }) ==
++        0)
 +        return {};
 +
 +    std::string request;
@@ -674,8 +749,7 @@ index 29cd14dc945e9670b326f12fc72091a8eeda0342..1549c63db39252960c8319737e1a71fd
 +            for (const auto& [key, on] : flags)
 +                add(key, "b", [on = on](DBus::Writer& w) { w.append_bool(on); });
 +            if (!default_name.empty())
-+                add("current_name", "s",
-+                    [&](DBus::Writer& w) { w.append_string(default_name); });
++                add("current_name", "s", [&](DBus::Writer& w) { w.append_string(default_name); });
 +            args.close_container(options);
 +        },
 +        [&](DBus::Reader& reply) { reply.read_string(request); }, 10000);
@@ -766,7 +840,7 @@ index 0000000000000000000000000000000000000000..bf617e00473333c35c1fd20ab8427e78
 +
 +} // namespace pulp::platform::detail
 diff --git a/core/platform/platform/win/file_dialog_win.cpp b/core/platform/platform/win/file_dialog_win.cpp
-index 410121480215ff3f71ac54da1a4e7c32b6579553..6054152e600c37b9d404738a3165a63f2a5a5dc7 100644
+index 410121480215ff3f71ac54da1a4e7c32b6579553..2483888d079f2510193852da591fbf916b8b7521 100644
 --- a/core/platform/platform/win/file_dialog_win.cpp
 +++ b/core/platform/platform/win/file_dialog_win.cpp
 @@ -14,6 +14,9 @@
@@ -779,7 +853,7 @@ index 410121480215ff3f71ac54da1a4e7c32b6579553..6054152e600c37b9d404738a3165a63f
  #include <pulp/platform/file_dialog.hpp>
  
  #ifndef WIN32_LEAN_AND_MEAN
-@@ -69,144 +72,126 @@ std::optional<std::string> item_path(IShellItem* item) {
+@@ -69,144 +72,124 @@ std::optional<std::string> item_path(IShellItem* item) {
      return p;
  }
  
@@ -854,9 +928,9 @@ index 410121480215ff3f71ac54da1a4e7c32b6579553..6054152e600c37b9d404738a3165a63f
 -                                IID_PPV_ARGS(&dlg))) ||
 -        !dlg) {
 +    IFileDialog* dlg = nullptr;
-+    const HRESULT made = CoCreateInstance(
-+        spec.save ? __uuidof(FileSaveDialog) : __uuidof(FileOpenDialog), nullptr,
-+        CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg));
++    const HRESULT made =
++        CoCreateInstance(spec.save ? __uuidof(FileSaveDialog) : __uuidof(FileOpenDialog), nullptr,
++                         CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg));
 +    if (FAILED(made) || !dlg)
          return {};
 -    }
@@ -951,8 +1025,10 @@ index 410121480215ff3f71ac54da1a4e7c32b6579553..6054152e600c37b9d404738a3165a63f
 -                           const std::string&) -> std::optional<std::string> {
 -        return run_single(/*save=*/false, title, 0, "");
 +    backend.open_file = [](const std::string& title, const std::vector<FileFilter>&,
-+                           const std::string&) {
-+        return first(run_dialog({.title = title}));
++                           const std::string&) { return first(run_dialog({.title = title})); };
++    backend.open_files = [](const std::string& title, const std::vector<FileFilter>&,
++                            const std::string&) {
++        return run_dialog({.title = title, .options = FOS_ALLOWMULTISELECT});
      };
 -
 -    backend.open_files = [](const std::string& title,
@@ -987,10 +1063,7 @@ index 410121480215ff3f71ac54da1a4e7c32b6579553..6054152e600c37b9d404738a3165a63f
 -        }
 -        dlg->Release();
 -        return out;
-+    backend.open_files = [](const std::string& title, const std::vector<FileFilter>&,
-+                            const std::string&) {
-+        return run_dialog({.title = title, .options = FOS_ALLOWMULTISELECT});
-     };
+-    };
 -
 -    backend.save_file = [](const std::string& title,
 -                           const std::vector<FileFilter>&,
@@ -1015,7 +1088,7 @@ index 410121480215ff3f71ac54da1a4e7c32b6579553..6054152e600c37b9d404738a3165a63f
      };
      return backend;
  }
-@@ -226,4 +211,43 @@ FileDialog::SaveCopyBackend make_win_file_dialog_save_copy_backend() {
+@@ -226,4 +209,43 @@ FileDialog::SaveCopyBackend make_win_file_dialog_save_copy_backend() {
      };
  }
  
@@ -1044,24 +1117,24 @@ index 410121480215ff3f71ac54da1a4e7c32b6579553..6054152e600c37b9d404738a3165a63f
 +                    .title = request.title,
 +                    .default_name = request.default_name,
 +                    .owner = owner_of(parent)};
-+    return DialogWorker::closer([spec = std::move(spec), source = std::move(copy_source),
-+                                 respond = std::move(respond)](
-+                                    const DialogCancelFlag& cancelled) mutable {
-+        spec.cancelled = &cancelled;
-+        auto chosen = first(run_dialog(spec));
-+        if (!chosen || !source) {
-+            respond(std::move(chosen), {});
-+            return;
-+        }
-+        auto [path, error] = copy_to_chosen(*source, std::move(*chosen));
-+        respond(std::move(path), std::move(error));
-+    });
++    return DialogWorker::closer(
++        [spec = std::move(spec), source = std::move(copy_source),
++         respond = std::move(respond)](const DialogCancelFlag& cancelled) mutable {
++            spec.cancelled = &cancelled;
++            auto chosen = first(run_dialog(spec));
++            if (!chosen || !source) {
++                respond(std::move(chosen), {});
++                return;
++            }
++            auto [path, error] = copy_to_chosen(*source, std::move(*chosen));
++            respond(std::move(path), std::move(error));
++        });
 +}
 +
  }  // namespace pulp::platform
 diff --git a/core/platform/platform/win/open_url_win.cpp b/core/platform/platform/win/open_url_win.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..bd60c52356504334186b78d44ccb4e6a2e8eff5b
+index 0000000000000000000000000000000000000000..215822749b9ce6251659bf57a809f42575f084cf
 --- /dev/null
 +++ b/core/platform/platform/win/open_url_win.cpp
 @@ -0,0 +1,38 @@
@@ -1075,6 +1148,7 @@ index 0000000000000000000000000000000000000000..bd60c52356504334186b78d44ccb4e6a
 +#define WIN32_LEAN_AND_MEAN
 +#endif
 +#include <windows.h>
++
 +#include <objbase.h>
 +#include <shellapi.h>
 +
@@ -1083,8 +1157,7 @@ index 0000000000000000000000000000000000000000..bd60c52356504334186b78d44ccb4e6a
 +bool native_open_url(const std::string& url) {
 +    // The shell may hand the link to a COM extension, which needs an
 +    // apartment. A thread already in another mode is usable as it is.
-+    const HRESULT com =
-+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
++    const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
 +
 +    const std::wstring wide = win_text::to_wide(url);
 +    SHELLEXECUTEINFOW info{};
@@ -1201,7 +1274,7 @@ index 0000000000000000000000000000000000000000..7777715f450915870c831f90527ed4dd
 +
 +} // namespace pulp::platform::detail
 diff --git a/core/platform/src/file_dialog_async.cpp b/core/platform/src/file_dialog_async.cpp
-index 791c7f84db68ba51eef6041d9cf3c3684a92a3d3..3458a6c37aa1c007a42e99b74e7b3a9422057c9d 100644
+index 791c7f84db68ba51eef6041d9cf3c3684a92a3d3..47e83d403724803821f73a1d5d372c9c867dda75 100644
 --- a/core/platform/src/file_dialog_async.cpp
 +++ b/core/platform/src/file_dialog_async.cpp
 @@ -1,6 +1,6 @@
@@ -1246,8 +1319,8 @@ index 791c7f84db68ba51eef6041d9cf3c3684a92a3d3..3458a6c37aa1c007a42e99b74e7b3a94
 +
  } // namespace
  
-+std::pair<std::optional<std::string>, std::string>
-+detail::copy_to_chosen(const std::string& source, std::string destination) {
++std::pair<std::optional<std::string>, std::string> detail::copy_to_chosen(const std::string& source,
++                                                                          std::string destination) {
 +    const auto utf8 = [](const std::string& s) {
 +        return std::filesystem::path(std::u8string(s.begin(), s.end()));
 +    };
@@ -1371,18 +1444,30 @@ index c33b40d6f11c9256d3f47324a0254dacb8f899eb..dc458e433e02493b0b07d4ddfb646c48
          return RevealOutcome::failed;
      // 127 / -1: the launcher is absent, which is "no file manager", not a failure.
 diff --git a/core/view/CMakeLists.txt b/core/view/CMakeLists.txt
-index aceb23ec52074b46020c2cd268afff40f9b07e57..8930cc81633f9361ed0dcae2a2b27ae73beca9a3 100644
+index aceb23ec52074b46020c2cd268afff40f9b07e57..971a29309d6b31a61843a7c40070c97b043f1a37 100644
 --- a/core/view/CMakeLists.txt
 +++ b/core/view/CMakeLists.txt
-@@ -510,10 +510,14 @@ elseif(UNIX)
+@@ -498,22 +498,20 @@ elseif(UNIX)
+         src/window_host_stub.cpp
+     )
+     # The AT-SPI accessibility source is added by the legacy platform hosts package.
+-    # Win/Linux parity. Same split as the WIN32 branch: when Skia is available
+-    # add the built-in Skia raster screenshot backend to view-core and the
+-    # native X11 PluginViewHost (which registers itself via
+-    # register_platform_plugin_view_host()) to pulp-view-tooling. The X11 host
+-    # links Xlib; missing X11 dev headers degrade to the headless-render-only
+-    # path.
++    # With Skia, view-core gets the raster screenshot backend and, when the X11
++    # headers are present, pulp-view-tooling gets the X11 PluginViewHost.
+     if(PULP_HAS_SKIA)
+         target_sources(pulp-view-core PRIVATE src/screenshot_skia.cpp)
+         find_package(X11)
          if(X11_FOUND)
              # The XDND file-drag backend and the X11 PluginViewHost sources are
              # added by the legacy platform hosts package when PULP_HAS_X11 is set.
 -            target_link_libraries(pulp-view-core PRIVATE ${X11_LIBRARIES})
-+            # Link by name, not ${X11_LIBRARIES}: that is a list of full paths
-+            # (and names SM, ICE and Xext, which nothing here uses), and a
-+            # static library exports its link line, so the installed SDK would
-+            # carry the build machine's library directory to every consumer.
++            # By name: ${X11_LIBRARIES} is full paths (and SM, ICE and Xext, which
++            # nothing uses), and the installed SDK would pass them to consumers.
 +            target_link_libraries(pulp-view-core PRIVATE X11)
              target_include_directories(pulp-view-core PRIVATE ${X11_INCLUDE_DIR})
              target_compile_definitions(pulp-view-core PRIVATE PULP_HAS_X11=1)
@@ -1392,10 +1477,10 @@ index aceb23ec52074b46020c2cd268afff40f9b07e57..8930cc81633f9361ed0dcae2a2b27ae7
              # The native X11 host supplies register_platform_plugin_view_host();
              # tell the stub not to compile its no-op default (one definition).
 diff --git a/core/view/src/file_browser.cpp b/core/view/src/file_browser.cpp
-index da070222a4a3c5b5624c2b4cbe8fe4bad6c96859..05084c84544ac95236d909da6c52538c409cc01f 100644
+index da070222a4a3c5b5624c2b4cbe8fe4bad6c96859..63013aaff71a7d0c86e8683ec963302bdff93d34 100644
 --- a/core/view/src/file_browser.cpp
 +++ b/core/view/src/file_browser.cpp
-@@ -193,11 +193,13 @@ void ContentSharer::share_text(const std::string&, void*) {}
+@@ -193,12 +193,13 @@ void ContentSharer::share_text(const std::string&, void*) {}
  #else
  
  void ContentSharer::share_file(const std::filesystem::path& file, void*) {
@@ -1404,14 +1489,15 @@ index da070222a4a3c5b5624c2b4cbe8fe4bad6c96859..05084c84544ac95236d909da6c52538c
 +    // that loads the libraries a host bundles can die at start.
      std::string path = file.string();
 -    const char* argv[] = {"xdg-open", path.c_str(), nullptr};
-+    const char* argv[] = {"sh", "-c", "unset LD_LIBRARY_PATH; exec xdg-open \"$1\"",
++    const char* argv[] = {"sh", "-c",         "unset LD_LIBRARY_PATH; exec xdg-open \"$1\"",
 +                          "sh", path.c_str(), nullptr};
      pid_t pid;
 -    posix_spawnp(&pid, "xdg-open", nullptr, nullptr,
-+    posix_spawnp(&pid, "/bin/sh", nullptr, nullptr,
-                 const_cast<char**>(argv), environ);
+-                const_cast<char**>(argv), environ);
++    posix_spawnp(&pid, "/bin/sh", nullptr, nullptr, const_cast<char**>(argv), environ);
  }
  
+ void ContentSharer::share_text(const std::string&, void*) {}
 diff --git a/docs/guides/getting-started.md b/docs/guides/getting-started.md
 index 41511caa3d3dda5f037fbdd420818a8f5c9fab45..44d93bac3f917ad706e85ccc555d1b323fffb4d0 100644
 --- a/docs/guides/getting-started.md
@@ -1800,35 +1886,37 @@ index 6775e9b1f58b943065d01c71b2cb9126e02a928a..81f3b02485f953cc2d33a18970998efb
  
  bool create_tar_gz(const std::string& plugin_name, const std::string& build_dir,
 diff --git a/ship/platform/win/installer_win.cpp b/ship/platform/win/installer_win.cpp
-index 5fe373773fa1140d1f6ccec1ecc242bb6f75d5da..05da2b7a8c22e70d65319f8a88b9d61325a630d9 100644
+index 5fe373773fa1140d1f6ccec1ecc242bb6f75d5da..cbd27c4bf7e85775e924271140c296ad48ff3d5c 100644
 --- a/ship/platform/win/installer_win.cpp
 +++ b/ship/platform/win/installer_win.cpp
-@@ -10,15 +10,20 @@ namespace pulp::ship {
+@@ -10,15 +10,17 @@ namespace pulp::ship {
  std::string generate_nsis_script(const InstallerConfig& config) {
      std::ostringstream nsi;
  
 -    // Determine install directories
+-    std::string install_root = config.per_user_install
+-        ? "$LOCALAPPDATA" : "$PROGRAMFILES";
+-    std::string vst3_dir = config.per_user_install
+-        ? "$LOCALAPPDATA\\Programs\\Common\\VST3"
+-        : "$COMMONFILES\\VST3";
+-    std::string clap_dir = config.per_user_install
+-        ? "$LOCALAPPDATA\\Programs\\Common\\CLAP"
+-        : "$COMMONFILES\\CLAP";
 +    // Pulp builds 64-bit plug-ins only. NSIS makes 32-bit installers, in which
 +    // the plain $PROGRAMFILES and $COMMONFILES are the "Program Files (x86)"
 +    // folders, where 64-bit hosts do not look; the 64 variants are the native ones.
-     std::string install_root = config.per_user_install
--        ? "$LOCALAPPDATA" : "$PROGRAMFILES";
-+        ? "$LOCALAPPDATA" : "$PROGRAMFILES64";
-     std::string vst3_dir = config.per_user_install
-         ? "$LOCALAPPDATA\\Programs\\Common\\VST3"
--        : "$COMMONFILES\\VST3";
-+        : "$COMMONFILES64\\VST3";
-     std::string clap_dir = config.per_user_install
-         ? "$LOCALAPPDATA\\Programs\\Common\\CLAP"
--        : "$COMMONFILES\\CLAP";
-+        : "$COMMONFILES64\\CLAP";
++    std::string install_root = config.per_user_install ? "$LOCALAPPDATA" : "$PROGRAMFILES64";
++    std::string vst3_dir =
++        config.per_user_install ? "$LOCALAPPDATA\\Programs\\Common\\VST3" : "$COMMONFILES64\\VST3";
++    std::string clap_dir =
++        config.per_user_install ? "$LOCALAPPDATA\\Programs\\Common\\CLAP" : "$COMMONFILES64\\CLAP";
 +
 +    const std::string uninstall_key =
 +        "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" + config.product_name;
  
      nsi << "!include \"MUI2.nsh\"\n\n";
  
-@@ -70,6 +75,53 @@ std::string generate_nsis_script(const InstallerConfig& config) {
+@@ -70,6 +72,53 @@ std::string generate_nsis_script(const InstallerConfig& config) {
      // Language
      nsi << "!insertmacro MUI_LANGUAGE \"English\"\n\n";
  
@@ -1882,7 +1970,7 @@ index 5fe373773fa1140d1f6ccec1ecc242bb6f75d5da..05da2b7a8c22e70d65319f8a88b9d613
      // Start-menu shortcuts live under $SMPROGRAMS\<publisher>. Created for
      // standalone apps so users get a launchable entry; plugins (VST3/CLAP) are
      // loaded by a DAW and get none. Tracked so the uninstaller can remove the
-@@ -154,6 +206,8 @@ std::string generate_nsis_script(const InstallerConfig& config) {
+@@ -154,6 +203,8 @@ std::string generate_nsis_script(const InstallerConfig& config) {
  
      // Write uninstaller during install
      nsi << "Section \"-Post\"\n";
@@ -1911,11 +1999,21 @@ index 9761c58edd028dfd574cf7eaf7c27564395fb0fa..6517b50184f04e8ea2e4e27c7c319f50
  # D-Bus client + Linux xdg-desktop-portal file-dialog backend
  pulp_add_test_suite(pulp-test-dbus GROUP pulp-test-group-core-platform
      LIBRARIES pulp::platform)
+diff --git a/test/ctest_script_inputs/executables/pulp-test-linux-native-dialogs.json b/test/ctest_script_inputs/executables/pulp-test-linux-native-dialogs.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..f76b678095a6e3d6033cb661930f2b69ed9bc898
+--- /dev/null
++++ b/test/ctest_script_inputs/executables/pulp-test-linux-native-dialogs.json
+@@ -0,0 +1,4 @@
++{
++ "name": "pulp-test-linux-native-dialogs",
++ "scanned": true
++}
 diff --git a/test/test_audio_io_timing.cpp b/test/test_audio_io_timing.cpp
-index 08848d5af1f7a64c55e8e1bd57e14903831d9a7d..6a12f49c8b451ecafbdeee8f3f40d9c1d8ef21d6 100644
+index 08848d5af1f7a64c55e8e1bd57e14903831d9a7d..579f8dce071c3282f37955cd5f0657a2fed30113 100644
 --- a/test/test_audio_io_timing.cpp
 +++ b/test/test_audio_io_timing.cpp
-@@ -436,16 +436,19 @@ TEST_CASE("Linux dispatch publishes connected JACK timing and invalidates it",
+@@ -436,16 +436,18 @@ TEST_CASE("Linux dispatch publishes connected JACK timing and invalidates it",
          SKIP("Pulp did not select a running compiled JACK backend");
  
  #if defined(PULP_HAS_JACK)
@@ -1924,12 +2022,13 @@ index 08848d5af1f7a64c55e8e1bd57e14903831d9a7d..6a12f49c8b451ecafbdeee8f3f40d9c1
 +    REQUIRE(jack);
      jack_status_t probe_status{};
 -    auto* probe = jack_client_open(
-+    auto* probe = jack->client_open(
-         "pulp_timing_test_probe", JackNoStartServer, &probe_status);
+-        "pulp_timing_test_probe", JackNoStartServer, &probe_status);
++    auto* probe = jack->client_open("pulp_timing_test_probe", JackNoStartServer, &probe_status);
      REQUIRE(probe);
 -    const char** playback_ports = jack_get_ports(
-+    const char** playback_ports = jack->get_ports(
-         probe, nullptr, nullptr, JackPortIsPhysical | JackPortIsInput);
+-        probe, nullptr, nullptr, JackPortIsPhysical | JackPortIsInput);
++    const char** playback_ports =
++        jack->get_ports(probe, nullptr, nullptr, JackPortIsPhysical | JackPortIsInput);
      const bool has_physical_playback = playback_ports && playback_ports[0];
      if (playback_ports)
 -        jack_free(playback_ports);
@@ -1989,10 +2088,10 @@ index 68baa2c94dc21566f8f25fadcea60131b209cc71..cc306cdc969b07ea23ef4ac16041da67
      JackSystem sys;
 diff --git a/test/test_linux_native_dialogs.cpp b/test/test_linux_native_dialogs.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..af5136fb42d2a4952c4c744663b674b9d5ecb935
+index 0000000000000000000000000000000000000000..d12ecf22f1c2e4657bfb2aff70eabb0e20b53a40
 --- /dev/null
 +++ b/test/test_linux_native_dialogs.cpp
-@@ -0,0 +1,360 @@
+@@ -0,0 +1,370 @@
 +// Links and asynchronous file dialogs on Linux, against a stand-in xdg-open on
 +// PATH and a stand-in desktop portal on the session bus. The portal tests need
 +// a bus of their own: run them under `dbus-run-session`.
@@ -2083,7 +2182,9 @@ index 0000000000000000000000000000000000000000..af5136fb42d2a4952c4c744663b674b9
 +// completion needs.
 +class FdLoop final : public HostRunLoop {
 +  public:
-+    bool on_ui_thread() const override { return std::this_thread::get_id() == ui_; }
++    bool on_ui_thread() const override {
++        return std::this_thread::get_id() == ui_;
++    }
 +    std::uint64_t add_timer(std::chrono::milliseconds, std::function<void()>) override {
 +        return next_++;
 +    }
@@ -2092,7 +2193,9 @@ index 0000000000000000000000000000000000000000..af5136fb42d2a4952c4c744663b674b9
 +        fds_[next_] = {fd, std::move(readable)};
 +        return next_++;
 +    }
-+    void remove_fd(std::uint64_t id) override { fds_.erase(id); }
++    void remove_fd(std::uint64_t id) override {
++        fds_.erase(id);
++    }
 +
 +    void poll_once() {
 +        const auto fds = fds_; // a callback may remove its own entry
@@ -2112,7 +2215,9 @@ index 0000000000000000000000000000000000000000..af5136fb42d2a4952c4c744663b674b9
 +struct RegisteredLoop {
 +    FdLoop loop;
 +    HostRunLoopToken token = register_host_run_loop(loop);
-+    ~RegisteredLoop() { unregister_host_run_loop(token); }
++    ~RegisteredLoop() {
++        unregister_host_run_loop(token);
++    }
 +    template <typename Pred> bool run_until(Pred done) {
 +        return wait_until([&] {
 +            loop.poll_once();
@@ -2147,7 +2252,9 @@ index 0000000000000000000000000000000000000000..af5136fb42d2a4952c4c744663b674b9
 +        if (thread_.joinable())
 +            thread_.join();
 +    }
-+    bool usable() const { return usable_; }
++    bool usable() const {
++        return usable_;
++    }
 +    std::string method() {
 +        std::lock_guard lock(mutex_);
 +        return method_;
@@ -2167,12 +2274,13 @@ index 0000000000000000000000000000000000000000..af5136fb42d2a4952c4c744663b674b9
 +
 +    bool own_name() {
 +        return bus_.call_method(
-+            "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName",
-+            [](DBus::Writer& w) {
-+                w.append_string("org.freedesktop.portal.Desktop");
-+                w.append_uint32(4); // do not queue behind a real portal
-+            },
-+            [this](DBus::Reader& r) { r.read_uint32(owned_); }, 2000) &&
++                   "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
++                   "RequestName",
++                   [](DBus::Writer& w) {
++                       w.append_string("org.freedesktop.portal.Desktop");
++                       w.append_uint32(4); // do not queue behind a real portal
++                   },
++                   [this](DBus::Reader& r) { r.read_uint32(owned_); }, 2000) &&
 +               owned_ == 1;
 +    }
 +
@@ -2324,10 +2432,11 @@ index 0000000000000000000000000000000000000000..af5136fb42d2a4952c4c744663b674b9
 +    std::optional<std::string> got{"sentinel"};
 +    FileDialog::SaveRequest request;
 +    request.default_name = "take.wav";
-+    auto session = FileDialog::save_async(scope, nullptr, request, [&](std::optional<std::string> p) {
-+        ++calls;
-+        got = std::move(p);
-+    });
++    auto session =
++        FileDialog::save_async(scope, nullptr, request, [&](std::optional<std::string> p) {
++            ++calls;
++            got = std::move(p);
++        });
 +    REQUIRE(host.run_until([&] { return calls > 0; }));
 +    REQUIRE_FALSE(got.has_value());
 +    REQUIRE(portal.method() == "SaveFile");
@@ -2354,10 +2463,10 @@ index 0000000000000000000000000000000000000000..af5136fb42d2a4952c4c744663b674b9
 +    REQUIRE(calls == 0);
 +}
 diff --git a/test/test_linux_packaging.cpp b/test/test_linux_packaging.cpp
-index 516b903a5218d02975d50952c1d6dce5efb65ecb..1a18ec00c880faab430403b10732011196391fa8 100644
+index 516b903a5218d02975d50952c1d6dce5efb65ecb..2ebf030bd3a89ce3d45a074489c2d6c3e4a1704f 100644
 --- a/test/test_linux_packaging.cpp
 +++ b/test/test_linux_packaging.cpp
-@@ -521,6 +521,83 @@ TEST_CASE("Linux packaging deb control keeps package metadata literal",
+@@ -521,6 +521,82 @@ TEST_CASE("Linux packaging deb control keeps package metadata literal",
      REQUIRE(contents.stdout_output.find("./usr/lib/lv2/") == std::string::npos);
  }
  
@@ -2373,8 +2482,7 @@ index 516b903a5218d02975d50952c1d6dce5efb65ecb..1a18ec00c880faab430403b107320111
 +    REQUIRE(debian_package_name("").empty());
 +}
 +
-+TEST_CASE("Linux packaging builds a deb for a product name with a space",
-+          "[ship][linux-package]") {
++TEST_CASE("Linux packaging builds a deb for a product name with a space", "[ship][linux-package]") {
 +    if (!command_available("dpkg-deb"))
 +        SKIP("dpkg-deb is required to inspect generated deb archives");
 +
@@ -2433,8 +2541,8 @@ index 516b903a5218d02975d50952c1d6dce5efb65ecb..1a18ec00c880faab430403b107320111
 +
 +    if (!command_available("dpkg-deb"))
 +        SKIP("dpkg-deb is required for the rest");
-+    REQUIRE_FALSE(pulp::ship::create_deb("Reason", "not a version", build.string(),
-+                                         output.string(), "Pulp", {bundle.string()}, &message));
++    REQUIRE_FALSE(pulp::ship::create_deb("Reason", "not a version", build.string(), output.string(),
++                                         "Pulp", {bundle.string()}, &message));
 +    REQUIRE_THAT(message, ContainsSubstring("version"));
 +}
 +
@@ -2442,15 +2550,16 @@ index 516b903a5218d02975d50952c1d6dce5efb65ecb..1a18ec00c880faab430403b107320111
            "[ship][linux-package][issue-3327]") {
      // The .deb `Architecture:` field must reflect the build host, not the
 diff --git a/test/test_nsis_installer.cpp b/test/test_nsis_installer.cpp
-index 2d6c7eebfb076ef89b76f7932bd72c7d8f28cd83..f43f4fd0934bfc8bd5405e6458b91309dadfffa8 100644
+index 2d6c7eebfb076ef89b76f7932bd72c7d8f28cd83..ec76a11243f0aaec1669c7c4d995950434081ff9 100644
 --- a/test/test_nsis_installer.cpp
 +++ b/test/test_nsis_installer.cpp
-@@ -112,17 +112,62 @@ TEST_CASE("NSIS script per-user install uses LOCALAPPDATA", "[ship][installer]")
+@@ -112,17 +112,63 @@ TEST_CASE("NSIS script per-user install uses LOCALAPPDATA", "[ship][installer]")
      REQUIRE_THAT(script, ContainsSubstring("RequestExecutionLevel user"));
  }
  
 -TEST_CASE("NSIS script admin install uses PROGRAMFILES and HKLM", "[ship][installer]") {
-+TEST_CASE("NSIS script admin install uses the 64-bit program folder and HKLM", "[ship][installer]") {
++TEST_CASE("NSIS script admin install uses the 64-bit program folder and HKLM",
++          "[ship][installer]") {
      auto config = make_test_config();
      config.per_user_install = false;
      auto script = generate_nsis_script(config);
@@ -2510,7 +2619,7 @@ index 2d6c7eebfb076ef89b76f7932bd72c7d8f28cd83..f43f4fd0934bfc8bd5405e6458b91309
  TEST_CASE("NSIS script per-user install uses HKCU registry", "[ship][installer]") {
      auto config = make_test_config();
      config.per_user_install = true;
-@@ -198,7 +243,7 @@ TEST_CASE("NSIS script recurses into directory bundles", "[ship][installer]") {
+@@ -198,7 +244,7 @@ TEST_CASE("NSIS script recurses into directory bundles", "[ship][installer]") {
      auto script = generate_nsis_script(config);
  
      REQUIRE_THAT(script, ContainsSubstring("File /r \"" + bundle.string() + "\""));
@@ -2519,16 +2628,17 @@ index 2d6c7eebfb076ef89b76f7932bd72c7d8f28cd83..f43f4fd0934bfc8bd5405e6458b91309
  }
  
  TEST_CASE("NSIS script maps standalone and unknown formats to INSTDIR", "[ship][installer]") {
-@@ -237,7 +282,7 @@ TEST_CASE("NSIS script honors configured output path and install root",
+@@ -237,7 +283,8 @@ TEST_CASE("NSIS script honors configured output path and install root",
      auto script = generate_nsis_script(config);
  
      REQUIRE_THAT(script, ContainsSubstring("OutFile \"dist/TestPlugin Setup.exe\""));
 -    REQUIRE_THAT(script, ContainsSubstring("InstallDir \"$PROGRAMFILES\\Acme Audio\\TestPlugin\""));
-+    REQUIRE_THAT(script, ContainsSubstring("InstallDir \"$PROGRAMFILES64\\Acme Audio\\TestPlugin\""));
++    REQUIRE_THAT(script,
++                 ContainsSubstring("InstallDir \"$PROGRAMFILES64\\Acme Audio\\TestPlugin\""));
      REQUIRE_THAT(script, ContainsSubstring("InstallDirRegKey HKLM \"Software\\Acme Audio\\TestPlugin\""));
  }
  
-@@ -253,7 +298,7 @@ TEST_CASE("NSIS script installs file plugins without recursive flag",
+@@ -253,7 +300,7 @@ TEST_CASE("NSIS script installs file plugins without recursive flag",
  
      REQUIRE_THAT(script, ContainsSubstring("File \"" + plugin.string() + "\""));
      REQUIRE(script.find("File /r \"" + plugin.string() + "\"") == std::string::npos);
@@ -2537,7 +2647,7 @@ index 2d6c7eebfb076ef89b76f7932bd72c7d8f28cd83..f43f4fd0934bfc8bd5405e6458b91309
  }
  
  TEST_CASE("NSIS script uses per-user plugin common directories",
-@@ -279,7 +324,7 @@ TEST_CASE("NSIS script keeps install_dir field non-authoritative for format dest
+@@ -279,7 +326,7 @@ TEST_CASE("NSIS script keeps install_dir field non-authoritative for format dest
      };
      auto script = generate_nsis_script(config);
  
@@ -2549,10 +2659,10 @@ index 2d6c7eebfb076ef89b76f7932bd72c7d8f28cd83..f43f4fd0934bfc8bd5405e6458b91309
  }
 diff --git a/test/test_windows_native_dialogs.cpp b/test/test_windows_native_dialogs.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..f1fee1cdbbfa64668a98f861e64846ef4d186b2c
+index 0000000000000000000000000000000000000000..b84959bab44189d559eccaa34045092e060521d4
 --- /dev/null
 +++ b/test/test_windows_native_dialogs.cpp
-@@ -0,0 +1,131 @@
+@@ -0,0 +1,133 @@
 +// The Windows asynchronous file dialog, shown for real. It opens a window, so
 +// it runs only with PULP_TEST_NATIVE_DIALOGS=1 (a hosted runner, not a desk).
 +
@@ -2609,7 +2719,9 @@ index 0000000000000000000000000000000000000000..f1fee1cdbbfa64668a98f861e64846ef
 +                                  400, 300, nullptr, nullptr, nullptr, nullptr);
 +    HWND view = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE, 0, 0, 100, 100, window,
 +                                nullptr, nullptr, nullptr);
-+    ~Owner() { DestroyWindow(window); }
++    ~Owner() {
++        DestroyWindow(window);
++    }
 +};
 +
 +} // namespace
@@ -2675,8 +2787,8 @@ index 0000000000000000000000000000000000000000..f1fee1cdbbfa64668a98f861e64846ef
 +    FileDialog::SaveRequest request;
 +    request.title = "Pulp name test";
 +    request.default_name = "pulp-dialog-test.wav";
-+    auto session = FileDialog::save_async(scope, owner.view, request,
-+                                          [&](std::optional<std::string> p) { got = std::move(p); });
++    auto session = FileDialog::save_async(
++        scope, owner.view, request, [&](std::optional<std::string> p) { got = std::move(p); });
 +    REQUIRE(pump_until([] { return dialog_window(L"Pulp name test") != nullptr; }));
 +    pump_until([] { return false; }, 1s); // let it finish opening
 +    PostMessageW(dialog_window(L"Pulp name test"), WM_COMMAND, IDOK, 0);
@@ -2749,10 +2861,10 @@ index 0000000000000000000000000000000000000000..5ea02112ef96d18b8c4e29ae0456a78e
 +echo "OK: the documented packages build a plug-in with an editor."
 +IN
 diff --git a/tools/cli/cli_doctor_helpers.cpp b/tools/cli/cli_doctor_helpers.cpp
-index 6152659146f5625cb5b4f2e6440fb166ad42b1a1..ebb19e0c47dcd706ca5bca5b9d485dc776c7dc6a 100644
+index 6152659146f5625cb5b4f2e6440fb166ad42b1a1..8e1071b057516461d30a14c61a87522b0c27bfd5 100644
 --- a/tools/cli/cli_doctor_helpers.cpp
 +++ b/tools/cli/cli_doctor_helpers.cpp
-@@ -590,24 +590,49 @@ std::vector<DoctorCheck> run_doctor_checks(const fs::path& active_root, bool sta
+@@ -590,24 +590,50 @@ std::vector<DoctorCheck> run_doctor_checks(const fs::path& active_root, bool sta
  #endif
  
  #ifdef __linux__
@@ -2800,9 +2912,10 @@ index 6152659146f5625cb5b4f2e6440fb166ad42b1a1..ebb19e0c47dcd706ca5bca5b9d485dc7
 -                c.fix = "sudo pacman -S alsa-lib";
 -            else if (distro_id == "opensuse" || distro_id == "sles")
 -                c.fix = "sudo zypper install alsa-devel";
-+            const auto distro = exec_output(
-+                "grep '^ID=' /etc/os-release 2>/dev/null | cut -d= -f2 | tr -d '\"'");
-+            if (distro == "ubuntu" || distro == "debian" || distro == "pop" || distro == "linuxmint")
++            const auto distro =
++                exec_output("grep '^ID=' /etc/os-release 2>/dev/null | cut -d= -f2 | tr -d '\"'");
++            if (distro == "ubuntu" || distro == "debian" || distro == "pop" ||
++                distro == "linuxmint")
 +                c.fix = std::string("sudo apt install ") + need.apt;
 +            else if (distro == "fedora" || distro == "rhel" || distro == "centos")
 +                c.fix = std::string("sudo dnf install ") + need.dnf;
