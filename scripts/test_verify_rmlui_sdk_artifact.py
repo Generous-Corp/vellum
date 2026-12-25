@@ -22,6 +22,8 @@ import tarfile
 import tempfile
 import threading
 import unittest
+import subprocess
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -106,6 +108,17 @@ class RmlUiSdkArtifactTest(unittest.TestCase):
         archive = self.archive(target="darwin-universal", metadata_edit=lambda m: m.update(target="darwin-universal"))
         self.assertEqual(verifier.verify(archive)["target"], "darwin-universal")
         self.assert_refused(self.archive(target="darwin-universal"), "version or target differs")
+
+    def test_universal_verification_requires_both_library_slices(self) -> None:
+        archive = self.archive(target="darwin-universal", metadata_edit=lambda m: m.update(target="darwin-universal"))
+        for arches in ("arm64 x86_64", "arm64", "x86_64"):
+            with self.subTest(arches=arches), mock.patch.object(builder.subprocess, "run",
+                    return_value=subprocess.CompletedProcess([], 0, arches, "")):
+                if arches == "arm64 x86_64":
+                    verifier.verify(archive, check_architectures=True)
+                else:
+                    with self.assertRaisesRegex(verifier.VerificationError, "not arm64;x86_64"):
+                        verifier.verify(archive, check_architectures=True)
 
     def test_each_mac_target_is_configured_for_its_own_architecture(self) -> None:
         for architecture in builder.MACOS_ARCHITECTURES.values():

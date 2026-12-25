@@ -37,7 +37,7 @@ def build(repo: Path, output: Path, renderer: Path, target: str, commit: str, jo
             command += ["--repo", str(repo), "--renderer-archive", str(renderer),
                         "--consumer", "--require-adapter"]
         else:
-            command += ["--source-commit", commit, "--version", version]
+            command += ["--source-commit", commit, "--version", version, "--check-architectures"]
         subprocess.run(command, check=True)
         (output / f"vellum-{kind}.sha256").write_text(checksum_line(output / name))
     subprocess.run([sys.executable, str(repo / "scripts/scan_sdk_builder_paths.py"),

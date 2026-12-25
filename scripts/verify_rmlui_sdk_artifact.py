@@ -43,6 +43,7 @@ from pathlib import Path, PurePosixPath
 import re
 import sys
 import tarfile
+import tempfile
 import unicodedata
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -132,7 +133,7 @@ def read_members(archive: Path) -> tuple[dict[str, bytes], set[str], dict[str, b
 
 
 def verify(archive: Path, source_commit: str | None = None,
-           expected_version: str | None = None) -> dict[str, object]:
+           expected_version: str | None = None, *, check_architectures: bool = False) -> dict[str, object]:
     match = NAME.fullmatch(archive.name)
     require(match is not None, f"not an RmlUi SDK archive name: {archive.name}")
     version, target = match.groups()
@@ -150,6 +151,15 @@ def verify(archive: Path, source_commit: str | None = None,
         builder.check_payload(files)
     except builder.ArtifactError as error:
         raise VerificationError(str(error)) from error
+    if check_architectures:
+        with tempfile.TemporaryDirectory(prefix="vellum-rmlui-architecture-") as directory:
+            for name in builder.LIBRARIES:
+                library = Path(directory) / Path(name).name
+                library.write_bytes(files[name])
+                try:
+                    builder.require_architecture(library, builder.MACOS_ARCHITECTURES[target])
+                except builder.ArtifactError as error:
+                    raise VerificationError(str(error)) from error
     require(not any(name.startswith("lib/cmake/VellumRmlUi/") for name in files),
             "the archive carries files of the Vellum SDK's VellumRmlUi package")
     require(not any(name.endswith((".dylib", ".so")) for name in files),
@@ -262,6 +272,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="bind the archive to this verification record instead of verifying it")
     parser.add_argument("--checksum-output", type=Path, help="with --bind-record: write the checksum line here")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--check-architectures", action="store_true")
     args = parser.parse_args(argv)
     if args.bind_record:
         if not args.source_commit or not args.checksum_output:
@@ -274,7 +285,7 @@ def main(argv: list[str] | None = None) -> int:
         args.checksum_output.write_text(line, encoding="utf-8")
         return 0
     try:
-        result = verify(args.archive, args.source_commit, args.version)
+        result = verify(args.archive, args.source_commit, args.version, check_architectures=args.check_architectures)
     except (VerificationError, OSError, tarfile.TarError) as error:
         print(f"vellum-rmlui-sdk-verify: {error}", file=sys.stderr)
         return 1

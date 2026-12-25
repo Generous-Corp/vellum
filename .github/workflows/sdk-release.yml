@@ -497,7 +497,7 @@ jobs:
           python3 scripts/verify_rmlui_sdk_artifact.py \
             --archive "$RUNNER_TEMP/gpu/$rmlui_archive" \
             --source-commit "$SOURCE_COMMIT" --version "$RELEASE_VERSION" \
-            --output "$RUNNER_TEMP/trusted-rmlui-sdk-verification.json"
+            --check-architectures --output "$RUNNER_TEMP/trusted-rmlui-sdk-verification.json"
 
       - name: Retain trusted SDK validation
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -580,7 +580,7 @@ jobs:
           python3 scripts/verify_rmlui_sdk_artifact.py \
             --archive "$RUNNER_TEMP/gpu/darwin-universal/vellum-rmlui-sdk-$RELEASE_VERSION-darwin-universal.tar.gz" \
             --source-commit "$SOURCE_COMMIT" --version "$RELEASE_VERSION" \
-            --output "$trusted/trusted-rmlui-sdk-verification.json"
+            --check-architectures --output "$trusted/trusted-rmlui-sdk-verification.json"
           git worktree remove "$source_root"
           mkdir -p "$RUNNER_TEMP/universal-publication"
           cp -R "$RUNNER_TEMP/gpu/darwin-universal" "$RUNNER_TEMP/universal-publication/gpu"
