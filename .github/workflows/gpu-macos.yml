@@ -1185,8 +1185,11 @@ jobs:
           set -euo pipefail
           export EMSDK_QUIET=1
           source "$VELLUM_EMSDK/emsdk_env.sh"
+          web_skia="$(python3 scripts/fetch_pinned_renderer.py --platform wasm32)"
           python3 scripts/build_web_payload.py \
             --source-commit "$GITHUB_SHA" \
+            --skia-archive "$web_skia" \
+            --build-dir "$RUNNER_TEMP/web-build" \
             --output "$RUNNER_TEMP/web-payload" \
             --json > "$RUNNER_TEMP/web-payload.json"
           python3 web/tests/run_text_semantics_browser.py \
@@ -1203,10 +1206,7 @@ jobs:
           set -euo pipefail
           export EMSDK_QUIET=1
           source "$VELLUM_EMSDK/emsdk_env.sh"
-          web_skia="$(python3 scripts/fetch_pinned_renderer.py --platform wasm32)"
-          emcmake cmake -S . -B "$RUNNER_TEMP/web-build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DVELLUM_ENABLE_WEB=ON -DVELLUM_ENABLE_WEB_VIEW=ON -DVELLUM_SKIA_ARCHIVE="$web_skia" \
-            -DVELLUM_ENABLE_GPU=OFF -DVELLUM_ENABLE_AUTHORING=OFF -DVELLUM_BUILD_SMOKE_NATIVE=OFF
+          cmake -S . -B "$RUNNER_TEMP/web-build" -DVELLUM_BUILD_TESTS=ON
           cmake --build "$RUNNER_TEMP/web-build" --parallel "$VELLUM_BUILD_JOBS" --target vellum-web-view-tests
           ctest --test-dir "$RUNNER_TEMP/web-build/web/host" --output-on-failure --no-tests=error \
             | tee "$RUNNER_TEMP/web-view-tests.txt"

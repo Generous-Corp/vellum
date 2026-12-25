@@ -5370,9 +5370,10 @@ class ReleaseShapeTests(unittest.TestCase):
         first.mkdir()
         sidecar = f"vellum-sdk-{self.version}-{self.platform}-provider.dSYM.zip"
         (first / sidecar).write_bytes(b"provider dsym")
-        self.manifest = {"schema": "vellum.web-payload.v1", "source_commit": self.commit,
-                         "compiler": "emcc", "backend": "wasm",
-                         "files": {"index.html": {"sha256": "0" * 64, "size": 1}}}
+        import test_build_web_payload
+        # The payload builder's own record, so a field it adds is one the finalizer must know.
+        self.evidence = test_build_web_payload.stand_in_build(self.root.resolve() / "web-payload", self.commit)
+        self.manifest = {key: value for key, value in self.evidence.items() if key != "output"}
         intel = self.platform == "darwin-x64"
         self.write_archive(first / self.ARCHIVE, None if intel else "web/manifest.json", self.manifest)
         self.gpu_output.mkdir()
@@ -5383,7 +5384,7 @@ class ReleaseShapeTests(unittest.TestCase):
                  "sidecar_present": "true"})
         if not intel:
             (self.gpu_output / "web-payload.json").write_text(
-                json.dumps({**self.manifest, "output": "/runner/web-payload"}))
+                json.dumps(self.evidence))
             (self.gpu_output / "pulp-view-audio-archive.json").write_text(json.dumps(self.fetch_receipt))
 
     def write_archive(self, path: Path, member: str | None, manifest: dict[str, object] | bytes) -> None:
@@ -5996,7 +5997,7 @@ class ReleaseShapeTests(unittest.TestCase):
         self.assertEqual((self.runner / "trusted/SHA256SUMS").read_bytes(), source)
         self.assertEqual(
             json.loads((self.runner / "trusted/vellum-trusted-sdk-validation-darwin-arm64/web-payload.json").read_text()),
-            {**self.manifest, "output": "/runner/web-payload"})
+            self.evidence)
 
     def test_validation_materializes_only_a_full_commit_and_a_valid_receipt_path(self) -> None:
         workflow = (WORKFLOWS / "sdk-release.yml").read_text(encoding="utf-8")
@@ -6087,6 +6088,20 @@ class ReleaseShapeTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("published web payload evidence differs from SDK archive", result.stderr)
         self.assertFalse((self.runner / "trusted/vellum-trusted-sdk-validation-darwin-arm64/web-payload.json").exists())
+
+    def test_a_payload_without_the_view_library_is_refused(self) -> None:
+        without = {key: value for key, value in self.manifest.items() if key != "view"}
+        for manifest, message in ((without, "web payload evidence fields differ"),
+                                  ({**without, "view": {}}, "web payload evidence has no View library")):
+            with self.subTest(message):
+                self.rewrite_gpu_archive("web/manifest.json", manifest)
+                (self.gpu_output / "web-payload.json").write_text(
+                    json.dumps({**manifest, "output": self.evidence["output"]}))
+                for leftover in ("runner", "bin"):
+                    shutil.rmtree(self.root / leftover, ignore_errors=True)
+                result = self.run_finalizer()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
 
     def test_a_web_manifest_that_differs_from_the_evidence_is_refused(self) -> None:
         self.rewrite_gpu_archive("web/manifest.json", {**self.manifest, "backend": "other"})
