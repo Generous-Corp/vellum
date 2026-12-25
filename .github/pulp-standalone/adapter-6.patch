@@ -1,0 +1,36 @@
+diff --git a/tools/scripts/fetch_skia_for_release.py b/tools/scripts/fetch_skia_for_release.py
+index 7527609254..1d12c0f190 100755
+--- a/tools/scripts/fetch_skia_for_release.py
++++ b/tools/scripts/fetch_skia_for_release.py
+@@ -1001,7 +1001,9 @@ def _main(argv: list[str], *, candidate_m161: bool = False,
+             print(f"ERROR: {error}", file=sys.stderr)
+             return 1
+         if print_cache_dest:
+-            print(resolved)
++            # Forward slashes: CMake writes this path into install scripts, where a
++            # Windows backslash is an escape character.
++            print(resolved.as_posix())
+             return 0
+         return publish_keyed_cache(
+             matrix_platform, cache_root, lock_timeout or 300.0, keyed_asset["sha256"],
+diff --git a/tools/scripts/test_fetch_skia_for_release.py b/tools/scripts/test_fetch_skia_for_release.py
+index 5b22c0ac88..d36f131fef 100644
+--- a/tools/scripts/test_fetch_skia_for_release.py
++++ b/tools/scripts/test_fetch_skia_for_release.py
+@@ -267,6 +267,16 @@ class ExpectedLibraryPath(unittest.TestCase):
+                 # One shared cache generation and one separate staged fetch per spelling.
+                 self.assertEqual(obtain.call_count, 3)
+ 
++    def test_cache_dest_is_printed_with_forward_slashes(self):
++        # CMake copies it into cmake_install.cmake, which cannot parse C:\Users.
++        windows = pathlib.PureWindowsPath(r"C:\Users\me\.cache\pulp\skia\windows-x64")
++        output = io.StringIO()
++        with mock.patch.object(fetch_skia, "keyed_cache_dest", return_value=windows), \
++             contextlib.redirect_stdout(output):
++            self.assertEqual(fetch_skia.main(["fetch", "windows-x64", "--cache-root", "cache",
++                                              "--print-cache-dest"]), 0)
++        self.assertEqual(output.getvalue().strip(), "C:/Users/me/.cache/pulp/skia/windows-x64")
++
+     def test_darwin_arm64(self):
+         p = fetch_skia.expected_library_path("darwin-arm64")
+         self.assertEqual(
