@@ -2,6 +2,7 @@
 // pointer on the window, unless a case is about one call of the protocol.
 
 #include "framework_test.hpp"
+#include "windows_test_window.hpp"
 
 #include "../../framework/core/view/platform/win/editor_drop_target.hpp"
 #include "../../framework/core/view/platform/win/win_file_drag.hpp"
@@ -9,6 +10,7 @@
 #include <vellum/view/plugin_view_host.hpp>
 
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <memory>
@@ -51,8 +53,8 @@ struct Editor {
 
     explicit Editor(float with_scale = 1.0f) : scale(with_scale) {
         parent = CreateWindowExW(WS_EX_TOPMOST, L"STATIC", L"editor parent",
-                                 WS_POPUP | WS_VISIBLE, 40, 40, 900, 700, nullptr, nullptr,
-                                 GetModuleHandleW(nullptr), nullptr);
+                                 WS_POPUP | WS_VISIBLE | SS_NOTIFY, 40, 40, 900, 700, nullptr,
+                                 nullptr, GetModuleHandleW(nullptr), nullptr);
         root.set_bounds({0, 0, 400, 300});
         auto child = std::make_unique<Slot>();
         slot = child.get();
@@ -76,25 +78,68 @@ struct Editor {
     }
 };
 
-// Lets the drag run over the window for a few steps, then drops.
+constexpr ULONGLONG drag_limit_ms = 10'000;
+
+// Lets the drag run over the window for a few steps, then drops. Cancels a drag
+// that takes too long.
 class ShortDrag final : public win_drag::PulpWinDropSource {
 public:
     HRESULT STDMETHODCALLTYPE QueryContinueDrag(BOOL, DWORD) override {
+        if (GetTickCount64() - start_ > drag_limit_ms) return DRAGDROP_S_CANCEL;
         return ++steps_ > 4 ? DRAGDROP_S_DROP : S_OK;
     }
 
 private:
+    const ULONGLONG start_ = GetTickCount64();
     int steps_ = 0;
 };
+
+// Gives the editor's registered target the calls that Windows makes during a
+// drag with the pointer at `point`. For a desktop where Windows would give them
+// to another window.
+DWORD drag_without_windows(const Editor& e, IDataObject* data, int x, int y, DWORD allowed) {
+    const POINT point = e.on_screen(x, y);
+    // Where OLE keeps the target that RegisterDragDrop was given.
+    auto* target = static_cast<IDropTarget*>(GetPropW(e.window(), L"OleDropTargetInterface"));
+    CHECK(target != nullptr);
+    if (!target) return DROPEFFECT_NONE;
+    target->AddRef();
+    const POINTL at{point.x, point.y};
+    DWORD effect = allowed;
+    CHECK(target->DragEnter(data, MK_LBUTTON, at, &effect) == S_OK);
+    effect = allowed;
+    CHECK(target->DragOver(MK_LBUTTON, at, &effect) == S_OK);
+    if (effect & allowed) {
+        effect = allowed;
+        CHECK(target->Drop(data, 0, at, &effect) == S_OK);
+    } else {
+        CHECK(target->DragLeave() == S_OK);
+        effect = DROPEFFECT_NONE;
+    }
+    target->Release();
+    return effect;
+}
 
 // Drags `data` to a logical position and drops it. Returns what the target did.
 DWORD drag(const Editor& e, IDataObject* data, int x, int y, DWORD allowed) {
     const POINT point = e.on_screen(x, y);
+    if (framework_test::window_in_front(e.window(), point)) {
+        std::printf("  not checked: the drag through Windows, another window would get it\n");
+        return drag_without_windows(e, data, x, y, allowed);
+    }
     SetCursorPos(point.x, point.y);
-    // The drag loop only looks again when the mouse moves.
+    // The drag loop only looks again when the mouse moves. If it never does,
+    // nothing ends the drag, so the test ends itself.
     std::atomic<bool> done{false};
     std::thread mover([&] {
-        for (int i = 0; !done && i < 500; ++i) {
+        const ULONGLONG start = GetTickCount64();
+        for (int i = 0; !done; ++i) {
+            if (GetTickCount64() - start > drag_limit_ms + 5'000) {
+                framework_test::window_in_front(e.window(), point);
+                std::printf("FAIL the drag did not end\n");
+                std::fflush(stdout);
+                std::_Exit(1);
+            }
             mouse_event(MOUSEEVENTF_MOVE, i % 2 ? 1 : static_cast<DWORD>(-1), 0, 0, 0);
             Sleep(10);
         }
@@ -107,6 +152,7 @@ DWORD drag(const Editor& e, IDataObject* data, int x, int y, DWORD allowed) {
     source->Release();
     std::printf("drag result %#lx effect %lu\n", static_cast<unsigned long>(result),
                 static_cast<unsigned long>(effect));
+    CHECK(result != DRAGDROP_S_CANCEL);
     return effect;
 }
 
@@ -114,7 +160,9 @@ IDataObject* files(const std::vector<std::string>& paths) {
     return new win_drag::PulpWinFileDataObject(win_drag::make_hdrop_global(paths));
 }
 
-FRAMEWORK_TEST(dropped_files_reach_the_view_under_the_pointer) {
+using Drag = DWORD (*)(const Editor&, IDataObject*, int, int, DWORD);
+
+void check_drops_at_every_scale(Drag drag) {
     OleInitialize(nullptr);
     for (const float scale : {1.0f, 1.5f}) {
         Editor e(scale);
@@ -138,6 +186,14 @@ FRAMEWORK_TEST(dropped_files_reach_the_view_under_the_pointer) {
         data->Release();
     }
     OleUninitialize();
+}
+
+FRAMEWORK_TEST(dropped_files_reach_the_view_under_the_pointer) {
+    check_drops_at_every_scale(drag);
+}
+
+FRAMEWORK_TEST(the_registered_target_finds_the_view_at_a_point_of_the_screen) {
+    check_drops_at_every_scale(drag_without_windows);
 }
 
 FRAMEWORK_TEST(a_window_takes_drops_only_while_attached) {
