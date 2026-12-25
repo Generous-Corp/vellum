@@ -1,15 +1,13 @@
 // PluginViewHost::stop_input() in the routing that every editor host shares.
 // The macOS and Windows hosts run the same scenes in their own tests.
 
-// timing-stress-exempt: the sleeps only give a 20 ms long press time to pass; a longer one changes nothing.
-
 #include "stopped_input_scenes.hpp"
 
+#include <vellum/view/host_frame_pump.hpp>
 #include <vellum/view/plugin_key_routing.hpp>
 #include <vellum/view/pointer_dispatch.hpp>
 #include <vellum/view/ui_components.hpp>
 
-#include <chrono>
 #include <cstddef>
 #include <cstring>
 #include <memory>
@@ -22,8 +20,13 @@ using namespace framework_test;
 
 class RoutingHost final : public PluginViewHost {
 public:
-    explicit RoutingHost(View& root) : pointer(root) {}
-    ~RoutingHost() override { end_press(); }
+    explicit RoutingHost(View& root) : pointer(root), root_(root) {
+        root.set_frame_clock(&clock);
+    }
+    ~RoutingHost() override {
+        end_press();
+        root_.set_frame_clock(nullptr);
+    }
     NativeViewHandle native_handle() override { return nullptr; }
     void attach_to_parent(NativeViewHandle) override {}
     void detach() override { end_press(); }
@@ -39,6 +42,10 @@ private:
 
 public:
     HostPointerSession pointer;
+    FrameClock clock;
+
+private:
+    View& root_;
 };
 
 struct Factory {
@@ -57,6 +64,7 @@ void open_routing_host(View& root, const std::function<void(InputDriver&)>& step
     CHECK(host != nullptr);
     if (!host) return;
     HostPointerSession& pointer = static_cast<RoutingHost*>(host.get())->pointer;
+    FrameClock& clock = static_cast<RoutingHost*>(host.get())->clock;
     int handed_on = 0;
     InputDriver driver;
     driver.host = host.get();
@@ -75,8 +83,7 @@ void open_routing_host(View& root, const std::function<void(InputDriver&)>& step
     };
     driver.keys_handed_on = [&] { return handed_on; };
     driver.frames = [&] {
-        std::this_thread::sleep_for(std::chrono::milliseconds(30));
-        root.advance_gesture_recognizers();
+        advance_host_frame(&root, clock, 1.0f / 60);
         (void)settle_stationary_hover_for_frame(root, false);
     };
     driver.close = [&] { host.reset(); };

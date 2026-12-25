@@ -1,6 +1,6 @@
 // PluginViewHost::stop_input() on the Windows editor host.
 
-// timing-stress-exempt: the waits only let frames and a 20 ms long press happen; a longer one changes nothing.
+// timing-stress-exempt: the waits only let frames happen; a longer one changes nothing.
 
 #include <vellum/platform/win32_sane.hpp>
 

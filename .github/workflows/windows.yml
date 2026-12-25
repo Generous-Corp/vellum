@@ -135,27 +135,46 @@ jobs:
               || { echo "::error::$option must be $WINDOWS_MIRROR_GPU"; exit 1; }
           done
 
-      - name: The accessibility test on a screen that it may use and on one that it may not
+      - name: Stopped input, as it is and with a long press that does not ask for the stop
         shell: bash
         run: |
           set +e -uo pipefail
           logs="$(cygpath -u "$RUNNER_TEMP")"; bad=0
-          cmake --build build-windows --config Release --parallel 4 --target vellum-skia-icu-data \
-            vellum-framework-windows-accessibility-test > "$logs/build.log" 2>&1 \
-            || { grep -A12 -E "error|Error" "$logs/build.log" | head -60; exit 1; }
-          run() { # label runner-environment
-            RUNNER_ENVIRONMENT="$2" ctest --test-dir build-windows -C Release --verbose --no-tests=error \
-              --timeout 600 -R '^vellum\.framework\.windows-accessibility$' > "$logs/$1.log" 2>&1
-            code=$?
-            echo "== $1: ctest exit $code"
-            grep -E "PASS|FAIL|SKIP|cases,|not checked|at the point|above the test|Test +#" "$logs/$1.log" | cut -c1-220
-            [ "$code" -eq 0 ] || bad=1
+          build() {
+            cmake build-windows > "$logs/configure.log" 2>&1 || { tail -40 "$logs/configure.log"; exit 1; }
+            cmake --build build-windows --config Release --parallel 4 --target vellum-skia-icu-data \
+              vellum-framework-stop-input-test vellum-framework-windows-editor-stop-input-test > "$logs/build.log" 2>&1 \
+              || { grep -A12 -E "error|Error" "$logs/build.log" | head -60; exit 1; }
           }
-          run may-use-the-screen github-hosted
-          run may-not-use-the-screen self-hosted
-          # There the test's windows let the point through, for every scale of both cases.
-          [ "$(grep -c "not checked: the element under a point" "$logs/may-not-use-the-screen.log")" -eq 6 ] \
-            || { echo "::error::a window that must not be seen took the point"; bad=1; }
+          run() { # label test
+            ctest --test-dir build-windows -C Release --verbose --no-tests=error \
+              --timeout 600 -R "^vellum\.framework\.$2\$" > "$logs/run.log" 2>&1
+            code=$?
+            echo "== $1, $2: ctest exit $code"
+            grep -E "PASS|FAIL|SKIP|cases,|scene [0-9]|Test +#" "$logs/run.log" | cut -c1-200
+          }
+          build
+          for test in stop-input windows-editor-stop-input; do
+            for round in 1 2 3; do run "as it is" "$test"; [ "$code" -eq 0 ] || bad=1; done
+          done
+          python3 - <<'PY'
+          p = "framework/core/view/src/view.cpp"
+          s = open(p, encoding="utf-8", newline="").read()
+          a = "    if (drop_stopped_input()) return;\n    if (gesture_arbiter_)\n        gesture_arbiter_->advance_time"
+          assert s.count(a) == 1
+          open(p, "w", encoding="utf-8", newline="").write(s.replace(a, a.split("\n", 1)[1]))
+          PY
+          git diff --unified=0 | grep "^[-+] "
+          build
+          for test in stop-input windows-editor-stop-input; do
+            for round in 1 2 3; do
+              run "control" "$test"
+              [ "$code" -ne 0 ] || { echo "::error::the control passed"; bad=1; }
+              [ "$(grep -cE "scene 4 .*stop 1:" "$logs/run.log")" -eq 5 ] \
+                && [ "$(grep -cE "scene [0-9]+ end" "$logs/run.log")" -eq 5 ] \
+                || { echo "::error::the control failed in other scenes than the five"; bad=1; }
+            done
+          done
           exit "$bad"
 
       - name: Upload test results

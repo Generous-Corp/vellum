@@ -8,6 +8,7 @@
 #include "test_layout.hpp"
 
 #include <vellum/view/drag_drop.hpp>
+#include <vellum/view/frame_clock.hpp>
 #include <vellum/view/gesture.hpp>
 #include <vellum/view/plugin_view_host.hpp>
 #include <vellum/view/view.hpp>
@@ -60,10 +61,13 @@ public:
             listen(add_gesture_recognizer(std::move(pan)));
         } else if (scene == InputScene::long_press) {
             auto hold = std::make_unique<LongPressRecognizer>();
-            hold->set_min_duration(0.02);
+            hold->set_min_duration(60);  // until make_long_press_due()
+            hold_ = hold.get();
             listen(add_gesture_recognizer(std::move(hold)));
         }
     }
+    // The next step of a frame that still advances the press begins it.
+    void make_long_press_due() { hold_->set_min_duration(0); }
     void on_mouse_down(vellum::view::Point) override {
         ++calls_;
         if (scene_ != InputScene::tree_drag) return;
@@ -105,6 +109,7 @@ public:
 private:
     int& calls_;
     InputScene scene_;
+    vellum::view::LongPressRecognizer* hold_ = nullptr;
 };
 
 using OpenEditor = std::function<void(vellum::view::View& root,
@@ -144,12 +149,33 @@ inline void check_input_scene(const OpenEditor& open, InputScene scene, InputEnd
             CHECK(calls > 0);
             const int before = calls;
             const int handed_on = driver.keys_handed_on();
-            if (stop) {
+            const auto stop_input = [&] {
                 bool supported = false;
                 std::thread([&] { supported = driver.host->stop_input(); }).join();
                 CHECK(supported);
                 CHECK(driver.host->input_stopped());
                 CHECK(calls == before);
+            };
+            if (scene == InputScene::long_press && more_input) {
+                // In the middle of a frame: advancing the press is the next thing
+                // that frame does, so nothing else can forget the press first.
+                FrameClock* clock = root.frame_clock();
+                CHECK(clock != nullptr);
+                if (!clock) return;
+                bool due = false;
+                const int id = clock->subscribe([&](float) {
+                    if (stop) stop_input();
+                    (child ? *child : listening_root).make_long_press_due();
+                    due = true;
+                    return false;
+                });
+                // The first frame can be late on a busy machine.
+                for (int wait = 0; wait < 200 && !due; ++wait) driver.frames();
+                CHECK(due);
+                if (!due) clock->unsubscribe(id);
+                CHECK((calls > before) == !stop);
+            } else if (stop) {
+                stop_input();
             }
             if (more_input) {
                 driver.frames();
