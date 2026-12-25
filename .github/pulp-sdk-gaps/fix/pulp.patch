@@ -107,7 +107,7 @@ index 0000000000000000000000000000000000000000..60ec0d1b3786670ac246fb6396c22873
 +}
 diff --git a/.github/vellum-export-events/20261225-pulp-native-links-and-dialogs.json b/.github/vellum-export-events/20261225-pulp-native-links-and-dialogs.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..20ece4b8af95f5d915f536313aa4d68519a4f560
+index 0000000000000000000000000000000000000000..39819bca9a8bbb1ea17e03d17913fafebb473d64
 --- /dev/null
 +++ b/.github/vellum-export-events/20261225-pulp-native-links-and-dialogs.json
 @@ -0,0 +1,24 @@
@@ -132,7 +132,7 @@ index 0000000000000000000000000000000000000000..20ece4b8af95f5d915f536313aa4d685
 +  "vellum_needs_basis": "vellum_ref",
 +  "vellum_ref": "Generous-Corp/vellum#1603",
 +  "covers_commits": [
-+    "19049f62642244f1c9006ad6c9d3cb90be72b4df"
++    "acb0b7cc9134e3f0e11a4ea4c6f7c87323475fde"
 +  ]
 +}
 diff --git a/.github/workflows/install-consumer-smoke.yml b/.github/workflows/install-consumer-smoke.yml
@@ -159,6 +159,19 @@ index 79c74f2a97ad202faec901b1189955e2fba05153..432e52cf217a1e0d44b36b34ee15c4e4
 +        if: runner.os == 'Linux'
 +        run: tools/ci/documented_packages_smoke.sh "${RUNNER_TEMP}/pulp-install"
          shell: bash
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 8411500d9419a11d003e60ec83d3171abd63367f..ff035fd1e5410f877a6e61923bcfc6fc9e0d3f05 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -454,7 +454,7 @@ if(MSVC AND NOT DEFINED CMAKE_MSVC_RUNTIME_LIBRARY)
+ endif()
+ 
+ if(WIN32)
+-    add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN)
++    add_compile_definitions(NOMINMAX= WIN32_LEAN_AND_MEAN)
+ endif()
+ 
+ # ── Build acceleration (optional) ──────────────────────────────────────────
 diff --git a/DEPENDENCIES.md b/DEPENDENCIES.md
 index 377c8be405767c70cbea78e2aaa3d6b4d6cb3b43..f248ed19dc0d4eeae2ffb5fe67f2d59295dd9701 100644
 --- a/DEPENDENCIES.md
@@ -631,6 +644,19 @@ index 4d5c6184ee8b43d969afc213d1b40830ddac305d..6157e0f51781b9d7bcae31326c5ed0fe
  bool jack_is_available();
  
  /// AudioSystem wrapper that routes create_device() to JackDevice when
+diff --git a/core/host/CMakeLists.txt b/core/host/CMakeLists.txt
+index 9d27578d9cd361bda67b6e6b6b72e6b4cf3392a0..846a465c01165289e61585c32f7e55f13eaac37c 100644
+--- a/core/host/CMakeLists.txt
++++ b/core/host/CMakeLists.txt
+@@ -237,7 +237,7 @@ if(TARGET lv2-headers)
+             _DARWIN_C_SOURCE HAVE_POSIX_FADVISE=0)
+     elseif(WIN32)
+         target_compile_definitions(pulp-host-lilv PRIVATE
+-            WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
++            WIN32_LEAN_AND_MEAN NOMINMAX= _CRT_SECURE_NO_WARNINGS)
+     elseif(ANDROID)
+         # Bionic declares copy_file_range only from API 34, but zix's detection
+         # assumes any __linux__ target has it. Use zix's read/write fallback.
 diff --git a/core/platform/CMakeLists.txt b/core/platform/CMakeLists.txt
 index 3fa3777deebdb1a5db54194de2256e9ecafb0a18..12cd8a7130dcd38eccba45ed65fed9521e9284e0 100644
 --- a/core/platform/CMakeLists.txt
@@ -652,7 +678,7 @@ index 3fa3777deebdb1a5db54194de2256e9ecafb0a18..12cd8a7130dcd38eccba45ed65fed952
      )
      # dbus.cpp dlopen's libdbus-1 at runtime — needs libdl for dlopen/dlsym.
 diff --git a/core/platform/include/pulp/platform/file_dialog.hpp b/core/platform/include/pulp/platform/file_dialog.hpp
-index 93e8f3a28532fd6eafb9537488701501461d5768..9e01c337f5890d3ca2e9d5c2eb1e2ccf4cf3d840 100644
+index 93e8f3a28532fd6eafb9537488701501461d5768..7f37b24fb938250ccc0cd31a40b6875107950a2f 100644
 --- a/core/platform/include/pulp/platform/file_dialog.hpp
 +++ b/core/platform/include/pulp/platform/file_dialog.hpp
 @@ -154,14 +154,21 @@ public:
@@ -667,7 +693,8 @@ index 93e8f3a28532fd6eafb9537488701501461d5768..9e01c337f5890d3ca2e9d5c2eb1e2ccf
 +    // install_native_backend() call is needed. Each returns at
      // once; `done` runs later, exactly once, on the main thread, unless the
      // MainThreadScope is destroyed first, which closes the panel and drops
-     // `done`. Cancelling gives an empty result. Without a native or async
+-    // `done`. Cancelling gives an empty result. Without a native or async
++    // `done`, or the host has withdrawn its run loop by then, which drops it. Cancelling gives an empty result. Without a native or async
      // backend the empty result is delivered asynchronously too, except where
      // there is no main-thread backend at all (main_thread_supported() is
 -    // false): then `done` runs inline, before the call returns.
@@ -3358,3 +3385,25 @@ index 9a7abbb197b3096def82ce840609e4e6f3ed8d48..720657ec8a7476ccf3b434eea7f91307
      endif()
      set(PULP_${target}_CORE_OBJECTS "" CACHE INTERNAL "")
      # Bundle formats use the same editor host as ordinary non-native plugins.
+diff --git a/tools/editor-open/CMakeLists.txt b/tools/editor-open/CMakeLists.txt
+index a456e41829b557b5e642067e37305f2acb694657..177c0011501d22b44c8b71aa391405da6257b971 100644
+--- a/tools/editor-open/CMakeLists.txt
++++ b/tools/editor-open/CMakeLists.txt
+@@ -60,7 +60,7 @@ endif()
+ if(WIN32 AND TARGET clap)
+     add_executable(pulp-editor-ab-probe editor_ab_probe_win.cpp)
+     target_compile_features(pulp-editor-ab-probe PRIVATE cxx_std_20)
+-    target_compile_definitions(pulp-editor-ab-probe PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
++    target_compile_definitions(pulp-editor-ab-probe PRIVATE NOMINMAX= WIN32_LEAN_AND_MEAN)
+     target_link_libraries(pulp-editor-ab-probe PRIVATE clap user32 psapi)
+     if(MINGW)
+         target_link_options(pulp-editor-ab-probe PRIVATE -municode)
+@@ -69,7 +69,7 @@ if(WIN32 AND TARGET clap)
+     if(PULP_BUILD_TESTS)
+         add_library(pulp-editor-ab-fixture MODULE fixture/editor_ab_fixture_win.cpp)
+         target_compile_features(pulp-editor-ab-fixture PRIVATE cxx_std_20)
+-        target_compile_definitions(pulp-editor-ab-fixture PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
++        target_compile_definitions(pulp-editor-ab-fixture PRIVATE NOMINMAX= WIN32_LEAN_AND_MEAN)
+         target_link_libraries(pulp-editor-ab-fixture PRIVATE clap user32 gdi32)
+         set_target_properties(pulp-editor-ab-fixture PROPERTIES
+             PREFIX "" SUFFIX ".clap" OUTPUT_NAME EditorAbFixture)

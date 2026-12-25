@@ -11,10 +11,13 @@ b pulp-test-windows-native-dialogs pulp-test-platform-dialog-delivery pulp-test-
 exe() { find build -name "$1.exe" -type f | head -1; }
 bad=0
 export PULP_TEST_NATIVE_DIALOGS=1
+no_redefinition() { if grep -n "C4005" ../build*.log | grep -i NOMINMAX | head -5 | grep .; then echo "NOMINMAX is redefined"; bad=1; else echo "no NOMINMAX redefinition warning"; fi; }
+no_redefinition
 say "native dialogs"
 timeout 180 "$(exe pulp-test-windows-native-dialogs)" --durations yes 2>&1 | tail -60; [ "${PIPESTATUS[0]}" = 0 ] || bad=1
 for n in pulp-test-platform-dialog-delivery pulp-test-platform-win32-main-thread pulp-test-group-core-platform pulp-test-nsis-installer; do say $n; a=(); [ $n != pulp-test-group-core-platform ] || a=("[file-dialog]"); timeout 180 "$(exe $n)" ${a[@]+"${a[@]}"} > ../t.log 2>&1 || { echo "FAILED"; bad=1; }; tail -25 ../t.log; done
 b pulp-cli
+no_redefinition
 say "installer: an old x86 install first, then the new one over it"
 command -v makensis || export PATH="/c/Program Files (x86)/NSIS:$PATH"; makensis //VERSION || { choco install nsis -y --no-progress | tail -2; makensis //VERSION; }
 w=/c/w; mkdir -p $w/cli "$w/ship/build/VST3/Gain Demo.vst3/Contents/x86_64-win" $w/ship/build/CLAP
@@ -54,6 +57,7 @@ control "sent messages are not answered" "WAIT_OBJECT_0 + 1)" "WAIT_OBJECT_0 + 9
 control "COM calls are not answered" "if (apartment &&" "if (false && apartment &&" "the wait for a dialog's thread*"
 say "SDK consumer"
 cmake --build build --parallel 4 --target pulp-sdk-install-dependencies -- -k 0 > ../build2.log 2>&1 || { grep -nE "error|FAILED|unresolved|ninja:" ../build2.log | cut -c1-400 | head -40; exit 1; }
+no_redefinition
 cmake --install build --prefix C:/w/sdk > ../install.log 2>&1 || { tail -40 ../install.log; exit 1; }
 cp -R "$here/probe" $w/probe; cp -R "$here/nominmax" $w/nominmax; cd $w
 cmake -S probe -B pb -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=C:/w/sdk -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl > pb.log 2>&1 && cmake --build pb >> pb.log 2>&1 || { tail -25 pb.log; exit 1; }
