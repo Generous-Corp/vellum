@@ -1276,6 +1276,32 @@ class WindowsInertnessTest(unittest.TestCase):
         with self.assertRaisesRegex(vi.EvidenceError, "unresolved ordinal 2"):
             self.run_verify()
 
+    def test_only_listed_windows_functions_may_be_imported_by_ordinal(self):
+        def consumer(library, *ordinals):
+            return pe_fixture(dll=False, imports=(
+                (self.canvas.name.encode(), (1,)), (library, ordinals)))
+        with mock.patch.dict(WINDOWS_SYMBOLS, {b"SysAllocString": "SysAllocString",
+                                               b"VariantClear": "VariantClear"}):
+            self.consumer.write_bytes(consumer(b"OLEAUT32.dll", 2, 9))
+            proof = self.run_verify()
+            self.assertTrue(all(proof["checks"].values()), proof["findings"])
+            for library, ordinal in ((b"OLEAUT32.dll", 9999), (b"unknown.dll", 9)):
+                with self.subTest(library=library, ordinal=ordinal):
+                    self.consumer.write_bytes(consumer(library, ordinal))
+                    with self.assertRaisesRegex(
+                            vi.EvidenceError,
+                            f"unresolved ordinal {ordinal} in {library.decode().lower()}"):
+                        self.run_verify()
+
+    def test_a_packaged_dll_is_looked_up_even_under_a_windows_name(self):
+        # The packaged DLL's own exports decide, never the list of Windows functions.
+        packaged = vi.pe_symbols.PEImage(pe_fixture(exports=(b"own",)))
+        importer = vi.pe_symbols.PEImage(pe_fixture(dll=False, imports=((b"oleaut32.dll", (1,)),)))
+        self.assertEqual({b"own"}, importer.references({b"oleaut32.dll": packaged}))
+        importer = vi.pe_symbols.PEImage(pe_fixture(dll=False, imports=((b"oleaut32.dll", (9,)),)))
+        with self.assertRaisesRegex(vi.pe_symbols.WindowsSymbolError, "unresolved ordinal 9"):
+            importer.references({b"oleaut32.dll": packaged})
+
     def test_malformed_pe_is_unusable(self):
         self.canvas.write_bytes(self.canvas.read_bytes()[:0x220])
         with self.assertRaisesRegex(vi.EvidenceError, "truncated PE section"):

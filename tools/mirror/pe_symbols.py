@@ -18,6 +18,18 @@ class WindowsSymbolError(ValueError):
 MACHINES = {"windows-x64": 0x8664, "windows-arm64": 0xAA64}
 
 
+# Windows import libraries name these functions by number only. The numbers are
+# part of the DLL's published interface and the same on every architecture.
+SYSTEM_ORDINALS = {
+    b"oleaut32.dll": {
+        2: b"SysAllocString", 3: b"SysReAllocString", 4: b"SysAllocStringLen",
+        5: b"SysReAllocStringLen", 6: b"SysFreeString", 7: b"SysStringLen",
+        8: b"VariantInit", 9: b"VariantClear", 10: b"VariantCopy",
+        11: b"VariantCopyInd", 12: b"VariantChangeType",
+    },
+}
+
+
 class PEImage:
     """The named exports, forwarders, and ordinary and delay imports of a PE32+ image."""
 
@@ -167,7 +179,11 @@ class PEImage:
             if isinstance(target, bytes):
                 names.add(target)
             else:
-                resolved = images[library].exports.get(target) if library in images else None
+                if library in images:
+                    resolved = images[library].exports.get(target)
+                else:
+                    name = SYSTEM_ORDINALS.get(library, {}).get(target)
+                    resolved = {name} if name else None
                 if not resolved:
                     raise WindowsSymbolError(f"unresolved ordinal {target} in {library.decode('ascii')}")
                 names.update(resolved)
