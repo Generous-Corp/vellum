@@ -165,6 +165,7 @@
       "vellum.framework.selection-delimiter-only-except-list-fails",
       "vellum.framework.selection-empty-except-list-fails",
       "vellum.framework.selection-without-names-fails",
+      "vellum.framework.shader-widget-placeholder",
       "vellum.framework.singleton-across-images",
       "vellum.framework.skp-capture",
       "vellum.framework.stationary-hover",
