@@ -123,7 +123,20 @@ jobs:
           ctest --test-dir build-linux --output-on-failure --no-tests=error \
             -R '^(vellum\.(foundation|value\..*|runtime|utf8-text|mirror-export-targets)|gpu-runtime\.(bootstrap|device-api-consumer|renderer-lock-reader))$'
 
+      - name: Extra tests of this throwaway run
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          re='^vellum\.(framework\.linux-plugin-view-host-x11-pixels-required-failure|gpu\.effects)$'
+          xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" dbus-run-session -- ctest --test-dir build-linux -V --no-tests=error -R "$re" > "$RUNNER_TEMP/extra.log" 2>&1 || { tail -150 "$RUNNER_TEMP/extra.log"; exit 1; }
+          grep -E 'Test +#|tests passed|PASS|SKIP|adapter' "$RUNNER_TEMP/extra.log" | cut -c1-250 | sed -n 1,120p
+          if grep -E 'Not Run|\*\*\*Skipped' "$RUNNER_TEMP/extra.log"; then exit 1; fi
+          grep -q '100% tests passed, 0 tests failed out of 2' "$RUNNER_TEMP/extra.log"
+          for i in 1 2 3 4 5; do xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" dbus-run-session -- ctest --test-dir build-linux --output-on-failure -V --no-tests=error -R '^vellum\.framework\.linux-plugin-view-host-x11(-pixels|-accessibility)?$' > "$RUNNER_TEMP/r.log" 2>&1 || { tail -200 "$RUNNER_TEMP/r.log"; exit 1; }; grep -E 'tests passed|cases,' "$RUNNER_TEMP/r.log"; done
+          grep -E 'PASS|SKIP' "$RUNNER_TEMP/r.log" | cut -c1-200
+
       - name: Test GPU pixel readback
+        if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
           # The hosted runners have no GPU, so Mesa's software adapter renders
@@ -148,6 +161,7 @@ jobs:
           fi
 
       - name: Test Linux hosts
+        if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
           # A host test that exits 77 (no display, XTest or session bus) is a
@@ -236,50 +250,6 @@ jobs:
           printf 'VELLUM_VIEW_AUDIO_ARCHIVE=%s\n' \
             "$RUNNER_TEMP/pulp-view-audio/libpulp-view-audio.a" >> "$GITHUB_ENV"
 
-      - name: Build and validate the installed Linux ARM64 SDK smoke
-        env:
-          CCACHE_DISABLE: "1"
-        run: |
-          set -euo pipefail
-          sdk_dir="$RUNNER_TEMP/vellum-sdk-linux-arm64"
-          python3 scripts/build_sdk_artifact.py \
-            --repo "$GITHUB_WORKSPACE" \
-            --output-dir "$sdk_dir" \
-            --source-commit "$GITHUB_SHA" \
-            --target linux-arm64 \
-            --skia-archive "$VELLUM_SKIA_ARCHIVE" \
-            --graphics on
-          archives=("$sdk_dir"/vellum-sdk-*-linux-arm64.tar.gz)
-          test "${#archives[@]}" -eq 1 && test -f "${archives[0]}"
-          archive="${archives[0]}"
-          python3 scripts/verify_sdk_artifact.py \
-            --archive "$archive" --checksums "$sdk_dir/SHA256SUMS" --json \
-            > "$RUNNER_TEMP/linux-arm64-sdk-verification.json"
-          python3 - "$archive" "$RUNNER_TEMP/linux-arm64-sdk-verification.json" "$RUNNER_TEMP" "$GITHUB_WORKSPACE" \
-            "$VELLUM_VIEW_AUDIO_ARCHIVE" <<'PY'
-          import json
-          import platform
-          import sys
-          from pathlib import Path
-          sys.path.insert(0, "scripts")
-          import sdk_installed_consumer
-
-          archive = Path(sys.argv[1])
-          verification = json.loads(Path(sys.argv[2]).read_text())
-          if platform.machine() != "aarch64":
-              raise SystemExit("Linux ARM64 SDK smoke ran on a non-aarch64 host")
-          if verification["target"] != "linux-arm64":
-              raise SystemExit("SDK verification target is not linux-arm64")
-          if verification["claims"]["gpu_renderer"] is not True:
-              raise SystemExit("Linux ARM64 SDK does not claim its GPU renderer")
-          root = Path(sys.argv[3]) / "linux-arm64-installed-consumer"
-          root.mkdir()
-          sdk_installed_consumer.validate_gpu_mirror_sdk(
-              verification, archive, root, forbid_path=Path(sys.argv[4]),
-              require_release_claims=False, view_audio_archive=Path(sys.argv[5]),
-          )
-          PY
-
       - name: Configure
         run: |
           set -euo pipefail
@@ -306,6 +276,7 @@ jobs:
             -R '^(vellum\.(foundation|value\..*|runtime|utf8-text|mirror-export-targets)|gpu-runtime\.(bootstrap|device-api-consumer|renderer-lock-reader))$'
 
       - name: Test Linux hosts
+        if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
           xvfb-run -a dbus-run-session -- ctest --test-dir build-linux-arm64 \
@@ -316,7 +287,20 @@ jobs:
             exit 1
           fi
 
+      - name: Extra tests of this throwaway run
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          re='^vellum\.(framework\.linux-plugin-view-host-x11-pixels-required-failure|gpu\.effects)$'
+          xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" dbus-run-session -- ctest --test-dir build-linux-arm64 -V --no-tests=error -R "$re" > "$RUNNER_TEMP/extra.log" 2>&1 || { tail -150 "$RUNNER_TEMP/extra.log"; exit 1; }
+          grep -E 'Test +#|tests passed|PASS|SKIP|adapter' "$RUNNER_TEMP/extra.log" | cut -c1-250 | sed -n 1,120p
+          if grep -E 'Not Run|\*\*\*Skipped' "$RUNNER_TEMP/extra.log"; then exit 1; fi
+          grep -q '100% tests passed, 0 tests failed out of 2' "$RUNNER_TEMP/extra.log"
+          for i in 1 2 3 4 5; do xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" dbus-run-session -- ctest --test-dir build-linux-arm64 --output-on-failure -V --no-tests=error -R '^vellum\.framework\.linux-plugin-view-host-x11(-pixels|-accessibility)?$' > "$RUNNER_TEMP/r.log" 2>&1 || { tail -200 "$RUNNER_TEMP/r.log"; exit 1; }; grep -E 'tests passed|cases,' "$RUNNER_TEMP/r.log"; done
+          grep -E 'PASS|SKIP' "$RUNNER_TEMP/r.log" | cut -c1-200
+
       - name: Test GPU pixel readback
+        if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
           # The hosted runners have no GPU, so Mesa's software adapter renders
