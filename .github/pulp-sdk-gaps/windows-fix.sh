@@ -38,14 +38,20 @@ ok test -f "$(cygpath -u "$un")"
 "$(cygpath -u "$un")" //S; sleep 8; echo "--- after uninstall"; state
 ok test ! -e "$C/VST3/Gain Demo.vst3"; ok test ! -e "$C/CLAP/Gain Demo.clap"
 if reg query "$key" //reg:64 > /dev/null 2>&1; then echo "NOT: the entry is gone"; bad=1; fi
-say "control: the worker does not answer sent messages"
-python - <<'P'
-p='core/platform/src/dialog_worker.hpp'; s=open(p,newline='').read(); a='WAIT_OBJECT_0 + 1)'
-assert s.count(a)==1; open(p,'w',newline='').write(s.replace(a,'WAIT_OBJECT_0 + 99)'))
+control() { # name old new test: that test must hang or fail without the line
+  say "control: $1"
+  python - "$2" "$3" <<'P'
+import sys
+p='core/platform/src/dialog_worker.hpp'; s=open(p,newline='').read(); a,b=sys.argv[1:]
+assert s.count(a)==1,a; open(p,'w',newline='').write(s.replace(a,b))
 P
-b pulp-test-windows-native-dialogs
-rc=0; timeout 60 "$(exe pulp-test-windows-native-dialogs)" "destroying the scope*" > ../c.log 2>&1 || rc=$?; tail -5 ../c.log; echo "exit $rc (124 is a hang)"
-git checkout -q -- core
+  b pulp-test-windows-native-dialogs
+  rc=0; timeout 60 "$(exe pulp-test-windows-native-dialogs)" "$4" > ../c.log 2>&1 || rc=$?; tail -5 ../c.log; echo "exit $rc (124 is a hang)"
+  [ $rc != 0 ] || { echo "control passed: the test cannot fail"; bad=1; }
+  git checkout -q -- core
+}
+control "sent messages are not answered" "WAIT_OBJECT_0 + 1)" "WAIT_OBJECT_0 + 99)" "destroying the scope closes the save*"
+control "COM calls are not answered" "if (apartment &&" "if (false && apartment &&" "the wait for a dialog's thread*"
 say "SDK consumer"
 cmake --build build --parallel 4 --target pulp-sdk-install-dependencies -- -k 0 > ../build2.log 2>&1 || { grep -nE "error|FAILED|unresolved|ninja:" ../build2.log | cut -c1-400 | head -40; exit 1; }
 cmake --install build --prefix C:/w/sdk > ../install.log 2>&1 || { tail -40 ../install.log; exit 1; }

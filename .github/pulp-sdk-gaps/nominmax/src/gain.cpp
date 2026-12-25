@@ -1,3 +1,4 @@
+#define NOMINMAX
 #include <windows.h>
 #include <pulp/format/processor.hpp>
 #include <algorithm>

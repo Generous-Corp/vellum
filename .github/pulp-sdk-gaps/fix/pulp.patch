@@ -105,6 +105,36 @@ index 0000000000000000000000000000000000000000..60ec0d1b3786670ac246fb6396c22873
 +  "disposition": "watch-only-no-authority",
 +  "authority_effect": "none"
 +}
+diff --git a/.github/vellum-export-events/20261225-pulp-native-links-and-dialogs.json b/.github/vellum-export-events/20261225-pulp-native-links-and-dialogs.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..20ece4b8af95f5d915f536313aa4d68519a4f560
+--- /dev/null
++++ b/.github/vellum-export-events/20261225-pulp-native-links-and-dialogs.json
+@@ -0,0 +1,24 @@
++{
++  "schema_version": 1,
++  "event_id": "20261225-pulp-native-links-and-dialogs",
++  "kind": "exported-path-change",
++  "created_at": "2026-12-25T00:40:45Z",
++  "receipt_export_id": "20261107-f0ac0a4ff392",
++  "paths": [
++    "core/platform/include/pulp/platform/file_dialog.hpp",
++    "core/platform/include/pulp/platform/open_url.hpp",
++    "core/platform/src/dialog_internal.hpp",
++    "core/platform/src/dialog_worker.hpp",
++    "core/platform/src/file_dialog_async.cpp",
++    "core/platform/src/platform_dialogs_stub.cpp",
++    "core/platform/src/reveal_in_file_manager.cpp",
++    "core/view/src/file_browser.cpp"
++  ],
++  "vellum_inherits": false,
++  "rationale": "Pulp now opens links and shows asynchronous file dialogs on Windows and Linux, and starts xdg-open without the host's LD_LIBRARY_PATH. Vellum has the same gaps in its own copy and ports the fix under its own issue rather than through a re-export.",
++  "vellum_needs_basis": "vellum_ref",
++  "vellum_ref": "Generous-Corp/vellum#1603",
++  "covers_commits": [
++    "19049f62642244f1c9006ad6c9d3cb90be72b4df"
++  ]
++}
 diff --git a/.github/workflows/install-consumer-smoke.yml b/.github/workflows/install-consumer-smoke.yml
 index 79c74f2a97ad202faec901b1189955e2fba05153..432e52cf217a1e0d44b36b34ee15c4e4af80b626 100644
 --- a/.github/workflows/install-consumer-smoke.yml
@@ -840,10 +870,10 @@ index 0000000000000000000000000000000000000000..bf617e00473333c35c1fd20ab8427e78
 +
 +} // namespace pulp::platform::detail
 diff --git a/core/platform/platform/win/file_dialog_win.cpp b/core/platform/platform/win/file_dialog_win.cpp
-index 410121480215ff3f71ac54da1a4e7c32b6579553..2483888d079f2510193852da591fbf916b8b7521 100644
+index 410121480215ff3f71ac54da1a4e7c32b6579553..5da187810f2bc07fb567bc66b07c835ea50063aa 100644
 --- a/core/platform/platform/win/file_dialog_win.cpp
 +++ b/core/platform/platform/win/file_dialog_win.cpp
-@@ -14,6 +14,9 @@
+@@ -14,12 +14,16 @@
  // resolved with __uuidof / IID_PPV_ARGS so we don't depend on the named GUID
  // constants in uuid.lib; only ole32 is linked.
  
@@ -853,7 +883,22 @@ index 410121480215ff3f71ac54da1a4e7c32b6579553..2483888d079f2510193852da591fbf91
  #include <pulp/platform/file_dialog.hpp>
  
  #ifndef WIN32_LEAN_AND_MEAN
-@@ -69,144 +72,124 @@ std::optional<std::string> item_path(IShellItem* item) {
+ #define WIN32_LEAN_AND_MEAN
+ #endif
+ #include <windows.h>
++#include <commctrl.h>   // TDM_CLICK_BUTTON
+ #include <shobjidl.h>   // IFileDialog, IFileOpenDialog, IShellItem(Array)
+ 
+ #include <pulp/platform/win/text_convert.hpp>
+@@ -27,6 +31,7 @@
+ #include <optional>
+ #include <filesystem>
+ #include <string>
++#include <string_view>
+ #include <vector>
+ 
+ namespace pulp::platform {
+@@ -69,144 +74,147 @@ std::optional<std::string> item_path(IShellItem* item) {
      return p;
  }
  
@@ -906,14 +951,36 @@ index 410121480215ff3f71ac54da1a4e7c32b6579553..2483888d079f2510193852da591fbf91
 -            result = item_path(item);
 -            item->Release();
 -        }
--    }
++void CALLBACK close_if_cancelled(HWND, UINT, UINT_PTR, DWORD) {
++    if (!t_dialog || !t_spec->cancelled->load(std::memory_order_relaxed))
++        return;
++    // A prompt on top, such as "replace the existing file?", has a loop of its
++    // own that Close does not end. Answer No to it first.
++    HWND own = nullptr;
++    IOleWindow* window = nullptr;
++    if (SUCCEEDED(t_dialog->QueryInterface(IID_PPV_ARGS(&window))) && window) {
++        window->GetWindow(&own);
++        window->Release();
+     }
 -    if (status) *status = hr;
 -    dlg->Release();
 -    return result;
-+void CALLBACK close_if_cancelled(HWND, UINT, UINT_PTR, DWORD) {
-+    // Close fails until the dialog is up; the next tick tries again.
-+    if (t_dialog && t_spec->cancelled->load(std::memory_order_relaxed))
-+        t_dialog->Close(HRESULT_FROM_WIN32(ERROR_CANCELLED));
++    EnumThreadWindows(
++        GetCurrentThreadId(),
++        [](HWND top, LPARAM dialog) -> BOOL {
++            wchar_t name[16] = {};
++            GetClassNameW(top, name, 16);
++            if (top != reinterpret_cast<HWND>(dialog) && IsWindowVisible(top) &&
++                std::wstring_view(name) == L"#32770") {
++                PostMessageW(top, TDM_CLICK_BUTTON, IDNO, 0); // a task dialog
++                PostMessageW(top, WM_COMMAND, IDNO, 0);       // a message box
++                PostMessageW(top, WM_CLOSE, 0, 0);            // one that can be cancelled
++            }
++            return TRUE;
++        },
++        reinterpret_cast<LPARAM>(own));
++    // Fails until the dialog is up; the next tick tries again.
++    t_dialog->Close(HRESULT_FROM_WIN32(ERROR_CANCELLED));
  }
  
 -// Multi-select folder picker.
@@ -1088,7 +1155,7 @@ index 410121480215ff3f71ac54da1a4e7c32b6579553..2483888d079f2510193852da591fbf91
      };
      return backend;
  }
-@@ -226,4 +209,43 @@ FileDialog::SaveCopyBackend make_win_file_dialog_save_copy_backend() {
+@@ -226,4 +234,43 @@ FileDialog::SaveCopyBackend make_win_file_dialog_save_copy_backend() {
      };
  }
  
@@ -1177,10 +1244,60 @@ index 0000000000000000000000000000000000000000..215822749b9ce6251659bf57a809f425
 +
 +} // namespace pulp::platform::detail
 diff --git a/core/platform/src/dialog_internal.hpp b/core/platform/src/dialog_internal.hpp
-index 1838af0e4eb07c1cfdc60816d553ad027f7a3544..5ff4c28c483e0584a04cdac493bcf3f74cbaad10 100644
+index 1838af0e4eb07c1cfdc60816d553ad027f7a3544..9aa661ad96838515e599735b9f623a4120c198a7 100644
 --- a/core/platform/src/dialog_internal.hpp
 +++ b/core/platform/src/dialog_internal.hpp
-@@ -111,7 +111,13 @@ inline void bind_to_scope(MainThreadScope& scope,
+@@ -24,6 +24,10 @@ namespace pulp::platform::detail {
+ struct DialogSessionState {
+     std::atomic<bool> open{true};
+     std::atomic<bool> finished{false};
++    // Set when the dialog finishes on a thread of its own. Its completion is
++    // then dropped rather than run there if nothing can be posted any more (a
++    // host withdrew its loop while the dialog was up).
++    bool off_main_thread = false;
+     // Closes what is showing so it finishes with its dismissed result.
+     // Main thread only.
+     std::function<void()> close;
+@@ -80,9 +84,11 @@ std::function<void(Result)> make_finisher(MainThreadScope& scope,
+             if (done)
+                 done(std::move(*box));
+         };
+-        deliver_or_inline(
++        const auto how = deliver_or_inline(
+             task, [&](std::function<void()> t) { return handle.post(std::move(t)); },
+-            [&] { return handle.alive(); });
++            [&] { return handle.alive() && !state->off_main_thread; });
++        if (how == Delivery::dropped)
++            state->open = false; // the scope still owns, and closes, the rest
+     };
+ }
+ 
+@@ -97,21 +103,28 @@ inline void bind_to_scope(MainThreadScope& scope,
+         state->close = nullptr;
+         return;
+     }
+-    std::weak_ptr<DialogSessionState> weak = state;
+-    state->teardown_id = scope.add_teardown([weak] {
+-        if (auto s = weak.lock()) {
+-            s->open = false;
+-            if (s->close) {
+-                auto close = std::move(s->close);
+-                s->close = nullptr;
+-                close();
+-            }
+-            s->resources = nullptr;
++    // The scope owns the state until the finisher's task removes this entry.
++    // The caller may have dropped its session, and a dialog's own thread must
++    // never hold the last reference: it would then destroy itself, with nothing
++    // waiting for it when the plug-in is unloaded.
++    state->teardown_id = scope.add_teardown([state] {
++        state->open = false;
++        if (state->close) {
++            auto close = std::move(state->close);
++            state->close = nullptr;
++            close();
+         }
++        state->resources = nullptr;
      });
  }
  
@@ -1197,10 +1314,10 @@ index 1838af0e4eb07c1cfdc60816d553ad027f7a3544..5ff4c28c483e0584a04cdac493bcf3f7
  std::function<void()> present_native_alert(NativeViewHandle parent, const AlertRequest& request,
 diff --git a/core/platform/src/dialog_worker.hpp b/core/platform/src/dialog_worker.hpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..7777715f450915870c831f90527ed4dd9917b351
+index 0000000000000000000000000000000000000000..a01516f93072f85dee364de7aabe1cefc06b45e9
 --- /dev/null
 +++ b/core/platform/src/dialog_worker.hpp
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,91 @@
 +#pragma once
 +
 +// A thread that shows one blocking native dialog for an asynchronous call.
@@ -1216,6 +1333,8 @@ index 0000000000000000000000000000000000000000..7777715f450915870c831f90527ed4dd
 +#define WIN32_LEAN_AND_MEAN
 +#endif
 +#include <windows.h>
++
++#include <combaseapi.h>
 +#endif
 +
 +namespace pulp::platform::detail {
@@ -1233,22 +1352,14 @@ index 0000000000000000000000000000000000000000..7777715f450915870c831f90527ed4dd
 +
 +    ~DialogWorker() {
 +        cancel();
-+        // A completion with no main thread to post to runs on this thread and
-+        // releases the dialog from there. A thread cannot join itself.
++        // The scope that opened the dialog owns this object and is destroyed on
++        // the main thread, so this is a safety net: a thread cannot join itself.
 +        if (thread_.get_id() == std::this_thread::get_id()) {
 +            thread_.detach();
 +            return;
 +        }
 +#if defined(_WIN32)
-+        // The dialog re-enables and activates its owner as it closes, which
-+        // sends messages to the thread waiting here. Answer them, or neither
-+        // thread moves again.
-+        HANDLE handle = thread_.native_handle();
-+        while (MsgWaitForMultipleObjects(1, &handle, FALSE, INFINITE, QS_SENDMESSAGE) ==
-+               WAIT_OBJECT_0 + 1) {
-+            MSG message;
-+            PeekMessageW(&message, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
-+        }
++        wait_answering_calls(thread_.native_handle());
 +#endif
 +        thread_.join();
 +    }
@@ -1268,13 +1379,38 @@ index 0000000000000000000000000000000000000000..7777715f450915870c831f90527ed4dd
 +    }
 +
 +  private:
++#if defined(_WIN32)
++    // The dialog re-enables and activates its owner as it closes, which sends
++    // messages to the thread waiting here, and a shell extension it loaded may
++    // call a COM object that lives on this thread. Answer both, or neither
++    // thread moves again.
++    static void wait_answering_calls(HANDLE thread) {
++        APTTYPE type{};
++        APTTYPEQUALIFIER qualifier{};
++        const bool apartment = SUCCEEDED(CoGetApartmentType(&type, &qualifier)) &&
++                               (type == APTTYPE_STA || type == APTTYPE_MAINSTA);
++        // COM calls to an apartment are posted messages that only COM's own wait
++        // serves; it answers sent messages too. The host's other posted messages
++        // stay queued, so it cannot re-enter an editor that is being destroyed.
++        DWORD index = 0;
++        if (apartment && SUCCEEDED(CoWaitForMultipleHandles(COWAIT_DISPATCH_CALLS, INFINITE, 1,
++                                                            &thread, &index)))
++            return;
++        while (MsgWaitForMultipleObjects(1, &thread, FALSE, INFINITE, QS_SENDMESSAGE) ==
++               WAIT_OBJECT_0 + 1) {
++            MSG message;
++            PeekMessageW(&message, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
++        }
++    }
++#endif
++
 +    DialogCancelFlag cancelled_{false}; // before thread_, which reads it
 +    std::thread thread_;
 +};
 +
 +} // namespace pulp::platform::detail
 diff --git a/core/platform/src/file_dialog_async.cpp b/core/platform/src/file_dialog_async.cpp
-index 791c7f84db68ba51eef6041d9cf3c3684a92a3d3..47e83d403724803821f73a1d5d372c9c867dda75 100644
+index 791c7f84db68ba51eef6041d9cf3c3684a92a3d3..b0915cfa766e40ea6b1190780e568d711b155295 100644
 --- a/core/platform/src/file_dialog_async.cpp
 +++ b/core/platform/src/file_dialog_async.cpp
 @@ -1,6 +1,6 @@
@@ -1285,7 +1421,7 @@ index 791c7f84db68ba51eef6041d9cf3c3684a92a3d3..47e83d403724803821f73a1d5d372c9c
  
  #include <pulp/platform/file_dialog.hpp>
  
-@@ -41,8 +41,49 @@ DialogSession settle(MainThreadScope& scope,
+@@ -41,8 +41,53 @@ DialogSession settle(MainThreadScope& scope,
      return DialogSession(state);
  }
  
@@ -1303,7 +1439,9 @@ index 791c7f84db68ba51eef6041d9cf3c3684a92a3d3..47e83d403724803821f73a1d5d372c9c
 +}
 +
 +// The blocking dialogs, which show nothing until a host installs a backend.
-+std::vector<std::string> open_blocking(const FileDialog::OpenRequest& r) {
++std::vector<std::string> open_blocking(MainThreadScope& scope, const FileDialog::OpenRequest& r) {
++    if (!scope.handle().alive())
++        return {}; // being destroyed, not merely without a loop
 +    if (r.choose_files)
 +        return r.multiple ? FileDialog::open_files(r.title, r.filters, r.default_path)
 +                          : one(FileDialog::open_file(r.title, r.filters, r.default_path));
@@ -1313,7 +1451,9 @@ index 791c7f84db68ba51eef6041d9cf3c3684a92a3d3..47e83d403724803821f73a1d5d372c9c
 +    return {};
 +}
 +
-+std::optional<std::string> save_blocking(const FileDialog::SaveRequest& r) {
++std::optional<std::string> save_blocking(MainThreadScope& scope, const FileDialog::SaveRequest& r) {
++    if (!scope.handle().alive())
++        return std::nullopt;
 +    return FileDialog::save_file(r.title, r.filters, r.default_path, r.default_name);
 +}
 +
@@ -1335,29 +1475,31 @@ index 791c7f84db68ba51eef6041d9cf3c3684a92a3d3..47e83d403724803821f73a1d5d372c9c
  void FileDialog::set_async_backend(AsyncBackend backend) {
      std::lock_guard<std::mutex> lock(g_async_mutex);
      g_async_backend = std::move(backend);
-@@ -84,6 +125,10 @@ DialogSession FileDialog::open_async(MainThreadScope& scope, NativeViewHandle pa
+@@ -84,6 +129,11 @@ DialogSession FileDialog::open_async(MainThreadScope& scope, NativeViewHandle pa
          }
          return settle<Result>(scope, state, finish, {});
      }
 +    if (!can_post(scope)) {
-+        finish(open_blocking(request));
++        finish(open_blocking(scope, request));
 +        return DialogSession(state);
 +    }
++    state->off_main_thread = true;
      state->close = detail::present_native_open(
          parent, request, [finish](Result paths) { finish(std::move(paths)); });
      return settle<Result>(scope, state, finish, {});
-@@ -109,6 +154,10 @@ DialogSession FileDialog::save_async(MainThreadScope& scope, NativeViewHandle pa
+@@ -109,6 +159,11 @@ DialogSession FileDialog::save_async(MainThreadScope& scope, NativeViewHandle pa
          }
          return settle<Result>(scope, state, finish, std::nullopt);
      }
 +    if (!can_post(scope)) {
-+        finish(save_blocking(request));
++        finish(save_blocking(scope, request));
 +        return DialogSession(state);
 +    }
++    state->off_main_thread = true;
      state->close = detail::present_native_save(
          parent, request, std::nullopt,
          [finish](Result path, std::string) { finish(std::move(path)); });
-@@ -136,13 +185,7 @@ FileDialog::save_copy_async(MainThreadScope& scope, NativeViewHandle parent,
+@@ -136,13 +191,7 @@ FileDialog::save_copy_async(MainThreadScope& scope, NativeViewHandle parent,
                      finish({std::nullopt, {}});
                      return;
                  }
@@ -1372,15 +1514,16 @@ index 791c7f84db68ba51eef6041d9cf3c3684a92a3d3..47e83d403724803821f73a1d5d372c9c
              });
              auto cancel = backend.cancel;
              state->close = [cancel, finish] {
-@@ -153,6 +196,11 @@ FileDialog::save_copy_async(MainThreadScope& scope, NativeViewHandle parent,
+@@ -153,6 +202,12 @@ FileDialog::save_copy_async(MainThreadScope& scope, NativeViewHandle parent,
          }
          return settle<Result>(scope, state, finish, {std::nullopt, {}});
      }
 +    if (!can_post(scope)) {
-+        auto path = save_blocking(request);
++        auto path = save_blocking(scope, request);
 +        finish(path ? detail::copy_to_chosen(source_path, std::move(*path)) : Result{});
 +        return DialogSession(state);
 +    }
++    state->off_main_thread = true;
      state->close =
          detail::present_native_save(parent, request, std::move(source_path),
                                      [finish](std::optional<std::string> path, std::string error) {
@@ -1886,11 +2029,40 @@ index 6775e9b1f58b943065d01c71b2cb9126e02a928a..81f3b02485f953cc2d33a18970998efb
  
  bool create_tar_gz(const std::string& plugin_name, const std::string& build_dir,
 diff --git a/ship/platform/win/installer_win.cpp b/ship/platform/win/installer_win.cpp
-index 5fe373773fa1140d1f6ccec1ecc242bb6f75d5da..cbd27c4bf7e85775e924271140c296ad48ff3d5c 100644
+index 5fe373773fa1140d1f6ccec1ecc242bb6f75d5da..3632d0a1d83bbb5871a538bdf3c4c1c16a6623ff 100644
 --- a/ship/platform/win/installer_win.cpp
 +++ b/ship/platform/win/installer_win.cpp
-@@ -10,15 +10,17 @@ namespace pulp::ship {
+@@ -4,21 +4,46 @@
+ #include <fstream>
+ #include <sstream>
+ #include <filesystem>
++#include <utility>
++#include <vector>
+ 
+ namespace pulp::ship {
+ 
++namespace {
++
++// The plug-ins with a trailing separator dropped from each path, and without
++// any that has no file name. An empty name in a delete command would name the
++// whole shared plug-in folder.
++std::vector<InstallerConfig::PluginBundle> named_plugins(const InstallerConfig& config) {
++    std::vector<InstallerConfig::PluginBundle> plugins;
++    for (auto plugin : config.plugins) {
++        const std::filesystem::path path(plugin.source_path);
++        if (!path.has_filename())
++            plugin.source_path = path.parent_path().string();
++        const auto name = std::filesystem::path(plugin.source_path).filename();
++        if (!name.empty() && name != "." && name != "..")
++            plugins.push_back(std::move(plugin));
++    }
++    return plugins;
++}
++
++} // namespace
++
  std::string generate_nsis_script(const InstallerConfig& config) {
++    const auto plugins = named_plugins(config);
      std::ostringstream nsi;
  
 -    // Determine install directories
@@ -1916,7 +2088,7 @@ index 5fe373773fa1140d1f6ccec1ecc242bb6f75d5da..cbd27c4bf7e85775e924271140c296ad
  
      nsi << "!include \"MUI2.nsh\"\n\n";
  
-@@ -70,6 +72,53 @@ std::string generate_nsis_script(const InstallerConfig& config) {
+@@ -70,6 +95,54 @@ std::string generate_nsis_script(const InstallerConfig& config) {
      // Language
      nsi << "!insertmacro MUI_LANGUAGE \"English\"\n\n";
  
@@ -1929,9 +2101,10 @@ index 5fe373773fa1140d1f6ccec1ecc242bb6f75d5da..cbd27c4bf7e85775e924271140c296ad
 +        // Earlier versions of this generator installed to the 32-bit folders and
 +        // registered in the 32-bit view, and wrote no uninstaller for a package
 +        // without a standalone app. Remove such an install first, or the old
-+        // copy and its Add/Remove Programs entry stay behind. The publisher
-+        // check leaves another vendor's product of the same name alone; those
-+        // versions of `pulp ship package` always wrote "Pulp".
++        // copy and its Add/Remove Programs entry stay behind. Those
++        // versions always registered <folder>\\uninstall.exe, so any other
++        // command is another installer's and is left alone. The publisher check
++        // is weaker: `pulp ship package` writes "Pulp" for every vendor.
 +        nsi << "Section \"-Remove32BitInstall\"\n"
 +            << "  SetRegView 32\n"
 +            << "  ReadRegStr $R0 HKLM \"" << uninstall_key << "\" \"UninstallString\"\n"
@@ -1941,7 +2114,7 @@ index 5fe373773fa1140d1f6ccec1ecc242bb6f75d5da..cbd27c4bf7e85775e924271140c296ad
 +            << "  StrCmp $R1 \"Pulp\" old_remove old_done\n"
 +            << "old_remove:\n"
 +            << "  StrCpy $R2 $R0 \"\" -14\n"
-+            << "  StrCmp $R2 \"\\uninstall.exe\" 0 old_files\n"
++            << "  StrCmp $R2 \"\\uninstall.exe\" 0 old_done\n"
 +            << "  IfFileExists \"$R0\" 0 old_files\n"
 +            << "  StrCpy $R2 $R0 -14\n"
 +            // `_?=` runs the uninstaller in place, so ExecWait waits for it. It
@@ -1950,7 +2123,7 @@ index 5fe373773fa1140d1f6ccec1ecc242bb6f75d5da..cbd27c4bf7e85775e924271140c296ad
 +            << "  Delete \"$R0\"\n"
 +            << "  RMDir \"$R2\"\n"
 +            << "old_files:\n";
-+        for (const auto& plugin : config.plugins) {
++        for (const auto& plugin : plugins) {
 +            if (plugin.format != "vst3" && plugin.format != "clap")
 +                continue;
 +            const auto old = std::string("$COMMONFILES32\\") +
@@ -1970,7 +2143,25 @@ index 5fe373773fa1140d1f6ccec1ecc242bb6f75d5da..cbd27c4bf7e85775e924271140c296ad
      // Start-menu shortcuts live under $SMPROGRAMS\<publisher>. Created for
      // standalone apps so users get a launchable entry; plugins (VST3/CLAP) are
      // loaded by a DAW and get none. Tracked so the uninstaller can remove the
-@@ -154,6 +203,8 @@ std::string generate_nsis_script(const InstallerConfig& config) {
+@@ -78,7 +151,7 @@ std::string generate_nsis_script(const InstallerConfig& config) {
+     bool has_start_menu = false;
+ 
+     // Sections for each plugin format
+-    for (const auto& plugin : config.plugins) {
++    for (const auto& plugin : plugins) {
+         std::string section_name;
+         std::string out_dir;
+         const bool is_standalone = (plugin.format == "standalone");
+@@ -122,7 +195,7 @@ std::string generate_nsis_script(const InstallerConfig& config) {
+ 
+     // Uninstaller section
+     nsi << "Section \"Uninstall\"\n";
+-    for (const auto& plugin : config.plugins) {
++    for (const auto& plugin : plugins) {
+         std::string out_dir;
+         if (plugin.format == "vst3") {
+             out_dir = vst3_dir;
+@@ -154,6 +227,8 @@ std::string generate_nsis_script(const InstallerConfig& config) {
  
      // Write uninstaller during install
      nsi << "Section \"-Post\"\n";
@@ -1980,10 +2171,10 @@ index 5fe373773fa1140d1f6ccec1ecc242bb6f75d5da..cbd27c4bf7e85775e924271140c296ad
      nsi << "  WriteRegStr " << reg_hive << " \"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\"
          << config.product_name << "\" \"DisplayName\" \"" << config.product_name << "\"\n";
 diff --git a/test/cmake/core_runtime_canvas_signal_tests.cmake b/test/cmake/core_runtime_canvas_signal_tests.cmake
-index 9761c58edd028dfd574cf7eaf7c27564395fb0fa..6517b50184f04e8ea2e4e27c7c319f50b800b1df 100644
+index 9761c58edd028dfd574cf7eaf7c27564395fb0fa..85338433e3b4a69febec915e0692e8a2629c0a8a 100644
 --- a/test/cmake/core_runtime_canvas_signal_tests.cmake
 +++ b/test/cmake/core_runtime_canvas_signal_tests.cmake
-@@ -1510,6 +1510,15 @@ pulp_add_test_suite(pulp-test-platform-dialog-delivery
+@@ -1510,6 +1510,17 @@ pulp_add_test_suite(pulp-test-platform-dialog-delivery
  target_include_directories(pulp-test-platform-dialog-delivery PRIVATE
      ${CMAKE_SOURCE_DIR}/core/platform/src)
  
@@ -1993,7 +2184,9 @@ index 9761c58edd028dfd574cf7eaf7c27564395fb0fa..6517b50184f04e8ea2e4e27c7c319f50
 +        LIBRARIES pulp::platform)
 +elseif(WIN32)
 +    pulp_add_test_suite(pulp-test-windows-native-dialogs
-+        LIBRARIES pulp::platform user32)
++        LIBRARIES pulp::platform user32 ole32)
++    target_include_directories(pulp-test-windows-native-dialogs PRIVATE
++        ${CMAKE_SOURCE_DIR}/core/platform/src)
 +endif()
 +
  # D-Bus client + Linux xdg-desktop-portal file-dialog backend
@@ -2088,10 +2281,10 @@ index 68baa2c94dc21566f8f25fadcea60131b209cc71..cc306cdc969b07ea23ef4ac16041da67
      JackSystem sys;
 diff --git a/test/test_linux_native_dialogs.cpp b/test/test_linux_native_dialogs.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..d12ecf22f1c2e4657bfb2aff70eabb0e20b53a40
+index 0000000000000000000000000000000000000000..70c1092c43e62089237b297b079d17d5eecbbfc1
 --- /dev/null
 +++ b/test/test_linux_native_dialogs.cpp
-@@ -0,0 +1,370 @@
+@@ -0,0 +1,399 @@
 +// Links and asynchronous file dialogs on Linux, against a stand-in xdg-open on
 +// PATH and a stand-in desktop portal on the session bus. The portal tests need
 +// a bus of their own: run them under `dbus-run-session`.
@@ -2216,7 +2409,12 @@ index 0000000000000000000000000000000000000000..d12ecf22f1c2e4657bfb2aff70eabb0e
 +    FdLoop loop;
 +    HostRunLoopToken token = register_host_run_loop(loop);
 +    ~RegisteredLoop() {
-+        unregister_host_run_loop(token);
++        withdraw();
++    }
++    void withdraw() {
++        if (token != 0)
++            unregister_host_run_loop(token);
++        token = 0;
 +    }
 +    template <typename Pred> bool run_until(Pred done) {
 +        return wait_until([&] {
@@ -2234,6 +2432,7 @@ index 0000000000000000000000000000000000000000..d12ecf22f1c2e4657bfb2aff70eabb0e
 +
 +    std::atomic<bool> asked{false};
 +    std::atomic<bool> closed{false};
++    std::atomic<bool> answered{false};
 +
 +    explicit FakePortal(Answer answer, std::vector<std::string> uris = {})
 +        : answer_(answer), uris_(std::move(uris)) {
@@ -2251,6 +2450,9 @@ index 0000000000000000000000000000000000000000..d12ecf22f1c2e4657bfb2aff70eabb0e
 +        stop_ = true;
 +        if (thread_.joinable())
 +            thread_.join();
++    }
++    void answer(Answer answer) {
++        answer_ = answer;
 +    }
 +    bool usable() const {
 +        return usable_;
@@ -2307,14 +2509,13 @@ index 0000000000000000000000000000000000000000..d12ecf22f1c2e4657bfb2aff70eabb0e
 +    }
 +
 +    void serve() {
-+        bool answered = false;
 +        while (!stop_) {
 +            bus_.dispatch(10);
 +            if (!asked || answered || answer_ == Answer::wait)
 +                continue;
-+            answered = true;
 +            bus_.emit_signal(kRequest, "org.freedesktop.portal.Request", "Response",
 +                             [this](DBus::Writer& w) { respond(w); });
++            answered = true;
 +        }
 +    }
 +
@@ -2340,7 +2541,7 @@ index 0000000000000000000000000000000000000000..d12ecf22f1c2e4657bfb2aff70eabb0e
 +    }
 +
 +    DBus bus_;
-+    Answer answer_;
++    std::atomic<Answer> answer_;
 +    std::vector<std::string> uris_;
 +    unsigned owned_ = 0;
 +    bool usable_ = false;
@@ -2462,6 +2663,27 @@ index 0000000000000000000000000000000000000000..d12ecf22f1c2e4657bfb2aff70eabb0e
 +    host.loop.poll_once();
 +    REQUIRE(calls == 0);
 +}
++
++TEST_CASE("an answer after the host withdrew its loop never runs on the dialog's thread",
++          "[platform][file-dialog][portal]") {
++    FakePortal portal(FakePortal::Answer::wait, {"file:///tmp/late.wav"});
++    REQUIRE_PORTAL(portal);
++    RegisteredLoop host;
++    std::atomic<int> calls{0};
++    {
++        MainThreadScope scope;
++        auto session = FileDialog::open_async(scope, nullptr, FileDialog::OpenRequest{},
++                                              [&](std::vector<std::string>) { ++calls; });
++        REQUIRE(host.run_until([&] { return portal.asked.load(); }));
++        host.withdraw();
++        portal.answer(FakePortal::Answer::choose);
++        REQUIRE(wait_until([&] { return portal.answered.load(); }));
++        // The session closes when the answer has arrived and been dropped.
++        REQUIRE(wait_until([&] { return !session.open(); }));
++        REQUIRE(calls == 0);
++    }
++    REQUIRE(calls == 0);
++}
 diff --git a/test/test_linux_packaging.cpp b/test/test_linux_packaging.cpp
 index 516b903a5218d02975d50952c1d6dce5efb65ecb..2ebf030bd3a89ce3d45a074489c2d6c3e4a1704f 100644
 --- a/test/test_linux_packaging.cpp
@@ -2550,10 +2772,10 @@ index 516b903a5218d02975d50952c1d6dce5efb65ecb..2ebf030bd3a89ce3d45a074489c2d6c3
            "[ship][linux-package][issue-3327]") {
      // The .deb `Architecture:` field must reflect the build host, not the
 diff --git a/test/test_nsis_installer.cpp b/test/test_nsis_installer.cpp
-index 2d6c7eebfb076ef89b76f7932bd72c7d8f28cd83..ec76a11243f0aaec1669c7c4d995950434081ff9 100644
+index 2d6c7eebfb076ef89b76f7932bd72c7d8f28cd83..f76e6ee94ef76b8aaa52998bdaa838f24a927d34 100644
 --- a/test/test_nsis_installer.cpp
 +++ b/test/test_nsis_installer.cpp
-@@ -112,17 +112,63 @@ TEST_CASE("NSIS script per-user install uses LOCALAPPDATA", "[ship][installer]")
+@@ -112,17 +112,75 @@ TEST_CASE("NSIS script per-user install uses LOCALAPPDATA", "[ship][installer]")
      REQUIRE_THAT(script, ContainsSubstring("RequestExecutionLevel user"));
  }
  
@@ -2609,6 +2831,8 @@ index 2d6c7eebfb076ef89b76f7932bd72c7d8f28cd83..ec76a11243f0aaec1669c7c4d9959504
 +    // Only this publisher's install, or one from the versions that wrote "Pulp".
 +    REQUIRE_THAT(script, ContainsSubstring("StrCmp $R1 \"TestCorp\" old_remove"));
 +    REQUIRE_THAT(script, ContainsSubstring("StrCmp $R1 \"Pulp\" old_remove old_done"));
++    // Any other uninstall command belongs to another installer.
++    REQUIRE_THAT(script, ContainsSubstring("StrCmp $R2 \"\\uninstall.exe\" 0 old_done"));
 +
 +    config.per_user_install = true;
 +    const auto user_script = generate_nsis_script(config);
@@ -2616,10 +2840,20 @@ index 2d6c7eebfb076ef89b76f7932bd72c7d8f28cd83..ec76a11243f0aaec1669c7c4d9959504
 +    REQUIRE(user_script.find("SetRegView") == std::string::npos);
 +}
 +
++TEST_CASE("NSIS script never names a whole plug-in folder in a delete", "[ship][installer]") {
++    auto config = make_test_config();
++    config.plugins = {{"build/VST3/Slash.vst3/", "", "vst3"}, {"", "", "vst3"}, {"/", "", "clap"}};
++    const auto script = generate_nsis_script(config);
++    REQUIRE_THAT(script, ContainsSubstring("RMDir /r \"$COMMONFILES32\\VST3\\Slash.vst3\""));
++    REQUIRE_THAT(script, !ContainsSubstring("\\VST3\\\""));
++    REQUIRE_THAT(script, !ContainsSubstring("\\CLAP\\\""));
++    REQUIRE_THAT(script, !ContainsSubstring("File \"\""));
++}
++
  TEST_CASE("NSIS script per-user install uses HKCU registry", "[ship][installer]") {
      auto config = make_test_config();
      config.per_user_install = true;
-@@ -198,7 +244,7 @@ TEST_CASE("NSIS script recurses into directory bundles", "[ship][installer]") {
+@@ -198,7 +256,7 @@ TEST_CASE("NSIS script recurses into directory bundles", "[ship][installer]") {
      auto script = generate_nsis_script(config);
  
      REQUIRE_THAT(script, ContainsSubstring("File /r \"" + bundle.string() + "\""));
@@ -2628,7 +2862,7 @@ index 2d6c7eebfb076ef89b76f7932bd72c7d8f28cd83..ec76a11243f0aaec1669c7c4d9959504
  }
  
  TEST_CASE("NSIS script maps standalone and unknown formats to INSTDIR", "[ship][installer]") {
-@@ -237,7 +283,8 @@ TEST_CASE("NSIS script honors configured output path and install root",
+@@ -237,7 +295,8 @@ TEST_CASE("NSIS script honors configured output path and install root",
      auto script = generate_nsis_script(config);
  
      REQUIRE_THAT(script, ContainsSubstring("OutFile \"dist/TestPlugin Setup.exe\""));
@@ -2638,7 +2872,7 @@ index 2d6c7eebfb076ef89b76f7932bd72c7d8f28cd83..ec76a11243f0aaec1669c7c4d9959504
      REQUIRE_THAT(script, ContainsSubstring("InstallDirRegKey HKLM \"Software\\Acme Audio\\TestPlugin\""));
  }
  
-@@ -253,7 +300,7 @@ TEST_CASE("NSIS script installs file plugins without recursive flag",
+@@ -253,7 +312,7 @@ TEST_CASE("NSIS script installs file plugins without recursive flag",
  
      REQUIRE_THAT(script, ContainsSubstring("File \"" + plugin.string() + "\""));
      REQUIRE(script.find("File /r \"" + plugin.string() + "\"") == std::string::npos);
@@ -2647,7 +2881,7 @@ index 2d6c7eebfb076ef89b76f7932bd72c7d8f28cd83..ec76a11243f0aaec1669c7c4d9959504
  }
  
  TEST_CASE("NSIS script uses per-user plugin common directories",
-@@ -279,7 +326,7 @@ TEST_CASE("NSIS script keeps install_dir field non-authoritative for format dest
+@@ -279,7 +338,7 @@ TEST_CASE("NSIS script keeps install_dir field non-authoritative for format dest
      };
      auto script = generate_nsis_script(config);
  
@@ -2657,18 +2891,46 @@ index 2d6c7eebfb076ef89b76f7932bd72c7d8f28cd83..ec76a11243f0aaec1669c7c4d9959504
 +    REQUIRE_THAT(script, ContainsSubstring("SetOutPath \"$COMMONFILES64\\CLAP\""));
      REQUIRE(script.find("C:/Ignored") == std::string::npos);
  }
+diff --git a/test/test_platform_dialog_delivery.cpp b/test/test_platform_dialog_delivery.cpp
+index 904890541f04e762eb1e550eb3e7dadad330a275..4da4ebae893868da1aa1ba3a663b16378fb9ec94 100644
+--- a/test/test_platform_dialog_delivery.cpp
++++ b/test/test_platform_dialog_delivery.cpp
+@@ -186,3 +186,21 @@ TEST_CASE("a menu still showing is cancelled by scope teardown", "[platform][dia
+     set_menu_presenter({});
+     REQUIRE(cancels == 1);
+ }
++
++TEST_CASE("the scope keeps a dialog whose session was dropped", "[platform][dialog-delivery]") {
++    std::weak_ptr<detail::DialogSessionState> watch;
++    int closed = 0;
++    {
++        MainThreadScope scope;
++        auto state = std::make_shared<detail::DialogSessionState>();
++        state->close = [&] { ++closed; };
++        detail::bind_to_scope(scope, state);
++        watch = state;
++        state.reset();
++        // Otherwise a dialog's own thread could be left with the last reference.
++        REQUIRE_FALSE(watch.expired());
++        REQUIRE(closed == 0);
++    }
++    REQUIRE(closed == 1);
++    REQUIRE(watch.expired());
++}
 diff --git a/test/test_windows_native_dialogs.cpp b/test/test_windows_native_dialogs.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..b84959bab44189d559eccaa34045092e060521d4
+index 0000000000000000000000000000000000000000..ca171adfad03780fd803083e35073882ca574ff3
 --- /dev/null
 +++ b/test/test_windows_native_dialogs.cpp
-@@ -0,0 +1,133 @@
+@@ -0,0 +1,231 @@
 +// The Windows asynchronous file dialog, shown for real. It opens a window, so
 +// it runs only with PULP_TEST_NATIVE_DIALOGS=1 (a hosted runner, not a desk).
 +
 +#include <pulp/platform/dialog_session.hpp>
 +#include <pulp/platform/file_dialog.hpp>
 +#include <pulp/platform/main_thread.hpp>
++
++#include "dialog_worker.hpp"
 +
 +#include <catch2/catch_test_macros.hpp>
 +
@@ -2677,8 +2939,13 @@ index 0000000000000000000000000000000000000000..b84959bab44189d559eccaa34045092e
 +#endif
 +#include <windows.h>
 +
++#include <objbase.h>
++#include <objidl.h>
++
 +#include <chrono>
 +#include <cstdlib>
++#include <filesystem>
++#include <fstream>
 +#include <optional>
 +#include <string>
 +#include <vector>
@@ -2795,6 +3062,97 @@ index 0000000000000000000000000000000000000000..b84959bab44189d559eccaa34045092e
 +    REQUIRE(pump_until([&] { return got.has_value(); }));
 +    REQUIRE(got->has_value());
 +    REQUIRE((*got)->ends_with("pulp-dialog-test.wav"));
++}
++
++TEST_CASE("destroying the scope also ends the replace-the-file prompt",
++          "[platform][file-dialog][windows]") {
++    if (!enabled())
++        SKIP("opens a window; set PULP_TEST_NATIVE_DIALOGS=1");
++    const auto existing = std::filesystem::temp_directory_path() / "pulp-replace-test.wav";
++    std::ofstream(existing) << "keep";
++    const bool com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
++    {
++        Owner owner;
++        int calls = 0;
++        {
++            MainThreadScope scope;
++            FileDialog::SaveRequest request;
++            request.title = "Pulp replace test";
++            request.default_name = existing.string();
++            auto session = FileDialog::save_async(scope, owner.view, request,
++                                                  [&](std::optional<std::string>) { ++calls; });
++            REQUIRE(pump_until([] { return dialog_window(L"Pulp replace test") != nullptr; }));
++            pump_until([] { return false; }, 1s); // let it finish opening
++            const HWND dialog = dialog_window(L"Pulp replace test");
++            PostMessageW(dialog, WM_COMMAND, IDOK, 0);
++            // The prompt disables the dialog it belongs to.
++            REQUIRE(pump_until([&] { return !IsWindowEnabled(dialog); }));
++            pump_until([] { return false; }, 500ms);
++            REQUIRE(calls == 0);
++        }
++        REQUIRE(dialog_window(L"Pulp replace test") == nullptr);
++        REQUIRE(IsWindowEnabled(owner.window));
++        REQUIRE(calls == 0);
++    }
++    if (com)
++        CoUninitialize();
++    std::filesystem::remove(existing);
++}
++
++namespace {
++
++// An object that lives in the main thread's apartment. IPersist has a proxy in
++// every Windows, so another apartment can call it.
++class MainThreadObject final : public IPersist {
++  public:
++    HRESULT __stdcall QueryInterface(REFIID id, void** out) override {
++        if (id != __uuidof(IUnknown) && id != __uuidof(IPersist)) {
++            *out = nullptr;
++            return E_NOINTERFACE;
++        }
++        *out = static_cast<IPersist*>(this);
++        return S_OK;
++    }
++    ULONG __stdcall AddRef() override {
++        return 2;
++    }
++    ULONG __stdcall Release() override {
++        return 1;
++    }
++    HRESULT __stdcall GetClassID(CLSID* id) override {
++        *id = CLSID_NULL;
++        called_on = GetCurrentThreadId();
++        return S_OK;
++    }
++    DWORD called_on = 0;
++};
++
++} // namespace
++
++TEST_CASE("the wait for a dialog's thread answers its COM calls", "[platform][windows]") {
++    REQUIRE(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)));
++    MainThreadObject object;
++    IStream* stream = nullptr;
++    REQUIRE(SUCCEEDED(CoMarshalInterThreadInterfaceInStream(__uuidof(IPersist), &object, &stream)));
++    HRESULT called = E_FAIL;
++    {
++        detail::DialogWorker worker([&](const detail::DialogCancelFlag& cancelled) {
++            CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
++            while (!cancelled) // so the call is made during the wait
++                Sleep(1);
++            IPersist* proxy = nullptr;
++            called = CoGetInterfaceAndReleaseStream(stream, IID_PPV_ARGS(&proxy));
++            if (SUCCEEDED(called)) {
++                CLSID id{};
++                called = proxy->GetClassID(&id);
++                proxy->Release();
++            }
++            CoUninitialize();
++        });
++    }
++    REQUIRE(called == S_OK);
++    REQUIRE(object.called_on == GetCurrentThreadId());
++    CoUninitialize();
 +}
 diff --git a/tools/ci/documented_packages_smoke.sh b/tools/ci/documented_packages_smoke.sh
 new file mode 100755
@@ -2965,14 +3323,14 @@ index 154eca823b675a465bb80a1746543cf010df6917..b43143fd91d7c366d70e4bd222356b9c
              if (pulp::ship::create_tar_gz(product_name, build_dir.string(), tar_path.string(),
                                            linux_bundle_args)) {
 diff --git a/tools/cmake/PulpPlugin.cmake b/tools/cmake/PulpPlugin.cmake
-index 9a7abbb197b3096def82ce840609e4e6f3ed8d48..23737316a8edb2cf4e75c6278e5922aea9b6b6ca 100644
+index 9a7abbb197b3096def82ce840609e4e6f3ed8d48..720657ec8a7476ccf3b434eea7f913073e4f0e41 100644
 --- a/tools/cmake/PulpPlugin.cmake
 +++ b/tools/cmake/PulpPlugin.cmake
 @@ -641,6 +641,7 @@ function(pulp_add_plugin target)
          target_link_libraries(${target}_Core INTERFACE ${_pulp_core_format_target})
          target_include_directories(${target}_Core INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
          target_compile_definitions(${target}_Core INTERFACE
-+            $<$<PLATFORM_ID:Windows>:NOMINMAX>
++            $<$<PLATFORM_ID:Windows>:NOMINMAX=>
              PULP_PLUGIN_NAME="${PLUGIN_PLUGIN_NAME}"
              PULP_PLUGIN_VENDOR="${PLUGIN_MANUFACTURER}"
              PULP_PLUGIN_MANUFACTURER="${PLUGIN_MANUFACTURER}"
@@ -2980,7 +3338,7 @@ index 9a7abbb197b3096def82ce840609e4e6f3ed8d48..23737316a8edb2cf4e75c6278e5922ae
      set(PULP_${target}_CORE_OBJECTS "${_PULP_CORE_OBJECTS}" CACHE INTERNAL "")
      if(PLUGIN_SOURCES)
          target_compile_definitions(${target}_Core PUBLIC
-+            $<$<PLATFORM_ID:Windows>:NOMINMAX>
++            $<$<PLATFORM_ID:Windows>:NOMINMAX=>
              PULP_PLUGIN_NAME="${PLUGIN_PLUGIN_NAME}"
              PULP_PLUGIN_VENDOR="${PLUGIN_MANUFACTURER}"
              PULP_PLUGIN_MANUFACTURER="${PLUGIN_MANUFACTURER}"
@@ -2988,7 +3346,7 @@ index 9a7abbb197b3096def82ce840609e4e6f3ed8d48..23737316a8edb2cf4e75c6278e5922ae
          set_target_properties(${target}_Core PROPERTIES POSITION_INDEPENDENT_CODE ON)
          target_link_libraries(${target}_Core PUBLIC ${_pulp_bundle_format_target})
          target_include_directories(${target}_Core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-+        target_compile_definitions(${target}_Core PUBLIC $<$<PLATFORM_ID:Windows>:NOMINMAX>)
++        target_compile_definitions(${target}_Core PUBLIC $<$<PLATFORM_ID:Windows>:NOMINMAX=>)
          target_compile_definitions(${target}_Core PRIVATE
              PULP_PLUGIN_NAME="${BUNDLE_BUNDLE_NAME}"
              PULP_BUNDLE_ID="${BUNDLE_BUNDLE_ID}"
@@ -2996,7 +3354,7 @@ index 9a7abbb197b3096def82ce840609e4e6f3ed8d48..23737316a8edb2cf4e75c6278e5922ae
          add_library(${target}_Core INTERFACE)
          target_link_libraries(${target}_Core INTERFACE ${_pulp_bundle_format_target})
          target_include_directories(${target}_Core INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
-+        target_compile_definitions(${target}_Core INTERFACE $<$<PLATFORM_ID:Windows>:NOMINMAX>)
++        target_compile_definitions(${target}_Core INTERFACE $<$<PLATFORM_ID:Windows>:NOMINMAX=>)
      endif()
      set(PULP_${target}_CORE_OBJECTS "" CACHE INTERNAL "")
      # Bundle formats use the same editor host as ordinary non-native plugins.

@@ -46,4 +46,9 @@ sed -i 's/unset LD_LIBRARY_PATH\\n/:\\n/' core/platform/platform/linux/open_url_
 b pulp-test-linux-native-dialogs
 if "$(exe pulp-test-linux-native-dialogs)" "[open-url]" > ../c.log 2>&1; then echo "control passed: the test cannot fail"; bad=1; else grep -A3 "with expansion" ../c.log | head -5; echo "failed as it must"; fi
 git checkout -q -- core
+echo; echo "=== control: a refused answer runs on the dialog's thread"
+sed -i 's/ && !state->off_main_thread;/;/' core/platform/src/dialog_internal.hpp; test -n "$(git diff --name-only)"
+b pulp-test-linux-native-dialogs
+if timeout 60 dbus-run-session -- "$(exe pulp-test-linux-native-dialogs)" "an answer after the host withdrew*" > ../c.log 2>&1; then echo "control passed: the test cannot fail"; bad=1; else grep -A3 "FAILED" ../c.log | head -5; echo "failed as it must"; fi
+git checkout -q -- core
 exit $bad
