@@ -1,5 +1,5 @@
 diff --git a/.agents/skills/cli-maintenance/SKILL.md b/.agents/skills/cli-maintenance/SKILL.md
-index 3cb7ba2c92ff2781276378dc600923cbe1361be9..0f7b5c7832a44349c1653c9e687db30e22a48ec3 100644
+index 3cb7ba2c92ff2781276378dc600923cbe1361be9..737043b08ad20800700c010e9422f780ac681c9b 100644
 --- a/.agents/skills/cli-maintenance/SKILL.md
 +++ b/.agents/skills/cli-maintenance/SKILL.md
 @@ -616,6 +616,15 @@ creates no targets, so link-graph assertions there are vacuous; a link-closure
@@ -18,6 +18,32 @@ index 3cb7ba2c92ff2781276378dc600923cbe1361be9..0f7b5c7832a44349c1653c9e687db30e
  ### `pulp graph` is split across `tools/cli/cmd_graph*.cpp`
  
  `cmd_graph.cpp` is the dispatcher, the single-document handlers (inspect,
+@@ -3882,6 +3891,10 @@ Plumbing:
+ 
+ Gotchas:
+ 
++- **Move an unpacked SDK, do not copy it.** `move_directory_contents()`
++  (`tools/cli/move_directory.hpp`) renames it into `~/.pulp/sdk/<version>`, which
++  is on the same volume. A copy writes thousands of files a second time, and on
++  Windows that is a large part of a first `pulp create`.
+ - **Don't compare the local filename against the URL filename.** They're
+   intentionally different — local pins the version (so cache lookup
+   misses on stale tarballs), URL doesn't (because that's the GitHub
+@@ -4883,3 +4896,14 @@ The repository publishes non-SDK prereleases (`artifact/<name>/<sha>`) alongside
+ ## AAX scaffold substitution
+ 
+ When pulp create emits an AAX entry point, keep the AAX_ENTRY substitution in both the template verifier's known-variable set and cmd_create.cpp's substitution map. The Vellum choice is resolved per platform and should not leave an unresolved template token in generated projects.
++
++### Visual Studio build dirs need `--config`
++
++A Visual Studio build dir holds several configurations, and `cmake --build`
++without `--config` builds Debug whatever `CMAKE_BUILD_TYPE` says. `pulp build`
++and `pulp ship` pass it themselves: `build_config_args` in
++`tools/cli/configure_defaults.hpp`, with a Rust twin in `orchestrate.rs`. A new
++`cmake --build` call in the CLI must do the same or go through
++`run_governed_cmake_build`. `ctest` needs `-C` for the same reason. Plug-ins go
++to `VST3/` and `CLAP/` without a configuration folder, because the packagers
++look only there.
 diff --git a/.agents/skills/upgrade/SKILL.md b/.agents/skills/upgrade/SKILL.md
 index ca04baeda46867a5bc778e877ab96efb9f442ad6..5c1c5bed13c0412a600ce3fa43e0639c35080183 100644
 --- a/.agents/skills/upgrade/SKILL.md
@@ -50,6 +76,31 @@ index dcd3a47f3c0e501a7c88ec21f976330bde706699..6dce16fdd47c00521b004cab64cecd57
  to `Editor`. Default is OFF: a shipping plugin must never watch and reload
  scripted UI / `theme.json` from disk inside a host. To use the in-DAW
  edit→see-it loop, export `PULP_DEV_HOT_RELOAD=1` in the DAW's environment before
+diff --git a/.github/vellum-expansion-watch-events/20261225-pulp-version-flag-watch.json b/.github/vellum-expansion-watch-events/20261225-pulp-version-flag-watch.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..1f3e298b5619a5587c63dfb7e7766580f52365c5
+--- /dev/null
++++ b/.github/vellum-expansion-watch-events/20261225-pulp-version-flag-watch.json
+@@ -0,0 +1,19 @@
++{
++  "schema_version": 1,
++  "kind": "authority-expansion-watch-change",
++  "event_id": "20261225-pulp-version-flag-watch",
++  "created_at": "2026-12-25T05:20:00Z",
++  "acceptance_id": "full-design-import-render-v1-pulp-watch",
++  "acceptance_sha256": "1535d76e34dfc80eda55247c1b0d47b9f47b3e58a08b6f1ab4b749692e6056fd",
++  "capability_families": [
++    "design-source-ingest"
++  ],
++  "rationale": "The Rust CLI answers --version before it parses a command. Design import and its command line are unchanged.",
++  "tests": [
++    "cargo test --test version_parity_test",
++    "python3 tools/scripts/vellum_expansion_watch_check.py --base <merge-base origin/main HEAD> --head <HEAD>",
++    "vellum-expansion-watch"
++  ],
++  "disposition": "watch-only-no-authority",
++  "authority_effect": "none"
++}
 diff --git a/core/format/include/pulp/format/editor_assets.hpp b/core/format/include/pulp/format/editor_assets.hpp
 index 96c76641344d989d2f98090603d596ce33e8fdb0..bd280ef13e15fd95fbcc2f8b22d6cd0b6065eaa8 100644
 --- a/core/format/include/pulp/format/editor_assets.hpp
@@ -139,6 +190,19 @@ index b87d7251a587d5680aa07f7f54a508e7517cafd8..53c5ac1e8073b092dac00f3861a45915
  }
  
  } // namespace pulp::format
+diff --git a/docs/guides/local-ci.md b/docs/guides/local-ci.md
+index e993c20bbaff1746bbaaf64dec7789c0ef828926..996a35042c9f4f11dfed02c0364096ef1e36bd24 100644
+--- a/docs/guides/local-ci.md
++++ b/docs/guides/local-ci.md
+@@ -8171,7 +8171,7 @@ Current expected native outputs from that proof are:
+ 
+ - Linux: VST3 target output under `build/VST3`, `CLAP`, `LV2`, and the standalone binary
+ - macOS: `build/VST3/<Name>.vst3`, `build/AU/<Name>.component`, `build/CLAP/<Name>.clap`, and the standalone `.app` bundle
+-- Windows: `build/VST3/Debug/<Name>.dll` for the VST3 target, `build/CLAP/Debug/<Name>.clap`, and the standalone `.exe`
++- Windows: `build/VST3/<Name>.vst3`, `build/CLAP/<Name>.clap`, and the standalone `.exe`
+ 
+ If web formats are required, make them explicit in the generated project format list; the default native create proof does not imply web artifact output.
+ 
 diff --git a/docs/guides/partial-repaint.md b/docs/guides/partial-repaint.md
 index e02ea140b2b29587c992a1b42c88a01848e41e77..9d4bac3a314d05c47da786dd7e4f21bf3d8865d1 100644
 --- a/docs/guides/partial-repaint.md
@@ -169,6 +233,177 @@ index 98270b8f6e0db7c4feb1eed3c8852163872a2f29..ca7662b6c9557ba1a5d6fefca3070f72
  
  An embedded session asked for `enable_hot_reload` has nothing to watch: it
  keeps the flag, creates no `HotReloader` (`hot_reload_watching()` stays false),
+diff --git a/docs/reference/versioning.md b/docs/reference/versioning.md
+index d3be63486132b8d72669de08f0734861803ad9aa..72a37472a768980330d56d4aac38894878535196 100644
+--- a/docs/reference/versioning.md
++++ b/docs/reference/versioning.md
+@@ -32,7 +32,7 @@ tool installed explicitly with `./tools/install-shipyard.sh`.
+ ### From a shell
+ ```bash
+ pulp version       # prints the SDK / CLI version
+-pulp --version     # same, POSIX-shortcut form
++pulp --version     # only the number, for scripts
+ ```
+ 
+ ### From CMake in a downstream project
+diff --git a/experimental/pulp-rs/src/cmd/orchestrate.rs b/experimental/pulp-rs/src/cmd/orchestrate.rs
+index 40e32b9fb9818986cf2be90282073aded78f2885..ffca0385e0ec24b238da1dcb11f6c33d1db41826 100644
+--- a/experimental/pulp-rs/src/cmd/orchestrate.rs
++++ b/experimental/pulp-rs/src/cmd/orchestrate.rs
+@@ -706,12 +706,19 @@ fn build_with_dependency_policy<S: Spawner>(
+         }
+         None => {}
+     }
+-    let (build, plan) = build_parallelism::finish_build_command_planned(
+-        Invocation::new("cmake")
+-            .arg("--build")
+-            .arg(build_dir.to_string_lossy().into_owned()),
++    // Read again: the configure above may have just written it.
++    let configured_cache = std::fs::read_to_string(build_dir.join("CMakeCache.txt")).ok();
++    let mut build = Invocation::new("cmake")
++        .arg("--build")
++        .arg(build_dir.to_string_lossy().into_owned());
++    for arg in build_config_args(
++        configured_cache.as_deref(),
++        build_type_env.as_deref(),
+         &passthrough,
+-    );
++    ) {
++        build = build.arg(arg);
++    }
++    let (build, plan) = build_parallelism::finish_build_command_planned(build, &passthrough);
+     let rc = if skip_build {
+         0
+     } else {
+@@ -756,6 +763,9 @@ fn build_with_dependency_policy<S: Spawner>(
+             .arg("--test-dir")
+             .arg(build_dir.to_string_lossy().into_owned())
+             .arg("--output-on-failure");
++        for arg in ctest_config_args(&build_dir, &passthrough) {
++            test = test.arg(arg);
++        }
+         if let Some(sel) = selection.as_ref().filter(|s| s.is_focused()) {
+             writeln!(out, "{}", sel.test_banner()).map_err(io_err)?;
+             if sel.tests.is_empty() {
+@@ -898,6 +908,54 @@ fn is_multi_config_generator(generator: &str) -> bool {
+         || generator.ends_with("Multi-Config")
+ }
+ 
++/// `--config <type>` for `cmake --build` in a multi-config build dir, which
++/// otherwise builds Debug whatever `CMAKE_BUILD_TYPE` says. The type is
++/// `PULP_BUILD_TYPE`, else the configured one, else [`DEFAULT_BUILD_TYPE`].
++/// Empty for a single-config dir, or when `args` already pick one. Mirrors
++/// `build_config_args` in `tools/cli/configure_defaults.hpp`.
++#[must_use]
++pub fn build_config_args(
++    cache: Option<&str>,
++    build_type_env: Option<&str>,
++    args: &[String],
++) -> Vec<String> {
++    let Some(cache) = cache else {
++        return Vec::new();
++    };
++    let picked = args
++        .iter()
++        .take_while(|a| *a != "--")
++        .any(|a| a == "--config" || a.starts_with("--config="));
++    if picked || !cmake_cache_value(cache, "CMAKE_GENERATOR").is_some_and(is_multi_config_generator)
++    {
++        return Vec::new();
++    }
++    let config = build_type_env
++        .map(str::trim)
++        .filter(|v| !v.is_empty())
++        .or_else(|| cmake_cache_value(cache, "CMAKE_BUILD_TYPE").filter(|v| !v.is_empty()))
++        .unwrap_or(DEFAULT_BUILD_TYPE);
++    vec!["--config".to_owned(), config.to_owned()]
++}
++
++/// The same choice for `ctest`, which runs no test at all in a multi-config
++/// build dir without `-C`.
++fn ctest_config_args(build_dir: &Path, args: &[String]) -> Vec<String> {
++    if args
++        .iter()
++        .any(|a| a.starts_with("-C") || a.starts_with("--build-config"))
++    {
++        return Vec::new();
++    }
++    let cache = std::fs::read_to_string(build_dir.join("CMakeCache.txt")).ok();
++    let build_type = std::env::var("PULP_BUILD_TYPE").ok();
++    let mut config = build_config_args(cache.as_deref(), build_type.as_deref(), &[]);
++    if let Some(flag) = config.first_mut() {
++        "-C".clone_into(flag);
++    }
++    config
++}
++
+ fn cache_flag_on(value: &str) -> bool {
+     matches!(value.to_ascii_uppercase().as_str(), "ON" | "1" | "TRUE" | "YES" | "Y")
+ }
+@@ -1216,6 +1274,9 @@ pub fn test_with<S: Spawner>(
+         .arg("--test-dir")
+         .arg(proj.build_dir.to_string_lossy().into_owned())
+         .arg("--output-on-failure");
++    for a in ctest_config_args(&proj.build_dir, &ctest_args) {
++        inv = inv.arg(a);
++    }
+     for a in &ctest_args {
+         inv = inv.arg(a.clone());
+     }
+@@ -2558,6 +2619,53 @@ mod tests {
+         assert!(calls[1].args.iter().any(|a| a == "--build"));
+     }
+ 
++    #[test]
++    fn a_visual_studio_build_dir_builds_the_configured_type() {
++        let _env = EnvVarGuard::set_many(&[("PULP_BUILD_TYPE", None)]);
++        let td = tempfile::tempdir().unwrap();
++        let proj = standalone_project(td.path());
++        std::fs::create_dir_all(&proj.build_dir).unwrap();
++        std::fs::write(
++            proj.build_dir.join("CMakeCache.txt"),
++            "CMAKE_GENERATOR:INTERNAL=Visual Studio 17 2022\nCMAKE_BUILD_TYPE:STRING=Release\n",
++        )
++        .unwrap();
++        let spawner = RecordingSpawner::ok();
++        build_with(&proj, &BuildArgs::default(), &spawner, &mut Vec::new()).unwrap();
++        let calls = spawner.calls.borrow();
++        let build = calls.iter().find(|c| c.args.iter().any(|a| a == "--build")).unwrap();
++        assert!(build.args.windows(2).any(|w| w == ["--config", "Release"]));
++    }
++
++    #[test]
++    fn ctest_gets_the_configuration_that_was_built() {
++        let _env = EnvVarGuard::set_many(&[("PULP_BUILD_TYPE", None)]);
++        let td = tempfile::tempdir().unwrap();
++        let cache = td.path().join("CMakeCache.txt");
++        std::fs::write(&cache, "CMAKE_GENERATOR:INTERNAL=Visual Studio 17 2022\n").unwrap();
++        assert_eq!(ctest_config_args(td.path(), &[]), ["-C", "Release"]);
++        assert!(ctest_config_args(td.path(), &["-C".to_owned(), "Debug".to_owned()]).is_empty());
++        std::fs::write(&cache, "CMAKE_GENERATOR:INTERNAL=Ninja\n").unwrap();
++        assert!(ctest_config_args(td.path(), &[]).is_empty());
++    }
++
++    #[test]
++    fn build_config_args_leaves_other_builds_alone() {
++        let vs = "CMAKE_GENERATOR:INTERNAL=Visual Studio 17 2022\n";
++        let ninja = "CMAKE_GENERATOR:INTERNAL=Ninja\nCMAKE_BUILD_TYPE:STRING=Release\n";
++        let owned = |args: &[&str]| args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
++        assert!(build_config_args(None, None, &[]).is_empty());
++        assert!(build_config_args(Some(ninja), None, &[]).is_empty());
++        assert!(build_config_args(Some(vs), None, &owned(&["--config", "Debug"])).is_empty());
++        assert_eq!(build_config_args(Some(vs), None, &[]), ["--config", "Release"]);
++        assert_eq!(build_config_args(Some(vs), Some("Debug"), &[]), ["--config", "Debug"]);
++        // After `--` the arguments belong to the native build tool.
++        assert_eq!(
++            build_config_args(Some(vs), None, &owned(&["--", "--config"])),
++            ["--config", "Release"]
++        );
++    }
++
+     // ── emitted build parallelism ───────────────────────────────────────
+     //
+     // A `cmake --build` with no job flag does not mean "one job" — it means
 diff --git a/experimental/pulp-rs/src/install.rs b/experimental/pulp-rs/src/install.rs
 index fcef6c95ad46b559a3aa898dbd1d6216f3de7cf7..5a96ed9ee8c0bf0377e348312bcba41a6616a3a6 100644
 --- a/experimental/pulp-rs/src/install.rs
@@ -238,6 +473,52 @@ index 4ced9f8dc83ae8bdd9f31915232a8c459aecea21..03299b82efa41bfac5f0a52cf0e26c44
 +    let tar = system32.join("tar.exe");
 +    fs::write(&tar, b"").unwrap();
 +    assert_eq!(windows_tar_program(root.path()), tar);
++}
+diff --git a/experimental/pulp-rs/src/main.rs b/experimental/pulp-rs/src/main.rs
+index ac54a221d91cac9fb45595907cf0ab0651f7ae9a..66ebee2476a4bd4ed5a29448d34b5321e46f2179 100644
+--- a/experimental/pulp-rs/src/main.rs
++++ b/experimental/pulp-rs/src/main.rs
+@@ -601,6 +601,12 @@ fn command_may_reconcile_control_broker(command: Option<&std::ffi::OsStr>) -> bo
+ // per-command helpers would double the file with no readability win.
+ #[allow(clippy::too_many_lines)]
+ fn real_main() -> Result<(), ExitCode> {
++    // Only the number: both installers print it after the word "pulp".
++    if std::env::args().skip(1).eq(["--version"]) || std::env::args().skip(1).eq(["-V"]) {
++        println!("{}", pulp_rs::build_info::cli_version_string());
++        return Ok(());
++    }
++
+     let cli = match Cli::try_parse() {
+         Ok(cli) => cli,
+         Err(err) => return Err(clap_exit_code(&err)),
+diff --git a/experimental/pulp-rs/tests/version_parity_test.rs b/experimental/pulp-rs/tests/version_parity_test.rs
+index 844305d21f34cf07475ebb82c4c775698d9a9c79..15977e85e49fc8419eed9f34bd6517b2c8a96371 100644
+--- a/experimental/pulp-rs/tests/version_parity_test.rs
++++ b/experimental/pulp-rs/tests/version_parity_test.rs
+@@ -111,3 +111,24 @@ fn version_human_lane_prints_cli_and_plugin() {
+     assert!(s.contains("pulp v0.37.0"));
+     assert!(s.contains("Claude plugin: v0.12.0"));
+ }
++
++// tools/install/install.sh and install.ps1 print "Installed: pulp <this>".
++#[test]
++fn version_flag_prints_only_the_number() {
++    let tmp_home = tempfile::tempdir().unwrap();
++    for flag in ["--version", "-V"] {
++        let output = assert_cmd::Command::cargo_bin("pulp")
++            .unwrap()
++            .arg(flag)
++            .current_dir(tmp_home.path())
++            .env("PULP_HOME", tmp_home.path())
++            .env("HOME", tmp_home.path())
++            .env("PULP_RS_NO_FALLTHROUGH", "1")
++            .env("PULP_RS_CLI_VERSION", "0.37.0")
++            .output()
++            .unwrap();
++        assert!(output.status.success(), "{flag}");
++        let printed = String::from_utf8(output.stdout).unwrap();
++        assert_eq!(printed.trim_end(), "0.37.0");
++    }
 +}
 diff --git a/integrations/legacy-platform-hosts/CMakeLists.txt b/integrations/legacy-platform-hosts/CMakeLists.txt
 index 187fc2ce182a58896156d459bdfd3030a7ff8f5f..d6eeff9a84b286fbc029c9ec15adf8372f547031 100644
@@ -404,6 +685,77 @@ index 34917f050e1742a22c161af51cd149ce1c7a9c11..23f90b7d815520c49c7b4975fa356c04
  _binary_contains("${_dev_bin}" "${_script_marker}" _dev_has_script)
  _binary_contains("${_dev_bin}" "${_script_abs}" _dev_has_path)
  _binary_contains("${_dev_bin}" "${_assets_abs}" _dev_has_roots)
+diff --git a/test/test_cli_configure_defaults.cpp b/test/test_cli_configure_defaults.cpp
+index 72c6bda46359f7c6e45bd4bbe5d7ea371b4063be..9d36f9c9a07239da8c3bfef458dae1ef6dca6620 100644
+--- a/test/test_cli_configure_defaults.cpp
++++ b/test/test_cli_configure_defaults.cpp
+@@ -482,3 +482,20 @@ TEST_CASE("PULP_DEV_SHARED_UI=1 keeps a dev-shared build dir for pulp-cpp build"
+     REQUIRE(checkout.configure_line({}).rfind("--build ", 0) == 0);
+ }
+ #endif
++
++TEST_CASE("a multi-config build dir builds the configured type, not Debug",
++          "[cli][build][configure-defaults]") {
++    using pulp::cli::build_config_args;
++    using Args = std::vector<std::string>;
++    const std::string vs = "CMAKE_GENERATOR:INTERNAL=Visual Studio 17 2022\n";
++    CHECK(build_config_args(vs, std::nullopt, {}) == Args{"--config", "Release"});
++    CHECK(build_config_args(vs + "CMAKE_BUILD_TYPE:STRING=RelWithDebInfo\n", std::nullopt, {}) ==
++          Args{"--config", "RelWithDebInfo"});
++    CHECK(build_config_args(vs, "Debug", {}) == Args{"--config", "Debug"});
++    CHECK(build_config_args("CMAKE_GENERATOR:INTERNAL=Ninja Multi-Config\n", std::nullopt, {}) ==
++          Args{"--config", "Release"});
++    CHECK(build_config_args(vs, std::nullopt, {"--", "--config"}) == Args{"--config", "Release"});
++    CHECK(build_config_args(vs, std::nullopt, {"--target", "x", "--config", "Debug"}).empty());
++    CHECK(build_config_args("CMAKE_GENERATOR:INTERNAL=Ninja\n", std::nullopt, {}).empty());
++    CHECK(build_config_args(std::nullopt, std::nullopt, {}).empty());
++}
+diff --git a/test/test_cli_fetchcontent_cache.cpp b/test/test_cli_fetchcontent_cache.cpp
+index defafa0fdeec982b6b93e62c50c076aa275713eb..fb3da4c82b667c7d6e37cd09b6f101ae6447bfac 100644
+--- a/test/test_cli_fetchcontent_cache.cpp
++++ b/test/test_cli_fetchcontent_cache.cpp
+@@ -10,7 +10,9 @@
+ // One additional set of tests covers `parse_declared_refs_from_text`
+ // (the CMakeLists.txt scrape) and `apply_fixes` (the dry-run path).
+ 
++#include "support/unique_temp_dir.hpp"
+ #include "tools/cli/fetchcontent_cache.hpp"
++#include "tools/cli/move_directory.hpp"
+ 
+ #include <catch2/catch_test_macros.hpp>
+ 
+@@ -938,3 +940,31 @@ TEST_CASE("default_cache_root: PULP_SHARED_FETCHCONTENT_SOURCE_DIR override",
+     unsetenv("PULP_SHARED_FETCHCONTENT_SOURCE_DIR");
+ #endif
+ }
++
++TEST_CASE("an unpacked SDK is moved into its cache folder, not written twice", "[cli][cache]") {
++    const fs::path root = pulp::test::make_unique_temp_dir("pulp-sdk-move");
++    const auto write = [](const fs::path& file, const std::string& text) {
++        fs::create_directories(file.parent_path());
++        std::ofstream(file, std::ios::binary) << text;
++    };
++    const auto read = [](const fs::path& file) {
++        std::ifstream in(file, std::ios::binary);
++        return std::string(std::istreambuf_iterator<char>(in), {});
++    };
++    const auto from = root / "from", to = root / "to";
++    write(from / "version.txt", "1.2.3");
++    write(from / "lib/cmake/Pulp.cmake", "new");
++    write(from / "include/a.hpp", "a");
++    // Left by an interrupted install: this directory cannot be renamed over.
++    write(to / "lib/cmake/Pulp.cmake", "old");
++
++    pulp::cli::move_directory_contents(from, to);
++
++    CHECK(read(to / "version.txt") == "1.2.3");
++    CHECK(read(to / "lib/cmake/Pulp.cmake") == "new");
++    CHECK(read(to / "include/a.hpp") == "a");
++    // Moved, where that is possible.
++    CHECK_FALSE(fs::exists(from / "include"));
++    CHECK_FALSE(fs::exists(from / "version.txt"));
++    fs::remove_all(root);
++}
 diff --git a/test/test_cli_sdk_tarball_filename.cpp b/test/test_cli_sdk_tarball_filename.cpp
 index 65d130ec70ef41ac3b04366ace20b0e7ee6795c1..fe3d0b104b71d2c986aab2ca3998eaef9c9eff02 100644
 --- a/test/test_cli_sdk_tarball_filename.cpp
@@ -484,10 +836,15 @@ index 09c4b63da86e7bd53f5b497815060a6fa090ebfc..aad3d0607c3b69d98a873e53176ecb1a
      hot_reload.unset();
      CHECK_FALSE(format::ViewBridge::Options::hosted_editor().enable_hot_reload);
 diff --git a/tools/cli/cli_sdk.cpp b/tools/cli/cli_sdk.cpp
-index 2a871da159b434b00a25158cda8585b4331094b0..d703da20f9eead631b47bceb832af7be6b896573 100644
+index 2a871da159b434b00a25158cda8585b4331094b0..45c596b4a7cf17cad2c56ef5e358a09ee0501844 100644
 --- a/tools/cli/cli_sdk.cpp
 +++ b/tools/cli/cli_sdk.cpp
-@@ -13,6 +13,7 @@
+@@ -9,10 +9,12 @@
+ 
+ #include "cli_common.hpp"
+ #include "fetchcontent_cache.hpp"
++#include "move_directory.hpp"
+ #include "private_temp_dir.hpp"
  #include "release_checksum.hpp"
  #include "upgrade_url.hpp"
  #include "release_floors_gen.h"
@@ -495,7 +852,7 @@ index 2a871da159b434b00a25158cda8585b4331094b0..d703da20f9eead631b47bceb832af7be
  #include "tartci_lease.hpp"
  #include "version_diag.hpp"
  #include "update_check.hpp"
-@@ -348,7 +349,8 @@ fs::path ensure_sdk(const std::string& version) {
+@@ -348,7 +350,8 @@ fs::path ensure_sdk(const std::string& version) {
      // Extract
      std::string extract_cmd;
  #ifdef _WIN32
@@ -505,6 +862,37 @@ index 2a871da159b434b00a25158cda8585b4331094b0..d703da20f9eead631b47bceb832af7be
  #else
      extract_cmd = "tar -xzf " + tmp_dir + "/" + tarball + " -C " + tmp_dir;
  #endif
+@@ -368,14 +371,7 @@ fs::path ensure_sdk(const std::string& version) {
+     }
+ 
+     try {
+-        for (auto& entry : fs::directory_iterator(extracted)) {
+-            auto dest = sdk_dir / entry.path().filename();
+-            if (entry.is_directory()) {
+-                fs::copy(entry.path(), dest, fs::copy_options::recursive | fs::copy_options::overwrite_existing);
+-            } else {
+-                fs::copy_file(entry.path(), dest, fs::copy_options::overwrite_existing);
+-            }
+-        }
++        pulp::cli::move_directory_contents(extracted, sdk_dir);
+     } catch (const std::exception& e) {
+         std::cerr << "Error installing SDK to cache: " << e.what() << "\n";
+         fs::remove_all(sdk_dir);
+diff --git a/tools/cli/cmd_build.cpp b/tools/cli/cmd_build.cpp
+index a905703b373fef90744c1efb9a12c26aa4d4fe08..9fd1b813b4ce28ab722b96c826d50a09f3e457c6 100644
+--- a/tools/cli/cmd_build.cpp
++++ b/tools/cli/cmd_build.cpp
+@@ -348,6 +348,10 @@ int cmd_build(const std::vector<std::string>& args) {
+     auto capped_build = cap_cmake_build_parallel_args(passthrough_args, lease.jobs());
+ 
+     std::string build_cmd = "cmake --build " + build_dir.string();
++    for (const auto& arg :
++         pulp::cli::build_config_args(pulp::cli::read_cmake_cache(build_dir),
++                                      pulp::runtime::get_env("PULP_BUILD_TYPE"), passthrough_args))
++        build_cmd += " " + arg;
+ 
+     // Pass through extra args (e.g., --target, -j)
+     for (auto& arg : capped_build.args) {
 diff --git a/tools/cli/cmd_upgrade.cpp b/tools/cli/cmd_upgrade.cpp
 index f1dbac021c297f84163a14b7bd8f7d9dc7c6df45..1f4ce1d4c5965abad883a083d32d0afb01537dfc 100644
 --- a/tools/cli/cmd_upgrade.cpp
@@ -528,6 +916,94 @@ index f1dbac021c297f84163a14b7bd8f7d9dc7c6df45..1f4ce1d4c5965abad883a083d32d0afb
      if (rc != 0) {
          std::cerr << "Extraction failed.\n";
          discard_tmp();
+diff --git a/tools/cli/configure_defaults.hpp b/tools/cli/configure_defaults.hpp
+index 2e101d90caf246115ffd09989e73be445f2934ab..29aec5dccd7f1249614fc7247a09040f2f2ee916 100644
+--- a/tools/cli/configure_defaults.hpp
++++ b/tools/cli/configure_defaults.hpp
+@@ -213,6 +213,36 @@ inline bool equals_ignore_case(std::string_view a, std::string_view b) {
+     return true;
+ }
+ 
++inline bool is_multi_config_generator(std::string_view generator) {
++    constexpr std::string_view suffix = "Multi-Config";
++    return generator == "Xcode" || generator.rfind("Visual Studio", 0) == 0 ||
++           (generator.size() >= suffix.size() &&
++            generator.substr(generator.size() - suffix.size()) == suffix);
++}
++
++// `--config <type>` for `cmake --build` in a multi-config build dir, which
++// otherwise builds Debug whatever CMAKE_BUILD_TYPE says. The type is
++// PULP_BUILD_TYPE, else the configured one, else the default. Empty for a
++// single-config dir, or when `args` already pick one. The Rust CLI's
++// `build_config_args` applies the same rules.
++inline std::vector<std::string> build_config_args(const std::optional<std::string>& cache,
++                                                  const std::optional<std::string>& build_type_env,
++                                                  const std::vector<std::string>& args) {
++    if (!cache ||
++        !is_multi_config_generator(cmake_cache_value(*cache, "CMAKE_GENERATOR").value_or("")))
++        return {};
++    for (const auto& arg : args) {
++        if (arg == "--")
++            break;
++        if (arg == "--config" || arg.rfind("--config=", 0) == 0)
++            return {};
++    }
++    std::string type = build_type_env.value_or("");
++    if (type.find_first_not_of(" \t") == std::string::npos)
++        type = cmake_cache_value(*cache, "CMAKE_BUILD_TYPE").value_or("");
++    return {"--config", type.empty() ? std::string(kDefaultBuildType) : type};
++}
++
+ // Why an existing build dir is slower than the configuration a fresh `pulp
+ // build` pins, as short labels ("Unix Makefiles", "Debug", "examples ON").
+ // Empty when the dir already matches, or when the cache is not a real
+@@ -233,10 +263,7 @@ inline std::vector<std::string> stale_build_config_reasons(const ConfigureDefaul
+     if (in.ninja_available && generator->find("Makefiles") != std::string::npos) {
+         reasons.push_back(*generator);
+     }
+-    const bool multi_config = *generator == "Xcode" || generator->rfind("Visual Studio", 0) == 0 ||
+-                              (generator->size() >= 12 &&
+-                               generator->compare(generator->size() - 12, 12, "Multi-Config") == 0);
+-    if (!multi_config) {
++    if (!is_multi_config_generator(*generator)) {
+         const std::string cached =
+             cmake_cache_value(*in.existing_cache, "CMAKE_BUILD_TYPE").value_or("");
+         std::string explicit_type;
+diff --git a/tools/cli/move_directory.hpp b/tools/cli/move_directory.hpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..c7b178fc56b88123f158cf237afe203c970429db
+--- /dev/null
++++ b/tools/cli/move_directory.hpp
+@@ -0,0 +1,29 @@
++#pragma once
++
++#include <filesystem>
++#include <vector>
++
++namespace pulp::cli {
++
++// Moves everything in `from` into the existing directory `to`. An entry that
++// cannot be renamed, because `to` already has a directory of that name or a
++// virus scanner still holds a file, is copied over what is there. Copying the
++// SDK's thousands of files writes them all a second time, which takes minutes on
++// Windows. Throws std::filesystem::filesystem_error when neither works.
++inline void move_directory_contents(const std::filesystem::path& from,
++                                    const std::filesystem::path& to) {
++    namespace fs = std::filesystem;
++    std::vector<fs::path> entries;
++    for (const auto& entry : fs::directory_iterator(from))
++        entries.push_back(entry.path());
++    for (const auto& path : entries) {
++        const auto target = to / path.filename();
++        std::error_code failed;
++        fs::rename(path, target, failed);
++        if (failed)
++            fs::copy(path, target,
++                     fs::copy_options::recursive | fs::copy_options::overwrite_existing);
++    }
++}
++
++} // namespace pulp::cli
 diff --git a/tools/cli/tar_program.hpp b/tools/cli/tar_program.hpp
 new file mode 100644
 index 0000000000000000000000000000000000000000..6daccbd93c1b651df33ecaa03250ee672c67c933
@@ -570,6 +1046,29 @@ index 0000000000000000000000000000000000000000..6daccbd93c1b651df33ecaa03250ee67
 +}
 +
 +} // namespace pulp::cli
+diff --git a/tools/cli/tartci_lease.cpp b/tools/cli/tartci_lease.cpp
+index fbf9378347c32bd0d1ac49a86a7762b901794f67..e777be63166406d9a857d422310cdc32d483667d 100644
+--- a/tools/cli/tartci_lease.cpp
++++ b/tools/cli/tartci_lease.cpp
+@@ -1,6 +1,7 @@
+ #include "tartci_lease.hpp"
+ 
+ #include "cli_common.hpp"
++#include "configure_defaults.hpp"
+ #include "shell_quote.hpp"
+ #include "shell_redirect.hpp"
+ 
+@@ -215,6 +216,10 @@ int run_governed_cmake_build(const fs::path& project_root, const fs::path& build
+     ScopedBuildParallelEnv build_env(lease.jobs(), lease.active());
+     const auto capped = cap_cmake_build_parallel_args(args, lease.jobs());
+     std::string command = "cmake --build " + shell_quote(build_dir);
++    for (const auto& arg :
++         pulp::cli::build_config_args(pulp::cli::read_cmake_cache(build_dir),
++                                      pulp::runtime::get_env("PULP_BUILD_TYPE"), args))
++        command += " " + shell_quote(arg);
+     for (const auto& arg : capped.args)
+         command += " " + shell_quote(arg);
+     command = apply_build_dir_lock(
 diff --git a/tools/cli/tool_registry.cpp b/tools/cli/tool_registry.cpp
 index eac9aa5eb330641ab0538ed78d58adc40ef92f24..2ddcec8658ac4ea760b4be6e473accfce4c5a5ec 100644
 --- a/tools/cli/tool_registry.cpp
@@ -616,6 +1115,24 @@ index ef3036e3cf8a1df6753797442a54ec11511ac265..b0260d598716d79be3454bee51236fe8
      endforeach()
      # Same ThirdPartyNotices.{json,txt} as pulp_add_plugin(), so a multi-plugin
      # bundle does not ship third-party code without its notices.
+diff --git a/tools/cmake/PulpPluginFormats.cmake b/tools/cmake/PulpPluginFormats.cmake
+index 2607a580b855552f83fc2689024ca5a65eecbf31..1d0624f7725b67ae589da8d8643a2a7e65e5691a 100644
+--- a/tools/cmake/PulpPluginFormats.cmake
++++ b/tools/cmake/PulpPluginFormats.cmake
+@@ -456,6 +456,13 @@ function(_pulp_add_clap target name bundle_id version manufacturer category)
+         PREFIX ""
+         SUFFIX ".clap"
+     )
++    if(WIN32)
++        # The empty generator expression stops Visual Studio from adding
++        # /Release or /Debug: `pulp ship`, `pulp install` and the guides look
++        # for the plug-in in CLAP/ itself, as with the VST3 bundle.
++        set_target_properties(${target}_CLAP PROPERTIES
++            LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/CLAP$<0:>")
++    endif()
+ 
+     if(APPLE)
+         set_target_properties(${target}_CLAP PROPERTIES
 diff --git a/tools/cmake/PulpUiAssets.cmake b/tools/cmake/PulpUiAssets.cmake
 index 46adfb68baad65efc31e904e6f648e8c85aee63e..e2ef0d9b0973f78b44fb9bbb46a834ac4043e4f6 100644
 --- a/tools/cmake/PulpUiAssets.cmake
@@ -659,3 +1176,57 @@ index 46adfb68baad65efc31e904e6f648e8c85aee63e..e2ef0d9b0973f78b44fb9bbb46a834ac
  endfunction()
  
  # Attach a UI script to one format target: embed its bytes, the theme beside it
+diff --git a/tools/install/SHA256SUMS b/tools/install/SHA256SUMS
+index 1cafab05c714c2679bda963348185e618cb43039..35e7cf59487f197098171c9f2b2a917d14890843 100644
+--- a/tools/install/SHA256SUMS
++++ b/tools/install/SHA256SUMS
+@@ -1,2 +1,2 @@
+ 56e84a27366b30482b05286a3e52aa5eab9c7a82e9a599aff3c8a584e402bf27  install.sh
+-b513a647d24112c9284c8d49175bce490e3e054c86ca4a4dfdd9371f2b1a809b  install.ps1
++72b5ca0f16c7ba5a208c44424cb0f9b536ff820e9d9696f51f9e995f7c1f17aa  install.ps1
+diff --git a/tools/install/install.ps1 b/tools/install/install.ps1
+index 28326e3752a13575d6606378d71eb94ba20bb92e..891d3fa8fa6abc5c62cb5ded7bce1829319e8e87 100644
+--- a/tools/install/install.ps1
++++ b/tools/install/install.ps1
+@@ -68,7 +68,12 @@ New-Item -ItemType Directory -Path $TmpDir -Force | Out-Null
+ try {
+     $ZipPath = Join-Path $TmpDir "pulp.zip"
+     Write-Host "Downloading $DownloadUrl..."
+-    Invoke-WebRequest -Uri $DownloadUrl -OutFile $ZipPath -UseBasicParsing
++    # The progress bar of Windows PowerShell 5 makes a large download many times
++    # slower. The block keeps the setting out of the caller's session.
++    & {
++        $ProgressPreference = "SilentlyContinue"
++        Invoke-WebRequest -Uri $DownloadUrl -OutFile $ZipPath -UseBasicParsing
++    }
+ 
+     # Create install directory
+     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
+@@ -79,7 +84,11 @@ try {
+     # Verify
+     $PulpExe = Join-Path $InstallDir "pulp.exe"
+     if (Test-Path $PulpExe) {
+-        $InstalledVersion = & $PulpExe --version 2>$null
++        # Windows PowerShell 5 turns redirected stderr into a terminating error
++        # under "Stop". A CLI that refuses --version (up to v1.309.0) must not
++        # end the installation here, before PATH is set.
++        try { $InstalledVersion = & $PulpExe --version 2>$null } catch { $InstalledVersion = $null }
++        if (-not $InstalledVersion) { $InstalledVersion = "unknown" }
+         Write-Host "Installed: pulp $InstalledVersion" -ForegroundColor Green
+     }
+ 
+diff --git a/tools/templates/standalone/common/Testing.cmake.template b/tools/templates/standalone/common/Testing.cmake.template
+index 657a855271760ea8b20b7765cd1b639957e26e1f..a1d57d79965b961de1f4c18e8f49134c7b30b8d9 100644
+--- a/tools/templates/standalone/common/Testing.cmake.template
++++ b/tools/templates/standalone/common/Testing.cmake.template
+@@ -15,6 +15,10 @@ FetchContent_Declare(Catch2
+     FIND_PACKAGE_ARGS 3.16.1 CONFIG
+ )
+ FetchContent_MakeAvailable(Catch2)
++# Visual Studio compiles the sources of one target one after another by default.
++if(MSVC AND TARGET Catch2)
++    target_compile_options(Catch2 PRIVATE /MP)
++endif()
+ include(CTest)
+ if(catch2_SOURCE_DIR)
+     list(APPEND CMAKE_MODULE_PATH ${catch2_SOURCE_DIR}/extras)

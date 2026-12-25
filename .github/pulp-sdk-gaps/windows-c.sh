@@ -12,7 +12,8 @@ for dev in OFF ON; do
  cmake --build b$dev --config Release --parallel 4 --target pulp-view-tooling > ../build.log 2>&1 && echo "built pulp-view-tooling PULP_DEV_BUILD=$dev" || { echo "FAILED"; grep -E "error C|LNK" ../build.log | head; bad=1; }
  obj=$(find b$dev -name plugin_view_host_win.obj | head -1); echo "$dev: $obj names PULP_PARTIAL_REPAINT $(grep -aoc PULP_PARTIAL_REPAINT "$obj") times (lines)"
 done
-for t in pulp-cli pulp-test-cli-sdk-tarball-filename; do cmake --build bOFF --config Release --parallel 4 --target $t > ../build.log 2>&1 && echo "built $t" || { echo "FAILED $t"; grep -E "error C|error LNK|fatal|std-exceptions" ../build.log | head -20; bad=1; }; done
+for t in pulp-cli pulp-test-cli-sdk-tarball-filename pulp-test-cli-fetchcontent-cache; do cmake --build bOFF --config Release --parallel 4 --target $t > ../build.log 2>&1 && echo "built $t" || { echo "FAILED $t"; grep -E "error C|error LNK|fatal|std-exceptions" ../build.log | head -20; bad=1; }; done
+"$(find bOFF -name pulp-test-cli-fetchcontent-cache.exe | head -1)" | tail -4 || bad=1
 "$(find bOFF -name pulp-test-cli-sdk-tarball-filename.exe | head -1)" | tail -4 || bad=1
 new=$(find "$PWD/bOFF" -name pulp-cpp.exe | head -1); cd ../w; s=$SECONDS; "$new" create new --no-build > new.log 2>&1; rc=$?; grep -v '^$' new.log | tail -12; echo "exit $rc after $((SECONDS-s)) s"; [ $rc = 0 ] && [ -f new/CMakeLists.txt ] || bad=1
 exit $bad
