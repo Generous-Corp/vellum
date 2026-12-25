@@ -5,6 +5,7 @@ from __future__ import annotations
 import fnmatch
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
+import re
 import subprocess
 import tempfile
 from typing import Iterable
@@ -98,6 +99,13 @@ def is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
     return completed.returncode == 0
 
 
+@lru_cache(maxsize=4096)
+def _require_comparable(repo: Path, commit: str) -> None:
+    """Fail as is_ancestor does for a name that is not a commit here."""
+    if commit not in _parents_by_commit(repo):
+        is_ancestor(repo, commit, commit)
+
+
 def tree_identical_scanned_parent(
     repo: Path, commit: str, cursor_from: str
 ) -> str | None:
@@ -105,6 +113,9 @@ def tree_identical_scanned_parent(
     parents = commit_parents(repo, commit)
     if len(parents) < 2:
         return None
+    # Parents with another tree are not compared below, so a cursor that names
+    # no commit must fail here.
+    _require_comparable(repo, cursor_from)
     commit_tree, *parent_trees = commit_trees(repo, (commit, *parents))
     for parent, tree in zip(parents, parent_trees):
         if tree == commit_tree and is_ancestor(repo, cursor_from, parent):
@@ -403,28 +414,64 @@ def _patch_ids_by_commit(repo: Path) -> dict[str, str | None]:
     return {}
 
 
+# The line load_patch_ids puts before each commit. No line of a patch looks like
+# it: text lines start with "+", "-", " " or "\\", and base85 has no space.
+_PATCH_FRAME = re.compile(rb"^commit ([0-9a-f]{40})\n", re.MULTILINE)
+# What git patch-id reads as the start of another commit.
+_PATCH_ID_HEADER = re.compile(rb"^(?:commit |From |diff-tree )?[0-9A-Fa-f]{40}", re.MULTILINE)
+_BINARY_PATCH = re.compile(rb"^GIT binary patch$", re.MULTILINE)
+
+
 def load_patch_ids(repo: Path, commits: Iterable[str]) -> None:
-    """Compute patch ids for many commits with two processes per batch."""
+    """Compute patch ids for many commits with two processes per batch.
+
+    git patch-id takes the commit of an id from the stream, where a line of a
+    binary patch can pass for one. So a commit with a binary patch, or with any
+    line patch-id could read as a header, is left to patch_id, which reads it
+    alone; the rows of the rest must be the commits sent, in order.
+    """
     cached = _patch_ids_by_commit(repo)
     missing = [commit for commit in dict.fromkeys(commits) if commit not in cached]
     for offset in range(0, len(missing), 256):
         batch = missing[offset:offset + 256]
-        patches = git_bytes(
+        output = git_bytes(
             repo, "show", "--stdin", "--pretty=format:commit %H", "--no-ext-diff", "--binary",
             input_bytes=("\n".join(batch) + "\n").encode("ascii"),
         )
-        found = {}
-        for row in git(repo, "patch-id", "--stable", input_bytes=patches).splitlines():
-            identifier, commit = row.split()
+        before, *framed = _PATCH_FRAME.split(output if output.endswith(b"\n") else output + b"\n")
+        names = [name.decode("ascii") for name in framed[::2]]
+        if before.strip() or names != batch:
+            raise ObservatoryError(f"git show returned an incomplete commit batch in {repo}")
+        sent = {
+            name: patch for name, patch in zip(names, framed[1::2])
+            if patch.strip() and not _BINARY_PATCH.search(patch) and not _PATCH_ID_HEADER.search(patch)
+        }
+        found = _framed_patch_ids(repo, sent) if sent else {}
+        # A commit without an id is left to patch_id as well.
+        cached.update(found)
+
+
+def _framed_patch_ids(repo: Path, patches: dict[str, bytes]) -> dict[str, str]:
+    stream = b"".join(b"commit %s\n%s" % (name.encode("ascii"), patch) for name, patch in patches.items())
+    found: dict[str, str] = {}
+    remaining = iter(patches)
+    current = None
+    for row in git(repo, "patch-id", "--stable", input_bytes=stream).splitlines():
+        identifier, commit = row.split()
+        if commit == "0" * 40:
             # patch-id splits the combined diff of a merge at each file and
             # names the commit only for the first part. patch_id takes the
             # first part too.
-            if commit != "0" * 40:
-                found.setdefault(commit, identifier)
-        if not set(found) <= set(batch):
-            raise ObservatoryError(f"git patch-id returned a commit that was not asked for in {repo}")
-        # A commit without an id is left to patch_id, which reads it alone.
-        cached.update(found)
+            if current is None or len(commit_parents(repo, current)) < 2:
+                raise ObservatoryError(f"git patch-id returned an id without a commit in {repo}")
+            continue
+        # Consumes the commits up to this one, so a commit that was not sent, is
+        # out of order or comes twice is not found.
+        if commit not in remaining:
+            raise ObservatoryError(f"git patch-id returned a commit out of order in {repo}: {commit}")
+        found[commit] = identifier
+        current = commit
+    return found
 
 
 def patch_id(repo: Path, commit: str) -> str | None:
