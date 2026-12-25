@@ -1,8 +1,8 @@
 diff --git a/.agents/skills/cli-maintenance/SKILL.md b/.agents/skills/cli-maintenance/SKILL.md
-index 3cb7ba2c92ff2781276378dc600923cbe1361be9..adaef84d2b30d7c5eacf18d4e544ee46d2370ce6 100644
+index cec0682a619b361189a4451fccce5404d00d75da..99d31711f1aa2afba9757acaa0345af44f23fbbc 100644
 --- a/.agents/skills/cli-maintenance/SKILL.md
 +++ b/.agents/skills/cli-maintenance/SKILL.md
-@@ -4883,3 +4883,14 @@ The repository publishes non-SDK prereleases (`artifact/<name>/<sha>`) alongside
+@@ -4892,3 +4892,14 @@ The repository publishes non-SDK prereleases (`artifact/<name>/<sha>`) alongside
  ## AAX scaffold substitution
  
  When pulp create emits an AAX entry point, keep the AAX_ENTRY substitution in both the template verifier's known-variable set and cmd_create.cpp's substitution map. The Vellum choice is resolved per platform and should not leave an unresolved template token in generated projects.
@@ -17,22 +17,8 @@ index 3cb7ba2c92ff2781276378dc600923cbe1361be9..adaef84d2b30d7c5eacf18d4e544ee46
 +`run_governed_cmake_build`. `ctest` needs `-C` for the same reason. Plug-ins go
 +to `VST3/` and `CLAP/` without a configuration folder, because the packagers
 +look only there.
-diff --git a/.agents/skills/ship/SKILL.md b/.agents/skills/ship/SKILL.md
-index 87aa27d35de1201e0168b7d59549fd1db04d35d3..e003712aaa1c6eedb03a412c7f0eb7de87ba1766 100644
---- a/.agents/skills/ship/SKILL.md
-+++ b/.agents/skills/ship/SKILL.md
-@@ -1248,7 +1248,8 @@ on the Windows lane (a real round-trip needs a cert).
- 
- **NSIS installer (W7).** `generate_nsis_script()` is a pure function — assert
- its output in `test_nsis_installer.cpp` (cross-platform, real verification, no
--NSIS/Windows needed). It places VST3/CLAP under `$COMMONFILES\{VST3,CLAP}`
-+NSIS/Windows needed). It places VST3/CLAP under `$COMMONFILES64\{VST3,CLAP}`
-+(without the `64`, NSIS means `Program Files (x86)`)
- (or `$LOCALAPPDATA\Programs\Common\...` for `--per-user`), and **standalone
- apps get a Start-menu shortcut** under `$SMPROGRAMS\<publisher>` (removed on
- uninstall); plugins get none. When you touch the generator, add/extend the
 diff --git a/docs/guides/local-ci.md b/docs/guides/local-ci.md
-index e993c20bbaff1746bbaaf64dec7789c0ef828926..996a35042c9f4f11dfed02c0364096ef1e36bd24 100644
+index 7ce10fbca39a2dd2d702c48c99a817628834729f..f87c60829fcfab8be5eaf51976e1b1419a20b4c5 100644
 --- a/docs/guides/local-ci.md
 +++ b/docs/guides/local-ci.md
 @@ -8171,7 +8171,7 @@ Current expected native outputs from that proof are:
@@ -44,33 +30,8 @@ index e993c20bbaff1746bbaaf64dec7789c0ef828926..996a35042c9f4f11dfed02c0364096ef
  
  If web formats are required, make them explicit in the generated project format list; the default native create proof does not imply web artifact output.
  
-diff --git a/docs/guides/platforms/windows.md b/docs/guides/platforms/windows.md
-index 814896d54b38e8bbdc23a6ebab5924b926419bc0..b37150a630f418dee65672805ad9b32ad234edea 100644
---- a/docs/guides/platforms/windows.md
-+++ b/docs/guides/platforms/windows.md
-@@ -184,8 +184,9 @@ pulp ship package --version 1.0.0
- ```
- 
- The installer:
--- Installs VST3 to `%COMMONFILES%\VST3\`
--- Installs CLAP to `%COMMONFILES%\CLAP\`
-+- Installs VST3 to `%COMMONPROGRAMW6432%\VST3\` (`C:\Program Files\Common Files\VST3`)
-+- Installs CLAP to `%COMMONPROGRAMW6432%\CLAP\`
-+- Removes a copy that an older Pulp installer put under `C:\Program Files (x86)`
- - Creates an uninstaller; plugin-only installers do not create Start Menu shortcuts
- - Registers with Windows Add/Remove Programs
- 
-@@ -197,7 +198,7 @@ For installs that don't require administrator privileges:
- pulp ship package --version 1.0.0 --per-user
- ```
- 
--This installs to `%LOCALAPPDATA%\Programs\Common\` instead of `%COMMONFILES%\`.
-+This installs to `%LOCALAPPDATA%\Programs\Common\` instead of `%COMMONPROGRAMW6432%\`.
- 
- ## CI/CD (GitHub Actions)
- 
 diff --git a/experimental/pulp-rs/src/cmd/orchestrate.rs b/experimental/pulp-rs/src/cmd/orchestrate.rs
-index 40e32b9fb9818986cf2be90282073aded78f2885..ffca0385e0ec24b238da1dcb11f6c33d1db41826 100644
+index 40e32b9fb9818986cf2be90282073aded78f2885..455c999250cf8c656beca8f3b91e37b7093bb490 100644
 --- a/experimental/pulp-rs/src/cmd/orchestrate.rs
 +++ b/experimental/pulp-rs/src/cmd/orchestrate.rs
 @@ -706,12 +706,19 @@ fn build_with_dependency_policy<S: Spawner>(
@@ -102,13 +63,13 @@ index 40e32b9fb9818986cf2be90282073aded78f2885..ffca0385e0ec24b238da1dcb11f6c33d
              .arg("--test-dir")
              .arg(build_dir.to_string_lossy().into_owned())
              .arg("--output-on-failure");
-+        for arg in ctest_config_args(&build_dir, &passthrough) {
++        for arg in ctest_config_args(&build_dir, &passthrough, &[]) {
 +            test = test.arg(arg);
 +        }
          if let Some(sel) = selection.as_ref().filter(|s| s.is_focused()) {
              writeln!(out, "{}", sel.test_banner()).map_err(io_err)?;
              if sel.tests.is_empty() {
-@@ -898,6 +908,54 @@ fn is_multi_config_generator(generator: &str) -> bool {
+@@ -898,6 +908,72 @@ fn is_multi_config_generator(generator: &str) -> bool {
          || generator.ends_with("Multi-Config")
  }
  
@@ -126,11 +87,8 @@ index 40e32b9fb9818986cf2be90282073aded78f2885..ffca0385e0ec24b238da1dcb11f6c33d
 +    let Some(cache) = cache else {
 +        return Vec::new();
 +    };
-+    let picked = args
-+        .iter()
-+        .take_while(|a| *a != "--")
-+        .any(|a| a == "--config" || a.starts_with("--config="));
-+    if picked || !cmake_cache_value(cache, "CMAKE_GENERATOR").is_some_and(is_multi_config_generator)
++    if picked_build_config(args).is_some()
++        || !cmake_cache_value(cache, "CMAKE_GENERATOR").is_some_and(is_multi_config_generator)
 +    {
 +        return Vec::new();
 +    }
@@ -142,10 +100,30 @@ index 40e32b9fb9818986cf2be90282073aded78f2885..ffca0385e0ec24b238da1dcb11f6c33d
 +    vec!["--config".to_owned(), config.to_owned()]
 +}
 +
-+/// The same choice for `ctest`, which runs no test at all in a multi-config
-+/// build dir without `-C`.
-+fn ctest_config_args(build_dir: &Path, args: &[String]) -> Vec<String> {
-+    if args
++/// The configuration that `cmake --build` arguments pick with `--config`. What
++/// follows `--` belongs to the native build tool.
++fn picked_build_config(args: &[String]) -> Option<&str> {
++    let mut picked = None;
++    let mut args = args.iter().take_while(|a| *a != "--");
++    while let Some(arg) = args.next() {
++        if arg == "--config" {
++            picked = Some(args.next().map_or("", String::as_str));
++        } else if let Some(config) = arg.strip_prefix("--config=") {
++            picked = Some(config);
++        }
++    }
++    picked
++}
++
++/// `-C <type>` for the `ctest` that follows a build with `build_args`: the
++/// configuration that build made. Without it ctest runs no test at all in a
++/// multi-config build dir. Empty when `ctest_args` already pick one.
++fn ctest_config_args(
++    build_dir: &Path,
++    build_args: &[String],
++    ctest_args: &[String],
++) -> Vec<String> {
++    if ctest_args
 +        .iter()
 +        .any(|a| a.starts_with("-C") || a.starts_with("--build-config"))
 +    {
@@ -153,27 +131,28 @@ index 40e32b9fb9818986cf2be90282073aded78f2885..ffca0385e0ec24b238da1dcb11f6c33d
 +    }
 +    let cache = std::fs::read_to_string(build_dir.join("CMakeCache.txt")).ok();
 +    let build_type = std::env::var("PULP_BUILD_TYPE").ok();
-+    let mut config = build_config_args(cache.as_deref(), build_type.as_deref(), &[]);
-+    if let Some(flag) = config.first_mut() {
-+        "-C".clone_into(flag);
-+    }
-+    config
++    let config = build_config_args(cache.as_deref(), build_type.as_deref(), &[]);
++    let Some(built) = config.last() else {
++        return Vec::new();
++    };
++    let config = picked_build_config(build_args).unwrap_or(built);
++    vec!["-C".to_owned(), config.to_owned()]
 +}
 +
  fn cache_flag_on(value: &str) -> bool {
      matches!(value.to_ascii_uppercase().as_str(), "ON" | "1" | "TRUE" | "YES" | "Y")
  }
-@@ -1216,6 +1274,9 @@ pub fn test_with<S: Spawner>(
+@@ -1216,6 +1292,9 @@ pub fn test_with<S: Spawner>(
          .arg("--test-dir")
          .arg(proj.build_dir.to_string_lossy().into_owned())
          .arg("--output-on-failure");
-+    for a in ctest_config_args(&proj.build_dir, &ctest_args) {
++    for a in ctest_config_args(&proj.build_dir, &[], &ctest_args) {
 +        inv = inv.arg(a);
 +    }
      for a in &ctest_args {
          inv = inv.arg(a.clone());
      }
-@@ -2558,6 +2619,53 @@ mod tests {
+@@ -2558,6 +2637,81 @@ mod tests {
          assert!(calls[1].args.iter().any(|a| a == "--build"));
      }
  
@@ -201,10 +180,38 @@ index 40e32b9fb9818986cf2be90282073aded78f2885..ffca0385e0ec24b238da1dcb11f6c33d
 +        let td = tempfile::tempdir().unwrap();
 +        let cache = td.path().join("CMakeCache.txt");
 +        std::fs::write(&cache, "CMAKE_GENERATOR:INTERNAL=Visual Studio 17 2022\n").unwrap();
-+        assert_eq!(ctest_config_args(td.path(), &[]), ["-C", "Release"]);
-+        assert!(ctest_config_args(td.path(), &["-C".to_owned(), "Debug".to_owned()]).is_empty());
++        let owned = |args: &[&str]| args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
++        let after = |build: &[&str]| ctest_config_args(td.path(), &owned(build), &[]);
++        assert_eq!(after(&[]), ["-C", "Release"]);
++        assert_eq!(after(&["--config", "Debug"]), ["-C", "Debug"]);
++        assert_eq!(after(&["--target", "x", "--config=Debug"]), ["-C", "Debug"]);
++        assert_eq!(after(&["--", "--config", "Debug"]), ["-C", "Release"]);
++        assert!(ctest_config_args(td.path(), &[], &owned(&["-C", "Debug"])).is_empty());
 +        std::fs::write(&cache, "CMAKE_GENERATOR:INTERNAL=Ninja\n").unwrap();
-+        assert!(ctest_config_args(td.path(), &[]).is_empty());
++        assert!(after(&["--config", "Debug"]).is_empty());
++    }
++
++    #[test]
++    fn build_with_tests_tests_the_configuration_asked_for() {
++        let _env = EnvVarGuard::set_many(&[("PULP_BUILD_TYPE", None)]);
++        let td = tempfile::tempdir().unwrap();
++        let proj = standalone_project(td.path());
++        std::fs::create_dir_all(&proj.build_dir).unwrap();
++        std::fs::write(
++            proj.build_dir.join("CMakeCache.txt"),
++            "CMAKE_GENERATOR:INTERNAL=Visual Studio 17 2022\nCMAKE_BUILD_TYPE:STRING=Release\n",
++        )
++        .unwrap();
++        let args = BuildArgs {
++            test: true,
++            passthrough: vec!["--config".to_owned(), "Debug".to_owned()],
++            ..BuildArgs::default()
++        };
++        let spawner = RecordingSpawner::ok();
++        build_with(&proj, &args, &spawner, &mut Vec::new()).unwrap();
++        let calls = spawner.calls.borrow();
++        let test = calls.iter().find(|c| c.program == "ctest").unwrap();
++        assert!(test.args.windows(2).any(|w| w == ["-C", "Debug"]), "{:?}", test.args);
 +    }
 +
 +    #[test]
@@ -227,156 +234,166 @@ index 40e32b9fb9818986cf2be90282073aded78f2885..ffca0385e0ec24b238da1dcb11f6c33d
      // ── emitted build parallelism ───────────────────────────────────────
      //
      // A `cmake --build` with no job flag does not mean "one job" — it means
-diff --git a/ship/platform/win/installer_win.cpp b/ship/platform/win/installer_win.cpp
-index 5fe373773fa1140d1f6ccec1ecc242bb6f75d5da..3632d0a1d83bbb5871a538bdf3c4c1c16a6623ff 100644
---- a/ship/platform/win/installer_win.cpp
-+++ b/ship/platform/win/installer_win.cpp
-@@ -4,21 +4,46 @@
- #include <fstream>
- #include <sstream>
- #include <filesystem>
-+#include <utility>
-+#include <vector>
- 
- namespace pulp::ship {
- 
-+namespace {
-+
-+// The plug-ins with a trailing separator dropped from each path, and without
-+// any that has no file name. An empty name in a delete command would name the
-+// whole shared plug-in folder.
-+std::vector<InstallerConfig::PluginBundle> named_plugins(const InstallerConfig& config) {
-+    std::vector<InstallerConfig::PluginBundle> plugins;
-+    for (auto plugin : config.plugins) {
-+        const std::filesystem::path path(plugin.source_path);
-+        if (!path.has_filename())
-+            plugin.source_path = path.parent_path().string();
-+        const auto name = std::filesystem::path(plugin.source_path).filename();
-+        if (!name.empty() && name != "." && name != "..")
-+            plugins.push_back(std::move(plugin));
-+    }
-+    return plugins;
-+}
-+
-+} // namespace
-+
- std::string generate_nsis_script(const InstallerConfig& config) {
-+    const auto plugins = named_plugins(config);
-     std::ostringstream nsi;
- 
--    // Determine install directories
--    std::string install_root = config.per_user_install
--        ? "$LOCALAPPDATA" : "$PROGRAMFILES";
--    std::string vst3_dir = config.per_user_install
--        ? "$LOCALAPPDATA\\Programs\\Common\\VST3"
--        : "$COMMONFILES\\VST3";
--    std::string clap_dir = config.per_user_install
--        ? "$LOCALAPPDATA\\Programs\\Common\\CLAP"
--        : "$COMMONFILES\\CLAP";
-+    // Pulp builds 64-bit plug-ins only. NSIS makes 32-bit installers, in which
-+    // the plain $PROGRAMFILES and $COMMONFILES are the "Program Files (x86)"
-+    // folders, where 64-bit hosts do not look; the 64 variants are the native ones.
-+    std::string install_root = config.per_user_install ? "$LOCALAPPDATA" : "$PROGRAMFILES64";
-+    std::string vst3_dir =
-+        config.per_user_install ? "$LOCALAPPDATA\\Programs\\Common\\VST3" : "$COMMONFILES64\\VST3";
-+    std::string clap_dir =
-+        config.per_user_install ? "$LOCALAPPDATA\\Programs\\Common\\CLAP" : "$COMMONFILES64\\CLAP";
-+
-+    const std::string uninstall_key =
-+        "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" + config.product_name;
- 
-     nsi << "!include \"MUI2.nsh\"\n\n";
- 
-@@ -70,6 +95,54 @@ std::string generate_nsis_script(const InstallerConfig& config) {
-     // Language
-     nsi << "!insertmacro MUI_LANGUAGE \"English\"\n\n";
- 
-+    if (!config.per_user_install) {
-+        // HKLM\Software has a separate 32-bit view, which a 32-bit installer
-+        // gets by default.
-+        nsi << "Function .onInit\n  SetRegView 64\nFunctionEnd\n\n";
-+        nsi << "Function un.onInit\n  SetRegView 64\nFunctionEnd\n\n";
-+
-+        // Earlier versions of this generator installed to the 32-bit folders and
-+        // registered in the 32-bit view, and wrote no uninstaller for a package
-+        // without a standalone app. Remove such an install first, or the old
-+        // copy and its Add/Remove Programs entry stay behind. Those
-+        // versions always registered <folder>\\uninstall.exe, so any other
-+        // command is another installer's and is left alone. The publisher check
-+        // is weaker: `pulp ship package` writes "Pulp" for every vendor.
-+        nsi << "Section \"-Remove32BitInstall\"\n"
-+            << "  SetRegView 32\n"
-+            << "  ReadRegStr $R0 HKLM \"" << uninstall_key << "\" \"UninstallString\"\n"
-+            << "  ReadRegStr $R1 HKLM \"" << uninstall_key << "\" \"Publisher\"\n"
-+            << "  StrCmp $R0 \"\" old_done\n"
-+            << "  StrCmp $R1 \"" << config.publisher << "\" old_remove\n"
-+            << "  StrCmp $R1 \"Pulp\" old_remove old_done\n"
-+            << "old_remove:\n"
-+            << "  StrCpy $R2 $R0 \"\" -14\n"
-+            << "  StrCmp $R2 \"\\uninstall.exe\" 0 old_done\n"
-+            << "  IfFileExists \"$R0\" 0 old_files\n"
-+            << "  StrCpy $R2 $R0 -14\n"
-+            // `_?=` runs the uninstaller in place, so ExecWait waits for it. It
-+            // cannot delete itself then.
-+            << "  ExecWait '\"$R0\" /S _?=$R2'\n"
-+            << "  Delete \"$R0\"\n"
-+            << "  RMDir \"$R2\"\n"
-+            << "old_files:\n";
-+        for (const auto& plugin : plugins) {
-+            if (plugin.format != "vst3" && plugin.format != "clap")
-+                continue;
-+            const auto old = std::string("$COMMONFILES32\\") +
-+                             (plugin.format == "vst3" ? "VST3" : "CLAP") + "\\" +
-+                             std::filesystem::path(plugin.source_path).filename().string();
-+            // A bundle is a directory and a plain plug-in a file; the other
-+            // command does nothing.
-+            nsi << "  RMDir /r \"" << old << "\"\n"
-+                << "  Delete \"" << old << "\"\n";
-+        }
-+        nsi << "  DeleteRegKey HKLM \"" << uninstall_key << "\"\n"
-+            << "old_done:\n"
-+            << "  SetRegView 64\n"
-+            << "SectionEnd\n\n";
-+    }
-+
-     // Start-menu shortcuts live under $SMPROGRAMS\<publisher>. Created for
-     // standalone apps so users get a launchable entry; plugins (VST3/CLAP) are
-     // loaded by a DAW and get none. Tracked so the uninstaller can remove the
-@@ -78,7 +151,7 @@ std::string generate_nsis_script(const InstallerConfig& config) {
-     bool has_start_menu = false;
- 
-     // Sections for each plugin format
--    for (const auto& plugin : config.plugins) {
-+    for (const auto& plugin : plugins) {
-         std::string section_name;
-         std::string out_dir;
-         const bool is_standalone = (plugin.format == "standalone");
-@@ -122,7 +195,7 @@ std::string generate_nsis_script(const InstallerConfig& config) {
- 
-     // Uninstaller section
-     nsi << "Section \"Uninstall\"\n";
--    for (const auto& plugin : config.plugins) {
-+    for (const auto& plugin : plugins) {
-         std::string out_dir;
-         if (plugin.format == "vst3") {
-             out_dir = vst3_dir;
-@@ -154,6 +227,8 @@ std::string generate_nsis_script(const InstallerConfig& config) {
- 
-     // Write uninstaller during install
-     nsi << "Section \"-Post\"\n";
-+    // Creates $INSTDIR, which no section of a plug-in-only installer does.
-+    nsi << "  SetOutPath \"$INSTDIR\"\n";
-     nsi << "  WriteUninstaller \"$INSTDIR\\uninstall.exe\"\n";
-     nsi << "  WriteRegStr " << reg_hive << " \"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\"
-         << config.product_name << "\" \"DisplayName\" \"" << config.product_name << "\"\n";
 diff --git a/test/test_cli_configure_defaults.cpp b/test/test_cli_configure_defaults.cpp
-index 72c6bda46359f7c6e45bd4bbe5d7ea371b4063be..9d36f9c9a07239da8c3bfef458dae1ef6dca6620 100644
+index 72c6bda46359f7c6e45bd4bbe5d7ea371b4063be..10f7ba773c7e581f5ddf4f214995f9383d2ce1ae 100644
 --- a/test/test_cli_configure_defaults.cpp
 +++ b/test/test_cli_configure_defaults.cpp
-@@ -482,3 +482,20 @@ TEST_CASE("PULP_DEV_SHARED_UI=1 keeps a dev-shared build dir for pulp-cpp build"
+@@ -3,16 +3,22 @@
+ #include "test_cli_shellout_util.hpp"
+ 
+ #include <catch2/catch_test_macros.hpp>
++#include <catch2/generators/catch_generators.hpp>
+ #include <pulp/platform/child_process.hpp>
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <chrono>
+ #include <cstdlib>
+ #include <filesystem>
+ #include <fstream>
++#include <functional>
+ #include <optional>
+ #include <sstream>
+ #include <string>
++#include <string_view>
++#include <thread>
++#include <tuple>
+ #include <vector>
+ 
+ using pulp::cli::ConfigureDefaults;
+@@ -481,4 +487,149 @@ TEST_CASE("PULP_DEV_SHARED_UI=1 keeps a dev-shared build dir for pulp-cpp build"
+     make_complete_checkout(checkout, "PULP_DEV_SHARED_UI:BOOL=ON\n");
      REQUIRE(checkout.configure_line({}).rfind("--build ", 0) == 0);
  }
++
++namespace {
++const std::string kMultiConfigCache = "CMAKE_GENERATOR:INTERNAL=Ninja Multi-Config\n";
++
++bool wait_until(const std::function<bool()>& done) {
++    const auto deadline = std::chrono::steady_clock::now() +
++                          std::chrono::milliseconds(pulp_test_cli::shellout_timeout_ms());
++    while (!done()) {
++        if (std::chrono::steady_clock::now() > deadline)
++            return false;
++        std::this_thread::sleep_for(std::chrono::milliseconds(100));
++    }
++    return true;
++}
++
++// The logged command lines that contain `text`.
++std::vector<std::string> logged(const FakeCheckout& checkout, const std::string& text) {
++    std::vector<std::string> found;
++    std::istringstream lines(read_text(checkout.log));
++    for (std::string line; std::getline(lines, line);) {
++        if (line.find(text) != std::string::npos)
++            found.push_back(line);
++    }
++    return found;
++}
++} // namespace
++
++TEST_CASE("the watch loops build and test the same configuration in a multi-config build dir",
++          "[cli][configure-defaults][shellout][watch]") {
++    if (!fs::exists(cpp_cli()))
++        SKIP("pulp-cpp not built");
++    using Args = std::vector<std::string>;
++    const auto [command, config] = GENERATE(table<Args, std::string>({
++        {{"dev", "--all", "--test"}, "Release"},
++        {{"dev", "--all", "--test", "--config", "Debug"}, "Debug"},
++        {{"build", "--all", "--watch", "--test"}, "Release"},
++    }));
++    CAPTURE(command, config);
++
++    FakeCheckout checkout(/*with_ninja=*/true);
++    make_complete_checkout(checkout, "PULP_DEV_SHARED_UI:BOOL=OFF\n");
++    const auto cache = checkout.root / "build" / "CMakeCache.txt";
++    const auto recorded = read_text(cache);
++    write_text(cache, kMultiConfigCache + recorded.substr(recorded.find('\n') + 1));
++    write_text(checkout.bin / "ctest", "#!/bin/sh\nprintf '%s ' ctest \"$@\" >> '" +
++                                           checkout.log.string() + "'\nprintf '\\n' >> '" +
++                                           checkout.log.string() + "'\n");
++    fs::permissions(checkout.bin / "ctest", fs::perms::owner_all);
++
++    const std::string path = checkout.bin.string() + ":/usr/bin:/bin";
++    ScopedEnv p("PATH", path.c_str());
++    ScopedEnv s("PULP_SKIP_DEPENDENCY_BOOTSTRAP", "1");
++    ScopedEnv c("PULP_SKIP_CACHE_PREFLIGHT", "1");
++    ScopedEnv l("PULP_TARTCI_LEASES", "0");
++    ScopedEnv u("PULP_UPDATE_CHECK_DISABLED", "1");
++    ScopedEnv d("PULP_DEV_SHARED_UI", "0");
++    ScopedEnv b("PULP_BUILD_TYPE", nullptr);
++    pulp::platform::ProcessOptions options;
++    options.working_directory = checkout.root.string();
++    std::atomic<bool> watching{false};
++    options.on_stdout_line = [&](std::string_view line) {
++        if (line.find("Dev loop active") != std::string_view::npos)
++            watching = true;
++    };
++    pulp::platform::ChildProcess loop;
++    REQUIRE(loop.start(cpp_cli().string(), command, options));
++    const bool started = wait_until([&] { return watching.load(); });
++    // Save until the loop has seen it: the first save can fall before its
++    // first look at the tree.
++    int saves = 0;
++    const bool tested =
++        started && wait_until([&] {
++            write_text(checkout.root / "core" / "a.cpp", "// " + std::to_string(++saves) + "\n");
++            return !logged(checkout, "ctest ").empty();
++        });
++    loop.cancel();
++    const auto result = loop.wait();
++    INFO(result.stdout_output << result.stderr_output << read_text(checkout.log));
++    REQUIRE(started);
++    REQUIRE(tested);
++
++    const auto builds = logged(checkout, "--build ");
++    REQUIRE(builds.size() >= 2); // the first build and the rebuild
++    for (const auto& line : builds)
++        CHECK(line.find("--config " + config + " ") != std::string::npos);
++    CHECK(logged(checkout, "ctest ").front().find("-C " + config + " ") != std::string::npos);
++}
++
++TEST_CASE("PULP_BUILD_TYPE does not change what pulp ship builds from a configured dir",
++          "[cli][configure-defaults][shellout][ship]") {
++    if (!fs::exists(cpp_cli()))
++        SKIP("pulp-cpp not built");
++    FakeCheckout checkout(/*with_ninja=*/true);
++    const auto cache = kMultiConfigCache + "CMAKE_BUILD_TYPE:STRING=Release\n";
++    write_text(checkout.root / "build" / "CMakeCache.txt", cache + "PULP_DEV_BUILD:BOOL=ON\n");
++    write_text(checkout.root / "build-ship" / "CMakeCache.txt",
++               cache + "PULP_DEV_BUILD:BOOL=OFF\n");
++    const std::string path = checkout.bin.string() + ":/usr/bin:/bin";
++    ScopedEnv p("PATH", path.c_str());
++    ScopedEnv l("PULP_TARTCI_LEASES", "0");
++    ScopedEnv u("PULP_UPDATE_CHECK_DISABLED", "1");
++    ScopedEnv b("PULP_BUILD_TYPE", "Debug");
++    pulp::platform::ProcessOptions options;
++    options.working_directory = checkout.root.string();
++    options.timeout_ms = pulp_test_cli::shellout_timeout_ms();
++    const auto r =
++        pulp::platform::ChildProcess::run(cpp_cli().string(), {"ship", "package"}, options);
++    INFO(r.stdout_output << r.stderr_output << read_text(checkout.log));
++    REQUIRE_FALSE(r.timed_out);
++    const auto builds = logged(checkout, "--build ");
++    REQUIRE(builds.size() == 1);
++    CHECK(builds.front().find("--config Release ") != std::string::npos);
++}
  #endif
++
++TEST_CASE("ctest runs the configuration that was built", "[cli][build][configure-defaults]") {
++    using pulp::cli::ctest_config_args;
++    using Args = std::vector<std::string>;
++    const std::string vs = "CMAKE_GENERATOR:INTERNAL=Visual Studio 17 2022\n";
++    CHECK(ctest_config_args(vs, std::nullopt, {}) == Args{"-C", "Release"});
++    CHECK(ctest_config_args(vs, "Debug", {}) == Args{"-C", "Debug"});
++    CHECK(ctest_config_args(vs, std::nullopt, {"--config", "Debug"}) == Args{"-C", "Debug"});
++    CHECK(ctest_config_args(vs, "Release", {"--config=Debug"}) == Args{"-C", "Debug"});
++    CHECK(ctest_config_args(vs, std::nullopt, {"--", "--config", "Debug"}) ==
++          Args{"-C", "Release"});
++    CHECK(ctest_config_args(vs, std::nullopt, {}, {"-C", "Debug"}).empty());
++    CHECK(ctest_config_args("CMAKE_GENERATOR:INTERNAL=Ninja\n", std::nullopt, {"--config", "Debug"})
++              .empty());
++}
 +
 +TEST_CASE("a multi-config build dir builds the configured type, not Debug",
 +          "[cli][build][configure-defaults]") {
@@ -394,146 +411,123 @@ index 72c6bda46359f7c6e45bd4bbe5d7ea371b4063be..9d36f9c9a07239da8c3bfef458dae1ef
 +    CHECK(build_config_args("CMAKE_GENERATOR:INTERNAL=Ninja\n", std::nullopt, {}).empty());
 +    CHECK(build_config_args(std::nullopt, std::nullopt, {}).empty());
 +}
-diff --git a/test/test_nsis_installer.cpp b/test/test_nsis_installer.cpp
-index 2d6c7eebfb076ef89b76f7932bd72c7d8f28cd83..f76e6ee94ef76b8aaa52998bdaa838f24a927d34 100644
---- a/test/test_nsis_installer.cpp
-+++ b/test/test_nsis_installer.cpp
-@@ -112,17 +112,75 @@ TEST_CASE("NSIS script per-user install uses LOCALAPPDATA", "[ship][installer]")
-     REQUIRE_THAT(script, ContainsSubstring("RequestExecutionLevel user"));
- }
+diff --git a/tools/cli/build_plan.cpp b/tools/cli/build_plan.cpp
+index 275bc70fe14fefcf02dc66c24584bcc4827fab88..6dc92d9f7463938bb7a70f17ad860fb254b9d2f5 100644
+--- a/tools/cli/build_plan.cpp
++++ b/tools/cli/build_plan.cpp
+@@ -2,6 +2,7 @@
+ #include "build_plan.hpp"
  
--TEST_CASE("NSIS script admin install uses PROGRAMFILES and HKLM", "[ship][installer]") {
-+TEST_CASE("NSIS script admin install uses the 64-bit program folder and HKLM",
-+          "[ship][installer]") {
-     auto config = make_test_config();
-     config.per_user_install = false;
-     auto script = generate_nsis_script(config);
+ #include "cli_common.hpp"
++#include "configure_defaults.hpp"
+ #include "shell_quote.hpp"
  
--    REQUIRE_THAT(script, ContainsSubstring("$PROGRAMFILES"));
-+    REQUIRE_THAT(script, ContainsSubstring("InstallDir \"$PROGRAMFILES64\\"));
-     REQUIRE_THAT(script, ContainsSubstring("RequestExecutionLevel admin"));
-     REQUIRE_THAT(script, ContainsSubstring("InstallDirRegKey HKLM"));
-     REQUIRE_THAT(script, ContainsSubstring("WriteRegStr HKLM"));
- }
+ #include <iostream>
+@@ -70,7 +71,7 @@ int BuildPlan::select_and_build() {
+     }
+     selection_ = select_for_rebuild(config_.project_root, config_.build_dir, focus_, "");
  
-+TEST_CASE("NSIS script never names the 32-bit folders or registry view as a destination",
-+          "[ship][installer]") {
-+    auto config = make_test_config();
-+    config.plugins.push_back({"/path/to/TestPlugin.exe", "", "standalone"});
-+    const auto script = generate_nsis_script(config);
-+
-+    // In a 32-bit NSIS installer the names without a suffix are the x86 folders.
-+    for (const std::string folder : {"$PROGRAMFILES", "$COMMONFILES"}) {
-+        REQUIRE_THAT(script, ContainsSubstring(folder + "64\\"));
-+        REQUIRE_THAT(script, !ContainsSubstring(folder + "\\"));
-+        REQUIRE_THAT(script, !ContainsSubstring("SetOutPath \"" + folder + "32"));
-+    }
-+    REQUIRE_THAT(script, ContainsSubstring("Function .onInit\n  SetRegView 64"));
-+    REQUIRE_THAT(script, ContainsSubstring("Function un.onInit\n  SetRegView 64"));
-+}
-+
-+TEST_CASE("NSIS script creates the install folder before it writes the uninstaller",
-+          "[ship][installer]") {
-+    // A VST3- or CLAP-only installer has no section that installs to $INSTDIR.
-+    const auto script = generate_nsis_script(make_test_config());
-+    REQUIRE_THAT(script, ContainsSubstring("SetOutPath \"$INSTDIR\"\n"
-+                                           "  WriteUninstaller \"$INSTDIR\\uninstall.exe\""));
-+}
-+
-+TEST_CASE("NSIS admin script removes an earlier 32-bit install before it writes files",
-+          "[ship][installer]") {
-+    auto config = make_test_config();
-+    const auto script = generate_nsis_script(config);
-+
-+    const auto removal = script.find("Section \"-Remove32BitInstall\"");
-+    REQUIRE(removal != std::string::npos);
-+    REQUIRE(removal < script.find("Section \"TestPlugin (VST3)\""));
-+    REQUIRE_THAT(script, ContainsSubstring("ExecWait '\"$R0\" /S _?=$R2'"));
-+    REQUIRE_THAT(script, ContainsSubstring("Delete \"$COMMONFILES32\\VST3\\TestPlugin.vst3\""));
-+    REQUIRE_THAT(script, ContainsSubstring("Delete \"$COMMONFILES32\\CLAP\\TestPlugin.clap\""));
-+    // Only this publisher's install, or one from the versions that wrote "Pulp".
-+    REQUIRE_THAT(script, ContainsSubstring("StrCmp $R1 \"TestCorp\" old_remove"));
-+    REQUIRE_THAT(script, ContainsSubstring("StrCmp $R1 \"Pulp\" old_remove old_done"));
-+    // Any other uninstall command belongs to another installer.
-+    REQUIRE_THAT(script, ContainsSubstring("StrCmp $R2 \"\\uninstall.exe\" 0 old_done"));
-+
-+    config.per_user_install = true;
-+    const auto user_script = generate_nsis_script(config);
-+    REQUIRE(user_script.find("Remove32BitInstall") == std::string::npos);
-+    REQUIRE(user_script.find("SetRegView") == std::string::npos);
-+}
-+
-+TEST_CASE("NSIS script never names a whole plug-in folder in a delete", "[ship][installer]") {
-+    auto config = make_test_config();
-+    config.plugins = {{"build/VST3/Slash.vst3/", "", "vst3"}, {"", "", "vst3"}, {"/", "", "clap"}};
-+    const auto script = generate_nsis_script(config);
-+    REQUIRE_THAT(script, ContainsSubstring("RMDir /r \"$COMMONFILES32\\VST3\\Slash.vst3\""));
-+    REQUIRE_THAT(script, !ContainsSubstring("\\VST3\\\""));
-+    REQUIRE_THAT(script, !ContainsSubstring("\\CLAP\\\""));
-+    REQUIRE_THAT(script, !ContainsSubstring("File \"\""));
-+}
-+
- TEST_CASE("NSIS script per-user install uses HKCU registry", "[ship][installer]") {
-     auto config = make_test_config();
-     config.per_user_install = true;
-@@ -198,7 +256,7 @@ TEST_CASE("NSIS script recurses into directory bundles", "[ship][installer]") {
-     auto script = generate_nsis_script(config);
+-    std::string build_cmd = "cmake --build " + config_.build_dir.string();
++    std::string build_cmd = pulp::cli::cmake_build_command(config_.build_dir, capped_build_.args);
+     for (const auto& arg : capped_build_.args)
+         build_cmd += " " + arg;
+     build_cmd = focused_build_command(build_cmd, selection_);
+diff --git a/tools/cli/cli_common.cpp b/tools/cli/cli_common.cpp
+index 186f8220b27a25766878480382a9d24c491fef0d..5ecb6c05a3f63a4f3f5b67b71fa92a4d46d2c9ce 100644
+--- a/tools/cli/cli_common.cpp
++++ b/tools/cli/cli_common.cpp
+@@ -1083,7 +1083,7 @@ int watch_loop(const WatchOptions& opts) {
+                   << color::reset() << ": " << first_changed << "\n";
  
-     REQUIRE_THAT(script, ContainsSubstring("File /r \"" + bundle.string() + "\""));
--    REQUIRE_THAT(script, ContainsSubstring("RMDir /r \"$COMMONFILES\\VST3\\TestPlugin.vst3\""));
-+    REQUIRE_THAT(script, ContainsSubstring("RMDir /r \"$COMMONFILES64\\VST3\\TestPlugin.vst3\""));
- }
+         const auto selection = select_for_rebuild(opts.root, opts.build_dir, opts.focus, "  ");
+-        std::string build_cmd = "cmake --build " + opts.build_dir.string();
++        std::string build_cmd = pulp::cli::cmake_build_command(opts.build_dir, capped_build.args);
+         for (auto& arg : capped_build.args) build_cmd += " " + arg;
+         build_cmd = apply_agent_build_qos(focused_build_command(build_cmd, selection), build_qos, opts.build_qos.empty() && loop_lease.floor());
+         build_cmd = apply_agent_build_watchdog(build_cmd, build_jobs, opts.build_watchdog || loop_lease.active());
+@@ -1103,7 +1103,8 @@ int watch_loop(const WatchOptions& opts) {
  
- TEST_CASE("NSIS script maps standalone and unknown formats to INSTDIR", "[ship][installer]") {
-@@ -237,7 +295,8 @@ TEST_CASE("NSIS script honors configured output path and install root",
-     auto script = generate_nsis_script(config);
- 
-     REQUIRE_THAT(script, ContainsSubstring("OutFile \"dist/TestPlugin Setup.exe\""));
--    REQUIRE_THAT(script, ContainsSubstring("InstallDir \"$PROGRAMFILES\\Acme Audio\\TestPlugin\""));
-+    REQUIRE_THAT(script,
-+                 ContainsSubstring("InstallDir \"$PROGRAMFILES64\\Acme Audio\\TestPlugin\""));
-     REQUIRE_THAT(script, ContainsSubstring("InstallDirRegKey HKLM \"Software\\Acme Audio\\TestPlugin\""));
- }
- 
-@@ -253,7 +312,7 @@ TEST_CASE("NSIS script installs file plugins without recursive flag",
- 
-     REQUIRE_THAT(script, ContainsSubstring("File \"" + plugin.string() + "\""));
-     REQUIRE(script.find("File /r \"" + plugin.string() + "\"") == std::string::npos);
--    REQUIRE_THAT(script, ContainsSubstring("Delete \"$COMMONFILES\\CLAP\\TestPlugin.clap\""));
-+    REQUIRE_THAT(script, ContainsSubstring("Delete \"$COMMONFILES64\\CLAP\\TestPlugin.clap\""));
- }
- 
- TEST_CASE("NSIS script uses per-user plugin common directories",
-@@ -279,7 +338,7 @@ TEST_CASE("NSIS script keeps install_dir field non-authoritative for format dest
-     };
-     auto script = generate_nsis_script(config);
- 
--    REQUIRE_THAT(script, ContainsSubstring("SetOutPath \"$COMMONFILES\\VST3\""));
--    REQUIRE_THAT(script, ContainsSubstring("SetOutPath \"$COMMONFILES\\CLAP\""));
-+    REQUIRE_THAT(script, ContainsSubstring("SetOutPath \"$COMMONFILES64\\VST3\""));
-+    REQUIRE_THAT(script, ContainsSubstring("SetOutPath \"$COMMONFILES64\\CLAP\""));
-     REQUIRE(script.find("C:/Ignored") == std::string::npos);
- }
+         // Tests (an explicit --test-filter wins over the selection)
+         if (opts.run_tests) {
+-            std::string test_cmd = "ctest --test-dir " + opts.build_dir.string() + " --output-on-failure";
++            std::string test_cmd =
++                pulp::cli::ctest_command(opts.build_dir, opts.build_args) + " --output-on-failure";
+             const bool run_ctest = focused_test_selection(test_cmd, opts.test_filter, selection, "  ");
+             int trc = run_ctest ? run_watch_command(test_cmd, "Testing") : 0;
+             if (trc != 0) {
+@@ -1121,8 +1122,8 @@ int watch_loop(const WatchOptions& opts) {
+                     auto ext = entry.path().extension().string();
+                     if (ext != ".clap" && ext != ".vst3") continue;
+                     auto name = entry.path().stem().string();
+-                    std::string dltest = "ctest --test-dir " + opts.build_dir.string()
+-                                       + " -R dlopen-" + name + " --output-on-failure 2>/dev/null";
++                    std::string dltest = pulp::cli::ctest_command(opts.build_dir, opts.build_args) +
++                                         " -R dlopen-" + name + " --output-on-failure 2>/dev/null";
+                     if (run_watch_command(dltest) == 0)
+                         print_ok(std::string(dir_name) + ": " + name + " loads OK");
+                     else print_fail(std::string(dir_name) + ": " + name + " failed to load");
 diff --git a/tools/cli/cmd_build.cpp b/tools/cli/cmd_build.cpp
-index a905703b373fef90744c1efb9a12c26aa4d4fe08..9fd1b813b4ce28ab722b96c826d50a09f3e457c6 100644
+index a905703b373fef90744c1efb9a12c26aa4d4fe08..f62644b086c8ef511a594a5177686924823ec4ae 100644
 --- a/tools/cli/cmd_build.cpp
 +++ b/tools/cli/cmd_build.cpp
-@@ -348,6 +348,10 @@ int cmd_build(const std::vector<std::string>& args) {
+@@ -347,7 +347,7 @@ int cmd_build(const std::vector<std::string>& args) {
+     ScopedBuildParallelEnv build_env(lease.jobs(), lease.active());
      auto capped_build = cap_cmake_build_parallel_args(passthrough_args, lease.jobs());
  
-     std::string build_cmd = "cmake --build " + build_dir.string();
-+    for (const auto& arg :
-+         pulp::cli::build_config_args(pulp::cli::read_cmake_cache(build_dir),
-+                                      pulp::runtime::get_env("PULP_BUILD_TYPE"), passthrough_args))
-+        build_cmd += " " + arg;
+-    std::string build_cmd = "cmake --build " + build_dir.string();
++    std::string build_cmd = pulp::cli::cmake_build_command(build_dir, passthrough_args);
  
      // Pass through extra args (e.g., --target, -j)
      for (auto& arg : capped_build.args) {
+diff --git a/tools/cli/cmd_misc.cpp b/tools/cli/cmd_misc.cpp
+index 165d1bb4b1a509ae08e5c962251d8ccd85cae6ec..62e18d4c31ddc695387dfe6c3d4ce7ccc8395957 100644
+--- a/tools/cli/cmd_misc.cpp
++++ b/tools/cli/cmd_misc.cpp
+@@ -235,7 +235,7 @@ int cmd_test(const std::vector<std::string>& args) {
+         if (rc != 0) return rc;
+     }
+ 
+-    std::string test_cmd = "ctest --test-dir " + build_dir.string() + " --output-on-failure";
++    std::string test_cmd = pulp::cli::ctest_command(build_dir, {}, args) + " --output-on-failure";
+ 
+     for (auto& arg : args) {
+         test_cmd += " " + arg;
+diff --git a/tools/cli/cmd_ship.cpp b/tools/cli/cmd_ship.cpp
+index b43143fd91d7c366d70e4bd222356b9cca927969..ce8c2e80dd55a9c73606c4341c305ade36754fe9 100644
+--- a/tools/cli/cmd_ship.cpp
++++ b/tools/cli/cmd_ship.cpp
+@@ -558,7 +558,11 @@ static int ensure_ship_build(const fs::path& root, const fs::path& dev_build_dir
+         if (int rc = run_with_spinner(configure, "Configuring (shippable)"); rc != 0)
+             return rc;
+     }
+-    if (int rc = run_governed_cmake_build(root, ship_dir, {}, "pulp-ship-build",
++    // Ship the configured type. PULP_BUILD_TYPE sets it at configure time and
++    // must not turn a Release build dir into a Debug installer afterwards.
++    const auto config_args =
++        pulp::cli::build_config_args(pulp::cli::read_cmake_cache(ship_dir), std::nullopt, {});
++    if (int rc = run_governed_cmake_build(root, ship_dir, config_args, "pulp-ship-build",
+                                           GovernedBuildOutput::Spinner, "Building (shippable)",
+                                           "pulp ship: ");
+         rc != 0)
+diff --git a/tools/cli/cmd_validate.cpp b/tools/cli/cmd_validate.cpp
+index 49620949da9ae728113c4412bb03bf2e766be1ef..8e43b6dff951a291f29453c705b0c0c58a0c91f1 100644
+--- a/tools/cli/cmd_validate.cpp
++++ b/tools/cli/cmd_validate.cpp
+@@ -410,7 +410,8 @@ int cmd_validate(const std::vector<std::string>& args) {
+                                  "cargo install clap-validator");
+                     ++skipped_missing_tool;
+                     std::cout << "CLAP: " << name << " (dlopen check only, clap-validator not installed)... ";
+-                    auto test_cmd = "ctest --test-dir " + build_dir.string() + " -R clap-dlopen-" + name + " --output-on-failure 2>/dev/null";
++                    auto test_cmd = pulp::cli::ctest_command(build_dir, {}) + " -R clap-dlopen-" +
++                                    name + " --output-on-failure 2>/dev/null";
+                     int rc = run(test_cmd);
+                     if (rc == 0) {
+                         std::cout << "PASSED\n";
 diff --git a/tools/cli/configure_defaults.hpp b/tools/cli/configure_defaults.hpp
-index 2e101d90caf246115ffd09989e73be445f2934ab..29aec5dccd7f1249614fc7247a09040f2f2ee916 100644
+index 2e101d90caf246115ffd09989e73be445f2934ab..1ae319d1f50f63edefcea1f8e905bff813a09397 100644
 --- a/tools/cli/configure_defaults.hpp
 +++ b/tools/cli/configure_defaults.hpp
-@@ -213,6 +213,36 @@ inline bool equals_ignore_case(std::string_view a, std::string_view b) {
+@@ -213,6 +213,90 @@ inline bool equals_ignore_case(std::string_view a, std::string_view b) {
      return true;
  }
  
@@ -542,6 +536,20 @@ index 2e101d90caf246115ffd09989e73be445f2934ab..29aec5dccd7f1249614fc7247a09040f
 +    return generator == "Xcode" || generator.rfind("Visual Studio", 0) == 0 ||
 +           (generator.size() >= suffix.size() &&
 +            generator.substr(generator.size() - suffix.size()) == suffix);
++}
++
++// The configuration that `cmake --build` arguments pick with `--config`. What
++// follows `--` belongs to the native build tool.
++inline std::optional<std::string> picked_build_config(const std::vector<std::string>& args) {
++    constexpr std::string_view joined = "--config=";
++    std::optional<std::string> picked;
++    for (size_t i = 0; i < args.size() && args[i] != "--"; ++i) {
++        if (args[i] == "--config")
++            picked = i + 1 < args.size() ? args[++i] : std::string();
++        else if (args[i].rfind(joined, 0) == 0)
++            picked = args[i].substr(joined.size());
++    }
++    return picked;
 +}
 +
 +// `--config <type>` for `cmake --build` in a multi-config build dir, which
@@ -555,22 +563,62 @@ index 2e101d90caf246115ffd09989e73be445f2934ab..29aec5dccd7f1249614fc7247a09040f
 +    if (!cache ||
 +        !is_multi_config_generator(cmake_cache_value(*cache, "CMAKE_GENERATOR").value_or("")))
 +        return {};
-+    for (const auto& arg : args) {
-+        if (arg == "--")
-+            break;
-+        if (arg == "--config" || arg.rfind("--config=", 0) == 0)
-+            return {};
-+    }
++    if (picked_build_config(args))
++        return {};
 +    std::string type = build_type_env.value_or("");
 +    if (type.find_first_not_of(" \t") == std::string::npos)
 +        type = cmake_cache_value(*cache, "CMAKE_BUILD_TYPE").value_or("");
 +    return {"--config", type.empty() ? std::string(kDefaultBuildType) : type};
 +}
 +
++// `-C <type>` for the `ctest` that follows a build with `build_args`: the
++// configuration that build made. Without it ctest runs no test at all in a
++// multi-config build dir. Empty when `ctest_args` already pick one.
++inline std::vector<std::string> ctest_config_args(const std::optional<std::string>& cache,
++                                                  const std::optional<std::string>& build_type_env,
++                                                  const std::vector<std::string>& build_args,
++                                                  const std::vector<std::string>& ctest_args = {}) {
++    for (const auto& arg : ctest_args) {
++        if (arg.rfind("-C", 0) == 0 || arg.rfind("--build-config", 0) == 0)
++            return {};
++    }
++    auto config = build_config_args(cache, build_type_env, {});
++    if (config.empty())
++        return {};
++    return {"-C", picked_build_config(build_args).value_or(config.back())};
++}
++
++inline std::optional<std::string> build_type_from_env() {
++    const char* type = std::getenv("PULP_BUILD_TYPE");
++    return type ? std::optional<std::string>(type) : std::nullopt;
++}
++
++// The start of a `cmake --build` or `ctest` command line for `build_dir`, with
++// the configuration the two functions above choose. `args` themselves are not
++// added.
++inline std::string cmake_build_command(const std::filesystem::path& build_dir,
++                                       const std::vector<std::string>& args) {
++    std::string command = "cmake --build " + build_dir.string();
++    for (const auto& arg :
++         build_config_args(read_cmake_cache(build_dir), build_type_from_env(), args))
++        command += " " + arg;
++    return command;
++}
++
++inline std::string ctest_command(const std::filesystem::path& build_dir,
++                                 const std::vector<std::string>& build_args,
++                                 const std::vector<std::string>& ctest_args = {}) {
++    std::string command = "ctest --test-dir " + build_dir.string();
++    for (const auto& arg : ctest_config_args(read_cmake_cache(build_dir), build_type_from_env(),
++                                             build_args, ctest_args))
++        command += " " + arg;
++    return command;
++}
++
  // Why an existing build dir is slower than the configuration a fresh `pulp
  // build` pins, as short labels ("Unix Makefiles", "Debug", "examples ON").
  // Empty when the dir already matches, or when the cache is not a real
-@@ -233,10 +263,7 @@ inline std::vector<std::string> stale_build_config_reasons(const ConfigureDefaul
+@@ -233,10 +317,7 @@ inline std::vector<std::string> stale_build_config_reasons(const ConfigureDefaul
      if (in.ninja_available && generator->find("Makefiles") != std::string::npos) {
          reasons.push_back(*generator);
      }
