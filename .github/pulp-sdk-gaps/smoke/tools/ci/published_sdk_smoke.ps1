@@ -64,8 +64,11 @@ foreach ($block in $blocks) {
 $plugins = Get-ChildItem build\VST3, build\CLAP -Recurse -Include *.vst3, *.clap -ErrorAction SilentlyContinue
 if (-not $plugins) { Write-Error 'no plug-in in build\VST3 or build\CLAP'; exit 1 }
 $plugins | ForEach-Object { $_.FullName }
-if (Get-ChildItem build-ship -Recurse -Directory -Filter Debug -ErrorAction SilentlyContinue) {
-    Write-Error 'pulp ship built a Debug plug-in'; exit 1
+# CMake's own compiler checks make Debug folders below CMakeFiles.
+$debug = Get-ChildItem build-ship -Recurse -Directory -Filter Debug -ErrorAction SilentlyContinue |
+    Where-Object { $_.FullName -notmatch '\\CMakeFiles\\' }
+if ($debug) {
+    Write-Error "pulp ship built a Debug plug-in: $($debug.FullName -join ', ')"; exit 1
 }
 $setup = Get-ChildItem artifacts -Filter *.exe | Select-Object -First 1
 if (-not $setup) { Write-Error 'no installer in artifacts'; exit 1 }

@@ -16,6 +16,7 @@ cp "$(grep '/pulp.exe' ../built.txt | head -1)" ../cli/pulp.exe; cp "$(grep pulp
 s=../sdk/pulp-sdk; names='PULP_(DEV_HOT_RELOAD|PARTIAL_REPAINT|SKP_CAPTURE_DIR|TEST_FORCE_WIN_FRAME_TIMER_FAILURE)'
 echo "=== released libraries that name a switch"; libs=$(grep -laE "$names" $(find $s -name '*.lib') || true); echo "$libs"
 for l in $libs; do n=$(find build -name "$(basename $l)" | head -1); [ -n "$n" ] || { echo "no build of $l"; continue; }; cp "$n" "$l"; done
+cp "$(find build -name pulp-format-core.lib | head -1)" "$(find $s -name pulp-format-core.lib | head -1)"
 echo "=== after the patch"; grep -laE "$names" $(find $s -name '*.lib') || echo none
 bash "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps/sdk-patch.sh" $s
 echo "$v" > $s/version.txt; cd ..; $T -czf a/pulp-sdk-windows-x64.tar.gz -C sdk pulp-sdk; powershell -NoProfile -Command "Compress-Archive cli/* a/pulp-windows-x64.zip"; ls -l a

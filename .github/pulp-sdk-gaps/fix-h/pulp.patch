@@ -1,28 +1,22 @@
-diff --git a/.agents/skills/android/SKILL.md b/.agents/skills/android/SKILL.md
-index 060925eb6e98d005053d2680588c29f05229164a..c5530a0bc099e183e3110cad7095990788d0d76c 100644
---- a/.agents/skills/android/SKILL.md
-+++ b/.agents/skills/android/SKILL.md
-@@ -863,6 +863,15 @@ activity loads it with a blank surface. For a legacy UI build, configure
- with `-DPULP_ANDROID_UI=ON`. When building through Gradle, change the explicit
- CMake argument there as well.
- 
-+### Linking the Vellum SDK
-+
-+`./gradlew assembleDebug -Ppulp.android.vellumUi=true` sets
-+`PULP_ANDROID_VELLUM_UI`, which links `pulp-jni` against an installed Vellum SDK
-+for Android. Set `CMAKE_PREFIX_PATH` to that SDK: `pulp.lock` has no Android
-+entry yet, so configure stops with an error without it. The link lives in
-+`integrations/pulp-vellum-android/`, because `core_vellum_direction.py` allows
-+no Vellum target in the root `CMakeLists.txt`.
-+
- ### Guard PulpAndroid.cmake with if(ANDROID)
- 
- The `include(PulpAndroid.cmake)` in root CMakeLists.txt must be wrapped in `if(ANDROID)` to prevent any side effects on non-Android builds:
 diff --git a/.agents/skills/ci/SKILL.md b/.agents/skills/ci/SKILL.md
-index 9bdf66159ac775a49519576d29796650ef369db2..d45806350057511529e59fa788cdd4c07c10c7a8 100644
+index c945ec8b72f667ac2b06a25f7f5329878942266e..cfdec90dd5bdeb6e996ba9b60327f10d3fc81dd1 100644
 --- a/.agents/skills/ci/SKILL.md
 +++ b/.agents/skills/ci/SKILL.md
-@@ -6827,6 +6827,13 @@ bisectable.
+@@ -6020,6 +6020,13 @@ explicit: up to ~24 h of latency on a Windows regression, bought with merge-queu
+ capacity. Revisit only if Windows parity becomes an active workstream rather than a
+ background one.
+ 
++**`windows-installer.yml` also runs on a pull request.** It runs
++`test/test_installer_checksums.ps1` in Windows PowerShell 5.1 and PowerShell 7
++when `install.ps1` or that test changes: one hosted job of about two minutes. Do
++not run `install.ps1` with `pwsh` on a Mac or Linux machine instead. PowerShell
++there hands `pulp.exe` to the desktop to open, so the script refuses to run off
++Windows.
++
+ **The one PR-time exception: `Windows CLI compile (MSVC)`.** The 24 h latency is
+ not harmless for the CLI, because `release-cli.yml` compiles it with MSVC on every
+ tag: an MSVC-only error under `#ifdef _WIN32` (a helper defined twice in
+@@ -6827,6 +6834,13 @@ bisectable.
    Windows release gate). If you add a new release/packaging workflow,
    configure through the profile (or with a populated `SKIA_DIR`), or the
    design-tool Skia gate will block it.
@@ -36,52 +30,27 @@ index 9bdf66159ac775a49519576d29796650ef369db2..d45806350057511529e59fa788cdd4c0
  - **One packaging step, three callers.** `release-cli.yml` (Package CLI
    (Unix)), `release-dry-run.yml` and `release-path-pr-gate.yml` all run
    `tools/ci/release_package_cli.sh`, and all three isolate dependencies with
-@@ -10318,6 +10325,10 @@ What it does:
-   with `cmake --build … -- -k 0` (Ninja keep-going — `cmake` itself has
-   no `--keep-going` flag), so one broken target does not mask the rest.
-   The full build log is uploaded as an artifact.
-+- Selects Python 3.13 before the configure. The locked scikit-image has no
-+  wheel for 3.15, so with Homebrew's newest `python3` the picture-test install
-+  would fail. When a lock update adds that wheel, raise the version here and in
-+  `test_nightly_full_build_workflow.py` together.
- - **The run is gated on the BUILD step only.** ctest still runs but is
-   *informational*: the nightly runs on GitHub-hosted `macos-15`, which
-   lacks the M1's GPU, installed fonts, and registered AU components, so
-@@ -11653,6 +11664,16 @@ prefix, then configures a minimal downstream `find_package(Pulp)` +
- `pulp_add_plugin(...)` project against that prefix. Failures here
- match what a real downstream (e.g. Spectr) would hit.
+@@ -11648,6 +11662,15 @@ required context is evidence of capacity pressure, not a disposable run; only
+ cancel exact-current advisory work after proving it cannot contribute to a
+ required context or another agent's live PR.
  
-+On Linux it also runs `tools/ci/documented_packages_smoke.sh`, which builds an
-+editor plug-in in a clean `ubuntu:24.04` container with exactly the packages the
-+`apt-get install` line of `docs/guides/platforms/linux.md` names. If that fails
-+because a library is missing, either stop the SDK from needing it (load it at
-+run time, as Pulp does with libjack) or add it to the guide and to
-+`kDevPackages` in `tools/cli/cli_doctor_helpers.cpp`. Adding it to the runner's
-+own package set hides the fault from users. The target check beside it rejects
-+a system library named by full path: `${X11_LIBRARIES}` and most `Find*` results
-+are paths, and a static library passes its link line on to every consumer.
++### Published SDK smoke (`published-sdk-smoke.yml`)
 +
- Defense-in-depth guard: greps the installed CMake config files for
- `${CMAKE_SOURCE_DIR}/tools/cmake/...` or `${CMAKE_SOURCE_DIR}/core/...` —
- those patterns inside files that ship in the SDK tarball resolve to
++Makes, builds and packages a plug-in with the published release, every night and
++after each release (lane `published-sdk-smoke`). The guides are the test: the
++scripts read the packages from `docs/guides/platforms/linux.md` and run the
++command blocks of `docs/guides/platforms/windows-sdk.md`. When a step is missing
++on a clean machine, correct the guide or Pulp, not the script. A fix on `main`
++turns the lane green only after the next release.
++
+ ### Install consumer smoke (`install-consumer-smoke.yml`)
+ 
+ Pulp #2087 piggyback. Catches the class of bug where in-tree builds
 diff --git a/.agents/skills/cli-maintenance/SKILL.md b/.agents/skills/cli-maintenance/SKILL.md
-index 3cb7ba2c92ff2781276378dc600923cbe1361be9..f5a3329f9b5409198843a143ba7229e690e90cc2 100644
+index cec0682a619b361189a4451fccce5404d00d75da..f29e79c145e0bfda1344565031871b2359582c63 100644
 --- a/.agents/skills/cli-maintenance/SKILL.md
 +++ b/.agents/skills/cli-maintenance/SKILL.md
-@@ -86,6 +86,12 @@ the Rust crate would ship a check nobody reaches. Verify the split rather than
- assuming it: run the built `./build/pulp doctor` and confirm the C++ check names
- appear in its output.
- 
-+The Linux development packages an SDK user needs are one table there,
-+`kDevPackages`. Each row is checked by preprocessing its headers with the
-+compiler, not with `pkg-config`, which a machine with only the documented
-+packages does not have. Keep the table and the install lines of
-+`docs/guides/platforms/linux.md` the same; the install consumer smoke runs both.
-+
- The WidgetBridge doctor row keeps its own list of the generator's input files
- (`input_rels`). When the generator reads a capability table from a new header,
- mirror the path there too, or the row reports a stale surface as current.
-@@ -616,6 +622,15 @@ creates no targets, so link-graph assertions there are vacuous; a link-closure
+@@ -622,6 +622,15 @@ creates no targets, so link-graph assertions there are vacuous; a link-closure
  proof belongs in an in-tree fixture that calls the real `pulp_add_plugin` (see
  `test/fixtures/no_editor_link_floor`).
  
@@ -97,7 +66,7 @@ index 3cb7ba2c92ff2781276378dc600923cbe1361be9..f5a3329f9b5409198843a143ba7229e6
  ### `pulp graph` is split across `tools/cli/cmd_graph*.cpp`
  
  `cmd_graph.cpp` is the dispatcher, the single-document handlers (inspect,
-@@ -3882,6 +3897,13 @@ Plumbing:
+@@ -3891,6 +3900,13 @@ Plumbing:
  
  Gotchas:
  
@@ -111,7 +80,7 @@ index 3cb7ba2c92ff2781276378dc600923cbe1361be9..f5a3329f9b5409198843a143ba7229e6
  - **Don't compare the local filename against the URL filename.** They're
    intentionally different — local pins the version (so cache lookup
    misses on stale tarballs), URL doesn't (because that's the GitHub
-@@ -4883,3 +4905,14 @@ The repository publishes non-SDK prereleases (`artifact/<name>/<sha>`) alongside
+@@ -4892,3 +4908,14 @@ The repository publishes non-SDK prereleases (`artifact/<name>/<sha>`) alongside
  ## AAX scaffold substitution
  
  When pulp create emits an AAX entry point, keep the AAX_ENTRY substitution in both the template verifier's known-variable set and cmd_create.cpp's substitution map. The Vellum choice is resolved per platform and should not leave an unresolved template token in generated projects.
@@ -126,46 +95,11 @@ index 3cb7ba2c92ff2781276378dc600923cbe1361be9..f5a3329f9b5409198843a143ba7229e6
 +`run_governed_cmake_build`. `ctest` needs `-C` for the same reason. Plug-ins go
 +to `VST3/` and `CLAP/` without a configuration folder, because the packagers
 +look only there.
-diff --git a/.agents/skills/packages/SKILL.md b/.agents/skills/packages/SKILL.md
-index fd5a6acf0879957c755b84ddd43b1c21fa26637c..ea682122e48747398c104751cbbb63d79187e50e 100644
---- a/.agents/skills/packages/SKILL.md
-+++ b/.agents/skills/packages/SKILL.md
-@@ -328,6 +328,19 @@ downloading the assets yourself; a release that publishes no digest of its own
- means the download you hash is the only evidence, so download twice into
- separate empty directories and compare.
- 
-+### A system library a finished plug-in may not find
-+
-+The "Pulp Boundary" column in the system-library table of `DEPENDENCIES.md` says
-+whether Pulp links the library or opens it at run time. This decides whether a
-+plug-in loads on a machine without the library, so keep it true to the CMake.
-+
-+- A linked library, such as ALSA, must be installed on every user's machine. If
-+  it is missing, the plug-in or app does not start.
-+- For an optional library, use its headers at build time and `dlopen` it by
-+  soname at run time, as `core/audio/platform/linux/jack_api.cpp` does for
-+  JACK. Do not also pass it to `target_link_libraries`, even `PRIVATE`: a
-+  static Pulp library hands private link dependencies on to SDK users.
-+
- ### Writing a NOTICE entry
- 
- Copy the license **verbatim from the dependency's own tree or pinned upstream
 diff --git a/.agents/skills/render-toolchain-update/SKILL.md b/.agents/skills/render-toolchain-update/SKILL.md
-index 2ea51164f4226482ccdb3b36c4468aa109150c16..2326cdb20ffe3e05bd9da13a7ca462e6ce3d3e83 100644
+index 02214e53f966e1001ae062e3e94c57f7a1cd7bd4..2326cdb20ffe3e05bd9da13a7ca462e6ce3d3e83 100644
 --- a/.agents/skills/render-toolchain-update/SKILL.md
 +++ b/.agents/skills/render-toolchain-update/SKILL.md
-@@ -841,7 +841,9 @@ when it is consumed. Gotchas:
-   `_PULP_VELLUM_REQUEST_OPTIONS`). A sub-option such as
-   `PULP_ENABLE_PULP_VELLUM_SCRIPTED` defaults ON and is cache-sticky; matching a
-   `PULP_ENABLE_PULP_VELLUM*` pattern made `-DPULP_ENABLE_PULP_VELLUM=OFF` still
--  fetch. A new integration option goes in that list.
-+  fetch. A new integration option goes in that list, also one for the Android app
-+  such as `PULP_ANDROID_VELLUM_UI`. An NDK build must call `find_package(Vellum)`
-+  with `NO_CMAKE_FIND_ROOT_PATH`, or CMake searches only the NDK's sysroot.
- - Staging is serialised by a `flock` the helper takes on the staging root, so
-   `setup.sh` and configure share it. The selftest's transport is swapped with
-   `PULP_VELLUM_TEST_FETCHER` (a Python file defining `Fetcher`); there is no
-@@ -922,6 +924,8 @@ lacks the field. Rules that keep the anchor honest:
+@@ -924,6 +924,8 @@ lacks the field. Rules that keep the anchor honest:
  
  `test_release_workflow_test_step.py` now executes the `release-cli.yml` tag guard against a fake `gh` instead of only matching its text. Keep that test when changing the guard; it is the only place the exact-tag-ref rule is proven to refuse.
  
@@ -175,7 +109,7 @@ index 2ea51164f4226482ccdb3b36c4468aa109150c16..2326cdb20ffe3e05bd9da13a7ca462e6
  Keep this behavioral test aligned with the workflow whenever release action pins or finalizer inputs change. It must continue to execute the tag guard against a fake `gh` and reject malformed dispatch versions.
  
 diff --git a/.agents/skills/ship/SKILL.md b/.agents/skills/ship/SKILL.md
-index 87aa27d35de1201e0168b7d59549fd1db04d35d3..d7da388791a7303bfc21c5a0ec23e163e6529e48 100644
+index 6cda090fefe0fd97fd906ca9c4533accad842a4b..d7da388791a7303bfc21c5a0ec23e163e6529e48 100644
 --- a/.agents/skills/ship/SKILL.md
 +++ b/.agents/skills/ship/SKILL.md
 @@ -53,6 +53,7 @@ window — that one is already immutable by the time the issue opens.
@@ -214,15 +148,10 @@ index 87aa27d35de1201e0168b7d59549fd1db04d35d3..d7da388791a7303bfc21c5a0ec23e163
  - **Provenance is read by position, not by key name.** The reader takes the
    top level and the `features` object of `sdk-provenance.json` and nothing
    deeper, so a `profile` or `tracing` key inside `gpu_audio` or `integrity`
-@@ -1169,8 +1176,18 @@ pulp ship package --version 1.0.0 --format appimage \
- `pulp ship package` on Linux builds a Debian package from the plugin
- bundles in `build/{VST3,CLAP,LV2}` via `pulp::ship::create_deb`
- (`ship/platform/linux/package_linux.cpp`), installing them under
--`/usr/lib/{vst3,clap,lv2}`. When `dpkg-deb` is not on `PATH` it falls back
--to a `.tar.gz`. Linux has no signing requirement.
-+`/usr/lib/{vst3,clap,lv2}`. When the `.deb` cannot be built it prints
-+`dpkg-deb`'s reason and falls back to a `.tar.gz`. Linux has no signing requirement.
-+
+@@ -1172,6 +1179,16 @@ bundles in `build/{VST3,CLAP,LV2}` via `pulp::ship::create_deb`
+ `/usr/lib/{vst3,clap,lv2}`. When the `.deb` cannot be built it prints
+ `dpkg-deb`'s reason and falls back to a `.tar.gz`. Linux has no signing requirement.
+ 
 +**Standalone apps, publisher and extra files (Windows and Linux).**
 +`tools/cli/ship_package_inputs.hpp` reads every `*.pulp-build-info.json` under the
 +build directory. A record with format `Standalone` whose executable exists is
@@ -232,9 +161,10 @@ index 87aa27d35de1201e0168b7d59549fd1db04d35d3..d7da388791a7303bfc21c5a0ec23e163
 +`--add-file <source>=<root>/<rel>` adds files under `app`, `data`, `vst3`,
 +`clap` or `lv2`; macOS rejects both options. A `.tar.gz` fallback cannot place
 +extra files, so it fails instead of dropping them.
- 
++
  **AppImage (standalone apps):** `--format appimage` routes to
  `pulp::ship::create_appimage`, which wraps a single standalone executable
+ (plugins ship as `.deb`/`.tar.gz`, not AppImage). It synthesizes an AppDir
 @@ -1200,8 +1217,8 @@ regression guard) plus `test_linux_packaging.cpp` (the
  real-build case runs only where `appimagetool` is installed — e.g. the
  tartci VM with libfuse2 — and verifies honest-fail otherwise).
@@ -246,21 +176,7 @@ index 87aa27d35de1201e0168b7d59549fd1db04d35d3..d7da388791a7303bfc21c5a0ec23e163
  "Created 0 .pkg and 0 .dmg" empty-artifact summary on Linux; report missing
  plugins and return a non-zero exit instead. The regression guard is
  `test_cli_ship_shellout.cpp`'s "pulp ship package on Linux with no plugin
-@@ -1212,6 +1229,13 @@ the compile-time `debian_architecture()` helper in `installer.hpp`, so a
- native build labels the package for its own arch (arm64/amd64/…) rather
- than a fixed value. Keep that helper and the package field in sync.
- 
-+**Name and dependencies:** `Package:` is `debian_package_name(product)`, never
-+the product name itself, which `dpkg-deb` refuses when it has a space.
-+`Depends:` comes from `dpkg-shlibdeps` (package `dpkg-dev`) over the staged ELF
-+files. A build host without it still gets a package, plus a warning that it
-+lists no dependencies. Print the message `create_deb` returns rather than
-+guessing at a cause.
-+
- ### Android: Build → Package (includes Gradle build + optional signing) → Verify
- 
- ```bash
-@@ -1248,11 +1272,15 @@ on the Windows lane (a real round-trip needs a cert).
+@@ -1255,11 +1272,15 @@ on the Windows lane (a real round-trip needs a cert).
  
  **NSIS installer (W7).** `generate_nsis_script()` is a pure function — assert
  its output in `test_nsis_installer.cpp` (cross-platform, real verification, no
@@ -278,7 +194,7 @@ index 87aa27d35de1201e0168b7d59549fd1db04d35d3..d7da388791a7303bfc21c5a0ec23e163
  
  **Windows file-versus-bundle uninstall.** A plugin source may be either a
  single file (for example, a `.clap` DLL) or a directory bundle (for example,
-@@ -1263,6 +1291,13 @@ uninstall simpler; the generated `VST3/<name>.vst3/Contents/<arch>-win/`
+@@ -1270,6 +1291,13 @@ uninstall simpler; the generated `VST3/<name>.vst3/Contents/<arch>-win/`
  bundle is the installed consumer path, and discovering both forms creates
  duplicate NSIS entries and file/directory collisions.
  
@@ -293,7 +209,7 @@ index 87aa27d35de1201e0168b7d59549fd1db04d35d3..d7da388791a7303bfc21c5a0ec23e163
  `Contents/<arch>-win/` slice is a consumer unit: keep its VST3 binary adjacent
  to the matching `*.pulp-build-info.json` and, when the built product/provider
 diff --git a/.agents/skills/upgrade/SKILL.md b/.agents/skills/upgrade/SKILL.md
-index ca04baeda46867a5bc778e877ab96efb9f442ad6..22ef4db8c3c7c0c2de5528a326be6a4dc856698b 100644
+index e392ce448d57a14b2185e7fc06658aa1d17b41bf..22564bf11e98c10c7be6d73ed6e3d8fa02e82251 100644
 --- a/.agents/skills/upgrade/SKILL.md
 +++ b/.agents/skills/upgrade/SKILL.md
 @@ -68,6 +68,9 @@ refuse to run `tar` unless the archive's digest equals its manifest entry
@@ -334,88 +250,6 @@ index dcd3a47f3c0e501a7c88ec21f976330bde706699..6dce16fdd47c00521b004cab64cecd57
  to `Editor`. Default is OFF: a shipping plugin must never watch and reload
  scripted UI / `theme.json` from disk inside a host. To use the in-DAW
  edit→see-it loop, export `PULP_DEV_HOT_RELOAD=1` in the DAW's environment before
-diff --git a/.agents/skills/vst3/SKILL.md b/.agents/skills/vst3/SKILL.md
-index d385696904af243411108c7f561a1730d82dc0e0..c6db47f768519f8772f42ac92439ce8e2fa26619 100644
---- a/.agents/skills/vst3/SKILL.md
-+++ b/.agents/skills/vst3/SKILL.md
-@@ -1052,6 +1052,24 @@ how the echo got through. Do not "fix" it to Main.
- 
- Coverage: `pulp-test-host-parameter-edit`.
- 
-+### A host may close the editor, or drop the plug-in, inside `performEdit()`
-+
-+`beginEdit`, `performEdit` and `endEdit` run host code, and the host may close
-+the editor or release its last reference to the plug-in there. After such a call
-+returns, do not use `this`, the store or the editor unless something you hold
-+proves they are still there:
-+
-+- The value callback in `PulpVst3Processor::initialize` holds a reference to the
-+  plug-in for as long as it runs.
-+- `HostParameterEditBridge` checks `lifetime_` between its own callbacks, and
-+  `StateStoreParamPort` checks `Link::connected()` between its store calls.
-+- Code that calls a `StateStore` and may reach the host keeps
-+  `StateStore::lifetime()` and checks it before the next use of the store.
-+
-+A new callback into the host needs the same. The cases are in
-+`test/test_editor_host.cpp` (`[editor-host]`); run them under a memory checker,
-+because a plain pass alone is not conclusive.
-+
- ### A plug-in that mirrors host automation back is not an edit
- 
- Host automation arrives on the audio thread and the plug-in may later
-diff --git a/.github/vellum-expansion-watch-events/20261224-nightly-visual-deps.json b/.github/vellum-expansion-watch-events/20261224-nightly-visual-deps.json
-new file mode 100644
-index 0000000000000000000000000000000000000000..9d1ee9cfdc4f2efed0dd12bad04e6c40d8d694a7
---- /dev/null
-+++ b/.github/vellum-expansion-watch-events/20261224-nightly-visual-deps.json
-@@ -0,0 +1,20 @@
-+{
-+  "schema_version": 1,
-+  "kind": "authority-expansion-watch-change",
-+  "event_id": "20261224-nightly-visual-deps",
-+  "created_at": "2026-12-24T15:53:13Z",
-+  "acceptance_id": "full-design-import-render-v1-pulp-watch",
-+  "acceptance_sha256": "1535d76e34dfc80eda55247c1b0d47b9f47b3e58a08b6f1ab4b749692e6056fd",
-+  "capability_families": [
-+    "visual-proof-harness"
-+  ],
-+  "rationale": "The visual-deps step test now also requires the nightly full build to install the existing locked set. The lock, the install script and every picture test are unchanged, so nothing here needs a Vellum counterpart.",
-+  "tests": [
-+    "python3 tools/scripts/test_nightly_full_build_workflow.py",
-+    "python3 tools/scripts/test_visual_python_deps_step.py",
-+    "python3 tools/scripts/vellum_expansion_watch_check.py --base <merge-base origin/main HEAD> --head <HEAD>",
-+    "vellum-expansion-watch"
-+  ],
-+  "disposition": "watch-only-no-authority",
-+  "authority_effect": "none"
-+}
-diff --git a/.github/vellum-expansion-watch-events/20261225-pulp-linux-sdk-consumer-watch.json b/.github/vellum-expansion-watch-events/20261225-pulp-linux-sdk-consumer-watch.json
-new file mode 100644
-index 0000000000000000000000000000000000000000..004bc71c9acc1fde92397ca18ec8e39ade3af5b4
---- /dev/null
-+++ b/.github/vellum-expansion-watch-events/20261225-pulp-linux-sdk-consumer-watch.json
-@@ -0,0 +1,21 @@
-+{
-+  "schema_version": 1,
-+  "kind": "authority-expansion-watch-change",
-+  "event_id": "20261225-pulp-linux-sdk-consumer-watch",
-+  "created_at": "2026-12-25T00:50:00Z",
-+  "acceptance_id": "full-design-import-render-v1-pulp-watch",
-+  "acceptance_sha256": "1535d76e34dfc80eda55247c1b0d47b9f47b3e58a08b6f1ab4b749692e6056fd",
-+  "capability_families": [
-+    "render-assets-and-backends"
-+  ],
-+  "rationale": "The packaging paths change what a finished Pulp SDK or Linux package contains: libjack is loaded at run time, X11 is linked by name, and the Debian packager writes a valid name and its dependencies. No design import, Chromium, rendering or Vellum packaging authority moves.",
-+  "tests": [
-+    "ctest --test-dir build -R pulp-test-audio-io-timing",
-+    "ctest --test-dir build -R pulp-test-jack-device",
-+    "ctest --test-dir build -R pulp-test-linux-packaging",
-+    "python3 tools/scripts/vellum_expansion_watch_check.py --base <merge-base origin/main HEAD> --head <HEAD>",
-+    "vellum-expansion-watch"
-+  ],
-+  "disposition": "watch-only-no-authority",
-+  "authority_effect": "none"
-+}
 diff --git a/.github/vellum-expansion-watch-events/20261225-pulp-own-dev-switches-watch.json b/.github/vellum-expansion-watch-events/20261225-pulp-own-dev-switches-watch.json
 new file mode 100644
 index 0000000000000000000000000000000000000000..b763851286d46bb65418ae7d82f0aa1bf2e982d4
@@ -469,31 +303,6 @@ index 0000000000000000000000000000000000000000..0b9e30b7e956cdd29d024a25eb8d0f5c
 +  "disposition": "watch-only-no-authority",
 +  "authority_effect": "none"
 +}
-diff --git a/.github/vellum-export-events/20261225-param-port-closed-in-call.json b/.github/vellum-export-events/20261225-param-port-closed-in-call.json
-new file mode 100644
-index 0000000000000000000000000000000000000000..a1c21d244ca6187a64a5c04d997414645597119d
---- /dev/null
-+++ b/.github/vellum-export-events/20261225-param-port-closed-in-call.json
-@@ -0,0 +1,19 @@
-+{
-+  "schema_version": 1,
-+  "event_id": "20261225-param-port-closed-in-call",
-+  "kind": "exported-path-change",
-+  "created_at": "2026-12-25T00:48:24Z",
-+  "receipt_export_id": "20261107-f0ac0a4ff392",
-+  "paths": [
-+    "core/state/include/pulp/state/store.hpp",
-+    "core/state/src/store.cpp"
-+  ],
-+  "vellum_inherits": false,
-+  "rationale": "A parameter listener or a host callback may now close the editor, or destroy the plug-in, that called it: StateStore stops calling listeners once that has happened, and no longer calls a listener that an earlier listener of the same write removed. Vellum is past its framework transfer and changes its own copy. Its fix for closing an editor from inside a callback is tracked in the Vellum issue and carries the removed-listener part for direct writes; queued changes are listed there as open. Pulp's adapters are what hands out this store to a host, so the rest stays in Pulp.",
-+  "vellum_needs_basis": "vellum_ref",
-+  "vellum_ref": "Generous-Corp/vellum#1594",
-+  "covers_commits": [
-+    "93758aa0707fa4df9e5458b703310d5672c9c776",
-+    "cb83a0913eff82a8afb97795b013a5858545edd9"
-+  ]
-+}
 diff --git a/.github/vellum-export-events/20261225-pulp-own-dev-switches.json b/.github/vellum-export-events/20261225-pulp-own-dev-switches.json
 new file mode 100644
 index 0000000000000000000000000000000000000000..58923c944ba7927b7efac979a480117aba281cd5
@@ -516,94 +325,12 @@ index 0000000000000000000000000000000000000000..58923c944ba7927b7efac979a480117a
 +  "vellum_needs_basis": "vellum_ref",
 +  "vellum_ref": "Generous-Corp/vellum@887ea3e8f685b424905ae0c16a26788462e5b6bf"
 +}
-diff --git a/.github/workflows/install-consumer-smoke.yml b/.github/workflows/install-consumer-smoke.yml
-index 79c74f2a97ad202faec901b1189955e2fba05153..432e52cf217a1e0d44b36b34ee15c4e4af80b626 100644
---- a/.github/workflows/install-consumer-smoke.yml
-+++ b/.github/workflows/install-consumer-smoke.yml
-@@ -223,4 +223,19 @@ jobs:
-             exit 1
-           fi
-           echo "OK: no Pulp-internal CMAKE_SOURCE_DIR references in installed CMake config."
-+          # A full path to a system library is the build machine's, and other
-+          # distributions keep the library elsewhere. libjack is loaded at run
-+          # time, so no target may ask a consumer to link it.
-+          if grep -nE '(^|[;"> :])/(usr|lib|lib64|opt)/[^;">]*\.(so|a)|LINK_ONLY:jack>' \
-+              "$PREFIX"/lib/cmake/Pulp/PulpTargets*.cmake; then
-+            echo "::error::Installed targets link a library by its path on this machine, or link libjack. Link by name or load at run time."
-+            exit 1
-+          fi
-+          test -s "$PREFIX/lib/cmake/Pulp/PulpTargets.cmake"
-+          echo "OK: installed targets name no system library path."
-+        shell: bash
-+
-+      - name: Build a plug-in with only the documented packages
-+        if: runner.os == 'Linux'
-+        run: tools/ci/documented_packages_smoke.sh "${RUNNER_TEMP}/pulp-install"
-         shell: bash
-diff --git a/.github/workflows/nightly-full-build.yml b/.github/workflows/nightly-full-build.yml
-index 2d3475ff3f08f40d4c12c6b960fb9533d1816fe9..5d4efe56206de9b8f9933c125d62a43290f2da6f 100644
---- a/.github/workflows/nightly-full-build.yml
-+++ b/.github/workflows/nightly-full-build.yml
-@@ -73,8 +73,8 @@ jobs:
-     # The reaper counts from the run's start, and the report job runs after
-     # the slowest shard, so shard + report + queue slack stays under its
-     # 240-minute cutoff; a caller's tier budget allows 229 for the longest
--    # needs chain. Step budgets: setup <= 13 (about 7 measured), build 108
--    # (about 90 measured), ctest 90, recording and uploads 5.
-+    # needs chain. Step budgets: setup <= 13 (about 7 measured), build 103
-+    # (about 90 measured), Python packages 5, ctest 90, recording and uploads 5.
-     timeout-minutes: 216
-     permissions:
-       contents: read
-@@ -99,6 +99,15 @@ jobs:
-         shell: bash
-         run: python3 tools/scripts/hydrate_gpu_provenance_commits.py
- 
-+      - name: Select Python
-+        # The locked scikit-image has no wheel for Python 3.15, which Homebrew
-+        # may install as the newest python3. This action also exports
-+        # Python3_ROOT_DIR, which makes CMake pick the same interpreter, the one
-+        # ctest runs the picture tests with.
-+        uses: actions/setup-python@v7.1.0
-+        with:
-+          python-version: "3.13"
-+
-       - name: Install ccache
-         run: |
-           brew install ccache || {
-@@ -137,7 +146,7 @@ jobs:
- 
-       - name: Build everything (keep-going)
-         id: build
--        timeout-minutes: 108
-+        timeout-minutes: 103
-         shell: bash
-         run: |
-           set -o pipefail
-@@ -150,6 +159,17 @@ jobs:
-             echo "status=fail" >> "$GITHUB_OUTPUT"
-           fi
- 
-+      - name: Install visual-analysis Python dependencies
-+        # Without numpy, Pillow and scikit-image the picture tests skip
-+        # themselves, and only the full suite runs the ones that need the
-+        # examples. Same script as build.yml and sanitizers.yml.
-+        # A failed install must not cost the night its test run: the
-+        # visual-python-deps-present test then fails and names what is missing.
-+        continue-on-error: true
-+        timeout-minutes: 5
-+        shell: bash
-+        run: bash tools/ci/install_visual_python_deps.sh "${BUILD_DIR}"
-+
-       - name: Run test suite (informational — does not gate the run)
-         id: test
-         # The status output is written only when ctest returns. A step that is
 diff --git a/.github/workflows/published-sdk-smoke.yml b/.github/workflows/published-sdk-smoke.yml
 new file mode 100644
-index 0000000000000000000000000000000000000000..e2bba4f71fccf29b9b68b993861fa2f67023929c
+index 0000000000000000000000000000000000000000..1167154b996cea682fc288e23f99aafdcc5298e7
 --- /dev/null
 +++ b/.github/workflows/published-sdk-smoke.yml
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,128 @@
 +name: Published SDK smoke
 +
 +# Makes, builds and packages a plug-in with the published release on Linux,
@@ -635,11 +362,29 @@ index 0000000000000000000000000000000000000000..e2bba4f71fccf29b9b68b993861fa2f6
 +  cancel-in-progress: false
 +
 +jobs:
-+  linux:
-+    name: Linux guide (${{ matrix.distro }})
++  # The installer asks the GitHub API for the latest release without a token,
++  # and hosted runners share an address that is often over that limit.
++  version:
++    name: Latest release
 +    if: >-
 +      github.repository == vars.PULP_PRIMARY_REPO
 +      && (github.event_name == 'schedule' || github.event.workflow_run.conclusion == 'success')
++    runs-on: ubuntu-24.04
++    timeout-minutes: 5
++    outputs:
++      version: ${{ steps.latest.outputs.version }}
++    steps:
++      - id: latest
++        env:
++          GH_TOKEN: ${{ github.token }}
++        run: |
++          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
++          echo "Testing $tag"
++          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
++
++  linux:
++    name: Linux guide (${{ matrix.distro }})
++    needs: version
 +    runs-on: ubuntu-24.04
 +    timeout-minutes: 45
 +    strategy:
@@ -658,15 +403,14 @@ index 0000000000000000000000000000000000000000..e2bba4f71fccf29b9b68b993861fa2f6
 +        env:
 +          IMAGE: ${{ matrix.image }}
 +          DISTRO: ${{ matrix.distro }}
++          PULP_VERSION: ${{ needs.version.outputs.version }}
 +        run: |
-+          docker run --rm -v "$PWD:/pulp:ro" "$IMAGE" \
++          docker run --rm -e PULP_VERSION -v "$PWD:/pulp:ro" "$IMAGE" \
 +            bash /pulp/tools/ci/published_sdk_smoke.sh "$DISTRO"
 +
 +  windows:
 +    name: Windows guide
-+    if: >-
-+      github.repository == vars.PULP_PRIMARY_REPO
-+      && (github.event_name == 'schedule' || github.event.workflow_run.conclusion == 'success')
++    needs: version
 +    runs-on: windows-latest
 +    timeout-minutes: 60
 +    steps:
@@ -679,13 +423,13 @@ index 0000000000000000000000000000000000000000..e2bba4f71fccf29b9b68b993861fa2f6
 +        run: choco install nsis -y --no-progress
 +      - name: Follow the guide
 +        shell: powershell
++        env:
++          PULP_VERSION: ${{ needs.version.outputs.version }}
 +        run: .\tools\ci\published_sdk_smoke.ps1
 +
 +  macos:
 +    name: macOS
-+    if: >-
-+      github.repository == vars.PULP_PRIMARY_REPO
-+      && (github.event_name == 'schedule' || github.event.workflow_run.conclusion == 'success')
++    needs: version
 +    runs-on: macos-15
 +    timeout-minutes: 45
 +    steps:
@@ -694,11 +438,13 @@ index 0000000000000000000000000000000000000000..e2bba4f71fccf29b9b68b993861fa2f6
 +          lfs: false
 +          persist-credentials: false
 +      - name: Make, build, sign and package a plug-in
++        env:
++          PULP_VERSION: ${{ needs.version.outputs.version }}
 +        run: tools/ci/published_sdk_smoke.sh macos
 +
 +  offgate-report:
 +    name: Off-gate report
-+    needs: [linux, windows, macos]
++    needs: [version, linux, windows, macos]
 +    if: always()
 +    permissions:
 +      contents: read
@@ -844,528 +590,6 @@ index 0000000000000000000000000000000000000000..3beb3cb9260ba2e505fe86048de9371b
 +      - name: PowerShell 7
 +        shell: pwsh
 +        run: test\test_installer_checksums.ps1
-diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 835057de67664440d1bc5d7bb3e7b0c6f2bb5a1f..248e32994736aa6d44f58f5928b5c80375cb390f 100644
---- a/CMakeLists.txt
-+++ b/CMakeLists.txt
-@@ -1595,6 +1595,9 @@ if(ANDROID)
-         )
-         target_link_libraries(pulp-jni PRIVATE pulp::render)
-     endif()
-+    if(PULP_ANDROID_VELLUM_UI)
-+        target_link_libraries(pulp-jni PRIVATE pulp-vellum-android)
-+    endif()
-     # Ensure all static library symbols are included (needed for JNI registration)
-     # Ensure JNI exports from static libs are included in the shared lib.
-     # Without --whole-archive, the linker strips "unused" JNI_OnLoad and
-diff --git a/DEPENDENCIES.md b/DEPENDENCIES.md
-index caa88a549373d98e0689f4c626d1c8f26a9e0cd6..c86c8efa5b0e28df16ec82c14a649dec73b6b4bc 100644
---- a/DEPENDENCIES.md
-+++ b/DEPENDENCIES.md
-@@ -161,7 +161,7 @@ public licensing page (`docs/reference/licensing.md`).
- | Name | License | How Used | Pulp Boundary | Platform |
- |------|---------|----------|---------------|----------|
- | ALSA (alsa-lib / libasound) | LGPL-2.1-or-later | Native audio + MIDI I/O | Dynamically linked (`find_package(ALSA)`); not redistributed | Linux |
--| JACK (libjack; PipeWire JACK layer) | LGPL-2.1-or-later | Optional low-latency audio | Linked only when found at build time (`PULP_HAS_JACK`); not redistributed | Linux |
-+| JACK (libjack; PipeWire JACK layer) | LGPL-2.1-or-later | Optional low-latency audio | Compiled in when its headers are found at build time (`PULP_HAS_JACK`); loaded at run time, never linked or redistributed | Linux |
- | D-Bus (libdbus-1) | AFL-2.1 OR GPL-2.0-or-later | Desktop IPC transport (portals, AT-SPI, BlueZ) | Runtime `dlopen("libdbus-1.so.3")`; no build-time link, not redistributed | Linux |
- | BlueZ (org.bluez) | GPL-2.0-or-later (daemon) / LGPL-2.1-or-later (libs) | Bluetooth-LE MIDI scan/connect/GATT | D-Bus IPC to the system `org.bluez` service; not linked or redistributed | Linux |
- | xdg-desktop-portal | LGPL-2.1-or-later | Native file open/save dialogs | D-Bus IPC; not linked or redistributed | Linux |
-diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
-index 04ef40bd0c02783c775a238c9c7b70f176f3b594..2ae07a048334b3b320486d800842d6b7f8a58d86 100644
---- a/android/app/build.gradle.kts
-+++ b/android/app/build.gradle.kts
-@@ -8,6 +8,9 @@ plugins {
-     id("jacoco")
- }
- 
-+// ./gradlew assembleDebug -Ppulp.android.vellumUi=true links the Vellum SDK.
-+val vellumUi = providers.gradleProperty("pulp.android.vellumUi").orNull == "true"
-+
- android {
-     namespace = "com.pulp.app"
-     compileSdk = 35
-@@ -35,6 +38,7 @@ android {
-                     "-DANDROID_ARM_NEON=TRUE",
-                     "-DPULP_ENABLE_GPU=OFF",
-                     "-DPULP_ANDROID_UI=OFF",
-+                    "-DPULP_ANDROID_VELLUM_UI=${if (vellumUi) "ON" else "OFF"}",
-                     "-DSKIA_DIR=${rootProject.projectDir}/../external/skia-build",
-                     "-DPULP_BUILD_TESTS=OFF",
-                     "-DPULP_BUILD_EXAMPLES=OFF",
-diff --git a/core/audio/CMakeLists.txt b/core/audio/CMakeLists.txt
-index 547a684587cfd63924636eab7292030c669b2b27..c7404bdecf7ca8b3430ae3f378816f0db324e43a 100644
---- a/core/audio/CMakeLists.txt
-+++ b/core/audio/CMakeLists.txt
-@@ -208,17 +208,20 @@ elseif(UNIX AND NOT APPLE AND NOT ANDROID)
-     target_link_libraries(pulp-audio PRIVATE ALSA::ALSA)
- 
-     # Optional JACK support — preferred when available (lower latency, inter-app routing)
--    # Also works with PipeWire's JACK compatibility layer
-+    # Also works with PipeWire's JACK compatibility layer. Only the headers are
-+    # needed here: jack_api.cpp loads libjack at run time, so an SDK consumer
-+    # neither links it nor needs it installed.
-     find_package(PkgConfig QUIET)
-     if(PkgConfig_FOUND)
-         pkg_check_modules(JACK QUIET jack)
-     endif()
-     if(JACK_FOUND)
-         target_sources(pulp-audio PRIVATE
-+            platform/linux/jack_api.cpp
-             platform/linux/jack_device.cpp
-         )
-         target_include_directories(pulp-audio PRIVATE ${JACK_INCLUDE_DIRS})
--        target_link_libraries(pulp-audio PRIVATE ${JACK_LIBRARIES})
-+        target_link_libraries(pulp-audio PRIVATE ${CMAKE_DL_LIBS})
-         target_compile_definitions(pulp-audio PRIVATE PULP_HAS_JACK=1)
-         # Surface JACK availability to sibling subdirectories (e.g. test/)
-         # so the JACK-only test target is registered only when the backend
-diff --git a/core/audio/platform/linux/jack_api.cpp b/core/audio/platform/linux/jack_api.cpp
-new file mode 100644
-index 0000000000000000000000000000000000000000..ad04acc09798088a360735986c36214268cb0873
---- /dev/null
-+++ b/core/audio/platform/linux/jack_api.cpp
-@@ -0,0 +1,57 @@
-+#include "jack_api.hpp"
-+
-+#include <dlfcn.h>
-+
-+namespace pulp::audio::linux_platform {
-+
-+namespace {
-+
-+template <typename Fn> bool resolve(void* library, const char* name, Fn& out) noexcept {
-+    out = reinterpret_cast<Fn>(dlsym(library, name));
-+    return out != nullptr;
-+}
-+
-+bool load(JackApi& api) noexcept {
-+    // The soname, not the libjack.so link that only development packages carry.
-+    void* lib = dlopen("libjack.so.0", RTLD_LAZY | RTLD_LOCAL);
-+    if (!lib)
-+        return false;
-+
-+    const bool complete = resolve(lib, "jack_client_open", api.client_open) &&
-+                          resolve(lib, "jack_client_close", api.client_close) &&
-+                          resolve(lib, "jack_set_process_callback", api.set_process_callback) &&
-+                          resolve(lib, "jack_on_shutdown", api.on_shutdown) &&
-+                          resolve(lib, "jack_activate", api.activate) &&
-+                          resolve(lib, "jack_deactivate", api.deactivate) &&
-+                          resolve(lib, "jack_port_register", api.port_register) &&
-+                          resolve(lib, "jack_port_name", api.port_name) &&
-+                          resolve(lib, "jack_port_connected", api.port_connected) &&
-+                          resolve(lib, "jack_port_get_buffer", api.port_get_buffer) &&
-+                          resolve(lib, "jack_port_get_latency_range", api.port_get_latency_range) &&
-+                          resolve(lib, "jack_port_set_latency_range", api.port_set_latency_range) &&
-+                          resolve(lib, "jack_get_ports", api.get_ports) &&
-+                          resolve(lib, "jack_connect", api.connect) &&
-+                          resolve(lib, "jack_free", api.free) &&
-+                          resolve(lib, "jack_get_sample_rate", api.get_sample_rate) &&
-+                          resolve(lib, "jack_get_buffer_size", api.get_buffer_size);
-+    if (!complete) {
-+        dlclose(lib);
-+        return false;
-+    }
-+    if (!resolve(lib, "jack_set_latency_callback", api.set_latency_callback) ||
-+        !resolve(lib, "jack_recompute_total_latencies", api.recompute_total_latencies)) {
-+        api.set_latency_callback = nullptr;
-+        api.recompute_total_latencies = nullptr;
-+    }
-+    return true;
-+}
-+
-+} // namespace
-+
-+const JackApi* jack_api() noexcept {
-+    static JackApi api;
-+    static const bool loaded = load(api);
-+    return loaded ? &api : nullptr;
-+}
-+
-+} // namespace pulp::audio::linux_platform
-diff --git a/core/audio/platform/linux/jack_api.hpp b/core/audio/platform/linux/jack_api.hpp
-new file mode 100644
-index 0000000000000000000000000000000000000000..e71ffcf32b18774d9cedc93519c759c9a0b3b468
---- /dev/null
-+++ b/core/audio/platform/linux/jack_api.hpp
-@@ -0,0 +1,46 @@
-+#pragma once
-+
-+#ifndef __linux__
-+#error "jack_api.hpp is Linux-only"
-+#endif
-+
-+#include <jack/jack.h>
-+
-+namespace pulp::audio::linux_platform {
-+
-+/// The JACK client functions Pulp calls, resolved from libjack at run time.
-+///
-+/// Linking libjack would make every plug-in and app built with the SDK need its
-+/// development package to link, and the library itself to start, including on
-+/// machines that only use ALSA. The types come from JACK's headers; only the
-+/// library is optional.
-+struct JackApi {
-+    decltype(&::jack_client_open) client_open = nullptr;
-+    decltype(&::jack_client_close) client_close = nullptr;
-+    decltype(&::jack_set_process_callback) set_process_callback = nullptr;
-+    decltype(&::jack_on_shutdown) on_shutdown = nullptr;
-+    decltype(&::jack_activate) activate = nullptr;
-+    decltype(&::jack_deactivate) deactivate = nullptr;
-+    decltype(&::jack_port_register) port_register = nullptr;
-+    decltype(&::jack_port_name) port_name = nullptr;
-+    decltype(&::jack_port_connected) port_connected = nullptr;
-+    decltype(&::jack_port_get_buffer) port_get_buffer = nullptr;
-+    decltype(&::jack_port_get_latency_range) port_get_latency_range = nullptr;
-+    decltype(&::jack_port_set_latency_range) port_set_latency_range = nullptr;
-+    decltype(&::jack_get_ports) get_ports = nullptr;
-+    decltype(&::jack_connect) connect = nullptr;
-+    decltype(&::jack_free) free = nullptr;
-+    decltype(&::jack_get_sample_rate) get_sample_rate = nullptr;
-+    decltype(&::jack_get_buffer_size) get_buffer_size = nullptr;
-+
-+    // Older servers lack these two; both are null unless both exist.
-+    decltype(&::jack_set_latency_callback) set_latency_callback = nullptr;
-+    decltype(&::jack_recompute_total_latencies) recompute_total_latencies = nullptr;
-+};
-+
-+/// The loaded library, or null when libjack is not installed or lacks a
-+/// function Pulp needs. Loads on the first call, so never call it first from
-+/// the audio thread. The library stays loaded: JACK runs threads of its own.
-+const JackApi* jack_api() noexcept;
-+
-+} // namespace pulp::audio::linux_platform
-diff --git a/core/audio/platform/linux/jack_device.cpp b/core/audio/platform/linux/jack_device.cpp
-index 23a2a30cfec58325c2c192a2b25cdcac4d9e7c8b..341cd4137e1cc32a2afd3b1c7ad265835c1977a6 100644
---- a/core/audio/platform/linux/jack_device.cpp
-+++ b/core/audio/platform/linux/jack_device.cpp
-@@ -4,9 +4,6 @@
- #include <cstring>
- #include <algorithm>
- 
--extern "C" int jack_recompute_total_latencies(jack_client_t*)
--    __attribute__((weak));
--
- namespace pulp::audio::linux_platform {
- 
- // JACK ports are registered one-per-channel and the device path hard-caps
-@@ -80,8 +77,13 @@ bool JackDevice::open(const DeviceConfig& config) {
-     config_ = config;
- 
-     // Open a JACK client connection
--    jack_status_t status;
--    client_ = jack_client_open(client_name_.c_str(), JackNoStartServer, &status);
-+    api_ = jack_api();
-+    if (!api_) {
-+        runtime::log_error("JACK: libjack is not installed");
-+        return false;
-+    }
-+    jack_status_t status{};
-+    client_ = api_->client_open(client_name_.c_str(), JackNoStartServer, &status);
-     if (!client_) {
-         runtime::log_error("JACK: could not connect to server (status 0x{:x})",
-             static_cast<unsigned>(status));
-@@ -89,13 +91,10 @@ bool JackDevice::open(const DeviceConfig& config) {
-     }
- 
-     // Set callbacks
--    jack_set_process_callback(client_, process_callback, this);
--    jack_on_shutdown(client_, shutdown_callback, this);
--    const bool latency_api_available =
--        jack_set_latency_callback != nullptr &&
--        jack_recompute_total_latencies != nullptr;
--    if (latency_api_available &&
--        jack_set_latency_callback(client_, latency_callback, this) != 0) {
-+    api_->set_process_callback(client_, process_callback, this);
-+    api_->on_shutdown(client_, shutdown_callback, this);
-+    if (api_->set_latency_callback != nullptr &&
-+        api_->set_latency_callback(client_, latency_callback, this) != 0) {
-         runtime::log_error("JACK: could not register latency callback");
-         close();
-         return false;
-@@ -106,8 +105,8 @@ bool JackDevice::open(const DeviceConfig& config) {
-     output_ports_.resize(out_channels);
-     for (int i = 0; i < out_channels; ++i) {
-         std::string port_name = "output_" + std::to_string(i + 1);
--        output_ports_[i] = jack_port_register(client_, port_name.c_str(),
--            JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput, 0);
-+        output_ports_[i] = api_->port_register(client_, port_name.c_str(), JACK_DEFAULT_AUDIO_TYPE,
-+                                               JackPortIsOutput, 0);
-         if (!output_ports_[i]) {
-             runtime::log_error("JACK: could not register output port {}", i);
-             close();
-@@ -120,8 +119,8 @@ bool JackDevice::open(const DeviceConfig& config) {
-     input_ports_.resize(in_channels);
-     for (int i = 0; i < in_channels; ++i) {
-         std::string port_name = "input_" + std::to_string(i + 1);
--        input_ports_[i] = jack_port_register(client_, port_name.c_str(),
--            JACK_DEFAULT_AUDIO_TYPE, JackPortIsInput, 0);
-+        input_ports_[i] = api_->port_register(client_, port_name.c_str(), JACK_DEFAULT_AUDIO_TYPE,
-+                                              JackPortIsInput, 0);
-         if (!input_ports_[i]) {
-             runtime::log_error("JACK: could not register input port {}", i);
-             close();
-@@ -130,8 +129,8 @@ bool JackDevice::open(const DeviceConfig& config) {
-     }
- 
-     // Update config with JACK's actual sample rate and buffer size
--    config_.sample_rate = static_cast<double>(jack_get_sample_rate(client_));
--    config_.buffer_size = static_cast<int>(jack_get_buffer_size(client_));
-+    config_.sample_rate = static_cast<double>(api_->get_sample_rate(client_));
-+    config_.buffer_size = static_cast<int>(api_->get_buffer_size(client_));
-     runtime::log_info("JACK: connected as '{}' at {} Hz, buffer {} frames, {} out / {} in",
-         client_name_, config_.sample_rate, config_.buffer_size,
-         out_channels, in_channels);
-@@ -141,8 +140,8 @@ bool JackDevice::open(const DeviceConfig& config) {
- void JackDevice::close() {
-     if (client_) {
-         if (is_running_.exchange(false, std::memory_order_acq_rel))
--            jack_deactivate(client_);
--        jack_client_close(client_);
-+            api_->deactivate(client_);
-+        api_->client_close(client_);
-         client_ = nullptr;
-     }
-     invalidate_audio_io_timing();
-@@ -163,7 +162,7 @@ bool JackDevice::start(AudioCallback callback) {
-     sample_position_ = 0;
- 
-     // Activate the client — JACK will start calling process_callback
--    int err = jack_activate(client_);
-+    int err = api_->activate(client_);
-     if (err != 0) {
-         runtime::log_error("JACK: could not activate client (error {})", err);
-         callback_ = nullptr;
-@@ -174,34 +173,28 @@ bool JackDevice::start(AudioCallback callback) {
-     is_running_.store(true, std::memory_order_release);
- 
-     // Auto-connect to system playback ports
--    const char** playback_ports = jack_get_ports(client_, nullptr, nullptr,
--        JackPortIsPhysical | JackPortIsInput);
-+    const char** playback_ports =
-+        api_->get_ports(client_, nullptr, nullptr, JackPortIsPhysical | JackPortIsInput);
-     if (playback_ports) {
-         for (size_t i = 0; i < output_ports_.size() && playback_ports[i]; ++i) {
--            jack_connect(client_,
--                jack_port_name(output_ports_[i]),
--                playback_ports[i]);
-+            api_->connect(client_, api_->port_name(output_ports_[i]), playback_ports[i]);
-         }
--        jack_free(playback_ports);
-+        api_->free(playback_ports);
-     }
- 
-     // Auto-connect from system capture ports
--    const char** capture_ports = jack_get_ports(client_, nullptr, nullptr,
--        JackPortIsPhysical | JackPortIsOutput);
-+    const char** capture_ports =
-+        api_->get_ports(client_, nullptr, nullptr, JackPortIsPhysical | JackPortIsOutput);
-     if (capture_ports) {
-         for (size_t i = 0; i < input_ports_.size() && capture_ports[i]; ++i) {
--            jack_connect(client_,
--                capture_ports[i],
--                jack_port_name(input_ports_[i]));
-+            api_->connect(client_, capture_ports[i], api_->port_name(input_ports_[i]));
-         }
--        jack_free(capture_ports);
-+        api_->free(capture_ports);
-     }
- 
-     // JACK only defines connected-port latency after graph connections exist.
-     // Recompute requests the server-owned latency callbacks for this graph.
--    if (jack_set_latency_callback != nullptr &&
--        jack_recompute_total_latencies != nullptr &&
--        jack_recompute_total_latencies(client_) != 0)
-+    if (api_->recompute_total_latencies != nullptr && api_->recompute_total_latencies(client_) != 0)
-         invalidate_audio_io_timing();
- 
-     return true;
-@@ -213,7 +206,7 @@ void JackDevice::stop() {
-     is_running_.store(false, std::memory_order_release);
- 
-     if (client_) {
--        jack_deactivate(client_);
-+        api_->deactivate(client_);
-     }
- 
-     callback_ = nullptr;
-@@ -230,8 +223,8 @@ DeviceInfo JackDevice::info() const {
-     if (client_) {
-         info.max_output_channels = static_cast<int>(output_ports_.size());
-         info.max_input_channels = static_cast<int>(input_ports_.size());
--        info.sample_rates.push_back(static_cast<double>(jack_get_sample_rate(client_)));
--        info.buffer_sizes.push_back(static_cast<int>(jack_get_buffer_size(client_)));
-+        info.sample_rates.push_back(static_cast<double>(api_->get_sample_rate(client_)));
-+        info.buffer_sizes.push_back(static_cast<int>(api_->get_buffer_size(client_)));
-     } else {
-         info.max_output_channels = 2;
-         info.max_input_channels = 2;
-@@ -242,12 +235,14 @@ DeviceInfo JackDevice::info() const {
- }
- 
- double JackDevice::sample_rate() const {
--    if (client_) return static_cast<double>(jack_get_sample_rate(client_));
-+    if (client_)
-+        return static_cast<double>(api_->get_sample_rate(client_));
-     return config_.sample_rate;
- }
- 
- int JackDevice::buffer_size() const {
--    if (client_) return static_cast<int>(jack_get_buffer_size(client_));
-+    if (client_)
-+        return static_cast<int>(api_->get_buffer_size(client_));
-     return config_.buffer_size;
- }
- 
-@@ -314,9 +309,10 @@ void JackDevice::publish_latency(jack_latency_callback_mode_t mode) noexcept {
-     jack_latency_range_t aggregate{};
-     const auto& ports = mode == JackCaptureLatency ? input_ports_ : output_ports_;
-     for (auto* port : ports) {
--        if (jack_port_connected(port) <= 0) continue;
-+        if (api_->port_connected(port) <= 0)
-+            continue;
-         jack_latency_range_t range{};
--        jack_port_get_latency_range(port, mode, &range);
-+        api_->port_get_latency_range(port, mode, &range);
-         if (!present) {
-             aggregate = range;
-         } else {
-@@ -331,7 +327,7 @@ void JackDevice::publish_latency(jack_latency_callback_mode_t mode) noexcept {
-     const auto& destinations =
-         mode == JackCaptureLatency ? output_ports_ : input_ports_;
-     for (auto* port : destinations)
--        jack_port_set_latency_range(port, mode, &aggregate);
-+        api_->port_set_latency_range(port, mode, &aggregate);
- 
-     if (mode == JackCaptureLatency) {
-         staged_input_total_latency_frames_ = aggregate.max;
-@@ -352,8 +348,8 @@ void JackDevice::publish_latency(jack_latency_callback_mode_t mode) noexcept {
-         return;
-     }
-     timing_sequence_.fetch_add(1, std::memory_order_acq_rel);
--    period_frames_.store(jack_get_buffer_size(client_), std::memory_order_relaxed);
--    timing_sample_rate_hz_.store(jack_get_sample_rate(client_), std::memory_order_relaxed);
-+    period_frames_.store(api_->get_buffer_size(client_), std::memory_order_relaxed);
-+    timing_sample_rate_hz_.store(api_->get_sample_rate(client_), std::memory_order_relaxed);
-     input_total_latency_frames_.store(
-         staged_input_total_latency_frames_, std::memory_order_relaxed);
-     output_total_latency_frames_.store(
-@@ -371,7 +367,7 @@ int JackDevice::process_callback(jack_nframes_t nframes, void* arg) {
-     if (!self->callback_ || !self->is_running_.load(std::memory_order_relaxed)) {
-         // Silence all outputs
-         for (auto* port : self->output_ports_) {
--            auto* buf = static_cast<float*>(jack_port_get_buffer(port, nframes));
-+            auto* buf = static_cast<float*>(self->api_->port_get_buffer(port, nframes));
-             std::memset(buf, 0, nframes * sizeof(float));
-         }
-         return 0;
-@@ -382,19 +378,19 @@ int JackDevice::process_callback(jack_nframes_t nframes, void* arg) {
-     const float* in_ptrs[8] = {};
- 
-     for (size_t i = 0; i < self->output_ports_.size() && i < 8; ++i) {
--        out_ptrs[i] = static_cast<float*>(
--            jack_port_get_buffer(self->output_ports_[i], nframes));
-+        out_ptrs[i] =
-+            static_cast<float*>(self->api_->port_get_buffer(self->output_ports_[i], nframes));
-     }
-     for (size_t i = 0; i < self->input_ports_.size() && i < 8; ++i) {
--        in_ptrs[i] = static_cast<const float*>(
--            jack_port_get_buffer(self->input_ports_[i], nframes));
-+        in_ptrs[i] =
-+            static_cast<const float*>(self->api_->port_get_buffer(self->input_ports_[i], nframes));
-     }
- 
-     BufferView<const float> input(in_ptrs, self->input_ports_.size(), nframes);
-     BufferView<float> output(out_ptrs, self->output_ports_.size(), nframes);
- 
-     CallbackContext ctx;
--    ctx.sample_rate = static_cast<double>(jack_get_sample_rate(self->client_));
-+    ctx.sample_rate = static_cast<double>(self->api_->get_sample_rate(self->client_));
-     ctx.buffer_size = static_cast<int>(nframes);
-     ctx.sample_position = self->sample_position_;
- 
-@@ -413,10 +409,13 @@ void JackDevice::shutdown_callback(void* arg) {
- }
- 
- bool jack_is_available() {
--    jack_status_t status;
--    jack_client_t* client = jack_client_open("pulp_probe", JackNoStartServer, &status);
-+    const JackApi* api = jack_api();
-+    if (!api)
-+        return false;
-+    jack_status_t status{};
-+    jack_client_t* client = api->client_open("pulp_probe", JackNoStartServer, &status);
-     if (client) {
--        jack_client_close(client);
-+        api->client_close(client);
-         return true;
-     }
-     return false;
-@@ -437,13 +436,14 @@ std::vector<DeviceInfo> JackSystem::enumerate_devices() {
-     info.buffer_sizes = {64, 128, 256, 512, 1024};
-     info.is_default_input = true;
-     info.is_default_output = true;
--    jack_status_t status;
--    if (jack_client_t* probe = jack_client_open(
--            "pulp_enum", JackNoStartServer, &status)) {
--        info.sample_rates = {static_cast<double>(jack_get_sample_rate(probe))};
--        int bs = static_cast<int>(jack_get_buffer_size(probe));
-+    const JackApi* api = jack_api();
-+    jack_status_t status{};
-+    if (jack_client_t* probe =
-+            api ? api->client_open("pulp_enum", JackNoStartServer, &status) : nullptr) {
-+        info.sample_rates = {static_cast<double>(api->get_sample_rate(probe))};
-+        int bs = static_cast<int>(api->get_buffer_size(probe));
-         if (bs > 0) info.buffer_sizes = {bs};
--        jack_client_close(probe);
-+        api->client_close(probe);
-     }
-     return {info};
- }
-diff --git a/core/audio/platform/linux/jack_device.hpp b/core/audio/platform/linux/jack_device.hpp
-index 4d5c6184ee8b43d969afc213d1b40830ddac305d..6157e0f51781b9d7bcae31326c5ed0fe65dc8a1a 100644
---- a/core/audio/platform/linux/jack_device.hpp
-+++ b/core/audio/platform/linux/jack_device.hpp
-@@ -6,7 +6,7 @@
- #error "jack_device.hpp is Linux-only"
- #endif
- 
--#include <jack/jack.h>
-+#include "jack_api.hpp"
- 
- #include <atomic>
- #include <cstdint>
-@@ -64,6 +64,7 @@ private:
-     void invalidate_audio_io_timing() noexcept;
- 
-     std::string client_name_;
-+    const JackApi* api_ = nullptr; // set before client_, and valid while it is
-     jack_client_t* client_ = nullptr;
-     std::vector<jack_port_t*> output_ports_;
-     std::vector<jack_port_t*> input_ports_;
-@@ -88,7 +89,7 @@ private:
-     std::uint32_t staged_output_total_latency_frames_ = 0;
- };
- 
--// Check if a JACK server is available
-+// Check if a JACK server is available. False when libjack is not installed.
- bool jack_is_available();
- 
- /// AudioSystem wrapper that routes create_device() to JackDevice when
-diff --git a/core/format/include/pulp/format/contract_editor_session.hpp b/core/format/include/pulp/format/contract_editor_session.hpp
-index 6a0abb3064a3ef95106acd0981c65edb6db78187..bc6aa0fd37c35647ea15e53fe15b4b036cdbbd27 100644
---- a/core/format/include/pulp/format/contract_editor_session.hpp
-+++ b/core/format/include/pulp/format/contract_editor_session.hpp
-@@ -271,6 +271,9 @@ class ContractEditorSession : public std::enable_shared_from_this<ContractEditor
-     std::uint32_t snap_width_ = 0;
-     std::uint32_t snap_height_ = 0;
-     std::atomic<bool> owner_gone_{false};
-+    // Expires with the session, so tick() sees a host that closed the editor
-+    // from inside it.
-+    std::shared_ptr<const bool> alive_ = std::make_shared<const bool>(true);
- };
- 
- } // namespace pulp::format
 diff --git a/core/format/include/pulp/format/editor_assets.hpp b/core/format/include/pulp/format/editor_assets.hpp
 index 96c76641344d989d2f98090603d596ce33e8fdb0..bd280ef13e15fd95fbcc2f8b22d6cd0b6065eaa8 100644
 --- a/core/format/include/pulp/format/editor_assets.hpp
@@ -1396,20 +620,6 @@ index 96c76641344d989d2f98090603d596ce33e8fdb0..bd280ef13e15fd95fbcc2f8b22d6cd0b
  void reset_editor_assets_for_testing() noexcept;
  
  } // namespace pulp::format
-diff --git a/core/format/include/pulp/format/editor_host.hpp b/core/format/include/pulp/format/editor_host.hpp
-index 7db77d9f5cef3c97bbcd5a066c033515dbe86a6b..1a832c74e5db5f3cdee96059b4e199e5d75df350 100644
---- a/core/format/include/pulp/format/editor_host.hpp
-+++ b/core/format/include/pulp/format/editor_host.hpp
-@@ -216,7 +216,8 @@ class StateStoreParamPort final : public ParamPort {
-     /// let go of the store, which may be destroyed once this returns. Waits
-     /// for a store call already in progress on another thread to finish; the
-     /// port never calls the store while holding its own lock. Any thread;
--    /// idempotent; never from inside one of this port's own store callbacks.
-+    /// idempotent. From inside a callback of this port's own store call it does
-+    /// not wait for that call, which then leaves the store alone.
-     ///
-     /// Residual risk, accepted: that wait hangs a host that disconnects (for
-     /// example by disposing of the plug-in) off the main thread while holding
 diff --git a/core/format/include/pulp/format/editor_ui_source.hpp b/core/format/include/pulp/format/editor_ui_source.hpp
 index 7d70623f649a756f3cbf126fcc5f00674ee4ca91..38a26c6afdd164a3d5df82cdbec84c6f9e20b60e 100644
 --- a/core/format/include/pulp/format/editor_ui_source.hpp
@@ -1434,461 +644,6 @@ index 7d70623f649a756f3cbf126fcc5f00674ee4ca91..38a26c6afdd164a3d5df82cdbec84c6f
      if (!v)
          return false;
      switch (v[0]) {
-diff --git a/core/format/include/pulp/format/host_parameter_edit.hpp b/core/format/include/pulp/format/host_parameter_edit.hpp
-index c6b4e07967b668af4dab0a7a91831c4b28a42f95..25144ca8f5b4c631b56fbc94f08b9c6a8a2b181a 100644
---- a/core/format/include/pulp/format/host_parameter_edit.hpp
-+++ b/core/format/include/pulp/format/host_parameter_edit.hpp
-@@ -288,6 +288,9 @@ private:
-     std::thread::id editor_thread_;
-     HostWriteEchoGuard echo_guard_;
-     state::ListenerToken listener_;
-+    // Expires with the bridge: a host may destroy the instance from inside one
-+    // of the callbacks.
-+    std::shared_ptr<const void> lifetime_ = std::make_shared<const char>('\0');
- };
- 
- }  // namespace pulp::format
-diff --git a/core/format/src/contract_editor_session.cpp b/core/format/src/contract_editor_session.cpp
-index 9e5cf3c64b7c7a960bec4881507d13e45eb61d91..f4ee233cf4c39f66316f17679e8e9bb00f409d0a 100644
---- a/core/format/src/contract_editor_session.cpp
-+++ b/core/format/src/contract_editor_session.cpp
-@@ -399,9 +399,13 @@ void ContractEditorSession::detach() {
-         context_->cancel_resize_request();
-     stop_idle();
-     cancel_snap_request();
--    // Closing the window mid-drag must still balance every begin.
-+    // Closing the window mid-drag must still balance every begin. The host may
-+    // destroy the plug-in in the callback of such an end.
-+    const std::weak_ptr<const bool> alive = alive_;
-     if (port_)
-         port_->release_all();
-+    if (alive.expired())
-+        return;
-     if (editor_ && attached_)
-         editor_->detach();
-     visible_ = true;
-@@ -411,13 +415,22 @@ void ContractEditorSession::detach() {
- void ContractEditorSession::close_for_owner() {
-     // detach() stops the tick, releases every gesture and detaches the editor
-     // from the window the host still owns.
-+    const std::weak_ptr<const bool> alive = alive_;
-     detach();
-+    if (alive.expired())
-+        return;
-     destroy_editor();
- }
- 
- void ContractEditorSession::invalidate() {
-     stop_idle();
-     cancel_snap_request();
-+    // As in detach(): every gesture ends first, while the session is whole.
-+    const std::weak_ptr<const bool> alive = alive_;
-+    if (port_)
-+        port_->release_all();
-+    if (alive.expired())
-+        return;
-     if (editor_)
-         editor_->invalidate();
-     visible_ = true;
-@@ -436,14 +449,22 @@ void ContractEditorSession::destroy_editor() {
- void ContractEditorSession::tick() {
-     // Once the owner is gone, draw nothing until the main thread closes the
-     // editor: its ports are cut, and a frame would show nothing true.
--    if (!editor_ || !attached_ || owner_gone_.load())
-+    const auto open = [this] { return editor_ && attached_ && !owner_gone_.load(); };
-+    if (!open())
-         return;
-+    // A listener below can end in a host callback that closes this editor, or
-+    // destroys the plug-in with its store.
-+    const std::weak_ptr<const bool> alive = alive_;
-     // Audio-thread writes and state restores reach the port's listeners only
-     // when the main thread drains them.
-     {
-         PULP_TRACE_SCOPE_NAMED("state", "editor_pump_listeners");
-         store_.pump_listeners();
-+        if (alive.expired() || !open())
-+            return;
-         store_.reconcile_restore_listeners();
-+        if (alive.expired() || !open())
-+            return;
-     }
-     // A hidden editor draws nothing: the queue above still drains (the audio
-     // thread keeps writing and the queue is bounded), but the editor's own
-diff --git a/core/format/src/editor_host.cpp b/core/format/src/editor_host.cpp
-index 6e5cc58463b898b716ff6681db2c41e18b8428ac..ea3474f246e2a8aa923d7b8db9dd244d73d32455 100644
---- a/core/format/src/editor_host.cpp
-+++ b/core/format/src/editor_host.cpp
-@@ -11,11 +11,11 @@
- 
- #include <algorithm>
- #include <atomic>
--#include <cassert>
- #include <chrono>
- #include <condition_variable>
- #include <cstdint>
- #include <mutex>
-+#include <optional>
- #include <utility>
- #include <vector>
- #include <unordered_map>
-@@ -42,10 +42,32 @@ std::uint64_t param_port_listener_resets() {
- 
- namespace {
- 
--// Store calls the port is making on this thread. disconnect() waits for the
--// port's store calls to finish, so it must not run inside one on the same
--// thread.
--thread_local int t_port_store_calls = 0;
-+// The store calls running on this thread, innermost first, and the port state
-+// each belongs to. The host can close the editor, or destroy the plug-in, in a
-+// callback that such a call makes; disconnect() then runs inside the call and
-+// must not wait for it.
-+struct PortStoreCall {
-+    explicit PortStoreCall(const void* port_state) : link(port_state), outer(innermost) {
-+        innermost = this;
-+    }
-+    ~PortStoreCall() {
-+        innermost = outer;
-+    }
-+    PortStoreCall(const PortStoreCall&) = delete;
-+    PortStoreCall& operator=(const PortStoreCall&) = delete;
-+
-+    static int running_on(const void* port_state) {
-+        int calls = 0;
-+        for (const PortStoreCall* call = innermost; call != nullptr; call = call->outer)
-+            calls += call->link == port_state;
-+        return calls;
-+    }
-+
-+    const void* link;
-+    PortStoreCall* outer;
-+    static thread_local PortStoreCall* innermost;
-+};
-+thread_local PortStoreCall* PortStoreCall::innermost = nullptr;
- 
- // One listener registration, reset exactly once: by the subscription that
- // owns it or by disconnect(), whichever claims it first. Both may run at once
-@@ -75,12 +97,15 @@ struct Registration {
- // as a user, and `disconnect()` cuts the store off and then waits for the
- // users already inside it, so the store is never touched once disconnect()
- // returns. The lock is recursive because a host callback may re-enter the
--// port.
-+// port. It may also destroy the port, so every method that calls the store
-+// holds this state itself and does not use `this` afterwards.
- struct StateStoreParamPort::Link {
-     mutable std::recursive_mutex mutex;
-     mutable std::condition_variable_any idle;
-     state::StateStore* store = nullptr;
-     mutable int users = 0;
-+    // The port is gone. Its store may live on.
-+    bool closed = false;
-     std::unordered_map<state::ParamID, int> held;
-     std::vector<std::shared_ptr<Registration>> tokens;
-     // The parameter list as it was when the port was made, so the pointers
-@@ -89,7 +114,8 @@ struct StateStoreParamPort::Link {
-     std::vector<state::ParamInfo> infos;
-     std::vector<state::ParamGroup> groups;
- 
--    // Run `use` on the store, outside the lock. False when disconnected.
-+    // Run `use` on the store, outside the lock. False when disconnected. The
-+    // caller keeps this object alive (`const auto link = link_`).
-     template <typename Use> bool with_store(Use&& use) const {
-         state::StateStore* current = nullptr;
-         {
-@@ -99,15 +125,38 @@ struct StateStoreParamPort::Link {
-             current = store;
-             ++users;
-         }
--        ++t_port_store_calls;
--        use(*current);
--        --t_port_store_calls;
-+        {
-+            const PortStoreCall call(this);
-+            use(*current);
-+        }
-         std::lock_guard lock(mutex);
--        if (--users == 0)
--            idle.notify_all();
-+        // Every time, not only at zero: a disconnect() that runs inside calls of
-+        // its own thread waits for the others only.
-+        --users;
-+        idle.notify_all();
-         return true;
-     }
- 
-+    // Whether the store may still be used. False inside a store call whose host
-+    // callback disconnected the port: the store may be gone by then.
-+    bool connected() const {
-+        std::lock_guard lock(mutex);
-+        return store != nullptr;
-+    }
-+
-+    // Take one gesture lease off the ledger. Nothing once disconnected: then
-+    // disconnect() ends them.
-+    std::optional<state::ParamID> take_held() {
-+        std::lock_guard lock(mutex);
-+        if (store == nullptr || held.empty())
-+            return std::nullopt;
-+        const auto first = held.begin();
-+        const state::ParamID id = first->first;
-+        if (--first->second == 0)
-+            held.erase(first);
-+        return id;
-+    }
-+
-     bool known(state::ParamID id) const {
-         return std::any_of(infos.begin(), infos.end(),
-                            [id](const state::ParamInfo& p) { return p.id == id; });
-@@ -124,6 +173,10 @@ StateStoreParamPort::StateStoreParamPort(state::StateStore& store)
- }
- 
- StateStoreParamPort::~StateStoreParamPort() {
-+    {
-+        std::lock_guard lock(link_->mutex);
-+        link_->closed = true;
-+    }
-     release_all();
- }
- 
-@@ -148,28 +201,40 @@ const state::ParamInfo* StateStoreParamPort::info(state::ParamID id) const {
- 
- float StateStoreParamPort::get(state::ParamID id) const {
-     float value = 0.0f;
--    link_->with_store([&](state::StateStore& store) { value = store.get_value(id); });
-+    const auto link = link_;
-+    link->with_store([&](state::StateStore& store) { value = store.get_value(id); });
-     return value;
- }
- 
- void StateStoreParamPort::begin(state::ParamID id) {
--    if (!link_->known(id))
-+    const auto link = link_;
-+    if (!link->known(id))
-         return;
--    link_->with_store([&](state::StateStore& store) {
-+    link->with_store([&](state::StateStore& store) {
-         // The store counts leases across every port and binding on this
-         // store, so the host sees one begin for overlapping gestures; this
-         // port counts its own share so it can close exactly what it opened.
-+        // An end that is still queued goes to the host first. If the host
-+        // closes the editor there, nothing may begin any more. The gesture is
-+        // counted before its own begin: a host that closes the editor in that
-+        // callback then finds the gesture and ends it.
-+        store.flush_deferred_gesture_release(id);
-+        {
-+            std::lock_guard lock(link->mutex);
-+            if (link->closed || link->store == nullptr)
-+                return;
-+            ++link->held[id];
-+        }
-         store.acquire_gesture(id);
--        std::lock_guard lock(link_->mutex);
--        ++link_->held[id];
-     });
- }
- 
- void StateStoreParamPort::set(state::ParamID id, float plain_value) {
--    if (!link_->known(id))
-+    const auto link = link_;
-+    if (!link->known(id))
-         return;
-     const bool in_gesture = open_gestures(id) > 0;
--    link_->with_store([&](state::StateStore& store) {
-+    link->with_store([&](state::StateStore& store) {
-         if (in_gesture) {
-             store.set_value(id, plain_value);
-             return;
-@@ -180,8 +245,11 @@ void StateStoreParamPort::set(state::ParamID id, float plain_value) {
-         if (store.gesture_open(id)) {
-             // Another editor's gesture is open; the write is its value.
-             store.acquire_gesture(id);
-+            if (!link->connected())
-+                return;
-             store.set_value(id, plain_value);
--            store.release_gesture(id);
-+            if (link->connected())
-+                store.release_gesture(id);
-             return;
-         }
-         // The format's echo guard decides at the bracket's begin whether this
-@@ -195,31 +263,35 @@ void StateStoreParamPort::set(state::ParamID id, float plain_value) {
-         {
-             ScopedOneShotParameterEdit one_shot(id);
-             store.acquire_gesture(id);
-+            if (!link->connected())
-+                return;
-             echo = one_shot.echo();
-             if (echo)
-                 store.release_gesture(id);
-         }
-         store.set_value(id, plain_value);
--        if (!echo)
-+        if (!echo && link->connected())
-             store.release_gesture(id);
-     });
- }
- 
- void StateStoreParamPort::end(state::ParamID id) {
-+    const auto link = link_;
-     {
--        std::lock_guard lock(link_->mutex);
--        const auto found = link_->held.find(id);
--        if (found == link_->held.end())
-+        std::lock_guard lock(link->mutex);
-+        const auto found = link->held.find(id);
-+        if (found == link->held.end())
-             return;
-         if (--found->second == 0)
--            link_->held.erase(found);
-+            link->held.erase(found);
-     }
--    link_->with_store([&](state::StateStore& store) { store.release_gesture(id); });
-+    link->with_store([&](state::StateStore& store) { store.release_gesture(id); });
- }
- 
- ParamSubscription StateStoreParamPort::add_listener(Listener listener) {
-     std::shared_ptr<Registration> registration;
--    const bool connected = link_->with_store([&](state::StateStore& store) {
-+    const auto link = link_;
-+    const bool connected = link->with_store([&](state::StateStore& store) {
-         // Main-thread delivery coalesces audio-thread writes to their latest
-         // value; Reconcile replays the current value after a state restore so
-         // an editor's cached control positions follow the restored state.
-@@ -230,10 +302,10 @@ ParamSubscription StateStoreParamPort::add_listener(Listener listener) {
-     if (!connected || !registration)
-         return {};
-     {
--        std::lock_guard lock(link_->mutex);
--        link_->tokens.push_back(registration);
-+        std::lock_guard lock(link->mutex);
-+        link->tokens.push_back(registration);
-     }
--    std::weak_ptr<Link> weak = link_;
-+    std::weak_ptr<Link> weak = link;
-     // A token holds its store's listener registry weakly, so resetting it is
-     // safe after the store is gone. disconnect() may be resetting the same
-     // registration on another thread; reset_once() lets only one of them.
-@@ -248,19 +320,12 @@ ParamSubscription StateStoreParamPort::add_listener(Listener listener) {
- }
- 
- void StateStoreParamPort::release_all() {
--    std::unordered_map<state::ParamID, int> ledger;
--    {
--        // Detach the ledger under the lock; call the store after it.
--        std::lock_guard lock(link_->mutex);
--        ledger = std::move(link_->held);
--        link_->held.clear();
--    }
--    if (ledger.empty())
--        return;
--    link_->with_store([&](state::StateStore& store) {
--        for (const auto& [id, count] : ledger)
--            for (int i = 0; i < count; ++i)
--                store.release_gesture(id);
-+    const auto link = link_;
-+    link->with_store([&](state::StateStore& store) {
-+        // One at a time: if the host disconnects the port in an end callback,
-+        // disconnect() finds the rest here and ends them.
-+        while (const auto id = link->take_held())
-+            store.release_gesture(*id);
-     });
- }
- 
-@@ -268,41 +333,42 @@ void StateStoreParamPort::disconnect() {
-     state::StateStore* store = nullptr;
-     std::unordered_map<state::ParamID, int> ledger;
-     std::vector<std::shared_ptr<Registration>> tokens;
--    // Inside one of this thread's own store calls the wait below would wait
--    // for itself (the lock is recursive, so it would not even block first).
--    assert(t_port_store_calls == 0 && "StateStoreParamPort::disconnect() inside a store call");
--    const bool may_wait = t_port_store_calls == 0;
--    if (!may_wait)
--        runtime::log_error("editor host: a port was disconnected from inside one of its own store "
--                           "calls; not waiting for it");
-+    // A host may destroy the plug-in in the callback of a store call this
-+    // thread is making. That call does not touch the store once its callback
-+    // has returned (`Link::connected()`), and waiting for it would never end.
-+    const auto link = link_;
-+    const int own_calls = PortStoreCall::running_on(link.get());
-     {
--        std::unique_lock lock(link_->mutex);
--        store = std::exchange(link_->store, nullptr);
-+        std::unique_lock lock(link->mutex);
-+        store = std::exchange(link->store, nullptr);
-         // No new store call can start; let the ones already inside finish,
-         // so nothing touches the store once this returns. This wait is a
-         // known, accepted risk: it can only hang a host that disposes off the
-         // main thread while holding a lock its own main-thread parameter
-         // callback needs. Not waiting (or waiting with a bound) would instead
-         // let a gesture call into the departing instance run after it is gone.
--        const auto idle = [this] { return link_->users == 0; };
--        if (may_wait && !link_->idle.wait_for(lock, std::chrono::seconds(1), idle)) {
-+        const auto idle = [&] { return link->users == own_calls; };
-+        if (!link->idle.wait_for(lock, std::chrono::seconds(1), idle)) {
-             static std::atomic<bool> reported{false};
-             if (!reported.exchange(true))
-                 runtime::log_error("editor host: disconnecting an editor's port is waiting for a "
-                                    "parameter call still running on another thread; a host that "
-                                    "holds a lock that call needs while it disposes of the plug-in "
-                                    "will hang here");
--            link_->idle.wait(lock, idle);
-+            link->idle.wait(lock, idle);
-         }
--        ledger = std::move(link_->held);
--        link_->held.clear();
--        tokens = std::move(link_->tokens);
--        link_->tokens.clear();
-+        ledger = std::move(link->held);
-+        link->held.clear();
-+        tokens = std::move(link->tokens);
-+        link->tokens.clear();
-     }
-     if (store == nullptr)
-         return;
-+    // The host may destroy the plug-in, and with it the store, in an end
-+    // callback.
-+    const auto alive = store->lifetime();
-     for (const auto& [id, count] : ledger)
--        for (int i = 0; i < count; ++i)
-+        for (int i = 0; i < count && !alive.expired(); ++i)
-             store->release_gesture(id);
-     for (auto& registration : tokens)
-         registration->reset_once();
-diff --git a/core/format/src/host_parameter_edit.cpp b/core/format/src/host_parameter_edit.cpp
-index cb09983ec496a9ec6cb251d1b639d532f4840464..97faa1d0953f3381289f823a637f36d0e86895be 100644
---- a/core/format/src/host_parameter_edit.cpp
-+++ b/core/format/src/host_parameter_edit.cpp
-@@ -135,13 +135,16 @@ void HostParameterEditBridge::on_value(state::ParamID id, float plain) {
-     // (automation write modes, undo grouping). A write inside a gesture is
-     // that gesture's value and is bracketed by the gesture itself.
-     const bool bare = !store_.gesture_open(id);
-+    const std::weak_ptr<const void> alive = lifetime_;
-     if (bare && callbacks_.begin)
-         callbacks_.begin(id);
-+    if (alive.expired())
-+        return;
-     // The value this write stored, not a re-read: another listener on this
-     // write may already have run a host automation write, and the store would
-     // then hold the host's value rather than the user's.
-     report(id, plain);
--    if (bare && callbacks_.end)
-+    if (bare && !alive.expired() && callbacks_.end)
-         callbacks_.end(id);
- }
- 
-@@ -166,9 +169,11 @@ void HostParameterEditBridge::on_end(state::ParamID id) {
-     // on end records where the control actually landed. Emitting both from one
-     // place is what stops the two halves from drifting: the adapter used to
-     // have a near-copy of this sequence in its end-gesture callback.
-+    const std::weak_ptr<const void> alive = lifetime_;
-     if (callbacks_.value)
-         report(id, store_.get_value(id));
--    if (callbacks_.end) callbacks_.end(id);
-+    if (!alive.expired() && callbacks_.end)
-+        callbacks_.end(id);
- }
- 
- }  // namespace pulp::format
 diff --git a/core/format/src/registry.cpp b/core/format/src/registry.cpp
 index b87d7251a587d5680aa07f7f54a508e7517cafd8..53c5ac1e8073b092dac00f3861a4591582b815e9 100644
 --- a/core/format/src/registry.cpp
@@ -1924,19 +679,6 @@ index b87d7251a587d5680aa07f7f54a508e7517cafd8..53c5ac1e8073b092dac00f3861a45915
  }
  
  } // namespace pulp::format
-diff --git a/core/format/src/vst3_adapter.cpp b/core/format/src/vst3_adapter.cpp
-index 428513146235c22f9536290bf02149fdc2b423ca..3dc18b9f0f9337df4e9c993b062cb864cb322f0f 100644
---- a/core/format/src/vst3_adapter.cpp
-+++ b/core/format/src/vst3_adapter.cpp
-@@ -1032,6 +1032,8 @@ tresult PLUGIN_API PulpVst3Processor::initialize(FUnknown* context) {
-         store_, HostParameterEditBridge::Callbacks{
-                     [this](state::ParamID id) { beginEdit(static_cast<ParamID>(id)); },
-                     [this](state::ParamID id, float normalized, float plain) {
-+                        // The host may drop its last reference in performEdit.
-+                        const Steinberg::IPtr<FObject> self(static_cast<FObject*>(this));
-                         // Report the edited value (the bridge's snapshot, never a
-                         // re-read of the store) in double precision so the host
-                         // writes back exactly what the editor set; a
 diff --git a/core/render/CMakeLists.txt b/core/render/CMakeLists.txt
 index adf4f527078bb8595ca33ecb144d4c2af2da0d62..92a5f38fddf710a1eab736c5ebeb2753e2fecc32 100644
 --- a/core/render/CMakeLists.txt
@@ -1995,247 +737,11 @@ index a675832a8bb40608606b9c82aa51720cc3d148d4..370188038975888301a75ae290519c38
  }
  
  } // namespace pulp::render
-diff --git a/core/state/include/pulp/state/store.hpp b/core/state/include/pulp/state/store.hpp
-index 6c7da28452cd1acde33c8a44a99c2ef045ebe829..c15f9334f000ae0568917b6594360b87cc186352 100644
---- a/core/state/include/pulp/state/store.hpp
-+++ b/core/state/include/pulp/state/store.hpp
-@@ -170,6 +170,12 @@ class StateStore {
-     StateStore();
-     ~StateStore();
- 
-+    /// Expires when this store is destroyed. A listener or a host callback may
-+    /// destroy the store that called it; check this before using it again.
-+    std::weak_ptr<const void> lifetime() const noexcept {
-+        return lifetime_;
-+    }
-+
-     StateStore(const StateStore&) = delete;
-     StateStore& operator=(const StateStore&) = delete;
- 
-@@ -508,6 +514,10 @@ class StateStore {
-     /// host end callback is queued for flush_deferred_gesture_releases().
-     void defer_gesture_release(ParamID id);
-     void flush_deferred_gesture_releases() noexcept;
-+    /// Send only the queued host end for @p id, if there is one.
-+    /// acquire_gesture() does this first; a caller that must know what the
-+    /// host did in that callback can do it beforehand.
-+    void flush_deferred_gesture_release(ParamID id) noexcept;
- 
-     /// Close every gesture still open and report each end to the host.
-     ///
-@@ -767,6 +777,7 @@ class StateStore {
-     // thread. Empty for the overwhelmingly common no-trigger store.
-     std::vector<std::size_t> trigger_indices_;
-     std::shared_ptr<detail::ListenerRegistry> registry_;
-+    std::shared_ptr<const void> lifetime_ = std::make_shared<const char>('\0');
- 
-   public:
-     struct ModulationWatchers {
-@@ -843,9 +854,6 @@ class StateStore {
-     std::unordered_map<ParamID, std::size_t> gesture_leases_;
-     std::vector<ParamID> deferred_gesture_releases_;
- 
--    // Close a retired owner's pending host bracket before a replacement owner
--    // is allowed to begin the same parameter again.
--    void flush_deferred_gesture_release(ParamID id) noexcept;
-     std::uint64_t advance_state_generation() noexcept;
- 
-     // Off-main-thread gesture-misuse counter. Bumped (relaxed) by
-diff --git a/core/state/src/store.cpp b/core/state/src/store.cpp
-index 3c3a771258ca21c73e11ad423646641b100b6240..ad04f40162627230fe97b3d8cee31df52bd9a088 100644
---- a/core/state/src/store.cpp
-+++ b/core/state/src/store.cpp
-@@ -39,6 +39,10 @@ struct ListenerRegistry : std::enable_shared_from_this<ListenerRegistry> {
-     // bogus default.
-     std::function<std::optional<float>(ParamID)> value_getter;
- 
-+    // Expires with the owning store. A callback may destroy the store, while
-+    // the loop that called it still holds this registry.
-+    std::weak_ptr<const void> store;
-+
-     struct EntryList {
-         EntryList() = default;
-         explicit EntryList(std::vector<Entry> values)
-@@ -178,12 +182,28 @@ struct ListenerRegistry : std::enable_shared_from_this<ListenerRegistry> {
-         return false;
-     }
- 
-+    // Whether a listener from @p snap is still registered. An earlier callback
-+    // of the same loop may have removed it, for example by closing the editor
-+    // it belongs to.
-+    bool still_registered(const EntryList& snap, std::uint64_t id) const {
-+        if (rt_entries.load(std::memory_order_acquire) == &snap)
-+            return true;
-+        const auto now = load_snapshot();
-+        return now && now->find(id) != nullptr;
-+    }
-+
-     void notify(ParamID param_id, float value) {
-         auto snap = load_snapshot();
-         if (!snap || snap->empty()) return;
-+        // A callback may destroy the store that owns this registry.
-+        const auto self = shared_from_this();
-         auto* loop = main_loop.load(std::memory_order_acquire);
-         for (const auto& entry : *snap) {
-             if (!entry.callback) continue;
-+            if (store.expired())
-+                return;
-+            if (!still_registered(*snap, entry.id))
-+                continue;
-             if (entry.thread == ListenerThread::Audio || loop == nullptr) {
-                 entry.callback(param_id, value);
-             } else {
-@@ -294,7 +314,10 @@ struct ListenerRegistry : std::enable_shared_from_this<ListenerRegistry> {
- 
-         auto snap = load_snapshot();
-         if (!snap || snap->empty()) return drained;
-+        const auto self = shared_from_this();
-         for (const ParamID id : changed) {
-+            if (store.expired())
-+                return drained;
-             // Read the live value once per changed param. If the param is
-             // absent (not / no longer registered), skip it rather than
-             // delivering a bogus value.
-@@ -302,9 +325,12 @@ struct ListenerRegistry : std::enable_shared_from_this<ListenerRegistry> {
-                 value_getter ? value_getter(id) : std::nullopt;
-             if (!current) continue;
-             for (const auto& entry : *snap) {
--                if (entry.callback && entry.thread == ListenerThread::Main) {
-+                if (!entry.callback || entry.thread != ListenerThread::Main)
-+                    continue;
-+                if (store.expired())
-+                    return drained;
-+                if (still_registered(*snap, entry.id))
-                     entry.callback(id, *current);
--                }
-             }
-         }
-         return drained;
-@@ -322,14 +348,25 @@ struct ListenerRegistry : std::enable_shared_from_this<ListenerRegistry> {
-                 listener_ids.push_back(entry.id);
-         }
- 
-+        // The list belongs to the store, which a listener may destroy.
-+        std::vector<ParamID> ids;
-+        ids.reserve(params.size());
-+        for (const auto& param : params)
-+            ids.push_back(param.id);
-+
-+        const auto self = shared_from_this();
-         std::size_t invoked = 0;
--        for (const auto& param : params) {
--            const auto current =
--                value_getter ? value_getter(param.id) : std::nullopt;
-+        for (const ParamID id : ids) {
-+            if (store.expired())
-+                return invoked;
-+            const auto current = value_getter ? value_getter(id) : std::nullopt;
-             if (!current) continue;
--            for (const auto listener_id : listener_ids)
--                if (invoke_if_present(listener_id, param.id, *current))
-+            for (const auto listener_id : listener_ids) {
-+                if (store.expired())
-+                    return invoked;
-+                if (invoke_if_present(listener_id, id, *current))
-                     ++invoked;
-+            }
-         }
-         return invoked;
-     }
-@@ -378,6 +415,7 @@ StateStore::StateStore()
-     // drain skips changes for absent parameters. `this` outlives registry_
-     // (member declaration order in store.hpp puts the parameter storage
-     // before registry_, so registry_ is destroyed first).
-+    registry_->store = lifetime_;
-     registry_->value_getter =
-         [this](ParamID id) -> std::optional<float> {
-             auto it = id_to_index_.find(id);
-@@ -387,6 +425,7 @@ StateStore::StateStore()
- }
- 
- StateStore::~StateStore() {
-+    lifetime_.reset();
-     // Drop permanent tokens BEFORE the registry shared_ptr goes away so
-     // their reset() can lock the weak_ptr cleanly. (Member destruction
-     // order would handle this anyway, but being explicit makes the
-@@ -631,8 +670,10 @@ StateStore::set_value_rt_if_baseline(const ParameterFeedbackBaseline& baseline,
- }
- 
- std::size_t StateStore::pump_listeners() {
-+    const auto alive = lifetime();
-     const std::size_t drained = registry_ ? registry_->drain_main_listeners() : 0;
--    service_modulation_watchers();
-+    if (!alive.expired())
-+        service_modulation_watchers();
-     return drained;
- }
- 
-@@ -682,9 +723,11 @@ StateStore::watch_modulation(ParamID id, std::function<void(std::optional<float>
- 
- void StateStore::service_modulation_watchers() {
-     // Iterate by index over a snapshot of ids: a callback may unwatch (drop
--    // its own token) or watch something new.
--    auto& entries = modulation_watchers_->entries;
--    for (std::size_t i = 0; i < entries.size(); ++i) {
-+    // its own token), watch something new, or destroy this store.
-+    const auto alive = lifetime();
-+    const auto watchers = modulation_watchers_;
-+    auto& entries = watchers->entries;
-+    for (std::size_t i = 0; i < entries.size() && !alive.expired(); ++i) {
-         const auto now = displayed_modulation(entries[i].param);
-         const auto& last = entries[i].last;
-         const bool same = (!now && !last) || (now && last && std::abs(*now - *last) < 1.0e-5f);
-@@ -970,8 +1013,11 @@ void StateStore::end_gesture(ParamID id) {
- 
- void StateStore::acquire_gesture(ParamID id) {
-     // See begin_gesture(): replacement leases must not overtake a queued end
--    // for the same host parameter.
-+    // for the same host parameter. The host may destroy this store there.
-+    const auto alive = lifetime();
-     flush_deferred_gesture_release(id);
-+    if (alive.expired())
-+        return;
-     auto& leases = gesture_leases_[id];
-     if (leases++ != 0) return;
-     const bool opened = open_gestures_.insert(id).second;
-diff --git a/core/view/CMakeLists.txt b/core/view/CMakeLists.txt
-index aceb23ec52074b46020c2cd268afff40f9b07e57..971a29309d6b31a61843a7c40070c97b043f1a37 100644
---- a/core/view/CMakeLists.txt
-+++ b/core/view/CMakeLists.txt
-@@ -498,22 +498,20 @@ elseif(UNIX)
-         src/window_host_stub.cpp
-     )
-     # The AT-SPI accessibility source is added by the legacy platform hosts package.
--    # Win/Linux parity. Same split as the WIN32 branch: when Skia is available
--    # add the built-in Skia raster screenshot backend to view-core and the
--    # native X11 PluginViewHost (which registers itself via
--    # register_platform_plugin_view_host()) to pulp-view-tooling. The X11 host
--    # links Xlib; missing X11 dev headers degrade to the headless-render-only
--    # path.
-+    # With Skia, view-core gets the raster screenshot backend and, when the X11
-+    # headers are present, pulp-view-tooling gets the X11 PluginViewHost.
-     if(PULP_HAS_SKIA)
-         target_sources(pulp-view-core PRIVATE src/screenshot_skia.cpp)
-         find_package(X11)
-         if(X11_FOUND)
-             # The XDND file-drag backend and the X11 PluginViewHost sources are
-             # added by the legacy platform hosts package when PULP_HAS_X11 is set.
--            target_link_libraries(pulp-view-core PRIVATE ${X11_LIBRARIES})
-+            # By name: ${X11_LIBRARIES} is full paths (and SM, ICE and Xext, which
-+            # nothing uses), and the installed SDK would pass them to consumers.
-+            target_link_libraries(pulp-view-core PRIVATE X11)
-             target_include_directories(pulp-view-core PRIVATE ${X11_INCLUDE_DIR})
-             target_compile_definitions(pulp-view-core PRIVATE PULP_HAS_X11=1)
--            target_link_libraries(pulp-view-tooling PRIVATE ${X11_LIBRARIES})
-+            target_link_libraries(pulp-view-tooling PRIVATE X11)
-             target_include_directories(pulp-view-tooling PRIVATE ${X11_INCLUDE_DIR})
-             # The native X11 host supplies register_platform_plugin_view_host();
-             # tell the stub not to compile its no-op default (one definition).
 diff --git a/core/view/platform/mac/plugin_view_host_mac.mm b/core/view/platform/mac/plugin_view_host_mac.mm
-index dbe6b378454b691eb8dc83851a3493abb3f2f663..2cc709a14f93babe9648e3131f7eb955cdda3ec8 100644
+index eb083547c971205748e1d6988e21797d2c8b220d..beff1d2e9c58565364f30da4145f394d74327f5f 100644
 --- a/core/view/platform/mac/plugin_view_host_mac.mm
 +++ b/core/view/platform/mac/plugin_view_host_mac.mm
-@@ -3311,7 +3311,7 @@ bool design_viewport_transform(float& sx, float& sy,
+@@ -3343,7 +3343,7 @@ bool design_viewport_transform(float& sx, float& sy,
      int frame_ok_count_ = 0;
      // A frame reached the layer (a capture reads one back and does not).
      bool presented_ = false;
@@ -2244,7 +750,7 @@ index dbe6b378454b691eb8dc83851a3493abb3f2f663..2cc709a14f93babe9648e3131f7eb955
      // Design viewport: when (>0, >0) root paints at design size and the
      // Skia canvas applies translate+scale to fit the host bounds. Mouse
      // coords are inverse-mapped via window_to_root_point().
-@@ -3510,6 +3510,7 @@ bool render_frame(std::vector<uint8_t>* capture_pixels = nullptr,
+@@ -3542,6 +3542,7 @@ bool render_frame(std::vector<uint8_t>* capture_pixels = nullptr,
          // emitting real, non-black content frame after frame — impossible to
          // confirm with screencapture in a permission-blocked env. Off by default;
          // costs a full GPU readback on the sampled frames only.
@@ -2252,7 +758,7 @@ index dbe6b378454b691eb8dc83851a3493abb3f2f663..2cc709a14f93babe9648e3131f7eb955
          static const int kStatEvery = [] {
              if (const char* e = std::getenv("PULP_EMBED_GPU_FRAME_STAT")) {
                  int n = std::atoi(e);
-@@ -3572,6 +3573,7 @@ bool render_frame(std::vector<uint8_t>* capture_pixels = nullptr,
+@@ -3604,6 +3605,7 @@ bool render_frame(std::vector<uint8_t>* capture_pixels = nullptr,
                          unique);
              }
          }
@@ -2260,7 +766,7 @@ index dbe6b378454b691eb8dc83851a3493abb3f2f663..2cc709a14f93babe9648e3131f7eb955
  
          bool captured = true;
          if (capture_pixels && capture_width && capture_height) {
-@@ -3612,6 +3614,7 @@ static CVReturn display_link_callback(
+@@ -3644,6 +3646,7 @@ static CVReturn display_link_callback(
  
          // PULP_EMBED_GPU_FRAME_STAT — env-gated proof that the CVDisplayLink is
          // actually ticking in the embedded case. Logs every ~120 vsyncs.
@@ -2268,7 +774,7 @@ index dbe6b378454b691eb8dc83851a3493abb3f2f663..2cc709a14f93babe9648e3131f7eb955
          if (std::getenv("PULP_EMBED_GPU_FRAME_STAT")) {
              int n = ++self->display_link_ticks_;
              if (n == 1 || (n % 120) == 0) {
-@@ -3622,6 +3625,7 @@ static CVReturn display_link_callback(
+@@ -3654,6 +3657,7 @@ static CVReturn display_link_callback(
                          self->continuous_frames_.load(std::memory_order_relaxed) ? 1 : 0);
              }
          }
@@ -2310,10 +816,10 @@ index c2229bda491f9a7c70f3f231523366ffc426a788..e3fb3c11ed5ae29034f9994e9440e869
  
              // Shared NSWindow construction (style, released-when-closed,
 diff --git a/docs/guides/getting-started.md b/docs/guides/getting-started.md
-index 41511caa3d3dda5f037fbdd420818a8f5c9fab45..1c08255c619c87db68761a695644086e5dd7bf6c 100644
+index 44d93bac3f917ad706e85ccc555d1b323fffb4d0..1c08255c619c87db68761a695644086e5dd7bf6c 100644
 --- a/docs/guides/getting-started.md
 +++ b/docs/guides/getting-started.md
-@@ -55,12 +55,18 @@ add yourself.
+@@ -55,6 +55,10 @@ add yourself.
      powershell -ExecutionPolicy Bypass -File .\install.ps1
      ```
  
@@ -2324,44 +830,11 @@ index 41511caa3d3dda5f037fbdd420818a8f5c9fab45..1c08255c619c87db68761a695644086e
      Release assets can also be checked with `gh release verify` and
      `gh release verify-asset`.
  
- You need a C++20 compiler and CMake 3.24 or later. On macOS, install the Xcode
--Command Line Tools (`xcode-select --install`). On Linux, install the ALSA
--headers (`sudo apt install libasound2-dev`). Run `pulp doctor` to check the
-+Command Line Tools (`xcode-select --install`). On Linux, install the ALSA,
-+X11 and fontconfig headers
-+(`sudo apt install libasound2-dev libx11-dev libfontconfig-dev`; other
-+distributions are in the [Linux guide](platforms/linux.md#dependencies)). Run `pulp doctor` to check the
- toolchain; `pulp doctor --fix` repairs what it can.
- 
- ## Create and run
 diff --git a/docs/guides/local-ci.md b/docs/guides/local-ci.md
-index b597aa5a2532339707c94f055a715c451fbf6906..996a35042c9f4f11dfed02c0364096ef1e36bd24 100644
+index e993c20bbaff1746bbaaf64dec7789c0ef828926..996a35042c9f4f11dfed02c0364096ef1e36bd24 100644
 --- a/docs/guides/local-ci.md
 +++ b/docs/guides/local-ci.md
-@@ -1185,6 +1185,12 @@ reaper's 240-minute cutoff and was cancelled in 20 of 30 runs.
-   several tests configure and build whole trees. It is never the whole
-   machine. `--timeout 120` is the per-PR gate's default for a test that sets no
-   `TIMEOUT`; the slow configure and packaging tests set their own.
-+- **The picture tests get their Python packages.** The job selects Python 3.13
-+  before it configures, because the locked scikit-image has no wheel for the
-+  3.15 that Homebrew may install, then runs
-+  `tools/ci/install_visual_python_deps.sh`. Without the packages those tests skip
-+  themselves, and only this job runs the ones that need the examples. A failed
-+  install does not stop the run; `visual-python-deps-present` fails instead.
- - **CTest timing history follows trusted gates.** The build workflow restores
-   the newest successful `merge_group` or `main` artifact into
-   `Testing/Temporary/CTestCostData.txt` before ctest, running the restore
-@@ -1201,7 +1207,8 @@ reaper's 240-minute cutoff and was cancelled in 20 of 30 runs.
-   whole suite once. A final `report` job reads each shard's recorded status,
-   decides the run and maintains the tracking issue.
- - **The budget sits under the reaper's cutoff.** Each shard has
--  `timeout-minutes: 216`, with step budgets of 108 for the build and 90 for
-+  `timeout-minutes: 216`, with step budgets of 103 for the build, 5 for
-+  the Python packages and 90 for
-   ctest, the report job has 8 and the tracker job 5, so the whole `needs` chain
-   is 229 minutes (a calling tier allows 229 for the longest chain, and 10 more
-   for queueing stays under the cutoff), so a shard that runs out its budget still
-@@ -8164,7 +8171,7 @@ Current expected native outputs from that proof are:
+@@ -8171,7 +8171,7 @@ Current expected native outputs from that proof are:
  
  - Linux: VST3 target output under `build/VST3`, `CLAP`, `LV2`, and the standalone binary
  - macOS: `build/VST3/<Name>.vst3`, `build/AU/<Name>.component`, `build/CLAP/<Name>.clap`, and the standalone `.app` bundle
@@ -2398,65 +871,6 @@ index e02ea140b2b29587c992a1b42c88a01848e41e77..c098a06b7de853d33eddef1986f2fc70
  ## What it does
  
  When enabled, the host does three things per frame:
-diff --git a/docs/guides/platforms/linux.md b/docs/guides/platforms/linux.md
-index 452505fd165e87e3e7615df3bc0c99ee65afef00..d48c1e481abd698209947c1d88f038bdfe4f18af 100644
---- a/docs/guides/platforms/linux.md
-+++ b/docs/guides/platforms/linux.md
-@@ -20,13 +20,16 @@ unknown. ARM64 packaging must measure the final binary; do not apply the x64
- ### Ubuntu / Debian
- 
- ```bash
--sudo apt-get install build-essential cmake git libasound2-dev
-+sudo apt-get install build-essential cmake git libasound2-dev libx11-dev libfontconfig-dev
- ```
- 
-+X11 and fontconfig are for plug-ins with an editor. JACK is optional: Pulp loads
-+it at run time where it is installed, and a build needs nothing for it.
-+`pulp doctor` checks for all of these. They are enough to build against the SDK;
-+building Pulp itself needs more (see [Building from source](../build.md)).
-+
- A plug-in with an editor is linked against Skia, which calls fontconfig for
--font lookup. Install fontconfig's development package on the build machine
--(`sudo apt-get install libfontconfig-dev`; `fontconfig-devel` on Fedora,
--`fontconfig` on Arch). A plug-in built with `pulp_add_plugin()`, or by linking
-+font lookup. A plug-in built with `pulp_add_plugin()`, or by linking
- the installed SDK's `Pulp::view` / `Pulp::canvas`, then records `libfontconfig`
- as a needed library, so it loads in a host that has not loaded fontconfig
- itself. End users need the runtime package (`libfontconfig1`), which every
-@@ -38,13 +41,13 @@ list `libfontconfig` and no `undefined symbol` lines.
- ### Fedora / RHEL
- 
- ```bash
--sudo dnf install gcc-c++ cmake git alsa-lib-devel
-+sudo dnf install gcc-c++ cmake git alsa-lib-devel libX11-devel fontconfig-devel
- ```
- 
- ### Arch
- 
- ```bash
--sudo pacman -S base-devel cmake git alsa-lib
-+sudo pacman -S base-devel cmake git alsa-lib libx11 fontconfig
- ```
- 
- ## External SDKs
-@@ -199,7 +202,16 @@ formats when their SDK/header dependencies are enabled.
- After `pulp build`, `pulp ship package --version <version>` packages the built
- VST3, CLAP, and LV2 bundles from `build/{VST3,CLAP,LV2}` as a `.deb` in
- `artifacts/` using `dpkg-deb`. If `dpkg-deb` is not available, the command
--falls back to a `.tar.gz` archive of the available plugin format directories.
-+falls back to a `.tar.gz` archive of the available plugin format directories
-+and prints the reason.
-+
-+The package name is the product name in lower case, with `-` for spaces and
-+other characters Debian does not allow: "Space Echo" becomes `space-echo`. The
-+package depends on whatever its binaries link, read with `dpkg-shlibdeps`, so
-+install `dpkg-dev` on the build machine; without it the package lists no
-+dependencies and the command warns. Those dependencies ask for at least the
-+library versions of the build machine, so build on the oldest distribution you
-+support.
- 
- If no VST3, CLAP, or LV2 bundles are present, the Linux package path fails
- instead of creating an empty artifact summary.
 diff --git a/docs/guides/platforms/windows-sdk.md b/docs/guides/platforms/windows-sdk.md
 new file mode 100644
 index 0000000000000000000000000000000000000000..ddfe8588d5ecd09fd2f0be1cddb55edcbfcf9aee
@@ -2578,18 +992,19 @@ index b1d73246c22f9805986d16942002c7554bd36a75..331c982060f3884b913a93cf535608c5
  │ no advisory universal/auval gate (see below).            │
  └─────────────────────────────────────────────────────────┘
       │
-diff --git a/docs/guides/troubleshooting.md b/docs/guides/troubleshooting.md
-index 117ebdc3b4504792866ae43019a3f99b773a7463..527994125061f7171555d36dfbe908ce580f8324 100644
---- a/docs/guides/troubleshooting.md
-+++ b/docs/guides/troubleshooting.md
-@@ -99,6 +99,7 @@ Each failed check includes a fix command. Common ones:
- | git-lfs missing | `brew install git-lfs && git lfs install` |
- | VST3 SDK missing | `git clone --depth 1 --recursive --branch v3.8.1_build_84 https://github.com/steinbergmedia/vst3sdk.git external/vst3sdk` |
- | ALSA headers missing | `sudo apt install libasound2-dev` (Linux) |
-+| X11 and fontconfig headers missing | `sudo apt install libx11-dev libfontconfig-dev` (Linux) |
+diff --git a/docs/guides/test-lanes.md b/docs/guides/test-lanes.md
+index 613455c55ab760e149a666ed6c8aedaf72e8fba0..34f6120eba1ce0855d68a01655585f9fc8263d84 100644
+--- a/docs/guides/test-lanes.md
++++ b/docs/guides/test-lanes.md
+@@ -18,7 +18,7 @@ single source of truth for that model.
+ | **Nightly full build** | schedule (nightly) | no — **informational** | yes | everything, including all five excluded label groups, run with a parallel, per-test-bounded ctest; build failures and an unfinished ctest file an issue, and `nightly-freshness-check.yml` files one when no run has succeeded for 36 hours (see [local-ci.md](local-ci.md#the-nightly-full-build-has-a-time-budget-and-a-freshness-alarm)) |
+ | **Postsubmit** (`postsubmit.yml`) | `main`, every 20 merges or 6 hours (decided on each push and by a 6-hourly backstop), plus `workflow_dispatch` | no (it runs after merging and is never a required context) | yes | the full suite (`nightly-full-build.yml`, called as a reusable workflow) on one tip of `main`; one verdict per tested commit (see [below](#the-postsubmit-tier)) |
+ | **cross-platform-check** | nightly (07:17 UTC) on `main`, plus `workflow_dispatch`; x86-64 Linux, arm64 Linux, x86-64 Linux and arm64 Linux on GitHub-hosted runners, x86-64 Windows on the self-hosted Windows x64 lane (GitHub-hosted only with `PULP_ALLOW_HOSTED_WINDOWS=1`) | advisory (failures on `main` file a per-platform tracking issue; dispatches from other branches run in parallel, one concurrency group per ref) | no | core tests, excludes `validation` + `slow` **only** — so the timing group does run here, off the reference platform. **The only lane that runs the Windows ctest suite** |
+-| **Windows on a PR** (`windows` check) | every PR | advisory | no | **nothing on Windows.** On `pull_request` the `windows` check is an Ubuntu aggregate job that exits green with "Windows runs in nightly/explicit validation, not on the PR head": no Windows compile, zero tests. The `build.yml` `Windows (x64)` build + ctest leg is skipped on `pull_request` and `merge_group` (it runs on `workflow_dispatch` on the self-hosted Windows x64 lane, and hosted only when opted in: `allow_hosted_windows=true` or `PULP_ALLOW_HOSTED_WINDOWS=1`, which also adds it to a push to `main`), and the compile-only `Windows MSVC release-path gate`, `Windows MIDI Services SDK compile-gate` and `Windows BLE compile-gate` are skipped on `pull_request`, `merge_group` and push, running only on a `workflow_dispatch` that opts in to hosted Windows. The one PR-time Windows job is `Windows CLI compile (MSVC)` (`windows-cli-compile.yml`): compile-only, `pulp-cli` and `pulp-mcp` only, and only when `windows_cli_compile_scope.py` says the change can reach them. A green `windows` on a PR is not evidence that Windows compiles or passes tests |
++| **Windows on a PR** (`windows` check) | every PR | advisory | no | **nothing on Windows.** On `pull_request` the `windows` check is an Ubuntu aggregate job that exits green with "Windows runs in nightly/explicit validation, not on the PR head": no Windows compile, zero tests. The `build.yml` `Windows (x64)` build + ctest leg is skipped on `pull_request` and `merge_group` (it runs on `workflow_dispatch` on the self-hosted Windows x64 lane, and hosted only when opted in: `allow_hosted_windows=true` or `PULP_ALLOW_HOSTED_WINDOWS=1`, which also adds it to a push to `main`), and the compile-only `Windows MSVC release-path gate`, `Windows MIDI Services SDK compile-gate` and `Windows BLE compile-gate` are skipped on `pull_request`, `merge_group` and push, running only on a `workflow_dispatch` that opts in to hosted Windows. The one PR-time Windows build is `Windows CLI compile (MSVC)` (`windows-cli-compile.yml`): compile-only, `pulp-cli` and `pulp-mcp` only, and only when `windows_cli_compile_scope.py` says the change can reach them. `windows-installer.yml` also runs, for a change to `install.ps1` or its test. A green `windows` on a PR is not evidence that Windows compiles or passes tests |
  
- ### No C++20 support
- 
+ A fork pull request, including one whose fork was deleted, never takes a
+ self-hosted runner from a variable: every lane above that a pull request can
 diff --git a/docs/guides/view-bridge.md b/docs/guides/view-bridge.md
 index 98270b8f6e0db7c4feb1eed3c8852163872a2f29..ca7662b6c9557ba1a5d6fefca3070f722ef36136 100644
 --- a/docs/guides/view-bridge.md
@@ -2605,18 +1020,9 @@ index 98270b8f6e0db7c4feb1eed3c8852163872a2f29..ca7662b6c9557ba1a5d6fefca3070f72
  An embedded session asked for `enable_hot_reload` has nothing to watch: it
  keeps the flag, creates no `HotReloader` (`hot_reload_watching()` stays false),
 diff --git a/docs/reference/cli.md b/docs/reference/cli.md
-index c98214c55fc4b7717250028d4e5e090b2d08cef8..333e65582c4235b5cfcbeafa7190fcdb946063c3 100644
+index 696ad0fa00db3d1e46d4aac828ad0dea8c25e6cf..333e65582c4235b5cfcbeafa7190fcdb946063c3 100644
 --- a/docs/reference/cli.md
 +++ b/docs/reference/cli.md
-@@ -663,7 +663,7 @@ no-op and exits 0 so cross-platform scripts do not need OS conditionals.
- 
- Checks are platform-gated — only relevant checks run on each OS:
- - **macOS**: git, compiler, CMake, git-lfs, LFS files, VST3 SDK, AudioUnitSDK, optional AAX SDK/validator, build state
--- **Linux**: git, compiler, CMake, git-lfs, LFS files, VST3 SDK, ALSA dev headers, build state
-+- **Linux**: git, compiler, CMake, git-lfs, LFS files, VST3 SDK, ALSA dev headers, X11 and fontconfig dev headers, build state
- - **Windows**: git, compiler, CMake, git-lfs, LFS files, VST3 SDK, optional AAX SDK/validator, build state
- 
- Mode-specific checks:
 @@ -1205,6 +1205,30 @@ pulp ship appcast --url artifacts/MyApp-1.0.pkg --download-url https://example.c
  pulp ship auv3-xcodeproj MyPlugin --sdk iphonesimulator --dry-run
  ```
@@ -2905,20 +1311,6 @@ index 4ced9f8dc83ae8bdd9f31915232a8c459aecea21..03299b82efa41bfac5f0a52cf0e26c44
 +    fs::write(&tar, b"").unwrap();
 +    assert_eq!(windows_tar_program(root.path()), tar);
 +}
-diff --git a/integrations/CMakeLists.txt b/integrations/CMakeLists.txt
-index 2d3f85e77ac2dd11cb87e3fe4a80bbe8bf1a6ecc..6de13b0ed13dabeb83f194495f88b46b0584230d 100644
---- a/integrations/CMakeLists.txt
-+++ b/integrations/CMakeLists.txt
-@@ -101,3 +101,9 @@ if(PULP_ENABLE_PULP_VELLUM_GRAPH)
-     set_property(GLOBAL APPEND PROPERTY PULP_INTEGRATION_TEST_DIRS
-         "${CMAKE_CURRENT_SOURCE_DIR}/pulp-vellum-graph/tests")
- endif()
-+
-+# The Vellum SDK for the Android app library, pulp-jni. The option is in
-+# tools/cmake/PulpAndroidOptions.cmake.
-+if(PULP_ANDROID_VELLUM_UI)
-+    add_subdirectory(pulp-vellum-android)
-+endif()
 diff --git a/integrations/legacy-platform-hosts/CMakeLists.txt b/integrations/legacy-platform-hosts/CMakeLists.txt
 index 187fc2ce182a58896156d459bdfd3030a7ff8f5f..5198bdc2e75fde6dfd83273e7dc277222350bf68 100644
 --- a/integrations/legacy-platform-hosts/CMakeLists.txt
@@ -3028,24 +1420,6 @@ index a8757ce90b127bce03f822082e88a498a0f40156..9ffcb5b1225dce9ab63ab6f16da68b23
  
          if (!surfaces.ok())
              return; // the caller decides what a failure means
-diff --git a/integrations/pulp-vellum-android/CMakeLists.txt b/integrations/pulp-vellum-android/CMakeLists.txt
-new file mode 100644
-index 0000000000000000000000000000000000000000..52d9b0f0f142c4187d5cbdf42363dab8f1838ae3
---- /dev/null
-+++ b/integrations/pulp-vellum-android/CMakeLists.txt
-@@ -0,0 +1,12 @@
-+# pulp-vellum-android: what the Android app library needs from an installed
-+# Vellum SDK. Only pulp-jni links it; core never does.
-+
-+# pulp_resolve_vellum() set Vellum_DIR. The NDK toolchain would otherwise look
-+# for packages in its own sysroot only. pulp-jni is made in the root directory,
-+# which sees the imported targets only if they are global.
-+find_package(Vellum CONFIG REQUIRED GLOBAL NO_CMAKE_FIND_ROOT_PATH)
-+
-+add_library(pulp-vellum-android INTERFACE)
-+target_link_libraries(pulp-vellum-android INTERFACE
-+    Vellum::MirrorView_script Vellum::MirrorView_core Vellum::MirrorRender_2d
-+    Vellum::MirrorCanvas Vellum::MirrorFoundation)
 diff --git a/integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp b/integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp
 index 9b8fef44ccc230af31851e61df4e055c53172d27..18e2fa4dbd1be5cee013b51fa8a85bbec27f6109 100644
 --- a/integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp
@@ -3059,7 +1433,7 @@ index 9b8fef44ccc230af31851e61df4e055c53172d27..18e2fa4dbd1be5cee013b51fa8a85bbe
          RecordingSession::host_kind.clear();
      }
 diff --git a/ship/include/pulp/ship/installer.hpp b/ship/include/pulp/ship/installer.hpp
-index 447e4ddbd1e3761585ac57709be1b756693051d9..60abde7dbcaac0f3699236071ef64a09b48ecfee 100644
+index 22a96d821f5e1da7dde70ffdf7161bda8499d730..60abde7dbcaac0f3699236071ef64a09b48ecfee 100644
 --- a/ship/include/pulp/ship/installer.hpp
 +++ b/ship/include/pulp/ship/installer.hpp
 @@ -10,6 +10,20 @@ namespace pulp::ship {
@@ -3100,39 +1474,7 @@ index 447e4ddbd1e3761585ac57709be1b756693051d9..60abde7dbcaac0f3699236071ef64a09
      // Optional
      std::string icon_path;           // Path to .ico (Windows) or .icns (macOS)
      std::string license_path;        // Path to license text file
-@@ -59,8 +78,30 @@ inline std::string debian_architecture() {
- #endif
- }
- 
-+// The Debian package name for a product: lower case, with every run of
-+// characters Debian policy does not allow in a name turned into one '-', so
-+// "Space Echo (Mk II)" gives "space-echo-mk-ii". Empty when nothing usable is
-+// left: a name needs two characters and starts with a letter or a digit.
-+inline std::string debian_package_name(const std::string& product) {
-+    const auto alnum = [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'); };
-+    std::string name;
-+    for (char c : product) {
-+        if (c >= 'A' && c <= 'Z')
-+            c = static_cast<char>(c - 'A' + 'a');
-+        if (alnum(c) || (!name.empty() && (c == '+' || c == '.')))
-+            name += c;
-+        else if (!name.empty() && name.back() != '-')
-+            name += '-';
-+    }
-+    while (!name.empty() && !alnum(name.back()) && name.back() != '+')
-+        name.pop_back();
-+    return name.size() < 2 ? std::string{} : name;
-+}
-+
- // Create Linux package artifacts from a build output directory.
--// create_deb() requires dpkg-deb to be available on PATH.
-+// create_deb() requires dpkg-deb to be available on PATH. The package is named
-+// debian_package_name(plugin_name) and depends on the packages that own the
-+// libraries its binaries link, as dpkg-shlibdeps (package dpkg-dev) reports.
- bool create_deb(const std::string& plugin_name,
-                 const std::string& version,
-                 const std::string& build_dir,
-@@ -71,17 +112,29 @@ bool create_tar_gz(const std::string& plugin_name,
+@@ -93,20 +112,29 @@ bool create_tar_gz(const std::string& plugin_name,
                     const std::string& build_dir,
                     const std::string& output_path);
  
@@ -3148,12 +1490,12 @@ index 447e4ddbd1e3761585ac57709be1b756693051d9..60abde7dbcaac0f3699236071ef64a09
 +// /usr/lib/<package>/ with a /usr/bin link and a desktop entry; its extra-file
 +// roots are app (/usr/lib/<package>), data (/usr/share/<package>), and vst3,
 +// clap and lv2 (/usr/lib/<format>).
-+// `message` gets the reason for a failure or, for a package that was written,
-+// a warning about it (its dependencies could not be read). Empty otherwise.
+ // `message` gets the reason for a failure or, for a package that was written,
+ // a warning about it (its dependencies could not be read). Empty otherwise.
  bool create_deb(const std::string& plugin_name, const std::string& version,
                  const std::string& build_dir, const std::string& output_path,
--                const std::string& manufacturer, const std::vector<std::string>& bundles);
-+                const std::string& manufacturer, const std::vector<std::string>& bundles,
+                 const std::string& manufacturer, const std::vector<std::string>& bundles,
+-                std::string* message = nullptr);
 +                std::string* message = nullptr, const std::vector<StandaloneApp>& standalones = {},
 +                const std::vector<ExtraFile>& extra_files = {});
  
@@ -3167,75 +1509,13 @@ index 447e4ddbd1e3761585ac57709be1b756693051d9..60abde7dbcaac0f3699236071ef64a09
  // Wrap a standalone executable into a single-file AppImage. `exe_path` is the
  // built standalone binary; `icon_path` is an optional .png (a placeholder is
 diff --git a/ship/platform/linux/package_linux.cpp b/ship/platform/linux/package_linux.cpp
-index 6775e9b1f58b943065d01c71b2cb9126e02a928a..e80a99e55db46a07c99baa670e082501175909b3 100644
+index 81f3b02485f953cc2d33a18970998efbefcf58d4..e80a99e55db46a07c99baa670e082501175909b3 100644
 --- a/ship/platform/linux/package_linux.cpp
 +++ b/ship/platform/linux/package_linux.cpp
-@@ -1,5 +1,4 @@
--// Linux packaging stubs for Pulp
--// API surface for .deb and AppImage creation
-+// Linux packages: .deb, .tar.gz and AppImage.
- 
- #include <pulp/ship/codesign.hpp>
- #include <pulp/platform/child_process.hpp>
-@@ -69,26 +68,139 @@ std::string install_suffix(const std::filesystem::path& bundle) {
+@@ -121,6 +121,38 @@ std::string deb_dependencies(const std::filesystem::path& deb_root, std::string&
      return {};
  }
  
--bool write_deb_control(const std::filesystem::path& debian_dir, const std::string& plugin_name,
--                       const std::string& version, const std::string& manufacturer) {
-+std::string trimmed(std::string text) {
-+    while (!text.empty() && (text.back() == '\n' || text.back() == ' '))
-+        text.pop_back();
-+    return text;
-+}
-+
-+bool is_elf(const std::filesystem::path& file) {
-+    char magic[4] = {};
-+    std::ifstream in(file, std::ios::binary);
-+    return in.read(magic, sizeof magic) && std::string(magic, sizeof magic) == "\177ELF";
-+}
-+
-+// The Depends value for the staged binaries. Empty, with `warning` set, when
-+// there are binaries but dpkg-shlibdeps cannot tell.
-+std::string deb_dependencies(const std::filesystem::path& deb_root, std::string& warning) {
-+    namespace fs = std::filesystem;
-+    std::vector<std::string> args = {"-O", "--ignore-missing-info"};
-+    bool any = false;
-+    for (const auto& entry : fs::recursive_directory_iterator(deb_root / "usr")) {
-+        if (!entry.is_regular_file() || !is_elf(entry.path()))
-+            continue;
-+        any = true;
-+        const auto file = fs::absolute(entry.path());
-+        args.push_back("-l" + file.parent_path().string()); // libraries the bundle carries
-+        args.push_back("-e" + file.string());
-+    }
-+    if (!any)
-+        return {};
-+
-+    // The tool reads debian/control in its working directory and needs no more
-+    // of it than a source and a package name.
-+    const auto work = deb_root / "shlibdeps";
-+    fs::create_directories(work / "debian");
-+    std::ofstream(work / "debian" / "control") << "Source: plugin\n\nPackage: plugin\n"
-+                                                  "Architecture: any\n";
-+    pulp::platform::ProcessOptions options;
-+    options.working_directory = work.string();
-+    options.timeout_ms = 60000;
-+    const auto run = pulp::platform::ChildProcess::run("dpkg-shlibdeps", args, options);
-+    fs::remove_all(work);
-+
-+    const std::string key = "shlibs:Depends=";
-+    const auto at = run.stdout_output.find(key);
-+    if (run.exit_code == 0 && at != std::string::npos) {
-+        const auto from = at + key.size();
-+        return run.stdout_output.substr(from, run.stdout_output.find('\n', from) - from);
-+    }
-+    const std::string why = trimmed(run.stderr_output);
-+    warning = "the package lists no dependencies: " +
-+              (why.empty() ? std::string("dpkg-shlibdeps did not run (install dpkg-dev)") : why);
-+    return {};
-+}
-+
 +// A control field is one line.
 +std::string control_text(std::string text) {
 +    for (auto& c : text)
@@ -3268,105 +1548,40 @@ index 6775e9b1f58b943065d01c71b2cb9126e02a928a..e80a99e55db46a07c99baa670e082501
 +        << "\nExec=" << command << "\nCategories=AudioVideo;Audio;\nTerminal=false\n";
 +}
 +
-+bool write_deb_control(const std::filesystem::path& debian_dir, const std::string& package,
-+                       const std::string& plugin_name, const std::string& version,
-+                       const std::string& manufacturer, const std::string& depends) {
-     std::ofstream ctl(debian_dir / "control");
-     if (!ctl)
-         return false;
--    ctl << "Package: " << plugin_name << "\n"
-+    ctl << "Package: " << package << "\n"
+ bool write_deb_control(const std::filesystem::path& debian_dir, const std::string& package,
+                        const std::string& plugin_name, const std::string& version,
+                        const std::string& manufacturer, const std::string& depends) {
+@@ -130,7 +162,7 @@ bool write_deb_control(const std::filesystem::path& debian_dir, const std::strin
+     ctl << "Package: " << package << "\n"
          << "Version: " << version << "\n"
          << "Architecture: " << debian_architecture() << "\n"
--        << "Maintainer: " << manufacturer << "\n"
--        << "Description: " << plugin_name << " audio plugin\n"
+-        << "Maintainer: " << manufacturer << "\n";
 +        << "Maintainer: " << control_text(manufacturer) << "\n";
-+    if (!depends.empty())
-+        ctl << "Depends: " << depends << "\n";
-+    ctl << "Description: " << plugin_name << " audio plugin\n"
-         << "Section: sound\n"
-         << "Priority: optional\n";
-     return true;
- }
- 
--bool build_deb_from_staging(const std::filesystem::path& deb_root, const std::string& output_path) {
--    std::string cmd = "dpkg-deb --build \"" + deb_root.string() + "\" \"" + output_path + "\"";
--    int rc = exec_status(cmd);
-+// Writes the control file for what is staged under `deb_root`, builds the
-+// package and removes the staging directory.
-+bool build_deb_from_staging(const std::filesystem::path& deb_root, const std::string& output_path,
-+                            const std::string& plugin_name, const std::string& version,
-+                            const std::string& manufacturer, std::string& message) {
-+    const std::string package = debian_package_name(plugin_name);
-+    if (package.empty()) {
-+        message = "no Debian package name can be made from \"" + plugin_name +
-+                  "\": it needs two letters or digits";
-+        std::filesystem::remove_all(deb_root);
-+        return false;
-+    }
-+    const std::string depends = deb_dependencies(deb_root, message);
-+    std::filesystem::create_directories(deb_root / "DEBIAN");
-+    if (!write_deb_control(deb_root / "DEBIAN", package, plugin_name, version, manufacturer,
-+                           depends)) {
-+        message = "cannot write " + (deb_root / "DEBIAN" / "control").string();
-+        std::filesystem::remove_all(deb_root);
-+        return false;
-+    }
-+    // Owned by root, whoever builds it.
-+    const auto run = pulp::platform::exec(
-+        "dpkg-deb", {"--root-owner-group", "--build", deb_root.string(), output_path}, 60000);
-     std::filesystem::remove_all(deb_root);
--    return rc == 0;
-+    if (run.exit_code == 0)
-+        return true;
-+    message = trimmed(run.stderr_output);
-+    if (message.empty())
-+        message = "dpkg-deb did not run (is it installed?)";
-+    return false;
- }
- 
- bool run_tar(const std::string& build_dir, const std::string& output_path,
-@@ -107,20 +219,27 @@ bool run_tar(const std::string& build_dir, const std::string& output_path,
- // overload below retains its separate metadata-only .deb behavior.
+     if (!depends.empty())
+         ctl << "Depends: " << depends << "\n";
+     ctl << "Description: " << plugin_name << " audio plugin\n"
+@@ -188,13 +220,14 @@ bool run_tar(const std::string& build_dir, const std::string& output_path,
  bool create_deb(const std::string& plugin_name, const std::string& version,
                  const std::string& build_dir, const std::string& output_path,
--                const std::string& manufacturer, const std::vector<std::string>& bundles) {
-+                const std::string& manufacturer, const std::vector<std::string>& bundles,
+                 const std::string& manufacturer, const std::vector<std::string>& bundles,
+-                std::string* message) {
 +                std::string* message, const std::vector<StandaloneApp>& standalones,
 +                const std::vector<ExtraFile>& extra_files) {
      namespace fs = std::filesystem;
--    if (bundles.empty())
-+    std::string text;
-+    std::string& out = message ? *message : text;
-+    out.clear();
+     std::string text;
+     std::string& out = message ? *message : text;
+     out.clear();
+-    if (bundles.empty()) {
+-        out = "no plug-in bundles to package";
 +    if (bundles.empty() && standalones.empty()) {
 +        out = "no plug-in bundles or standalone apps to package";
          return false;
--    for (auto& b : bundles)
--        if (install_suffix(fs::path(b)).empty())
-+    }
-+    for (auto& b : bundles) {
-+        if (install_suffix(fs::path(b)).empty()) {
-+            out = b + " is not in a VST3, CLAP or LV2 directory";
-             return false;
-+        }
-+    }
- 
-     auto deb_root = fs::path(build_dir) / "deb-staging";
-     fs::remove_all(deb_root);
--    auto debian_dir = deb_root / "DEBIAN";
--    fs::create_directories(debian_dir);
--    if (!write_deb_control(debian_dir, plugin_name, version, manufacturer))
--        return false;
-+    fs::create_directories(deb_root / "usr");
- 
+     }
      for (auto& b : bundles) {
-         fs::path src(b);
-@@ -129,7 +248,20 @@ bool create_deb(const std::string& plugin_name, const std::string& version,
+@@ -215,6 +248,19 @@ bool create_deb(const std::string& plugin_name, const std::string& version,
          fs::copy(src, dest / src.filename(),
                   fs::copy_options::recursive | fs::copy_options::overwrite_existing);
      }
--    return build_deb_from_staging(deb_root, output_path);
 +    const std::string package = debian_package_name(plugin_name);
 +    if (!package.empty()) { // build_deb_from_staging reports an unusable name
 +        for (const auto& app : standalones)
@@ -3380,30 +1595,10 @@ index 6775e9b1f58b943065d01c71b2cb9126e02a928a..e80a99e55db46a07c99baa670e082501
 +            fs::copy_file(file.source, dest, fs::copy_options::overwrite_existing);
 +        }
 +    }
-+    return build_deb_from_staging(deb_root, output_path, plugin_name, version, manufacturer, out);
+     return build_deb_from_staging(deb_root, output_path, plugin_name, version, manufacturer, out);
  }
  
- // Whole-directory packager: ships everything under the declared VST3/CLAP/LV2
-@@ -141,10 +273,7 @@ bool create_deb(const std::string& plugin_name, const std::string& version,
- 
-     auto deb_root = fs::path(build_dir) / "deb-staging";
-     fs::remove_all(deb_root);
--    auto debian_dir = deb_root / "DEBIAN";
--    fs::create_directories(debian_dir);
--    if (!write_deb_control(debian_dir, plugin_name, version, manufacturer))
--        return false;
-+    fs::create_directories(deb_root / "usr");
- 
-     // Copy plugin bundles to standard Linux locations
-     auto copy_dir = [&](const std::string& subdir, const std::string& dest_suffix) {
-@@ -161,11 +290,14 @@ bool create_deb(const std::string& plugin_name, const std::string& version,
-     copy_dir("VST3", "vst3");
-     copy_dir("CLAP", "clap");
-     copy_dir("LV2", "lv2");
--    return build_deb_from_staging(deb_root, output_path);
-+    std::string message;
-+    return build_deb_from_staging(deb_root, output_path, plugin_name, version, manufacturer,
-+                                  message);
+@@ -250,7 +296,8 @@ bool create_deb(const std::string& plugin_name, const std::string& version,
  }
  
  bool create_tar_gz(const std::string& plugin_name, const std::string& build_dir,
@@ -3413,7 +1608,7 @@ index 6775e9b1f58b943065d01c71b2cb9126e02a928a..e80a99e55db46a07c99baa670e082501
      (void)plugin_name;
      namespace fs = std::filesystem;
      std::vector<std::string> members;
-@@ -175,6 +307,16 @@ bool create_tar_gz(const std::string& plugin_name, const std::string& build_dir,
+@@ -260,6 +307,16 @@ bool create_tar_gz(const std::string& plugin_name, const std::string& build_dir,
              return false;
          members.push_back((fs::path(src.parent_path().filename()) / src.filename()).string());
      }
@@ -3992,35 +2187,6 @@ index 0000000000000000000000000000000000000000..5f3a6783a5eda692dcc6936846f3c882
 +  "kind": "shell"
 + }
 +}
-diff --git a/test/test_audio_io_timing.cpp b/test/test_audio_io_timing.cpp
-index 08848d5af1f7a64c55e8e1bd57e14903831d9a7d..579f8dce071c3282f37955cd5f0657a2fed30113 100644
---- a/test/test_audio_io_timing.cpp
-+++ b/test/test_audio_io_timing.cpp
-@@ -436,16 +436,18 @@ TEST_CASE("Linux dispatch publishes connected JACK timing and invalidates it",
-         SKIP("Pulp did not select a running compiled JACK backend");
- 
- #if defined(PULP_HAS_JACK)
-+    // pulp::audio loads libjack itself, so this program does not link it.
-+    const linux_platform::JackApi* jack = linux_platform::jack_api();
-+    REQUIRE(jack);
-     jack_status_t probe_status{};
--    auto* probe = jack_client_open(
--        "pulp_timing_test_probe", JackNoStartServer, &probe_status);
-+    auto* probe = jack->client_open("pulp_timing_test_probe", JackNoStartServer, &probe_status);
-     REQUIRE(probe);
--    const char** playback_ports = jack_get_ports(
--        probe, nullptr, nullptr, JackPortIsPhysical | JackPortIsInput);
-+    const char** playback_ports =
-+        jack->get_ports(probe, nullptr, nullptr, JackPortIsPhysical | JackPortIsInput);
-     const bool has_physical_playback = playback_ports && playback_ports[0];
-     if (playback_ports)
--        jack_free(playback_ports);
--    jack_client_close(probe);
-+        jack->free(playback_ports);
-+    jack->client_close(probe);
-     if (!has_physical_playback)
-         SKIP("JACK server exposes no physical playback ports");
- #endif
 diff --git a/test/test_cli_configure_defaults.cpp b/test/test_cli_configure_defaults.cpp
 index 72c6bda46359f7c6e45bd4bbe5d7ea371b4063be..9d36f9c9a07239da8c3bfef458dae1ef6dca6620 100644
 --- a/test/test_cli_configure_defaults.cpp
@@ -4214,356 +2380,6 @@ index c3313384c28e258aa98d2c7eeaa01c6e45de5299..27cd2e98643943316a150941cb24c090
 +    fs::remove_all(root);
 +}
 +#endif
-diff --git a/test/test_editor_host.cpp b/test/test_editor_host.cpp
-index 688b9f93a4824daf665b1376592ddc180442f32e..785f80c56bb8627e4651e5feb2bf85bb0bc95ea6 100644
---- a/test/test_editor_host.cpp
-+++ b/test/test_editor_host.cpp
-@@ -8,6 +8,7 @@
- 
- #include <catch2/catch_approx.hpp>
- #include <catch2/catch_test_macros.hpp>
-+#include <catch2/generators/catch_generators.hpp>
- 
- #include <pulp/dataplane/value_channel_set.hpp>
- #include <pulp/dataplane/value_source.hpp>
-@@ -21,9 +22,13 @@
- #include <pulp/format/processor.hpp>
- #include <pulp/state/store.hpp>
- 
-+#include <algorithm>
-+#include <atomic>
-+#include <chrono>
- #include <cstdint>
- #include <limits>
- #include <memory>
-+#include <optional>
- #include <stdexcept>
- #include <thread>
- #include <string>
-@@ -281,6 +286,56 @@ TEST_CASE("a disconnected ParamPort releases its gestures and refuses every late
-     subscription.reset();
- }
- 
-+// A host may close the editor, or destroy the plug-in, in the callback of an
-+// edit the editor is making. Run these under a memory checker when changing the
-+// port: a plain pass alone is not conclusive.
-+TEST_CASE("a host may destroy a ParamPort from inside any of its edit callbacks",
-+          "[editor-host][param-port]") {
-+    const char at = GENERATE('B', 'V', 'E');
-+    const bool with_plugin = GENERATE(false, true);
-+    const bool one_shot = GENERATE(false, true);
-+    CAPTURE(at, with_plugin, one_shot);
-+
-+    auto store = std::make_unique<StateStore>();
-+    add_unit_param(*store, kGain, "Gain");
-+    auto port = std::make_unique<StateStoreParamPort>(*store);
-+    std::unique_ptr<HostParameterEditBridge> bridge;
-+    std::string heard;
-+    const auto on = [&](char callback) {
-+        heard += callback;
-+        if (callback != at || !port)
-+            return;
-+        if (with_plugin)
-+            port->disconnect();
-+        port.reset();
-+        if (with_plugin) {
-+            bridge.reset();
-+            store.reset();
-+        }
-+    };
-+    bridge = std::make_unique<HostParameterEditBridge>(
-+        *store, HostParameterEditBridge::Callbacks{[&](ParamID) { on('B'); },
-+                                                   [&](ParamID, float, float) { on('V'); },
-+                                                   [&](ParamID) { on('E'); }});
-+    // Later calls go through the raw pointer only while the port exists, as an
-+    // editor that was told to close stops calling.
-+    if (!one_shot)
-+        port->begin(kGain);
-+    if (port)
-+        port->set(kGain, 0.75f);
-+    if (port && !one_shot)
-+        port->end(kGain);
-+
-+    CHECK(port == nullptr);
-+    // Every gesture the host saw begin has ended, once.
-+    CHECK(std::count(heard.begin(), heard.end(), 'B') == 1);
-+    CHECK(std::count(heard.begin(), heard.end(), 'E') <= 1);
-+    if (!with_plugin) {
-+        CHECK(heard.back() == 'E');
-+        CHECK(store->open_gesture_count() == 0);
-+    }
-+}
-+
- TEST_CASE("a ParamPort's parameter list is its own and outlives the store",
-           "[editor-host][param-port]") {
-     auto store = std::make_unique<StateStore>();
-@@ -990,6 +1045,240 @@ TEST_CASE("a contract session whose owner is gone draws no more frames", "[edito
-     session->close_for_owner();
- }
- 
-+TEST_CASE("disconnecting a ParamPort from inside its own call waits only for other threads",
-+          "[editor-host][param-port]") {
-+    StateStore store;
-+    add_unit_param(store, kGain, "Gain");
-+    add_unit_param(store, kMix, "Mix");
-+    StateStoreParamPort port(store);
-+    std::atomic<bool> inside{false};
-+    std::atomic<bool> disconnecting{false};
-+    std::atomic<bool> left{false};
-+    const auto token = store.add_listener(
-+        [&](ParamID id, float) {
-+            if (id == kMix) {
-+                inside = true;
-+                while (!disconnecting)
-+                    std::this_thread::yield();
-+                // Longer than the first, bounded part of the wait.
-+                std::this_thread::sleep_for(std::chrono::milliseconds(1500));
-+                left = true;
-+                return;
-+            }
-+            disconnecting = true;
-+            port.disconnect();
-+            // The other call had left the store when disconnect() returned.
-+            CHECK(left);
-+        },
-+        pulp::state::ListenerThread::Audio);
-+    std::thread other([&] { port.set(kMix, 1.0f); });
-+    while (!inside)
-+        std::this_thread::yield();
-+    port.set(kGain, 1.0f);
-+    other.join();
-+    CHECK(left);
-+    CHECK_FALSE(port.connected());
-+}
-+
-+TEST_CASE("a queued listener may close the editor or destroy the store",
-+          "[editor-host][param-port]") {
-+    const bool destroy = GENERATE(false, true);
-+    const bool restore = GENERATE(false, true);
-+    CAPTURE(destroy, restore);
-+    auto store = std::make_unique<StateStore>();
-+    add_unit_param(*store, kGain, "Gain");
-+    add_unit_param(*store, kMix, "Mix");
-+    auto port = std::make_unique<StateStoreParamPort>(*store);
-+    int first = 0;
-+    int second = 0;
-+    int plugin = 0;
-+    int watched = 0;
-+    // The plug-in's own listener, which outlives the editor but not the store.
-+    pulp::state::ListenerToken own;
-+    const auto closes = port->add_listener([&](ParamID, float) {
-+        ++first;
-+        port->disconnect();
-+        port.reset();
-+        if (destroy) {
-+            own.reset();
-+            store.reset();
-+        }
-+    });
-+    const auto later = port->add_listener([&](ParamID, float) { ++second; });
-+    own = store->add_listener([&](ParamID, float) { ++plugin; }, pulp::state::ListenerThread::Main,
-+                              pulp::state::ListenerRestoreBehavior::Reconcile);
-+    const auto watch = store->watch_modulation(kGain, [&](std::optional<float>) { ++watched; });
-+
-+    StateStore* const raw = store.get();
-+    if (restore) {
-+        REQUIRE(store->deserialize(store->serialize()));
-+        raw->reconcile_restore_listeners();
-+    } else {
-+        store->set_display_modulation(kGain, 0.25f);
-+        store->set_value_rt(kGain, 0.9f);
-+        store->set_value_rt(kMix, 0.8f);
-+        raw->pump_listeners();
-+    }
-+    CHECK(first == 1);
-+    CHECK(second == 0);
-+    CHECK(plugin == (destroy ? 0 : 2));
-+    CHECK(watched == (destroy || restore ? 0 : 1));
-+}
-+
-+TEST_CASE("an end callback may disconnect the ParamPort that is ending its gestures",
-+          "[editor-host][param-port]") {
-+    // The first end arrives from release_all() or from disconnect(), and the
-+    // host then disconnects the port or destroys the plug-in.
-+    const bool destroy = GENERATE(false, true);
-+    const bool from_disconnect = GENERATE(false, true);
-+    CAPTURE(destroy, from_disconnect);
-+    auto store = std::make_unique<StateStore>();
-+    add_unit_param(*store, kGain, "Gain");
-+    add_unit_param(*store, kMix, "Mix");
-+    StateStoreParamPort port(*store);
-+    int ends = 0;
-+    store->set_gesture_callbacks({}, [&](ParamID) {
-+        if (++ends > 1)
-+            return;
-+        port.disconnect();
-+        if (destroy)
-+            store.reset();
-+    });
-+    port.begin(kGain);
-+    port.begin(kMix);
-+    if (from_disconnect)
-+        port.disconnect();
-+    else
-+        port.release_all();
-+    CHECK_FALSE(port.connected());
-+    if (!destroy) {
-+        CHECK(ends == 2);
-+        CHECK(store->open_gesture_count() == 0);
-+    } else {
-+        // The plug-in went away with a gesture open, unless the nested
-+        // disconnect ended it first.
-+        CHECK(ends == (from_disconnect ? 1 : 2));
-+    }
-+}
-+
-+TEST_CASE("the queued end before a new gesture may close the editor", "[editor-host][param-port]") {
-+    const bool destroy = GENERATE(false, true);
-+    const bool one_shot = GENERATE(false, true);
-+    CAPTURE(destroy, one_shot);
-+    auto store = std::make_unique<StateStore>();
-+    add_unit_param(*store, kGain, "Gain");
-+    auto port = std::make_unique<StateStoreParamPort>(*store);
-+    int begins = 0;
-+    int ends = 0;
-+    store->set_gesture_callbacks([&](ParamID) { ++begins; },
-+                                 [&](ParamID) {
-+                                     if (++ends > 1)
-+                                         return;
-+                                     if (destroy)
-+                                         port->disconnect();
-+                                     port.reset();
-+                                     if (destroy)
-+                                         store.reset();
-+                                 });
-+    // An editor that went away leaves its end to the next pump.
-+    store->acquire_gesture(kGain);
-+    store->defer_gesture_release(kGain);
-+    REQUIRE(begins == 1);
-+    REQUIRE(ends == 0);
-+
-+    if (one_shot)
-+        port->set(kGain, 0.75f);
-+    else
-+        port->begin(kGain);
-+    CHECK(port == nullptr);
-+    CHECK(begins == ends);
-+    if (destroy || !one_shot)
-+        CHECK(begins == 1);
-+    if (!destroy)
-+        CHECK(store->open_gesture_count() == 0);
-+}
-+
-+namespace {
-+
-+/// Hands out ticking editors and remembers the port of the last one.
-+class PortFactory final : public EditorFactory {
-+  public:
-+    bool supports(EditorRole) const override {
-+        return true;
-+    }
-+    std::unique_ptr<Editor> create(Processor&, EditorContext& context, EditorRole) override {
-+        port = &context.params();
-+        return std::make_unique<TickingEditor>(idles);
-+    }
-+    ParamPort* port = nullptr;
-+    int idles = 0;
-+};
-+
-+} // namespace
-+
-+TEST_CASE("the end of a gesture may destroy the session that is closing", "[editor-host]") {
-+    const char how = GENERATE('d', 'c', 'i');
-+    CAPTURE(how);
-+    auto store = std::make_unique<StateStore>();
-+    add_unit_param(*store, kGain, "Gain");
-+    add_unit_param(*store, kMix, "Mix");
-+    GainProcessor processor;
-+    PortFactory factory;
-+    auto session = ContractEditorSession::create(processor, *store, factory, {},
-+                                                 ContractEditorSession::IdleSource::host_driven);
-+    REQUIRE(session);
-+    int parent = 0;
-+    REQUIRE(session->attach({NativeParentKind::cocoa_view, &parent, 0}));
-+    int ends = 0;
-+    store->set_gesture_callbacks({}, [&](ParamID) {
-+        if (++ends > 1)
-+            return;
-+        session->disconnect_owner();
-+        session.reset();
-+        store.reset();
-+    });
-+    factory.port->begin(kGain);
-+    factory.port->begin(kMix);
-+    auto* const raw = session.get();
-+    if (how == 'd')
-+        raw->detach();
-+    else if (how == 'c')
-+        raw->close_for_owner();
-+    else
-+        raw->invalidate();
-+    CHECK(session == nullptr);
-+    CHECK(ends == 2);
-+}
-+
-+TEST_CASE("a parameter listener may close the contract session whose tick delivers it",
-+          "[editor-host]") {
-+    const bool destroy = GENERATE(false, true);
-+    CAPTURE(destroy);
-+    Fixture f;
-+    GainProcessor processor;
-+    int idles = 0;
-+    TickingFactory factory(idles);
-+    auto session = ContractEditorSession::create(processor, f.store, factory, {},
-+                                                 ContractEditorSession::IdleSource::host_driven);
-+    REQUIRE(session);
-+    int parent = 0;
-+    REQUIRE(session->attach({NativeParentKind::cocoa_view, &parent, 0}));
-+    int heard = 0;
-+    const auto token = f.store.add_listener(
-+        [&](ParamID, float) {
-+            if (++heard > 1)
-+                return;
-+            session->close_for_owner();
-+            if (destroy)
-+                session.reset();
-+        },
-+        pulp::state::ListenerThread::Main);
-+    f.store.set_value_rt(kGain, 0.9f);
-+    session->tick();
-+    CHECK(heard == 1);
-+    CHECK(idles == 0);
-+}
-+
- TEST_CASE("a hidden contract session's tick does nothing and showing it ticks at once",
-           "[editor-host]") {
-     Fixture f;
-diff --git a/test/test_host_parameter_edit.cpp b/test/test_host_parameter_edit.cpp
-index 69af8ee3973105cd899d3ca3870f83c84b7837a9..272351a22a62f5180ac43b56f6c15b0aabafb09d 100644
---- a/test/test_host_parameter_edit.cpp
-+++ b/test/test_host_parameter_edit.cpp
-@@ -737,3 +737,21 @@ TEST_CASE("a one-shot made inside another one-shot's listener is judged on its o
-         }
-     }
- }
-+
-+TEST_CASE("a store listener removed by an earlier listener of the same write is not called",
-+          "[state][host-parameter-edit]") {
-+    pulp::state::StateStore store;
-+    pulp::state::ParamInfo info;
-+    info.id = 1;
-+    info.name = "Gain";
-+    info.range = {0.0f, 1.0f, 0.0f};
-+    store.add_parameter(info);
-+    int late = 0;
-+    pulp::state::ListenerToken second;
-+    const auto first = store.add_listener([&](pulp::state::ParamID, float) { second.reset(); },
-+                                          pulp::state::ListenerThread::Audio);
-+    second = store.add_listener([&](pulp::state::ParamID, float) { ++late; },
-+                                pulp::state::ListenerThread::Audio);
-+    store.set_value(1, 1.0f);
-+    CHECK(late == 0);
-+}
 diff --git a/test/test_install_control_broker_activation.sh b/test/test_install_control_broker_activation.sh
 index afe8d69c3b328eb8ac6a76eec7551497d7e8682f..3f05500ed15b8da53bf74d996deb6665ff899ca6 100644
 --- a/test/test_install_control_broker_activation.sh
@@ -4597,10 +2413,10 @@ index afe8d69c3b328eb8ac6a76eec7551497d7e8682f..3f05500ed15b8da53bf74d996deb6665
  
 diff --git a/test/test_installer_checksums.ps1 b/test/test_installer_checksums.ps1
 new file mode 100644
-index 0000000000000000000000000000000000000000..1919d76958d7c0c43a3b85778a928c9930f97417
+index 0000000000000000000000000000000000000000..ba94ea01cfdff4314f51036e05c83f57d36eba34
 --- /dev/null
 +++ b/test/test_installer_checksums.ps1
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,92 @@
 +# install.ps1 installs a download only when it has the checksum its release
 +# lists. A local web server stands in for the release, so the installer sees
 +# real 404 and 503 answers. Runs in the PowerShell that starts it.
@@ -4687,17 +2503,18 @@ index 0000000000000000000000000000000000000000..1919d76958d7c0c43a3b85778a928c99
 +    Test-Install 'checksum file cannot be fetched' 503 '' 1 $false 'ould not download SHA256SUMS'
 +    Test-Install 'no connection' 0 '' 1 $false 'ould not download SHA256SUMS'
 +} finally {
-+    Stop-Job $server; Receive-Job $server; Remove-Job $server
++    Remove-Job $server -Force
 +    Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
 +}
 +Write-Host "PowerShell $($PSVersionTable.PSVersion): $script:failures failed"
-+if ($script:failures) { exit 1 }
++# Without this the last refused install would be this script's exit code.
++exit [int]($script:failures -gt 0)
 diff --git a/test/test_installer_checksums.sh b/test/test_installer_checksums.sh
 new file mode 100755
-index 0000000000000000000000000000000000000000..d2002daed8367243aa24c5c013cd525019ebcfa0
+index 0000000000000000000000000000000000000000..5ab40d2de061bf50ca12b8b67672dce0811c9b10
 --- /dev/null
 +++ b/test/test_installer_checksums.sh
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,75 @@
 +#!/usr/bin/env bash
 +# install.sh installs a download only when it has the checksum its release
 +# lists. No network: curl serves local files. install.ps1 has its own test,
@@ -4735,6 +2552,7 @@ index 0000000000000000000000000000000000000000..d2002daed8367243aa24c5c013cd5250
 +    printf '#!/bin/sh\necho "%s $*" >> "%s"\nexit 1\n' "$opener" "$work/opened" > "$work/bin/$opener"
 +    chmod +x "$work/bin/$opener"
 +done
++export PATH="$work/bin:$PATH"
 +
 +# check NAME EXPECTED(installed|refused) MESSAGE OUTPUT DIR
 +check() {
@@ -4748,7 +2566,7 @@ index 0000000000000000000000000000000000000000..d2002daed8367243aa24c5c013cd5250
 +sh_scenario() {
 +    local dir="$work/sh-$RANDOM"; mkdir -p "$dir"
 +    printf '%s\n' "$3" > "$work/sums"
-+    env HOME="$dir" PATH="$work/bin:$PATH" SUMS_MOCK="$work/sums" SUMS_STATUS_MOCK="$2" \
++    env HOME="$dir" SUMS_MOCK="$work/sums" SUMS_STATUS_MOCK="$2" \
 +        ARCHIVE_MOCK="$work/archive" PULP_ALLOW_UNVERIFIED="$4" PULP_VERSION=0.0.0-test \
 +        PULP_SKIP_SDK_INSTALL=1 PULP_NO_MODIFY_PATH=1 PULP_INSTALL_DIR="$dir/pulp" \
 +        sh "$root/tools/install/install.sh" > "$dir/out" 2>&1
@@ -4772,141 +2590,6 @@ index 0000000000000000000000000000000000000000..d2002daed8367243aa24c5c013cd5250
 +fi
 +echo "$failures failed"
 +[ "$failures" = 0 ]
-diff --git a/test/test_jack_device.cpp b/test/test_jack_device.cpp
-index 68baa2c94dc21566f8f25fadcea60131b209cc71..cc306cdc969b07ea23ef4ac16041da671850f3de 100644
---- a/test/test_jack_device.cpp
-+++ b/test/test_jack_device.cpp
-@@ -20,13 +20,43 @@
- #include <pulp/audio/device.hpp>
- #include "../core/audio/platform/linux/jack_device.hpp"
- 
-+#include <link.h>
-+
- #include <atomic>
- #include <chrono>
-+#include <string_view>
- #include <thread>
- 
- using namespace pulp::audio;
- using namespace pulp::audio::linux_platform;
- 
-+namespace {
-+
-+bool libjack_loaded() {
-+    bool found = false;
-+    dl_iterate_phdr(
-+        [](dl_phdr_info* info, std::size_t, void* out) {
-+            if (std::string_view(info->dlpi_name).find("libjack.so") != std::string_view::npos)
-+                *static_cast<bool*>(out) = true;
-+            return 0;
-+        },
-+        &found);
-+    return found;
-+}
-+
-+// Taken before main(), so before anything could load the library on purpose.
-+const bool g_libjack_loaded_at_start = libjack_loaded();
-+
-+} // namespace
-+
-+TEST_CASE("JACK: a program that uses pulp::audio starts without libjack", "[audio][jack]") {
-+    CHECK_FALSE(g_libjack_loaded_at_start);
-+    // The same check sees the library once Pulp has loaded it, so it can fail.
-+    if (!jack_api())
-+        SKIP("libjack is not installed");
-+    CHECK(libjack_loaded());
-+}
-+
- TEST_CASE("JACK: enumerate_devices reports a coherent single server device",
-           "[audio][jack][issue-3327]") {
-     JackSystem sys;
-diff --git a/test/test_linux_packaging.cpp b/test/test_linux_packaging.cpp
-index 516b903a5218d02975d50952c1d6dce5efb65ecb..2ebf030bd3a89ce3d45a074489c2d6c3e4a1704f 100644
---- a/test/test_linux_packaging.cpp
-+++ b/test/test_linux_packaging.cpp
-@@ -521,6 +521,82 @@ TEST_CASE("Linux packaging deb control keeps package metadata literal",
-     REQUIRE(contents.stdout_output.find("./usr/lib/lv2/") == std::string::npos);
- }
- 
-+TEST_CASE("Debian package names come from product names", "[ship][linux-package]") {
-+    using pulp::ship::debian_package_name;
-+    REQUIRE(debian_package_name("pulp-meter") == "pulp-meter");
-+    REQUIRE(debian_package_name("Space Echo") == "space-echo");
-+    REQUIRE(debian_package_name("  Space_Echo (Mk II)! ") == "space-echo-mk-ii");
-+    REQUIRE(debian_package_name("Verb++ 2.1") == "verb++-2.1");
-+    REQUIRE(debian_package_name("T\xc3\xa9l\xc3\xa9") == "t-l");
-+    REQUIRE(debian_package_name("X").empty());
-+    REQUIRE(debian_package_name("\xe9\x9f\xb3").empty());
-+    REQUIRE(debian_package_name("").empty());
-+}
-+
-+TEST_CASE("Linux packaging builds a deb for a product name with a space", "[ship][linux-package]") {
-+    if (!command_available("dpkg-deb"))
-+        SKIP("dpkg-deb is required to inspect generated deb archives");
-+
-+    TempDir temp("deb-space");
-+    auto build = temp.path / "build";
-+    auto bundle = build / "CLAP" / "Space Echo.clap";
-+    write_file(bundle, "clap");
-+
-+    auto output = temp.path / "Space Echo-1.0.0.deb";
-+    std::string message = "stale";
-+    REQUIRE(pulp::ship::create_deb("Space Echo", "1.0.0", build.string(), output.string(), "Pulp",
-+                                   {bundle.string()}, &message));
-+    REQUIRE(message.empty());
-+    auto control = run_sh("dpkg-deb --field " + quote(output));
-+    REQUIRE_THAT(control.stdout_output, ContainsSubstring("Package: space-echo\n"));
-+    REQUIRE_THAT(control.stdout_output, ContainsSubstring("Description: Space Echo audio plugin"));
-+    // Nothing in it links a library.
-+    REQUIRE(control.stdout_output.find("Depends:") == std::string::npos);
-+    auto contents = run_sh("dpkg-deb --contents " + quote(output));
-+    REQUIRE_THAT(contents.stdout_output, ContainsSubstring("root/root"));
-+}
-+
-+TEST_CASE("Linux packaging deb depends on what its binaries link", "[ship][linux-package]") {
-+    if (!command_available("dpkg-deb") || !command_available("dpkg-shlibdeps"))
-+        SKIP("dpkg-deb and dpkg-shlibdeps are required");
-+
-+    TempDir temp("deb-depends");
-+    auto build = temp.path / "build";
-+    auto bundle = build / "CLAP" / "Linked.clap";
-+    fs::create_directories(bundle.parent_path());
-+    fs::copy_file("/bin/ls", bundle); // any program that links the C library
-+
-+    auto output = temp.path / "linked.deb";
-+    std::string message;
-+    REQUIRE(pulp::ship::create_deb("Linked", "1.0.0", build.string(), output.string(), "Pulp",
-+                                   {bundle.string()}, &message));
-+    REQUIRE(message.empty());
-+    auto depends = run_sh("dpkg-deb --field " + quote(output) + " Depends");
-+    REQUIRE_THAT(depends.stdout_output, ContainsSubstring("libc6"));
-+    auto contents = run_sh("dpkg-deb --contents " + quote(output));
-+    REQUIRE(contents.stdout_output.find("shlibdeps") == std::string::npos);
-+}
-+
-+TEST_CASE("Linux packaging reports why a deb was not built", "[ship][linux-package]") {
-+    TempDir temp("deb-reason");
-+    auto build = temp.path / "build";
-+    auto bundle = build / "CLAP" / "Reason.clap";
-+    write_file(bundle, "clap");
-+    auto output = temp.path / "reason.deb";
-+    std::string message;
-+
-+    REQUIRE_FALSE(pulp::ship::create_deb("!", "1.0.0", build.string(), output.string(), "Pulp",
-+                                         {bundle.string()}, &message));
-+    REQUIRE_THAT(message, ContainsSubstring("no Debian package name"));
-+    REQUIRE_FALSE(fs::exists(build / "deb-staging"));
-+
-+    if (!command_available("dpkg-deb"))
-+        SKIP("dpkg-deb is required for the rest");
-+    REQUIRE_FALSE(pulp::ship::create_deb("Reason", "not a version", build.string(), output.string(),
-+                                         "Pulp", {bundle.string()}, &message));
-+    REQUIRE_THAT(message, ContainsSubstring("version"));
-+}
-+
- TEST_CASE("Linux packaging reports the host Debian architecture",
-           "[ship][linux-package][issue-3327]") {
-     // The .deb `Architecture:` field must reflect the build host, not the
 diff --git a/test/test_nsis_installer.cpp b/test/test_nsis_installer.cpp
 index 2d6c7eebfb076ef89b76f7932bd72c7d8f28cd83..97c231df227e42b8ccb2d5ced960e45699ae8eaf 100644
 --- a/test/test_nsis_installer.cpp
@@ -5381,70 +3064,6 @@ index 09c4b63da86e7bd53f5b497815060a6fa090ebfc..aad3d0607c3b69d98a873e53176ecb1a
  
      hot_reload.unset();
      CHECK_FALSE(format::ViewBridge::Options::hosted_editor().enable_hot_reload);
-diff --git a/tools/ci/documented_packages_smoke.sh b/tools/ci/documented_packages_smoke.sh
-new file mode 100755
-index 0000000000000000000000000000000000000000..5ea02112ef96d18b8c4e29ae0456a78e6f509808
---- /dev/null
-+++ b/tools/ci/documented_packages_smoke.sh
-@@ -0,0 +1,58 @@
-+#!/usr/bin/env bash
-+# documented_packages_smoke.sh SDK_PREFIX
-+#
-+# Builds a plug-in with an editor against an installed SDK in a clean Ubuntu
-+# container that has only the packages docs/guides/platforms/linux.md names,
-+# and runs the SDK's own `pulp doctor` check there. An SDK that needs a package
-+# the guide leaves out fails here, not on a new user's machine.
-+set -euo pipefail
-+
-+prefix=$(cd "$1" && pwd)
-+root=$(cd "$(dirname "$0")/../.." && pwd)
-+packages=$(sed -n 's/^sudo apt-get install \(build-essential .*\)$/\1/p' \
-+    "$root/docs/guides/platforms/linux.md" | head -1)
-+[ -n "$packages" ] || { echo "error: no package list in the Linux guide" >&2; exit 1; }
-+echo "documented packages: $packages"
-+
-+exec docker run --rm -i -v "$prefix:/sdk:ro" -e PACKAGES="$packages" ubuntu:24.04 bash -euo pipefail <<'IN'
-+export DEBIAN_FRONTEND=noninteractive
-+apt-get update -qq
-+apt-get install -y -qq --no-install-recommends $PACKAGES >/dev/null
-+mkdir -p /w/src && cd /w
-+cat > src/gain.cpp <<'CPP'
-+#include <pulp/format/processor.hpp>
-+struct Gain : pulp::format::Processor {
-+    pulp::format::PluginDescriptor descriptor() const override {
-+        return {.name = "Gain", .manufacturer = "Pulp", .bundle_id = "audio.pulp.smoke",
-+                .version = "1.0.0"};
-+    }
-+    void define_parameters(pulp::state::StateStore&) override {}
-+    void prepare(const pulp::format::PrepareContext&) override {}
-+    void process(pulp::audio::BufferView<float>&, const pulp::audio::BufferView<const float>&,
-+                 pulp::midi::MidiBuffer&, pulp::midi::MidiBuffer&,
-+                 const pulp::format::ProcessContext&) override {}
-+};
-+std::unique_ptr<pulp::format::Processor> make_gain() { return std::make_unique<Gain>(); }
-+CPP
-+cat > src/clap_entry.cpp <<'CPP'
-+#include <pulp/format/clap_entry.hpp>
-+std::unique_ptr<pulp::format::Processor> make_gain();
-+PULP_CLAP_PLUGIN(make_gain)
-+CPP
-+cat > CMakeLists.txt <<'CMAKE'
-+cmake_minimum_required(VERSION 3.24)
-+project(Gain VERSION 1.0.0 LANGUAGES C CXX)
-+set(CMAKE_CXX_STANDARD 20)
-+find_package(Pulp REQUIRED)
-+set(PULP_PLUGIN_ENTRY_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src")
-+pulp_add_plugin(Gain SOURCES src/gain.cpp FORMATS CLAP PLUGIN_NAME "Gain"
-+    BUNDLE_ID audio.pulp.smoke MANUFACTURER Pulp VERSION 1.0.0)
-+CMAKE
-+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/sdk
-+cmake --build build --target Gain_CLAP -j4
-+module=$(find build -name '*.clap' -type f | head -1)
-+test -n "$module"
-+if ldd -r "$module" 2>&1 | grep -E 'not found|undefined symbol'; then exit 1; fi
-+/sdk/bin/pulp-cpp doctor --only "dev headers"
-+echo "OK: the documented packages build a plug-in with an editor."
-+IN
 diff --git a/tools/ci/offgate-lanes.json b/tools/ci/offgate-lanes.json
 index a86b618af578829cc37a03345667901115b1115c..b5d71729e99fc06d8976efde793c83fb8157dddc 100644
 --- a/tools/ci/offgate-lanes.json
@@ -5468,10 +3087,10 @@ index a86b618af578829cc37a03345667901115b1115c..b5d71729e99fc06d8976efde793c83fb
  }
 diff --git a/tools/ci/published_sdk_smoke.ps1 b/tools/ci/published_sdk_smoke.ps1
 new file mode 100644
-index 0000000000000000000000000000000000000000..1bfb144acca79cc2cdc7edae8f82d1fb6a0e42ff
+index 0000000000000000000000000000000000000000..04d791cdf7f104906467a60fc1959aed54be4928
 --- /dev/null
 +++ b/tools/ci/published_sdk_smoke.ps1
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,133 @@
 +# published_sdk_smoke.ps1
 +#
 +# Runs every ```powershell block of docs/guides/platforms/windows-sdk.md in
@@ -5574,8 +3193,11 @@ index 0000000000000000000000000000000000000000..1bfb144acca79cc2cdc7edae8f82d1fb
 +$plugins = Get-ChildItem build\VST3, build\CLAP -Recurse -Include *.vst3, *.clap -ErrorAction SilentlyContinue
 +if (-not $plugins) { Write-Error 'no plug-in in build\VST3 or build\CLAP'; exit 1 }
 +$plugins | ForEach-Object { $_.FullName }
-+if (Get-ChildItem build-ship -Recurse -Directory -Filter Debug -ErrorAction SilentlyContinue) {
-+    Write-Error 'pulp ship built a Debug plug-in'; exit 1
++# CMake's own compiler checks make Debug folders below CMakeFiles.
++$debug = Get-ChildItem build-ship -Recurse -Directory -Filter Debug -ErrorAction SilentlyContinue |
++    Where-Object { $_.FullName -notmatch '\\CMakeFiles\\' }
++if ($debug) {
++    Write-Error "pulp ship built a Debug plug-in: $($debug.FullName -join ', ')"; exit 1
 +}
 +$setup = Get-ChildItem artifacts -Filter *.exe | Select-Object -First 1
 +if (-not $setup) { Write-Error 'no installer in artifacts'; exit 1 }
@@ -5724,76 +3346,6 @@ index 0000000000000000000000000000000000000000..194b56f89eb3e2ebdd9f1d365cb87d39
 +    [ -n "$(find artifacts -type f | head -1)" ] || { echo "error: no package was made" >&2; exit 1; }
 +fi
 +echo "OK: the published SDK builds and packages a plug-in on $distro."
-diff --git a/tools/cli/cli_doctor_helpers.cpp b/tools/cli/cli_doctor_helpers.cpp
-index 6152659146f5625cb5b4f2e6440fb166ad42b1a1..8e1071b057516461d30a14c61a87522b0c27bfd5 100644
---- a/tools/cli/cli_doctor_helpers.cpp
-+++ b/tools/cli/cli_doctor_helpers.cpp
-@@ -590,24 +590,50 @@ std::vector<DoctorCheck> run_doctor_checks(const fs::path& active_root, bool sta
- #endif
- 
- #ifdef __linux__
--    if (doctor_check_matches_only_filter(only_filter, "ALSA dev headers")) {
--        DoctorCheck c{"ALSA dev headers", false, {}, {}};
--        int rc = std::system("pkg-config --exists alsa 2>/dev/null");
--        if (rc == 0) {
-+    // What building against the SDK needs besides a compiler. The Linux guide
-+    // (docs/guides/platforms/linux.md) lists the same packages, and CI builds
-+    // a plug-in on a machine with only those.
-+    struct DevPackages {
-+        const char* check;
-+        const char* includes; // preprocessed, because pkg-config may be absent
-+        const char* detail;
-+        const char* apt;
-+        const char* dnf;
-+        const char* pacman;
-+        const char* zypper;
-+    };
-+    static constexpr DevPackages kDevPackages[] = {
-+        {"ALSA dev headers", "#include <alsa/asoundlib.h>", "alsa/asoundlib.h", "libasound2-dev",
-+         "alsa-lib-devel", "alsa-lib", "alsa-devel"},
-+        {"X11 and fontconfig dev headers",
-+         "#include <X11/Xlib.h>\\n#include <fontconfig/fontconfig.h>",
-+         "for plug-ins with an editor", "libx11-dev libfontconfig-dev",
-+         "libX11-devel fontconfig-devel", "libx11 fontconfig", "libX11-devel fontconfig-devel"},
-+    };
-+    for (const auto& need : kDevPackages) {
-+        if (!doctor_check_matches_only_filter(only_filter, need.check))
-+            continue;
-+        DoctorCheck c{need.check, false, {}, {}};
-+        const std::string probe = std::string("printf '") + need.includes +
-+                                  "\\n' | ${CXX:-c++} -E -x c++ - >/dev/null 2>&1";
-+        if (std::system(probe.c_str()) == 0) {
-             c.passed = true;
--            c.detail = "libasound2-dev";
-+            c.detail = need.detail;
-         } else {
--            auto distro_id = exec_output("grep '^ID=' /etc/os-release 2>/dev/null | cut -d= -f2 | tr -d '\"'");
--            if (distro_id == "ubuntu" || distro_id == "debian" || distro_id == "pop" || distro_id == "mint")
--                c.fix = "sudo apt install libasound2-dev";
--            else if (distro_id == "fedora" || distro_id == "rhel" || distro_id == "centos")
--                c.fix = "sudo dnf install alsa-lib-devel";
--            else if (distro_id == "arch" || distro_id == "manjaro")
--                c.fix = "sudo pacman -S alsa-lib";
--            else if (distro_id == "opensuse" || distro_id == "sles")
--                c.fix = "sudo zypper install alsa-devel";
-+            const auto distro =
-+                exec_output("grep '^ID=' /etc/os-release 2>/dev/null | cut -d= -f2 | tr -d '\"'");
-+            if (distro == "ubuntu" || distro == "debian" || distro == "pop" ||
-+                distro == "linuxmint")
-+                c.fix = std::string("sudo apt install ") + need.apt;
-+            else if (distro == "fedora" || distro == "rhel" || distro == "centos")
-+                c.fix = std::string("sudo dnf install ") + need.dnf;
-+            else if (distro == "arch" || distro == "manjaro")
-+                c.fix = std::string("sudo pacman -S ") + need.pacman;
-+            else if (distro.starts_with("opensuse") || distro == "sles")
-+                c.fix = std::string("sudo zypper install ") + need.zypper;
-             else
--                c.fix = "Install ALSA development headers (check your distro's package manager)";
-+                c.fix = std::string("Install the development packages for ") + need.check +
-+                        " (Debian names: " + need.apt + ")";
-         }
-         checks.push_back(c);
-     }
 diff --git a/tools/cli/cli_sdk.cpp b/tools/cli/cli_sdk.cpp
 index 2a871da159b434b00a25158cda8585b4331094b0..474588053c721ac90f78a2d12595faa0f57ec9f8 100644
 --- a/tools/cli/cli_sdk.cpp
@@ -5903,7 +3455,7 @@ index 165d1bb4b1a509ae08e5c962251d8ccd85cae6ec..660e4d5b3c2ae640d5ff085b6a323666
          download_cmd = "curl -fSL -o " + sdk_cache.string() + " " + url;
  #endif
 diff --git a/tools/cli/cmd_ship.cpp b/tools/cli/cmd_ship.cpp
-index 154eca823b675a465bb80a1746543cf010df6917..8cf1b3f5c6d4ed73a6ebcb5cc42d588d4203e2d4 100644
+index b43143fd91d7c366d70e4bd222356b9cca927969..8cf1b3f5c6d4ed73a6ebcb5cc42d588d4203e2d4 100644
 --- a/tools/cli/cmd_ship.cpp
 +++ b/tools/cli/cmd_ship.cpp
 @@ -6,6 +6,7 @@
@@ -6105,15 +3657,7 @@ index 154eca823b675a465bb80a1746543cf010df6917..8cf1b3f5c6d4ed73a6ebcb5cc42d588d
          config.output_path = (artifacts / (product_name + "-" + version + "-setup.exe")).string();
  
          auto license = root / "LICENSE.md";
-@@ -1736,13 +1810,17 @@ static int ship_package_impl(const std::vector<std::string>& args,
-         // first-party helper in ship/platform/linux/package_linux.cpp. The
-         // macOS pkgbuild/dmg path below is Apple-only (`pkgbuild`/`hdiutil`
-         // don't exist on Linux), so falling through to it previously yielded
--        // nothing usable. `.tar.gz` is the fallback when `dpkg-deb` is absent.
-+        // nothing usable. `.tar.gz` is the fallback when that fails.
-         {
-             // AppImage path (`--format appimage`): wraps a standalone
-             // executable, not the plugin bundles. The caller points at the
+@@ -1743,6 +1817,10 @@ static int ship_package_impl(const std::vector<std::string>& args,
              // built binary with `--binary` (the plugin-centric build_dir has no
              // standardized standalone location to auto-discover).
              if (format == "appimage") {
@@ -6124,7 +3668,7 @@ index 154eca823b675a465bb80a1746543cf010df6917..8cf1b3f5c6d4ed73a6ebcb5cc42d588d
                  if (binary_path.empty() || !fs::exists(binary_path)) {
                      std::cerr << "Error: --format appimage needs --binary <path-to-standalone-executable>"
                                << (binary_path.empty() ? "" : " (not found: " + binary_path + ")") << "\n";
-@@ -1765,34 +1843,62 @@ static int ship_package_impl(const std::vector<std::string>& args,
+@@ -1765,18 +1843,38 @@ static int ship_package_impl(const std::vector<std::string>& args,
              // scanned bytes are exactly the packaged bytes.
              const auto selected_linux_artifacts =
                  pulp::cli::linux_package_bundles(build_dir, product_filter);
@@ -6169,21 +3713,21 @@ index 154eca823b675a465bb80a1746543cf010df6917..8cf1b3f5c6d4ed73a6ebcb5cc42d588d
                  rc != 0)
                  return rc;
  
-             auto deb_path = artifacts / (product_name + "-" + version + ".deb");
+@@ -1784,18 +1882,23 @@ static int ship_package_impl(const std::vector<std::string>& args,
              std::cout << "Packaging " << product_name << " (Linux → .deb)...\n";
-+            std::string deb_message;
+             std::string deb_message;
              if (pulp::ship::create_deb(product_name, version, build_dir.string(), deb_path.string(),
--                                       "Pulp", linux_bundle_args)) {
+-                                       "Pulp", linux_bundle_args, &deb_message)) {
 +                                       manufacturer, linux_bundle_args, &deb_message, standalones,
 +                                       extra_files)) {
-+                if (!deb_message.empty())
-+                    std::cerr << "  Warning: " << deb_message << "\n";
+                 if (!deb_message.empty())
+                     std::cerr << "  Warning: " << deb_message << "\n";
                  std::cout << "  Created " << deb_path.string() << "\n";
                  return 0;
              }
  
--            std::cerr << "  .deb creation failed (is dpkg-deb installed?) — "
--                         "writing .tar.gz fallback\n";
+-            std::cerr << "  .deb creation failed: " << deb_message
+-                      << "\n  Writing a .tar.gz instead\n";
 +            std::cerr << "  .deb creation failed: " << deb_message << "\n";
 +            if (!extra_files.empty()) {
 +                std::cerr << "  A .tar.gz cannot place --add-file files; no package written\n";
@@ -6793,24 +4337,6 @@ index eac9aa5eb330641ab0538ed78d58adc40ef92f24..7d15ac43d764579028c41e2bc8924c4e
  #else
      auto dl = pulp::platform::exec("curl", {"-sSfL", "-o", archive_path.string(), url}, 300000);
  #endif
-diff --git a/tools/cmake/PulpAndroidOptions.cmake b/tools/cmake/PulpAndroidOptions.cmake
-index d3b6a766ff252ea0186ef70ea06d6926b4505103..39a50248e1546d0ca4e2d23e0917b282ad5c5078 100644
---- a/tools/cmake/PulpAndroidOptions.cmake
-+++ b/tools/cmake/PulpAndroidOptions.cmake
-@@ -11,3 +11,13 @@ if(ANDROID AND NOT PULP_ANDROID_UI)
-     set(PULP_ANDROID_UI_OFF TRUE)
-     add_compile_definitions(PULP_ANDROID_UI_OFF=1)
- endif()
-+
-+# The app's screen drawn by an installed Vellum SDK. Only pulp-jni links the SDK:
-+# Pulp's own UI and GPU code stay out, so the app has one Skia and one Dawn.
-+if(ANDROID)
-+    option(PULP_ANDROID_VELLUM_UI "Link the Android app library against the Vellum SDK" OFF)
-+    if(PULP_ANDROID_VELLUM_UI AND PULP_ANDROID_UI)
-+        message(FATAL_ERROR "PULP_ANDROID_VELLUM_UI needs PULP_ANDROID_UI=OFF: "
-+            "the app can hold only one of Pulp's legacy UI host and Vellum")
-+    endif()
-+endif()
 diff --git a/tools/cmake/PulpLinkObjects.cmake b/tools/cmake/PulpLinkObjects.cmake
 index a659f302a288ff8e8cbfe3f0c6bd688e96b78c39..e880835138f98136e55ef89d24df8d737e6c841c 100644
 --- a/tools/cmake/PulpLinkObjects.cmake
@@ -6974,18 +4500,6 @@ index 0c9fa641f4eefe74d839f4f44fdc31ef1f26a51e..23605e3a5c9f3134f8b7a3df06f31cd1
      if(_pulp_lite_editor)
          target_compile_definitions(${target} PRIVATE PULP_VIEW_LITE_HOST=1)
          target_sources(${target} PRIVATE
-diff --git a/tools/cmake/PulpVellumResolve.cmake b/tools/cmake/PulpVellumResolve.cmake
-index 3844432721cd198c9438aef2f0f2c54081918fb0..166f2496bb0b5111474a4dfce52345d8c2ada623 100644
---- a/tools/cmake/PulpVellumResolve.cmake
-+++ b/tools/cmake/PulpVellumResolve.cmake
-@@ -56,6 +56,7 @@ set(_PULP_VELLUM_REQUEST_OPTIONS
-     PULP_ENABLE_PULP_VELLUM_RENDERER3D
-     PULP_ENABLE_PULP_VELLUM_GRAPH
-     PULP_UI_FROM_VELLUM_IN_TREE
-+    PULP_ANDROID_VELLUM_UI
-     CACHE INTERNAL "")
- 
- # _pulp_vellum_requested(<out-any> <out-explicit-list>)
 diff --git a/tools/install/SHA256SUMS b/tools/install/SHA256SUMS
 index 840dd7c7e68f15969bbe7bc40d358d882fc6ef82..f8443305b7f285b9b6c499552775e401c584ef8e 100644
 --- a/tools/install/SHA256SUMS
@@ -7256,94 +4770,6 @@ index d4fae2f8301f7f24f3edb5ec31e0316860b90f62..af2d912f063fad1a0da2c1e594462728
                  },
                  indent=2,
              )
-diff --git a/tools/scripts/test_android_surface_runtime_contract.py b/tools/scripts/test_android_surface_runtime_contract.py
-index b72b737ac55ae58daa0381c650bd8324b663c7a3..c54f2360fc102973e6ad23b5e6b3a3997d994aae 100644
---- a/tools/scripts/test_android_surface_runtime_contract.py
-+++ b/tools/scripts/test_android_surface_runtime_contract.py
-@@ -28,6 +28,10 @@ KOTLIN = (
- ).read_text(encoding="utf-8")
- CMAKE = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
- ANDROID_OPTIONS = (ROOT / "tools" / "cmake" / "PulpAndroidOptions.cmake").read_text(encoding="utf-8")
-+VELLUM_ANDROID = (ROOT / "integrations" / "pulp-vellum-android" / "CMakeLists.txt").read_text(
-+    encoding="utf-8"
-+)
-+VELLUM_RESOLVE = (ROOT / "tools" / "cmake" / "PulpVellumResolve.cmake").read_text(encoding="utf-8")
- UI_OFF_JNI = (ROOT / "core" / "platform" / "src" / "android" / "ui_off_jni.cpp").read_text(
-     encoding="utf-8"
- )
-@@ -135,6 +139,21 @@ class SurfaceRuntimeOwnershipContract(unittest.TestCase):
-         ):
-             self.assertIn(f"Java_com_pulp_render_PulpSurfaceView_{name}", UI_OFF_JNI)
- 
-+    def test_vellum_ui_is_opt_in_and_excludes_the_legacy_host(self) -> None:
-+        self.assertIn("option(PULP_ANDROID_VELLUM_UI", ANDROID_OPTIONS)
-+        self.assertIn("PULP_ANDROID_VELLUM_UI AND PULP_ANDROID_UI", ANDROID_OPTIONS)
-+        # Asking for the UI asks for the SDK, through the one resolver.
-+        self.assertIn("    PULP_ANDROID_VELLUM_UI\n", VELLUM_RESOLVE)
-+        self.assertIn(
-+            "    if(PULP_ANDROID_VELLUM_UI)\n"
-+            "        target_link_libraries(pulp-jni PRIVATE pulp-vellum-android)\n"
-+            "    endif()\n",
-+            CMAKE,
-+        )
-+        self.assertIn("find_package(Vellum CONFIG REQUIRED", VELLUM_ANDROID)
-+        self.assertIn("target_link_libraries(pulp-vellum-android INTERFACE", VELLUM_ANDROID)
-+        self.assertNotIn("pulp::", VELLUM_ANDROID)
-+
-     def test_ui_off_defines_every_declared_native(self) -> None:
-         # The APK export check runs only on push and nightly; this is the
-         # pre-merge half: each native the app declares has a UI-off definition.
-diff --git a/tools/scripts/test_nightly_full_build_workflow.py b/tools/scripts/test_nightly_full_build_workflow.py
-index 67692e56f1bd8e9588215f3eaa1fc4c8f2760e36..e5a6a9dd49d2540a48f00686e4026015d4dbd733 100644
---- a/tools/scripts/test_nightly_full_build_workflow.py
-+++ b/tools/scripts/test_nightly_full_build_workflow.py
-@@ -36,13 +36,32 @@ class NightlyBudgetTests(unittest.TestCase):
-         self.job = self.nightly["jobs"]["full-build"]
-         self.steps = steps(self.nightly, "full-build")
- 
-+    def test_picture_tests_get_their_python_packages_before_ctest(self) -> None:
-+        names = list(self.steps)
-+        step = self.steps["Install visual-analysis Python dependencies"]
-+        self.assertLess(names.index("Install visual-analysis Python dependencies"), names.index("test"))
-+        self.assertIn("tools/ci/install_visual_python_deps.sh", step["run"])
-+        # A pip outage must not cancel the night's test run.
-+        self.assertTrue(step["continue-on-error"])
-+
-+    def test_cmake_picks_a_python_the_locked_packages_support(self) -> None:
-+        names = list(self.steps)
-+        select = self.steps["Select Python"]
-+        self.assertTrue(select["uses"].startswith("actions/setup-python@"))
-+        version = str(select["with"]["python-version"])
-+        self.assertIn(version, ("3.12", "3.13", "3.14"))
-+        configure = next(n for n in names if n.startswith("Configure"))
-+        self.assertLess(names.index("Select Python"), names.index(configure))
-+
-     def test_job_budget_is_below_the_reaper_cutoff(self):
-         reaper = (WORKFLOWS / "stale-run-reaper.yml").read_text(encoding="utf-8")
-         cutoff = int(re.search(r"github\.event\.inputs\.in_progress_max_minutes \|\| '(\d+)'", reaper).group(1))
-         self.assertLess(self.job["timeout-minutes"], cutoff)
-         # Setup (checkout, deps, configure) took about 7 minutes; allow 13.
-         # Five more cover recording the result and uploading the diagnostics.
--        budget = self.steps["build"]["timeout-minutes"] + self.steps["test"]["timeout-minutes"] + 13 + 5
-+        limits = {name: step["timeout-minutes"] for name, step in self.steps.items() if "timeout-minutes" in step}
-+        self.assertLessEqual({"build", "test", "Install visual-analysis Python dependencies"}, set(limits))
-+        budget = sum(limits.values()) + 13 + 5
-         self.assertLessEqual(budget, self.job["timeout-minutes"])
-         # The reaper counts from the run's start, and the report job starts
-         # after the slowest shard: a shard that runs out its budget must still
-diff --git a/tools/scripts/test_release_artifact_contents.py b/tools/scripts/test_release_artifact_contents.py
-index af20dd30255e0b44a158cce0062aa2286e92158c..209a78b23c1cc2c514cdf2d21b4b3c936faa19f1 100644
---- a/tools/scripts/test_release_artifact_contents.py
-+++ b/tools/scripts/test_release_artifact_contents.py
-@@ -210,7 +210,7 @@ def interface_library_targets_from_text(text: str) -> set[str]:
- # target counts as header-only. A source directory missing from this list fails
- # closed - its targets stay in the archive set and the release-matrix
- # comparison reports the drift.
--INTERFACE_TARGET_SOURCE_DIRS = ("core", "inspect", "ship", "tools")
-+INTERFACE_TARGET_SOURCE_DIRS = ("core", "inspect", "integrations", "ship", "tools")
- 
- 
- def interface_target_definition_files(root: Path = ROOT) -> list[Path]:
 diff --git a/tools/scripts/test_release_build_matrix.py b/tools/scripts/test_release_build_matrix.py
 index 45286a70e144fa44285e346e6877ccbbcc6df50b..d7e4957c8ed0c90ac0c7fff37ba862b7faae2a2c 100644
 --- a/tools/scripts/test_release_build_matrix.py
@@ -7435,18 +4861,6 @@ index aa937004b3295070ee2baa9621088dbe33e58eb1..8ef3a4cf9c7585fb838b4d674b5c602d
      def test_release_job_checksums_and_publishes_in_one_job(self) -> None:
          generate = "release_checksum_manifest.py generate"
          verify = "release_checksum_manifest.py verify"
-diff --git a/tools/scripts/test_visual_python_deps_step.py b/tools/scripts/test_visual_python_deps_step.py
-index 33d2f557db44df88d3225c4ae6058ae974b0c4b5..98714bfa4146fd2e77fdae5f14c32df8dee279c4 100755
---- a/tools/scripts/test_visual_python_deps_step.py
-+++ b/tools/scripts/test_visual_python_deps_step.py
-@@ -46,6 +46,7 @@ CTEST_JOBS = {
-     ".github/workflows/sanitizers.yml": ["build-asan", "build-tsan", "build-ubsan", "build-rtsan"],
-     # The two Linux legs of the nightly; both name their tree in $PULP_BUILD_DIR.
-     ".github/workflows/cross-platform-check.yml": ["$PULP_BUILD_DIR", "$PULP_BUILD_DIR"],
-+    ".github/workflows/nightly-full-build.yml": ["${BUILD_DIR}"],
- }
- REQUIREMENTS = REPO / "tools/motion/visual/requirements.txt"
- LOCK = REPO / "tools/motion/visual/requirements.lock"
 diff --git a/tools/templates/standalone/common/Testing.cmake.template b/tools/templates/standalone/common/Testing.cmake.template
 index 657a855271760ea8b20b7765cd1b639957e26e1f..a1d57d79965b961de1f4c18e8f49134c7b30b8d9 100644
 --- a/tools/templates/standalone/common/Testing.cmake.template
