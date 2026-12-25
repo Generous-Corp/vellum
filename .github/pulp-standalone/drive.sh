@@ -2,7 +2,7 @@
 # Drive an app with a real Vellum editor in the SDL window under Xvfb and a
 # window manager. Usage: drive.sh APP OUT_DIR
 set -uo pipefail
-# The title has a long dash, which xdotool cannot match in the C locale.
+# The titles are UTF-8.
 export LC_ALL=C.UTF-8
 app=$1; out=$2/shots; mkdir -p "$out"
 export VK_DRIVER_FILES VK_ICD_FILENAMES PULP_AUDIO_DEVICE=null
@@ -17,9 +17,9 @@ colours() { identify -format '%k colours, %wx%h' "$1"; }
 start() { # name
   "$app" > "$out/$1.log" 2>&1 & pid=$!
   id=""
-  for _ in $(seq 1 60); do id=$(xdotool search --onlyvisible --name "Pulp Vellum App" 2>/dev/null | head -1); [ -n "$id" ] && break; sleep 1; done
+  for _ in $(seq 1 60); do id=$(xwininfo -root -tree | awk '/"Pulp Vellum App/ {print $1; exit}'); [ -n "$id" ] && break; sleep 1; done
   [ -n "$id" ] || { echo "drive: no window"; xwininfo -root -tree | head -40; cat "$out/$1.log"; exit 1; }
-  sleep 6; xdotool windowactivate --sync "$id"
+  sleep 6; echo "drive: window $id"; timeout 10 xdotool windowactivate --sync "$id" || echo "drive: not activated"
 }
 shot() { import -window "$id" "$out/$1.png"; echo "shot $1: $(colours "$out/$1.png") $(xdotool getwindowgeometry "$id" | tr '\n' ' ')"; }
 stop() { # name
@@ -38,7 +38,7 @@ done
 xdotool click 4; sleep .5; shot 3-wheel
 xdotool windowsize "$id" $((WIDTH*3/2)) $((HEIGHT*3/2)); sleep 2; shot 4-larger
 xdotool key --clearmodifiers space; sleep .5
-xdotool key --clearmodifiers ctrl+comma; sleep 2; xdotool search --onlyvisible --name "" 2>/dev/null | while read -r w; do n=$(xdotool getwindowname "$w"); [ -n "$n" ] && echo "window: $n"; done
+xdotool key --clearmodifiers ctrl+comma; sleep 2; xwininfo -root -tree | grep -E '"(Pulp )?Vellum App|ettings' | sed 's/^ */window: /'
 import -window root "$out/5-root.png"
 stop first
 start second; shot 6-reopened; stop second
