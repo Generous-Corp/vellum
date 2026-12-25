@@ -364,3 +364,34 @@ jobs:
       - shell: bash
         working-directory: ${{ runner.temp }}
         run: bash "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps/fetch.sh" && bash "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps/windows-g.sh"
+  windows-h:
+    if: "contains(github.event.head_commit.message, '[h]')"
+    runs-on: windows-latest
+    timeout-minutes: 180
+    env: { FIX: fix-h }
+    steps:
+      - shell: bash
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - shell: bash
+        working-directory: ${{ runner.temp }}
+        run: bash "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps/fetch.sh" && bash "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps/windows-h.sh"
+      - shell: powershell
+        run: |
+          choco install nsis -y --no-progress | Select-Object -Last 2
+          $env:PULP_SMOKE_CLI = "$env:RUNNER_TEMP\a\cli.zip"; $env:PULP_SMOKE_SDK = "$env:RUNNER_TEMP\a\sdk.tgz"
+          & "$env:RUNNER_TEMP\pulp\tools\ci\published_sdk_smoke.ps1"
+          exit $LASTEXITCODE
+      - name: A marker in a packaged file must stop the package
+        shell: powershell
+        run: |
+          $demo = (Get-ChildItem "$env:RUNNER_TEMP\published-sdk" -Recurse -Depth 2 -Directory -Filter build-ship | Select-Object -First 1).Parent.FullName
+          Set-Location $demo
+          $dll = Get-ChildItem build-ship\CLAP -Filter *.clap | Select-Object -First 1
+          $dll.FullName
+          Add-Content -Path $dll.FullName -Value 'PULP_PARTIAL_REPAINT' -Encoding Ascii
+          $env:Path = "$env:USERPROFILE\.pulp\bin;${env:ProgramFiles(x86)}\NSIS;$env:Path"
+          & "$env:USERPROFILE\.pulp\bin\pulp.exe" ship package --version 1.0.1
+          "exit $LASTEXITCODE"
+          if ($LASTEXITCODE -eq 0) { exit 1 } else { exit 0 }
