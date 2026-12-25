@@ -4,7 +4,10 @@
 using first_frame_latency::json_string;
 
 int main() {
-    CHECK(json_string("Metal \"GPU\" \\ adapter") == R"("Metal \"GPU\" \\ adapter")");
+    // Held outside CHECK: MSVC's preprocessor cannot stringize a raw literal
+    // holding quotes and backslashes.
+    const std::string adapter = R"("Metal \"GPU\" \\ adapter")";
+    CHECK(json_string("Metal \"GPU\" \\ adapter") == adapter);
     constexpr char hex[] = "0123456789abcdef";
     for (int code = 0; code < 0x20; ++code) {
         std::string expected = R"("\u00)";
