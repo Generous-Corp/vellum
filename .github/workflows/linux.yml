@@ -232,11 +232,23 @@ jobs:
           p = sys.argv[1]; s = open(p).read(); a = "        (void)cut_off_views();\n"
           assert s.count(a) == 1; open(p, "w").write(s.replace(a, ""))
           PY
-          git diff "$h"; build; rc=0
-          "$exe" "$t" > "$RUNNER_TEMP/c1.txt" 2>&1 || rc=$?
-          grep -aE -A6 "FAILED:|test cases:|assertions:" "$RUNNER_TEMP/c1.txt" | head -60
-          echo "WIRING control 1 (line in ~Editor() removed): exit $rc"
-          test "$rc" != 0; grep -aqE "FAILED:" "$RUNNER_TEMP/c1.txt"; git checkout -q -- "$h"
+          python3 -I - integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp <<'PY'
+          import sys
+          p = sys.argv[1]; s = open(p).read()
+          for a, b in (("GENERATE('d', 'x', 'n')", 'std::getenv("ASKED")[0]'), ("GENERATE(0, 1, 2, 3)", 'std::atoi(std::getenv("LEAVING"))'),
+                       ("#include <functional>\n", "#include <functional>\n#include <cstdlib>\n")):
+              assert s.count(a) == 1, a
+              s = s.replace(a, b)
+          open(p, "w").write(s)
+          PY
+          each() { # each LABEL [command]: every case in a process of its own
+            local l=$1; shift; for a in d x; do for n in 0 1 2 3; do rc=0
+              ASKED=$a LEAVING=$n "$@" "$exe" "$t" -s > "$RUNNER_TEMP/c-$l-$a$n.txt" 2>&1 || rc=$?
+              echo "WIRING $l asked=$a leaving=$n: exit $rc, failed checks $(grep -acE "FAILED:" "$RUNNER_TEMP/c-$l-$a$n.txt" || true), invalid $(grep -acE "Invalid (read|write)" "$RUNNER_TEMP/c-$l-$a$n.txt" || true)"
+            done; done; }
+          git diff "$h"; build; each control1
+          grep -haE -A3 "FAILED:" "$RUNNER_TEMP"/c-control1-*.txt | head -60 || true
+          grep -lqaE "FAILED:" "$RUNNER_TEMP"/c-control1-*.txt; git checkout -q -- "$h"
           # 2: the end of the views is asked for before the end of the editor. Must show under valgrind.
           python3 -I - "$h" <<'PY'
           import sys
@@ -247,12 +259,11 @@ jobs:
           open(p, "w").write(s)
           PY
           git diff "$h"; build
-          rc=0; "$exe" "$t" > "$RUNNER_TEMP/c2.txt" 2>&1 || rc=$?; echo "WIRING control 2 (null view asked first), plain: exit $rc"
-          if [ "$ARCH" = x64 ]; then rc=0
-            valgrind --smc-check=all --num-callers=40 --undef-value-errors=no --error-exitcode=99 --show-mismatched-frees=no "$exe" "$t" > "$RUNNER_TEMP/c2.txt" 2>&1 || rc=$?
-            grep -aE -A8 "Invalid (read|write)" "$RUNNER_TEMP/c2.txt" | head -40 | cut -c1-220
-            echo "WIRING control 2, valgrind: exit $rc, invalid $(grep -acE "Invalid (read|write)" "$RUNNER_TEMP/c2.txt" || true)"
-            grep -aqE "Invalid (read|write)" "$RUNNER_TEMP/c2.txt"; fi
+          each control2
+          if [ "$ARCH" = x64 ]; then
+            each control2-valgrind valgrind --smc-check=all --num-callers=40 --undef-value-errors=no --error-exitcode=99 --show-mismatched-frees=no
+            grep -aE -A8 "Invalid (read|write)" "$RUNNER_TEMP/c-control2-valgrind-d1.txt" | head -30 | cut -c1-220 || true
+            grep -lqaE "Invalid (read|write)" "$RUNNER_TEMP"/c-control2-valgrind-*.txt; fi
           git checkout -q -- "$h"
 
       - name: Put the hand-over back
