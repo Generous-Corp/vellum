@@ -802,31 +802,31 @@ class ExportListTests(unittest.TestCase):
                 mock.patch.object(pe, "run", side_effect=lambda cmd: nm if cmd[0] == "nm" else exports):
             return pe.main(argv)
 
-    def test_the_provider_may_export_only_so_many_weak_definitions(self) -> None:
-        self.assertEqual(self.weak_check(58), 0)
-        self.assertEqual(self.weak_check(pe.MAX_WEAK_EXPORTS), 0)
+    def test_the_provider_may_export_no_weak_definition(self) -> None:
+        self.assertEqual(self.weak_check(0), 0)
+        self.assertEqual(self.weak_check(1), 1)
         # A namespace-wide rule exported about 2,000.
-        self.assertEqual(self.weak_check(pe.MAX_WEAK_EXPORTS + 1), 1)
         self.assertEqual(self.weak_check(2090), 1)
         self.assertEqual(self.weak_check(2090, "--max-weak-exports", "3000"), 0)
 
     def test_the_two_weak_readers_must_agree(self) -> None:
         # A changed dyld_info listing would read as no weak exports and pass;
         # nm's view of the same image must agree with it.
-        self.assertEqual(self.weak_check(3, nm_weak=3), 0)
+        self.assertEqual(self.weak_check(3, "--max-weak-exports", "3", nm_weak=3), 0)
         self.assertEqual(self.weak_check(0, nm_weak=3), 2)
         self.assertEqual(self.weak_check(3, nm_weak=0), 2)
 
     def test_a_weak_private_extern_is_not_an_export(self) -> None:
         # nm can list a retained weak definition the provider keeps hidden;
         # dyld_info does not export it, so the two readers still agree.
-        self.assertEqual(self.weak_check(3, nm_private=2), 0)
+        self.assertEqual(self.weak_check(3, "--max-weak-exports", "3", nm_private=2), 0)
         self.assertEqual(self.weak_check(0, nm_private=4), 0)
         # An exported weak definition nm sees and dyld_info misses still fails.
         self.assertEqual(self.weak_check(0, nm_weak=1, nm_private=2), 2)
 
-    def test_a_weak_thread_local_is_left_to_dyld_info(self) -> None:
-        # dyld_info lists a thread-local variable as [per-thread], not weak.
+    def test_a_weak_thread_local_is_refused(self) -> None:
+        # dyld_info lists a thread-local variable as [per-thread], not weak, but
+        # one is enough to put the provider in dyld's weak search.
         tlv = "0000000000003000 (__DATA,__thread_vars) weak external __ZN6vellum3tlvE\n"
         out = ("x [arm64]:\n    -exports:\n        offset      symbol\n"
                "        0x00003000  __ZN6vellum3tlvE [per-thread]\n"
@@ -839,7 +839,8 @@ class ExportListTests(unittest.TestCase):
                 mock.patch.object(pe, "map_definitions", return_value={VIEW}), \
                 mock.patch.object(pe, "needed", return_value={VIEW}), \
                 mock.patch.object(pe, "run", side_effect=lambda cmd: tlv if cmd[0] == "nm" else out):
-            self.assertEqual(pe.main(argv), 0)
+            self.assertEqual(pe.main(argv), 1)
+            self.assertEqual(pe.main([*argv, "--max-weak-exports", "1"]), 0)
 
     def test_only_weak_definitions_count(self) -> None:
         out = ("x [arm64]:\n    -exports:\n        offset      symbol\n"
@@ -951,10 +952,14 @@ class LinkedControlTests(unittest.TestCase):
             provider = Path(argv[argv.index("--provider") + 1])
             return pe.main(argv), pe.image_exports(provider, platform.machine())
 
-    def test_the_shared_static_exported_passes(self) -> None:
-        status, exported = self.run_check([KEEP, STATIC_SYMBOL])
+    def test_the_shared_static_exported_is_covered_but_refused_as_weak(self) -> None:
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            status, exported = self.run_check([KEEP, STATIC_SYMBOL])
         self.assertIn(STATIC_SYMBOL, exported)
-        self.assertEqual(status, 0)
+        self.assertIn("consumer(s) covered", stderr.getvalue())
+        self.assertIn("exports 1 weak definitions", stderr.getvalue())
+        self.assertEqual(status, 1)
 
     def test_a_shared_static_stripped_from_the_provider_still_fails(self) -> None:
         # Only keep() is exported: dead-stripping removes bump() and the
@@ -1023,6 +1028,175 @@ int main() { return vellum::keep() + vellum::later(); }
         self.assertIn(BUMP, exported)
         self.assertNotIn(STATIC_SYMBOL, exported)
         self.assertEqual(status, 1)
+
+    # Two versions of a class defined in one source file. The older one's vtable
+    # is weak and has another virtual function in the slot where the later one
+    # has ready(). anchor() out of line would make the later one's strong, and
+    # sits in the slot where the older one has ready().
+    SURFACE_SOURCE = """\
+namespace vellum {
+int keep() { return 1; }
+inline int shared = 0;
+int* share() { return &shared; }
+struct Surface { %s virtual int ready() { return 1; } %s };
+%s
+__attribute__((optnone, noinline)) int ask(Surface* surface) { return surface->ready(); }
+}
+extern "C" int vellum_%s_ready() { return vellum::ask(new vellum::Surface); }
+"""
+    OLDER = ("virtual int removed() { return 0; }", "", "")
+    LATER_WEAK = ("", "", "")
+    LATER_STRONG = ("", "virtual int anchor();", "int Surface::anchor() { return 0; }")
+    TWO_PROVIDERS_HOST = """\
+#include <dlfcn.h>
+#include <cstdio>
+int main(int, char** argv) {
+    void* first = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+    void* second = dlopen(argv[2], RTLD_NOW | RTLD_LOCAL);
+    if (!first || !second) { std::puts(dlerror()); return 2; }
+    std::printf("%d%d\\n", ((int (*)())dlsym(first, "ready"))(),
+                ((int (*)())dlsym(second, "ready"))());
+}
+"""
+    WEAK_VTABLES = "__ZTVN6vellum*\n"
+    WEAK_SHARED = "__ZN6vellum6sharedE\n"
+
+    def two_providers(self, *versions: tuple[tuple[str, str, str], str]) -> str:
+        """Whether each provider version finds its own surface ready, as one
+        digit each, when a host opens a plug-in linked to each, in this order,
+        in one process. A version is its source and the export rules it adds."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            plugins = []
+            for index, (source, extra_rules) in enumerate(versions):
+                name = f"v{index}"
+                (root / "rules").write_text(pe.render(set()) + extra_rules, encoding="utf-8")
+                (root / f"{name}.cpp").write_text(self.SURFACE_SOURCE % (*source, name), encoding="utf-8")
+                subprocess.run(["clang++", "-std=c++17", "-O1", "-c", str(root / f"{name}.cpp"),
+                                "-o", str(root / f"{name}.o")], check=True, capture_output=True)
+                subprocess.run(["libtool", "-static", "-o", str(root / f"{name}.a"), str(root / f"{name}.o")],
+                               check=True, capture_output=True)
+                self.assertEqual(pe.main(["link-list", "--rules", str(root / "rules"), "--out",
+                                          str(root / f"{name}.exports"), str(root / f"{name}.a")]), 0)
+                subprocess.run(["clang++", "-dynamiclib", str(root / f"{name}.o"), "-o",
+                                str(root / f"{name}.dylib"), "-Wl,-dead_strip",
+                                f"-Wl,-exported_symbols_list,{root / f'{name}.exports'}"],
+                               check=True, capture_output=True)
+                (root / "plugin.cpp").write_text(f'extern "C" int vellum_{name}_ready();\n'
+                                                 f'extern "C" int ready() {{ return vellum_{name}_ready(); }}\n',
+                                                 encoding="utf-8")
+                plugins.append(str(root / f"{name}.plugin"))
+                subprocess.run(["clang++", "-bundle", str(root / "plugin.cpp"), "-o", plugins[-1],
+                                str(root / f"{name}.dylib")], check=True, capture_output=True)
+            (root / "host.cpp").write_text(self.TWO_PROVIDERS_HOST, encoding="utf-8")
+            subprocess.run(["clang++", "-std=c++17", str(root / "host.cpp"), "-o", str(root / "host")],
+                           check=True, capture_output=True)
+            return subprocess.run([str(root / "host"), *plugins], check=True, capture_output=True,
+                                  text=True).stdout.strip()
+
+    def test_a_later_provider_keeps_its_vtables_beside_an_older_one(self) -> None:
+        older = (self.OLDER, self.WEAK_VTABLES)
+        self.assertEqual(self.two_providers(older, (self.LATER_WEAK, "")), "11")
+        # The control: a later provider that exports its weak vtable calls
+        # through the older one's, and its surface is not ready.
+        self.assertEqual(self.two_providers(older, (self.LATER_WEAK, self.WEAK_VTABLES)), "10")
+
+    def test_an_older_provider_keeps_its_vtables_beside_a_later_one(self) -> None:
+        older = (self.OLDER, self.WEAK_VTABLES)
+        self.assertEqual(self.two_providers((self.LATER_STRONG, ""), older), "11")
+        # The control: one weak export of any name puts the later provider in
+        # dyld's search, and the older one's weak vtable finds its strong one.
+        self.assertEqual(self.two_providers((self.LATER_STRONG, self.WEAK_SHARED), older), "10")
+
+    # Across the provider's border: catch its exception by type, cast its knob to
+    # a mixin, and have it cast the consumer's widget to that mixin. The base is
+    # defined once, in the provider; the exception and the mixin are not.
+    BORDER_HEADER = """\
+#include <stdexcept>
+namespace vellum {
+struct Refused : std::runtime_error { using std::runtime_error::runtime_error; };
+struct View { virtual ~View(); };
+struct Shaded { virtual ~Shaded() = default; int shade = 1; };
+struct Knob : View, Shaded { ~Knob() override; };
+void refuse(); View* knob(); bool shaded(View*);
+}
+"""
+    BORDER_PROVIDER = """\
+namespace vellum {
+View::~View() = default;
+Knob::~Knob() = default;
+void refuse() { throw Refused("no"); }
+View* knob() { return new Knob; }
+bool shaded(View* view) { return dynamic_cast<Shaded*>(view) != nullptr; }
+}
+"""
+    BORDER_CONSUMER = """\
+#include <cstdio>
+struct Mine : vellum::View, vellum::Shaded {};
+int main() {
+    int caught = 0;
+    try { vellum::refuse(); } catch (const vellum::Refused&) { caught = 1; } catch (const std::exception&) {}
+    Mine mine;
+    std::printf("%d%d%d\\n", caught, dynamic_cast<vellum::Shaded*>(vellum::knob()) != nullptr, vellum::shaded(&mine));
+}
+"""
+
+    def border(self, arch: str, rules: str) -> tuple[str, list[str]]:
+        """The consumer's three results, one digit each (empty when this host
+        cannot run `arch`), and release_problems() of the provider."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "rules").write_text(rules, encoding="utf-8")
+            (root / "p.cpp").write_text(self.BORDER_HEADER + self.BORDER_PROVIDER, encoding="utf-8")
+            (root / "c.cpp").write_text(self.BORDER_HEADER + self.BORDER_CONSUMER, encoding="utf-8")
+            build = ["clang++", "-arch", arch, "-std=c++17", "-O1"]
+            for command in ([*build, "-c", str(root / "p.cpp"), "-o", str(root / "p.o")],
+                            ["libtool", "-static", "-o", str(root / "p.a"), str(root / "p.o")]):
+                subprocess.run(command, check=True, capture_output=True)
+            self.assertEqual(pe.main(["link-list", "--rules", str(root / "rules"), "--out",
+                                      str(root / "p.exports"), str(root / "p.a")]), 0)
+            for command in ([*build, "-dynamiclib", str(root / "p.o"), "-o", str(root / "p.dylib"), "-Wl,-dead_strip",
+                             f"-Wl,-exported_symbols_list,{root / 'p.exports'}"],
+                            [*build, str(root / "c.cpp"), str(root / "p.dylib"), "-o", str(root / "c")]):
+                subprocess.run(command, check=True, capture_output=True)
+            runs = subprocess.run(["/usr/bin/arch", f"-{arch}", "/usr/bin/true"], capture_output=True).returncode == 0
+            digits = subprocess.run([str(root / "c")], check=True, capture_output=True,
+                                    text=True).stdout.strip() if runs else ""
+            return digits, pe.release_problems(root / "p.dylib")
+
+    def test_types_match_across_the_border_and_the_provider_may_ship(self) -> None:
+        for arch in ("arm64", "x86_64"):
+            with self.subTest(arch=arch):
+                digits, problems = self.border(arch, pe.render(set()))
+                self.assertIn(digits, ("111", ""))
+                self.assertEqual(problems, [])
+
+    def test_intel_types_do_not_match_when_typeinfo_is_private(self) -> None:
+        # The control, and why Intel's weak typeinfo is allowed out.
+        rules = "".join(line + "\n" for line in pe.render(set()).splitlines()
+                        if line not in pe.TYPE_METADATA_PATTERNS)
+        self.assertIn(self.border("x86_64", rules)[0], ("000", ""))
+        self.assertIn(self.border("arm64", rules)[0], ("111", ""))
+
+    def test_a_weak_vtable_export_may_not_ship(self) -> None:
+        for arch in ("arm64", "x86_64"):
+            with self.subTest(arch=arch):
+                problems = self.border(arch, pe.render(set()) + self.WEAK_VTABLES)[1]
+                self.assertEqual(len(problems), 1)
+                # Refused and Shaded; the typeinfo Intel shares is not counted.
+                self.assertIn(f"the {arch} slice of p.dylib exports 2 weak definition(s)", problems[0])
+                self.assertIn("such as __ZTVN6vellum", problems[0])
+
+    def test_a_consumers_own_weak_vtable_is_not_needed_from_the_provider(self) -> None:
+        header = "namespace vellum { struct Shape { virtual ~Shape() {} virtual int sides() { return 3; } }; }\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            argv = self.build(Path(tmp), [KEEP],
+                              provider_source=header + "namespace vellum { int keep() { return 1; } "
+                                                       "Shape* make() { return new Shape; } }\n",
+                              consumer_source=header + "namespace vellum { int keep(); }\n"
+                                                       "vellum::Shape* volatile shape = new vellum::Shape;\n"
+                                                       "int main() { return vellum::keep() + shape->sides(); }\n")
+            self.assertEqual(pe.main(argv), 0)
 
     def test_a_shared_static_the_provider_keeps_private_fails(self) -> None:
         # bump() keeps the provider's copy alive but unexported: two copies.
@@ -1154,9 +1328,11 @@ class PublicApiTests(unittest.TestCase):
     def test_type_metadata_is_exported_by_pattern(self) -> None:
         rules = [r for r in pe.render({"__ZN6vellum7fixture13free_functionEi"}).splitlines()
                  if r and not r.startswith("#")]
-        for symbol in ("__ZTIN6vellum7fixture5ShapeE", "__ZTVN6vellum7fixture5ShapeE",
-                       "__ZTSN11gpu_runtime10GpuSurfaceE"):
+        for symbol in ("__ZTIN6vellum7fixture5ShapeE", "__ZTSN11gpu_runtime10GpuSurfaceE"):
             self.assertTrue(any(__import__("fnmatch").fnmatchcase(symbol, r) for r in rules), symbol)
+        # A pattern cannot tell a weak vtable from a strong one; link-list can.
+        for symbol in ("__ZTVN6vellum7fixture5ShapeE", "__ZTVN11gpu_runtime10GpuSurfaceE"):
+            self.assertFalse(any(__import__("fnmatch").fnmatchcase(symbol, r) for r in rules), symbol)
 class CommittedListTests(unittest.TestCase):
     def test_the_committed_list_matches_the_committed_manifests(self) -> None:
         self.assertEqual(pe.main(["write", "--check"]), 0)
