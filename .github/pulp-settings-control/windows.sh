@@ -12,12 +12,26 @@ bad=0
 timeout 300 "$window" 2>&1 | tail -20 || bad=1
 cat > ../shots.ps1 <<'P'
 Add-Type -AssemblyName System.Windows.Forms,System.Drawing
-foreach ($i in 1..40) {
+# Only the test window's own rectangle is captured.
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public struct R { public int Left, Top, Right, Bottom; }
+public static class W {
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowW(string c, string t);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+}
+"@
+[void][W]::SetProcessDPIAware()
+foreach ($i in 1..60) {
   Start-Sleep -Milliseconds 250
-  $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-  $m = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+  $h = [W]::FindWindowW($null, "Child"); $r = New-Object R
+  if ($h -eq [IntPtr]::Zero -or -not [W]::GetWindowRect($h, [ref]$r)) { continue }
+  $w = $r.Right - $r.Left; $t = $r.Bottom - $r.Top
+  if ($w -lt 100 -or $t -lt 100) { continue }
+  $m = New-Object System.Drawing.Bitmap $w, $t
   $g = [System.Drawing.Graphics]::FromImage($m)
-  $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+  $g.CopyFromScreen($r.Left, $r.Top, 0, 0, $m.Size)
   $m.Save("$($args[0])\win-{0:d2}.png" -f $i); $g.Dispose(); $m.Dispose()
 }
 P

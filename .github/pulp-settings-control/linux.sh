@@ -13,7 +13,7 @@ bad=0
 export native shots
 cat > ../native.sh <<'P'
 if [ -n "${PULP_TEST_WINDOW_MANAGER:-}" ]; then openbox & sleep 2; fi
-( for i in $(seq 40); do sleep 0.25; import -window root "$shots/${1}-$(printf %02d $i).png" 2>/dev/null; done ) &
+( for i in $(seq 40); do sleep 0.25; id=$(xdotool search --name '^Child$' 2>/dev/null | head -1); [ -z "$id" ] || import -window "$id" "$shots/${1}-$(printf %02d $i).png" 2>/dev/null; done ) &
 timeout 120 "$native" 2>&1 | grep -v '^\[pulp' | tail -40; rc=${PIPESTATUS[0]}
 kill %% 2>/dev/null; exit $rc
 P
