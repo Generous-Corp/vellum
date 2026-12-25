@@ -3,8 +3,8 @@
 # then break the window and require the native test to fail.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-base=d8441b6eaf0ef29e77f034f41aaeb2f1ca03c9b9
-native="the standalone hosts a real child window"
+base=776e51362667fe63f4324a764d55068ef97b300e
+native="the SDL window hosts a real child window"
 P=core/format/src/standalone_contract_editor_sdl
 step=$1
 if [ "$step" = fetch ]; then
@@ -85,7 +85,7 @@ consumer)
   # Install the SDK, hide the checkout, and build and run a project outside it.
   if [ "$2" = vellum ]; then
     # What Vellum's adapter still needs on Linux and is not on main yet.
-    git apply "$here/adapter-1.patch" "$here/adapter-2.patch"
+    git apply "$here/adapter-1.patch"
     # Pulp's Vellum-mode install under CMake 3, and its CLI under MSVC.
     git apply "$here/adapter-3.patch" "$here/adapter-4.patch" "$here/adapter-5.patch"
     args=(-DPULP_BUILD_TESTS=OFF -DPULP_ENABLE_GPU=ON -DVellum_DIR="$VELLUM_DIR"
@@ -132,6 +132,7 @@ consumer)
   if [ "${RUNNER_OS:-}" = Windows ]; then
     drive() { powershell -NoProfile -ExecutionPolicy Bypass -File "$here/drive.ps1" "$(cygpath -w "$1")" "$(cygpath -w "$work")" "$2"; }
     drive "$vellum_app" wheel || failed=1
+    drive "$vellum_app" again || failed=1
     drive "$text_app" text || failed=1
   else
     "$here/drive.sh" "$vellum_app" "$work" || failed=1
@@ -140,12 +141,13 @@ consumer)
   exit $failed ;;
 commits)
   # Each commit below the last one, by itself: it must build and pass.
-  for i in 1 2 3 4 5 6 7 8; do
+  for i in 1 2 3 4 5 6 7 8 9 10; do
     git reset -q --hard "$base"
     git apply --index "$here/commit-$i.patch"
     test "$(git write-tree)" = "$(tr -d '\r\n' < "$here/commit-$i.tree")"
     targets=(pulp-test-standalone-contract-editor-sdl)
-    { [ $i = 3 ] || [ $i -ge 7 ]; } && targets+=(pulp-test-group-core-standalone)
+    [ $i = 2 ] && targets=(pulp-test-group-core-standalone)
+    { [ $i = 3 ] || [ $i = 4 ] || [ $i = 8 ] || [ $i = 9 ]; } && targets+=(pulp-test-group-core-standalone)
     cmake --build build --parallel 4 --target "${targets[@]}" -- -k 0 > "commit-$i.log" 2>&1 || {
       grep -nE "error|FAILED|undefined|unresolved" "commit-$i.log" | cut -c1-400 | head -40; exit 1; }
     for t in "${targets[@]}"; do
@@ -154,5 +156,10 @@ commits)
       PULP_TEST_OFFSCREEN=1 "$exe" ${filter[@]+"${filter[@]}"} > "commit-$i-run.log" 2>&1 || { tail -40 "commit-$i-run.log"; exit 1; }
       echo "=== commit $i, $t: $(grep -E '^All tests' "commit-$i-run.log")"
     done
+    [ $i = 10 ] || continue
+    # The native test by itself, before the switch.
+    cmake --build build --parallel 4 --target pulp-test-standalone-contract-editor-sdl-native -- -k 0 > native.log 2>&1 || { tail -40 native.log; exit 1; }
+    ctest --test-dir build -R "$native" --no-tests=error -V > native-run.log 2>&1 || { tail -60 native-run.log; exit 1; }
+    echo "=== commit $i, native: $(grep 'tests passed' native-run.log)"
   done ;;
 esac

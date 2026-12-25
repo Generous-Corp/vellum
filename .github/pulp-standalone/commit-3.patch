@@ -1,21 +1,5 @@
-diff --git a/core/format/include/pulp/format/detail/standalone_contract_editor.hpp b/core/format/include/pulp/format/detail/standalone_contract_editor.hpp
-index 1f1e0c40b9..3ddc453cac 100644
---- a/core/format/include/pulp/format/detail/standalone_contract_editor.hpp
-+++ b/core/format/include/pulp/format/detail/standalone_contract_editor.hpp
-@@ -107,8 +107,9 @@ bool standalone_contract_editor_supported();
- 
- /// True when an editable text field in any of the app's windows has keyboard
- /// focus. A tool window that listens for keys app-wide asks this so typing
--/// into a field is never also played as notes. False on platforms without a
--/// native contract editor.
-+/// into a field is never also played as notes. Always false where the editor's
-+/// text fields are not native controls (Windows and Linux) and on platforms
-+/// without a native contract editor.
- bool standalone_text_input_has_focus();
- 
- /// Open the processor's contract editor in a native window and run until the
 diff --git a/core/format/src/standalone_contract_editor_mac.mm b/core/format/src/standalone_contract_editor_mac.mm
-index 21cfd14092..de722335a1 100644
+index 21cfd14092818d0b62140e14e18746d11c0a7517..de722335a1dd46c202977c25f99b3ea5463f4ffd 100644
 --- a/core/format/src/standalone_contract_editor_mac.mm
 +++ b/core/format/src/standalone_contract_editor_mac.mm
 @@ -9,9 +9,10 @@
@@ -120,10 +104,10 @@ index 21cfd14092..de722335a1 100644
  SEL menu_selector(StandaloneContractMenuItem::Role role) {
 diff --git a/core/format/src/standalone_contract_editor_rules.hpp b/core/format/src/standalone_contract_editor_rules.hpp
 new file mode 100644
-index 0000000000..8b848da5de
+index 0000000000000000000000000000000000000000..fd4561f83b45d93a2c66670686a1b7c3660ebff1
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_rules.hpp
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,75 @@
 +#pragma once
 +
 +// What every native window that hosts a standalone's contract editor decides
@@ -161,18 +145,15 @@ index 0000000000..8b848da5de
 +build_standalone_menu(const StandaloneContractEditorOptions& options, bool plugin_settings,
 +                      const std::string& name, StandaloneWindowActions actions) {
 +    using Role = StandaloneContractMenuItem::Role;
-+    // Spelled as bytes: a compiler told of no source encoding, as on Windows, may
-+    // write the character itself in the system's code page.
-+    const std::string ellipsis = "\xE2\x80\xA6";
 +    std::vector<StandaloneContractMenuItem> items;
 +    if (options.on_check_for_updates)
-+        items.push_back({Role::updates, "Check for Updates" + ellipsis, "", false,
-+                         options.on_check_for_updates});
++        items.push_back(
++            {Role::updates, "Check for Updates\u2026", "", false, options.on_check_for_updates});
 +    if (options.on_open_settings)
-+        items.push_back({Role::audio_settings, "Audio/MIDI Settings" + ellipsis, ",", false,
++        items.push_back({Role::audio_settings, "Audio/MIDI Settings\u2026", ",", false,
 +                         [open = options.on_open_settings] { open(); }});
 +    if (plugin_settings)
-+        items.push_back({Role::plugin_settings, name + " Settings" + ellipsis, ",", true,
++        items.push_back({Role::plugin_settings, name + " Settings\u2026", ",", true,
 +                         std::move(actions.open_plugin_settings)});
 +    for (auto* panel : options.panels) {
 +        const char shortcut = panel->shortcut();
@@ -204,10 +185,10 @@ index 0000000000..8b848da5de
 +} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_sdl_events.cpp b/core/format/src/standalone_contract_editor_sdl_events.cpp
 new file mode 100644
-index 0000000000..58c5146c9c
+index 0000000000000000000000000000000000000000..c7cddb4f12eaaf7aecc30603ed8ae02f35d70c38
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_sdl_events.cpp
-@@ -0,0 +1,308 @@
+@@ -0,0 +1,292 @@
 +#include "standalone_contract_editor_sdl_events.hpp"
 +
 +#include <pulp/format/contract_editor_session.hpp>
@@ -217,7 +198,6 @@ index 0000000000..58c5146c9c
 +#include <deque>
 +#include <fstream>
 +#include <mutex>
-+#include <string_view>
 +#include <thread>
 +#include <utility>
 +
@@ -409,21 +389,6 @@ index 0000000000..58c5146c9c
 +    return event;
 +}
 +
-+SdlAppKeys::SdlAppKeys(std::vector<StandaloneContractMenuItem> items,
-+                       std::function<void()> on_transport)
-+    : items_(std::move(items)), on_transport_(std::move(on_transport)) {
-+    constexpr std::string_view kEditingKeys = "acvxyz";
-+    for (auto& item : items_) {
-+        if (item.option_modifier || item.key.size() != 1 ||
-+            kEditingKeys.find(static_cast<char>(lowercase_ascii(
-+                static_cast<unsigned char>(item.key[0])))) == std::string_view::npos)
-+            continue;
-+        runtime::log_warn("Standalone: \"{}\" gets no shortcut, because Ctrl+{} edits text",
-+                          item.title, item.key);
-+        item.key.clear();
-+    }
-+}
-+
 +bool SdlAppKeys::take(ContractEditorSession& session, const EditorKeyEvent& event, char32_t base,
 +                      bool alt_graph) {
 +    if (event.key == EditorKey::space && event.modifiers == 0) {
@@ -518,10 +483,10 @@ index 0000000000..58c5146c9c
 +} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_sdl_events.hpp b/core/format/src/standalone_contract_editor_sdl_events.hpp
 new file mode 100644
-index 0000000000..985ba38e65
+index 0000000000000000000000000000000000000000..5218e12be436fc9ab9bcc26c41ffe163bcf7ac37
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_sdl_events.hpp
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,123 @@
 +#pragma once
 +
 +// What the contract-editor standalone's SDL loop needs besides a window: the
@@ -575,8 +540,7 @@ index 0000000000..985ba38e65
 +};
 +
 +/// Handle events until `frame_end`, or until `closed`, so the editor ticks at an
-+/// even rate however many events arrive. Past `frame_end` it still handles what
-+/// is waiting, once: SDL ends a poll at the events that came after it began.
++/// even rate however many events arrive.
 +void sdl_pump_until(SdlMainThreadTasks::Clock::time_point frame_end, const bool& closed,
 +                    const std::function<void(const SDL_Event&)>& handle);
 +
@@ -590,11 +554,11 @@ index 0000000000..985ba38e65
 +/// The keys the app acts on: Space is the transport key once the editor
 +/// forwards it, and Ctrl (with Alt for some) plus a menu item's key is that
 +/// item. There is no menu bar on these platforms, so the shortcut is the only
-+/// way to an item. Ctrl with A, C, V, X, Y or Z always stays with the editor: it
-+/// edits text there, so an item that asks for one of them gets no shortcut.
++/// way to an item.
 +class SdlAppKeys {
 +  public:
-+    SdlAppKeys(std::vector<StandaloneContractMenuItem> items, std::function<void()> on_transport);
++    SdlAppKeys(std::vector<StandaloneContractMenuItem> items, std::function<void()> on_transport)
++        : items_(std::move(items)), on_transport_(std::move(on_transport)) {}
 +
 +    /// Act on a key if it is the app's. True when it is: nothing else may act
 +    /// on it. `base` is the character of the key without modifiers, 0 for
@@ -648,7 +612,7 @@ index 0000000000..985ba38e65
 +} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_sdl_platform.cpp b/core/format/src/standalone_contract_editor_sdl_platform.cpp
 new file mode 100644
-index 0000000000..ea6e5ed293
+index 0000000000000000000000000000000000000000..ea6e5ed29350f3f7429fdd11daa8e559fe2e3552
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_sdl_platform.cpp
 @@ -0,0 +1,94 @@
@@ -748,7 +712,7 @@ index 0000000000..ea6e5ed293
 +} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_sdl_platform.hpp b/core/format/src/standalone_contract_editor_sdl_platform.hpp
 new file mode 100644
-index 0000000000..4ab6f2a2f9
+index 0000000000000000000000000000000000000000..4ab6f2a2f9e0e5baba309d17fb75418225f1bb36
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_sdl_platform.hpp
 @@ -0,0 +1,48 @@
@@ -802,10 +766,10 @@ index 0000000000..4ab6f2a2f9
 +} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_sdl_window.cpp b/core/format/src/standalone_contract_editor_sdl_window.cpp
 new file mode 100644
-index 0000000000..713c56e535
+index 0000000000000000000000000000000000000000..81d29e5f099450844f57ff56df20a9f0ddc16202
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_sdl_window.cpp
-@@ -0,0 +1,467 @@
+@@ -0,0 +1,400 @@
 +#include "standalone_contract_editor_sdl_window.hpp"
 +
 +#include "standalone_contract_editor_rules.hpp"
@@ -820,7 +784,6 @@ index 0000000000..713c56e535
 +
 +#include <algorithm>
 +#include <cmath>
-+#include <functional>
 +#include <optional>
 +#include <utility>
 +#include <vector>
@@ -872,9 +835,6 @@ index 0000000000..713c56e535
 +        apply_limits();
 +        resize_window(session_->size());
 +        SDL_SetWindowPosition(window_, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
-+        // The editor may look the window up over a display connection of its own,
-+        // so the display must have it, at its size, by now.
-+        SDL_SyncWindow(window_);
 +        parent_ = seams_.native_parent ? seams_.native_parent(window_) : sdl_native_parent(window_);
 +        if (!session_->attach(parent_)) {
 +            runtime::log_error("Standalone: the editor did not attach to its window");
@@ -957,16 +917,6 @@ index 0000000000..713c56e535
 +        default:
 +            break;
 +        }
-+    }
-+
-+    /// Take the size the window has now, ahead of the event that reports it.
-+    void follow_window() {
-+        int width = 0, height = 0;
-+        if (window_ != nullptr && session_ && !closing_ &&
-+            SDL_GetWindowSize(window_, &width, &height) &&
-+            (to_window(session_->size().width) != width ||
-+             to_window(session_->size().height) != height))
-+            window_resized(width, height);
 +    }
 +
 +    /// The editor's session, or null while there is none to call.
@@ -1083,36 +1033,6 @@ index 0000000000..713c56e535
 +    bool closing_ = false;
 +};
 +
-+/// Runs frames while the user holds the window's edge or title bar on Windows.
-+/// The system then keeps the thread in a loop of its own and SDL returns no
-+/// events, but it tells event watches, at timer rate, that the window wants
-+/// drawing. Without this the editor stands still until the button is let go.
-+class SdlLiveFrames {
-+  public:
-+    SdlLiveFrames(SDL_WindowID window, std::function<void()> frame)
-+        : window_(window), frame_(std::move(frame)) {
-+        SDL_AddEventWatch(&SdlLiveFrames::seen, this);
-+    }
-+    ~SdlLiveFrames() {
-+        SDL_RemoveEventWatch(&SdlLiveFrames::seen, this);
-+    }
-+    SdlLiveFrames(const SdlLiveFrames&) = delete;
-+    SdlLiveFrames& operator=(const SdlLiveFrames&) = delete;
-+
-+  private:
-+    static bool SDLCALL seen(void* self, SDL_Event* event) {
-+        const auto& live = *static_cast<SdlLiveFrames*>(self);
-+        // `data1` is 1 only inside that loop. A watch runs on whichever thread
-+        // sends the event.
-+        if (event->type == SDL_EVENT_WINDOW_EXPOSED && event->window.data1 == 1 &&
-+            event->window.windowID == live.window_ && SDL_IsMainThread())
-+            live.frame_();
-+        return true;
-+    }
-+    SDL_WindowID window_;
-+    std::function<void()> frame_;
-+};
-+
 +} // namespace
 +
 +bool run_sdl_contract_editor(Processor& processor, state::StateStore& store, EditorFactory& factory,
@@ -1196,30 +1116,7 @@ index 0000000000..713c56e535
 +    if (!options.headless && !closed)
 +        window.show();
 +
-+    using Clock = SdlMainThreadTasks::Clock;
-+    constexpr auto kFrame = std::chrono::microseconds(16667);
-+    auto frame_end = Clock::now() + kFrame;
-+    // True only while the loop waits for events: a frame run from inside one of
-+    // the editor's own calls would enter the editor twice.
-+    bool waiting = false;
-+    const SdlLiveFrames live_frames(SDL_GetWindowID(window.window()), [&] {
-+        const auto now = Clock::now();
-+        if (!waiting || closed || options.headless || now < frame_end)
-+            return;
-+        waiting = false;
-+        frame_end = now + kFrame;
-+        window.follow_window();
-+        tasks.run_due();
-+        if (!closed) {
-+            editor->tick();
-+            if (options.on_idle)
-+                options.on_idle();
-+        }
-+        waiting = true;
-+    });
-+
 +    const auto handle = [&](const SDL_Event& event) {
-+        waiting = false;
 +        const auto id = SDL_GetWindowID(window.window());
 +        if (event.type == SDL_EVENT_QUIT ||
 +            (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && event.window.windowID == id))
@@ -1229,16 +1126,16 @@ index 0000000000..713c56e535
 +                sdl_window_key(*editor, keys, event.key);
 +        } else if (event.type >= SDL_EVENT_WINDOW_FIRST && event.type <= SDL_EVENT_WINDOW_LAST)
 +            window.handle(event);
-+        waiting = true;
 +    };
 +
 +    bool ok = true;
 +    int frame = 0;
 +    int capture_at = -1;
++    using Clock = SdlMainThreadTasks::Clock;
++    constexpr auto kFrame = std::chrono::microseconds(16667);
++    auto frame_end = Clock::now() + kFrame;
 +    while (!closed) {
-+        waiting = true;
 +        sdl_pump_until(frame_end, closed, handle);
-+        waiting = false;
 +        // After a stall, carry on from now rather than catching up.
 +        frame_end = std::max(frame_end + kFrame, Clock::now());
 +        if (!closed)
@@ -1275,7 +1172,7 @@ index 0000000000..713c56e535
 +} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_sdl_window.hpp b/core/format/src/standalone_contract_editor_sdl_window.hpp
 new file mode 100644
-index 0000000000..fe503849e6
+index 0000000000000000000000000000000000000000..fe503849e6f7dd0deefa829d6531dc364dea8489
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_sdl_window.hpp
 @@ -0,0 +1,38 @@
@@ -1318,10 +1215,10 @@ index 0000000000..fe503849e6
 +
 +} // namespace pulp::format::detail
 diff --git a/test/cmake/core_runtime_canvas_signal_tests.cmake b/test/cmake/core_runtime_canvas_signal_tests.cmake
-index 9761c58edd..af681b033c 100644
+index 5238ad314a7303f81ff38f5f62aa2fb5e3341db9..6a2bd9caa6c0cc46380999e914930dacd6653ec9 100644
 --- a/test/cmake/core_runtime_canvas_signal_tests.cmake
 +++ b/test/cmake/core_runtime_canvas_signal_tests.cmake
-@@ -1378,6 +1378,27 @@ endif()
+@@ -1386,9 +1386,30 @@ endif()
  pulp_add_test_suite(pulp-test-standalone-settings-model GROUP pulp-test-group-core-standalone
      LIBRARIES ${PULP_TEST_STANDALONE})
  
@@ -1332,6 +1229,9 @@ index 9761c58edd..af681b033c 100644
 +    LIBRARIES ${PULP_TEST_STANDALONE}
 +    INCLUDE_DIRS ${CMAKE_SOURCE_DIR}/core/format/src)
 +
+ # Test signal source (sine tone, file playback)
+ pulp_add_test_suite(pulp-test-test-signal GROUP pulp-test-group-core-standalone
+     LIBRARIES ${PULP_TEST_STANDALONE})
 +# The SDL half of the contract-editor standalone, on SDL's dummy video driver.
 +# Compiled into the test, so a Mac build, whose standalone uses AppKit, checks
 +# the same code.
@@ -1346,12 +1246,12 @@ index 9761c58edd..af681b033c 100644
 +        INCLUDE_DIRS ${CMAKE_SOURCE_DIR}/core/format/src)
 +endif()
 +
- # Test signal source (sine tone, file playback)
- pulp_add_test_suite(pulp-test-test-signal GROUP pulp-test-group-core-standalone
-     LIBRARIES ${PULP_TEST_STANDALONE})
+ # Standalone editor chrome helpers. These never call StandaloneApp::start() or
+ # open a real audio device, so PROCESSORS remains a scheduling weight, not
+ # isolation.
 diff --git a/test/support/plain_contract_processor.hpp b/test/support/plain_contract_processor.hpp
 new file mode 100644
-index 0000000000..e19eee0fd1
+index 0000000000000000000000000000000000000000..e19eee0fd1c6c55abcf6f2da504eda4929260fb4
 --- /dev/null
 +++ b/test/support/plain_contract_processor.hpp
 @@ -0,0 +1,58 @@
@@ -1415,7 +1315,7 @@ index 0000000000..e19eee0fd1
 +} // namespace pulp::test_support
 diff --git a/test/test_standalone_contract_editor_rules.cpp b/test/test_standalone_contract_editor_rules.cpp
 new file mode 100644
-index 0000000000..5f50aebaca
+index 0000000000000000000000000000000000000000..fecd122d28050643bdbb03a9c94f50dad87cbccc
 --- /dev/null
 +++ b/test/test_standalone_contract_editor_rules.cpp
 @@ -0,0 +1,157 @@
@@ -1518,12 +1418,12 @@ index 0000000000..5f50aebaca
 +    REQUIRE(roles(items) == std::vector<Role>{Role::updates, Role::audio_settings,
 +                                              Role::plugin_settings, Role::panel, Role::panel,
 +                                              Role::quit});
-+    CHECK(items[0].title == "Check for Updates\xE2\x80\xA6");
++    CHECK(items[0].title == "Check for Updates\u2026");
 +    CHECK(items[0].key.empty());
-+    CHECK(items[1].title == "Audio/MIDI Settings\xE2\x80\xA6");
++    CHECK(items[1].title == "Audio/MIDI Settings\u2026");
 +    CHECK(items[1].key == ",");
 +    CHECK_FALSE(items[1].option_modifier);
-+    CHECK(items[2].title == "Synth Settings\xE2\x80\xA6");
++    CHECK(items[2].title == "Synth Settings\u2026");
 +    CHECK(items[2].key == ",");
 +    CHECK(items[2].option_modifier);
 +    CHECK(items[3].title == "Musical Typing");
@@ -1578,10 +1478,10 @@ index 0000000000..5f50aebaca
 +}
 diff --git a/test/test_standalone_contract_editor_sdl_events.cpp b/test/test_standalone_contract_editor_sdl_events.cpp
 new file mode 100644
-index 0000000000..ba4129cd0b
+index 0000000000000000000000000000000000000000..1203f4616dd3e7915cecdf991d239915930252e1
 --- /dev/null
 +++ b/test/test_standalone_contract_editor_sdl_events.cpp
-@@ -0,0 +1,275 @@
+@@ -0,0 +1,214 @@
 +// test_standalone_contract_editor_sdl_events.cpp: the contract-editor standalone's SDL loop
 +// without a window: its main-thread task queue, SDL keys as contract keys, and
 +// which keys the app acts on itself.
@@ -1654,36 +1554,6 @@ index 0000000000..ba4129cd0b
 +    // What was due is run at the end; what was still waiting is dropped.
 +    CHECK(ran == std::vector<std::string>{"now", "next", "soon", "at end"});
 +    CHECK_FALSE(MainThreadDispatcher::has_backend());
-+}
-+
-+TEST_CASE("a flood of events cannot keep the SDL standalone from its next tick",
-+          "[standalone][standalone-sdl-events]") {
-+    format::detail::SdlVideo video("dummy");
-+    REQUIRE(video.ok());
-+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
-+    const auto push = [] {
-+        SDL_Event event{.type = SDL_EVENT_USER};
-+        SDL_PushEvent(&event);
-+    };
-+    bool closed = false;
-+    int handled = 0;
-+    const auto late = SdlMainThreadTasks::Clock::now() - 1s;
-+
-+    // A late frame still takes everything that was waiting.
-+    for (int i = 0; i < 200; ++i)
-+        push();
-+    format::detail::sdl_pump_until(late, closed, [&](const SDL_Event&) { ++handled; });
-+    CHECK(handled == 200);
-+
-+    // Each event brings another. `closed` only ends a run that has failed.
-+    handled = 0;
-+    push();
-+    format::detail::sdl_pump_until(late, closed, [&](const SDL_Event&) {
-+        push();
-+        closed = ++handled > 100000;
-+    });
-+    CHECK_FALSE(closed);
-+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
 +}
 +
 +TEST_CASE("an SDL key becomes the contract's key event", "[standalone][standalone-sdl-events]") {
@@ -1803,37 +1673,6 @@ index 0000000000..ba4129cd0b
 +    session->detach();
 +}
 +
-+TEST_CASE("the SDL standalone leaves the editing shortcuts to the editor",
-+          "[standalone][standalone-sdl-events]") {
-+    test_support::reset_contract_recording();
-+    test_support::PlainContractProcessor processor;
-+    state::StateStore store;
-+    test_support::RecordingContractFactory factory;
-+    auto session = format::ContractEditorSession::create(
-+        processor, store, factory, {}, format::ContractEditorSession::IdleSource::host_driven);
-+    REQUIRE(session);
-+    int ran = 0;
-+    std::vector<format::detail::StandaloneContractMenuItem> items;
-+    for (const std::string key : {"a", "C", "v", "x", "y", "Z", "k"})
-+        items.push_back({Role::panel, key, key, false, [&ran] { ++ran; }});
-+    items.push_back({Role::panel, "with alt", "c", true, [&ran] { ++ran; }});
-+    SdlAppKeys keys(std::move(items), {});
-+    for (const char32_t letter : U"acvxyz")
-+        if (letter != 0)
-+            CHECK_FALSE(
-+                keys.take(*session, press(letter, format::editor_modifier_control), letter, false));
-+    CHECK(keys.take(*session, press(U'k', format::editor_modifier_control), U'k', false));
-+    CHECK(keys.take(*session,
-+                    press(U'c', format::editor_modifier_control | format::editor_modifier_alt),
-+                    U'c', false));
-+    bool closed = false;
-+    keys.run_pending(closed);
-+    CHECK(ran == 2);
-+    // The menu model says so too.
-+    CHECK(keys.items()[0].key.empty());
-+    CHECK(keys.items()[6].key == "k");
-+}
-+
 +TEST_CASE("the SDL standalone opens only the display it needs and gives back only its own use",
 +          "[standalone][standalone-sdl-events]") {
 +    using format::detail::SdlVideo;
@@ -1859,10 +1698,10 @@ index 0000000000..ba4129cd0b
 +}
 diff --git a/test/test_standalone_contract_editor_sdl_window.cpp b/test/test_standalone_contract_editor_sdl_window.cpp
 new file mode 100644
-index 0000000000..efdc2322b0
+index 0000000000000000000000000000000000000000..370b14289b5debbe9354c944f6f7f3bf785db64b
 --- /dev/null
 +++ b/test/test_standalone_contract_editor_sdl_window.cpp
-@@ -0,0 +1,502 @@
+@@ -0,0 +1,451 @@
 +// test_standalone_contract_editor_sdl_window.cpp: the contract-editor standalone's SDL window,
 +// on SDL's dummy video driver with a recording editor. No display is needed, so
 +// it runs on every desktop platform, macOS included, where the app itself uses
@@ -1885,7 +1724,6 @@ index 0000000000..efdc2322b0
 +#include <functional>
 +#include <memory>
 +#include <string>
-+#include <thread>
 +#include <utility>
 +#include <vector>
 +
@@ -2086,55 +1924,6 @@ index 0000000000..efdc2322b0
 +    CHECK(count_calls("set_size:480x360") == 1);
 +}
 +
-+TEST_CASE("an SDL standalone editor keeps drawing and resizing while the user drags the window",
-+          "[standalone][standalone-sdl-window]") {
-+    Run run;
-+    // What Windows does in a drag: it holds the main thread inside SDL's event
-+    // pump, and only event watches hear of the window.
-+    struct Drag {
-+        Run& run;
-+        int frames = 0;
-+        std::vector<long> told;
-+    } drag{run, 0, {}};
-+    const auto hold = [](void* data) {
-+        auto& d = *static_cast<Drag*>(data);
-+        const int before = d.run.frames;
-+        for (const int width : {500, 600, 700}) {
-+            const int height = width * 3 / 4; // the shape the editor keeps
-+            SDL_SetWindowSize(d.run.window, width, height);
-+            SDL_Delay(20);
-+            SDL_Event event{.type = SDL_EVENT_WINDOW_EXPOSED};
-+            event.window.data1 = 1;
-+            d.run.push(event);
-+            d.told.push_back(
-+                count_calls("set_size:" + std::to_string(width) + "x" + std::to_string(height)));
-+        }
-+        d.frames = d.run.frames - before;
-+    };
-+    int nested = -1;
-+    std::thread system;
-+    run.on_frame = [&](int frame) {
-+        if (frame == 2)
-+            system = std::thread([&] { SDL_RunOnMainThread(hold, &drag, true); });
-+        // The same event from inside the editor's own frame runs no other.
-+        if (frame == 10) {
-+            SDL_Delay(20);
-+            SDL_Event event{.type = SDL_EVENT_WINDOW_EXPOSED};
-+            event.window.data1 = 1;
-+            run.push(event);
-+            nested = run.frames - frame;
-+            run.close();
-+        }
-+    };
-+    const bool ran = run();
-+    if (system.joinable())
-+        system.join();
-+    REQUIRE(ran);
-+    CHECK(drag.frames == 3);
-+    CHECK(drag.told == std::vector<long>{1, 1, 1});
-+    CHECK(nested == 0);
-+}
-+
 +TEST_CASE("an SDL standalone window keeps its size when the editor refuses its own request",
 +          "[standalone][standalone-sdl-window]") {
 +    Run run;
@@ -2278,8 +2067,7 @@ index 0000000000..efdc2322b0
 +    };
 +    REQUIRE(run());
 +    CHECK(run.frames == 7);
-+    CHECK(menu ==
-+          std::vector<std::string>{"Audio/MIDI Settings\xE2\x80\xA6", "Typing", "Quit Plain"});
++    CHECK(menu == std::vector<std::string>{"Audio/MIDI Settings\u2026", "Typing", "Quit Plain"});
 +    CHECK(panel.had_window == std::vector<bool>{true, false});
 +}
 +

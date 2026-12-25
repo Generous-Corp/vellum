@@ -1,4 +1,4 @@
-# Drive an app with a real Vellum editor. Usage: drive.ps1 APP WORK wheel|text
+# Drive an app with a real Vellum editor. Usage: drive.ps1 APP WORK wheel|again|text (again: what the saved state looks like)
 param([string]$App, [string]$Work, [string]$What)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -10,6 +10,8 @@ public static class Win {
   [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr w, uint c);
   [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr w, out Rect r);
   [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr w, ref Pt p);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr w, IntPtr after, int x, int y, int cx, int cy, uint f);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr w, out Rect r);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, int d, UIntPtr e);
 }
@@ -40,7 +42,12 @@ if ($What -eq 'wheel') {
   At 0.5 0.5; [Win]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
   for ($i = 1; $i -le 12; $i++) { $null = [Win]::SetCursorPos($o.X + [int]($r.R / 2), $o.Y + [int]($r.B / 2) - 5 * $i); Start-Sleep -Milliseconds 50 }
   [Win]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep 1; Shot '3-drag'
-} else {
+  $f = New-Object Win+Rect; $null = [Win]::GetWindowRect($w, [ref]$f)
+  $null = [Win]::SetWindowPos($w, [IntPtr]::Zero, 0, 0, ($f.R - $f.L) + [int]($r.R / 2), ($f.B - $f.T) + [int]($r.B / 2), 0x0016)
+  Start-Sleep 2; $null = [Win]::GetClientRect($w, [ref]$r); $c = New-Object Win+Rect; $null = [Win]::GetClientRect($child, [ref]$c)
+  Write-Output "drive: resized, window $($r.R)x$($r.B), editor $($c.R)x$($c.B)"; if ($r.R -ne $c.R -or $r.B -ne $c.B) { $good = $false }
+  Shot '4-larger'
+} elseif ($What -eq 'again') { Shot '1-reopened' } else {
   At 0.33 0.5; [Win]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [Win]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep 1
   [System.Windows.Forms.SendKeys]::SendWait('Hi a,b 12x'); [System.Windows.Forms.SendKeys]::SendWait('{BACKSPACE}'); Start-Sleep 1; Shot '1-typed'
 }

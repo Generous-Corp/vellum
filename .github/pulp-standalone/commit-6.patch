@@ -1,5 +1,5 @@
 diff --git a/core/format/include/pulp/format/detail/standalone_contract_editor.hpp b/core/format/include/pulp/format/detail/standalone_contract_editor.hpp
-index 1f1e0c40b9..3ddc453cac 100644
+index 1f1e0c40b965bf2cf845f583820a47d203f03017..3ddc453cac4775c85b8e087840661f9e53c1fb5d 100644
 --- a/core/format/include/pulp/format/detail/standalone_contract_editor.hpp
 +++ b/core/format/include/pulp/format/detail/standalone_contract_editor.hpp
 @@ -107,8 +107,9 @@ bool standalone_contract_editor_supported();
@@ -16,10 +16,10 @@ index 1f1e0c40b9..3ddc453cac 100644
  /// Open the processor's contract editor in a native window and run until the
 diff --git a/core/format/include/pulp/format/editor_drop_target.hpp b/core/format/include/pulp/format/editor_drop_target.hpp
 new file mode 100644
-index 0000000000..39b4dd21f2
+index 0000000000000000000000000000000000000000..4a4e876abd09d8282a254f7af66faeaaf124d3c8
 --- /dev/null
 +++ b/core/format/include/pulp/format/editor_drop_target.hpp
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,52 @@
 +#pragma once
 +
 +/// @file editor_drop_target.hpp
@@ -43,7 +43,7 @@ index 0000000000..39b4dd21f2
 +/// What was dropped: files or text, never both.
 +struct EditorDrop {
 +    std::vector<std::string> files; ///< absolute paths, UTF-8
-+    std::string text;               ///< UTF-8, "\n" between lines; blank lines may be missing
++    std::string text;               ///< UTF-8, lines separated by "\n"
 +};
 +
 +/// One drag at a time: any number of `drag_moved()`, then one `dropped()` or
@@ -57,8 +57,7 @@ index 0000000000..39b4dd21f2
 +  public:
 +    /// A drag is over the editor. What it carries is known only at the drop.
 +    virtual void drag_moved(double x, double y) = 0;
-+    /// The user let go. True when the editor used the drop; the standalone
-+    /// ignores the answer.
++    /// The user let go. True when the editor used the drop.
 +    virtual bool dropped(const EditorDrop& drop, double x, double y) = 0;
 +    /// The drag left the editor or was given up.
 +    virtual void drag_left() = 0;
@@ -74,7 +73,7 @@ index 0000000000..39b4dd21f2
 +
 +} // namespace pulp::format
 diff --git a/core/format/src/standalone_contract_editor_mac.mm b/core/format/src/standalone_contract_editor_mac.mm
-index 21cfd14092..de722335a1 100644
+index 21cfd14092818d0b62140e14e18746d11c0a7517..de722335a1dd46c202977c25f99b3ea5463f4ffd 100644
 --- a/core/format/src/standalone_contract_editor_mac.mm
 +++ b/core/format/src/standalone_contract_editor_mac.mm
 @@ -9,9 +9,10 @@
@@ -179,7 +178,7 @@ index 21cfd14092..de722335a1 100644
  SEL menu_selector(StandaloneContractMenuItem::Role role) {
 diff --git a/core/format/src/standalone_contract_editor_rules.hpp b/core/format/src/standalone_contract_editor_rules.hpp
 new file mode 100644
-index 0000000000..8b848da5de
+index 0000000000000000000000000000000000000000..8b848da5de8e5951cb33c453e127ec13c092a724
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_rules.hpp
 @@ -0,0 +1,78 @@
@@ -263,7 +262,7 @@ index 0000000000..8b848da5de
 +} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_sdl_events.cpp b/core/format/src/standalone_contract_editor_sdl_events.cpp
 new file mode 100644
-index 0000000000..58c5146c9c
+index 0000000000000000000000000000000000000000..58c5146c9c97cae0be6571e686ac0808e5b4737e
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_sdl_events.cpp
 @@ -0,0 +1,308 @@
@@ -577,7 +576,7 @@ index 0000000000..58c5146c9c
 +} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_sdl_events.hpp b/core/format/src/standalone_contract_editor_sdl_events.hpp
 new file mode 100644
-index 0000000000..985ba38e65
+index 0000000000000000000000000000000000000000..985ba38e652bb907558ca301851f24430bddee5d
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_sdl_events.hpp
 @@ -0,0 +1,124 @@
@@ -707,7 +706,7 @@ index 0000000000..985ba38e65
 +} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_sdl_platform.cpp b/core/format/src/standalone_contract_editor_sdl_platform.cpp
 new file mode 100644
-index 0000000000..ea6e5ed293
+index 0000000000000000000000000000000000000000..ea6e5ed29350f3f7429fdd11daa8e559fe2e3552
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_sdl_platform.cpp
 @@ -0,0 +1,94 @@
@@ -807,7 +806,7 @@ index 0000000000..ea6e5ed293
 +} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_sdl_platform.hpp b/core/format/src/standalone_contract_editor_sdl_platform.hpp
 new file mode 100644
-index 0000000000..4ab6f2a2f9
+index 0000000000000000000000000000000000000000..4ab6f2a2f9e0e5baba309d17fb75418225f1bb36
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_sdl_platform.hpp
 @@ -0,0 +1,48 @@
@@ -861,10 +860,10 @@ index 0000000000..4ab6f2a2f9
 +} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_sdl_window.cpp b/core/format/src/standalone_contract_editor_sdl_window.cpp
 new file mode 100644
-index 0000000000..951f09fd11
+index 0000000000000000000000000000000000000000..cceefac81e259bce33c37b1aba51603d1ec0619b
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_sdl_window.cpp
-@@ -0,0 +1,668 @@
+@@ -0,0 +1,656 @@
 +#include "standalone_contract_editor_sdl_window.hpp"
 +
 +#include "standalone_contract_editor_rules.hpp"
@@ -1030,10 +1029,6 @@ index 0000000000..951f09fd11
 +        if (target == nullptr)
 +            return;
 +        switch (event.type) {
-+        case SDL_EVENT_DROP_BEGIN:
-+            // Nothing of an earlier drag whose end never came.
-+            drop_ = {};
-+            break;
 +        case SDL_EVENT_DROP_POSITION:
 +            dragging_ = true;
 +            target->drag_moved(event.x, event.y);
@@ -1074,13 +1069,8 @@ index 0000000000..951f09fd11
 +
 +    /// Bring the window in front of the app's others.
 +    void raise() {
-+        if (!shown_)
-+            return;
-+        // Raising alone leaves a minimized window where it is. Restoring any
-+        // other would undo a maximized one.
-+        if ((SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED) != 0)
-+            SDL_RestoreWindow(window_);
-+        SDL_RaiseWindow(window_);
++        if (shown_)
++            SDL_RaiseWindow(window_);
 +    }
 +
 +    /// The editor's session, or null while there is none to call.
@@ -1305,9 +1295,6 @@ index 0000000000..951f09fd11
 +/// The system then keeps the thread in a loop of its own and SDL returns no
 +/// events, but it tells event watches, at timer rate, that the window wants
 +/// drawing. Without this the editor stands still until the button is let go.
-+/// SDL does the same while a popup menu owned by the window is open, so an
-+/// editor that shows one is ticked from inside its own menu call, as a plug-in
-+/// host's timer does too.
 +class SdlLiveFrames {
 +  public:
 +    explicit SdlLiveFrames(std::function<void(SDL_WindowID)> frame) : frame_(std::move(frame)) {
@@ -1535,7 +1522,7 @@ index 0000000000..951f09fd11
 +} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_sdl_window.hpp b/core/format/src/standalone_contract_editor_sdl_window.hpp
 new file mode 100644
-index 0000000000..fe503849e6
+index 0000000000000000000000000000000000000000..fe503849e6f7dd0deefa829d6531dc364dea8489
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_sdl_window.hpp
 @@ -0,0 +1,38 @@
@@ -1578,7 +1565,7 @@ index 0000000000..fe503849e6
 +
 +} // namespace pulp::format::detail
 diff --git a/docs/guides/editor-host-contract.md b/docs/guides/editor-host-contract.md
-index d603bdc744..049f774d4c 100644
+index 448cf5501db91937f188284f0ee836835956b7f0..f6e7fe9d6fbd094a99152d3ec2108d5ff9d7f1c4 100644
 --- a/docs/guides/editor-host-contract.md
 +++ b/docs/guides/editor-host-contract.md
 @@ -27,6 +27,7 @@ choose at run time.
@@ -1590,7 +1577,7 @@ index d603bdc744..049f774d4c 100644
  Roles are `editor`, `inspector` and `settings`; several editors, of one role or
  several, can be alive at once over one processor.
 diff --git a/docs/status/consumption-profiles.json b/docs/status/consumption-profiles.json
-index 0155179946..9e65edfccf 100644
+index 015517994681b69e15b00d994a850f565ae526ed..9e65edfccf2cf9bb082531ab4fe4cb4afbb39d8c 100644
 --- a/docs/status/consumption-profiles.json
 +++ b/docs/status/consumption-profiles.json
 @@ -347,6 +347,7 @@
@@ -1602,10 +1589,10 @@ index 0155179946..9e65edfccf 100644
        "pulp/format/editor_host_kind.hpp",
        "pulp/format/editor_idle_pump.hpp",
 diff --git a/test/cmake/core_runtime_canvas_signal_tests.cmake b/test/cmake/core_runtime_canvas_signal_tests.cmake
-index 9761c58edd..af681b033c 100644
+index 5238ad314a7303f81ff38f5f62aa2fb5e3341db9..6a2bd9caa6c0cc46380999e914930dacd6653ec9 100644
 --- a/test/cmake/core_runtime_canvas_signal_tests.cmake
 +++ b/test/cmake/core_runtime_canvas_signal_tests.cmake
-@@ -1378,6 +1378,27 @@ endif()
+@@ -1386,9 +1386,30 @@ endif()
  pulp_add_test_suite(pulp-test-standalone-settings-model GROUP pulp-test-group-core-standalone
      LIBRARIES ${PULP_TEST_STANDALONE})
  
@@ -1616,6 +1603,9 @@ index 9761c58edd..af681b033c 100644
 +    LIBRARIES ${PULP_TEST_STANDALONE}
 +    INCLUDE_DIRS ${CMAKE_SOURCE_DIR}/core/format/src)
 +
+ # Test signal source (sine tone, file playback)
+ pulp_add_test_suite(pulp-test-test-signal GROUP pulp-test-group-core-standalone
+     LIBRARIES ${PULP_TEST_STANDALONE})
 +# The SDL half of the contract-editor standalone, on SDL's dummy video driver.
 +# Compiled into the test, so a Mac build, whose standalone uses AppKit, checks
 +# the same code.
@@ -1630,11 +1620,11 @@ index 9761c58edd..af681b033c 100644
 +        INCLUDE_DIRS ${CMAKE_SOURCE_DIR}/core/format/src)
 +endif()
 +
- # Test signal source (sine tone, file playback)
- pulp_add_test_suite(pulp-test-test-signal GROUP pulp-test-group-core-standalone
-     LIBRARIES ${PULP_TEST_STANDALONE})
+ # Standalone editor chrome helpers. These never call StandaloneApp::start() or
+ # open a real audio device, so PROCESSORS remains a scheduling weight, not
+ # isolation.
 diff --git a/test/ctest_script_inputs/tests/format-core-public-headers-ui-free-closure.json b/test/ctest_script_inputs/tests/format-core-public-headers-ui-free-closure.json
-index 96fedc931e..2c93a05f6e 100644
+index 96fedc931ead0e92729081ad6abbe1cad8c48bd0..2c93a05f6e5a805d79375884d8322c26ccb59ac5 100644
 --- a/test/ctest_script_inputs/tests/format-core-public-headers-ui-free-closure.json
 +++ b/test/ctest_script_inputs/tests/format-core-public-headers-ui-free-closure.json
 @@ -75,6 +75,7 @@
@@ -1647,7 +1637,7 @@ index 96fedc931e..2c93a05f6e 100644
     "core/format/include/pulp/format/editor_owner.hpp",
 diff --git a/test/support/plain_contract_processor.hpp b/test/support/plain_contract_processor.hpp
 new file mode 100644
-index 0000000000..e19eee0fd1
+index 0000000000000000000000000000000000000000..e19eee0fd1c6c55abcf6f2da504eda4929260fb4
 --- /dev/null
 +++ b/test/support/plain_contract_processor.hpp
 @@ -0,0 +1,58 @@
@@ -1710,21 +1700,21 @@ index 0000000000..e19eee0fd1
 +
 +} // namespace pulp::test_support
 diff --git a/test/support/recording_contract_editor.hpp b/test/support/recording_contract_editor.hpp
-index 1fa7b65289..fb3a649bc8 100644
+index daef61c6265cc3d81df87f31ce63d1d9bfde4332..08377402e14eb345f2e50f32d43a712f06731917 100644
 --- a/test/support/recording_contract_editor.hpp
 +++ b/test/support/recording_contract_editor.hpp
-@@ -185,7 +185,7 @@ class RecordingAutomationRequests final : public format::EditorAutomation,
+@@ -194,7 +194,7 @@ class RecordingAutomationRequests final : public format::EditorAutomation,
  
  /// 400x300 preferred, 200x150 to 800x600, holds 4:3, refuses anything under
  /// 200x150, forwards Space and consumes every other key.
 -class RecordingContractEditor final : public format::Editor {
 +class RecordingContractEditor : public format::Editor {
    public:
-     explicit RecordingContractEditor(format::EditorContext& context, format::EditorRole role)
-         : role_(role), context_(context) {
+     /// `owner` expires with the factory, a member of the processor.
+     explicit RecordingContractEditor(format::EditorContext& context, format::EditorRole role,
 diff --git a/test/test_standalone_contract_editor_rules.cpp b/test/test_standalone_contract_editor_rules.cpp
 new file mode 100644
-index 0000000000..5f50aebaca
+index 0000000000000000000000000000000000000000..5f50aebaca4677ae52e4b285a4495733e2c1b0a4
 --- /dev/null
 +++ b/test/test_standalone_contract_editor_rules.cpp
 @@ -0,0 +1,157 @@
@@ -1887,7 +1877,7 @@ index 0000000000..5f50aebaca
 +}
 diff --git a/test/test_standalone_contract_editor_sdl_events.cpp b/test/test_standalone_contract_editor_sdl_events.cpp
 new file mode 100644
-index 0000000000..ba4129cd0b
+index 0000000000000000000000000000000000000000..ba4129cd0b750493ba9ec190a956368341ba72d6
 --- /dev/null
 +++ b/test/test_standalone_contract_editor_sdl_events.cpp
 @@ -0,0 +1,275 @@
@@ -2168,10 +2158,10 @@ index 0000000000..ba4129cd0b
 +}
 diff --git a/test/test_standalone_contract_editor_sdl_window.cpp b/test/test_standalone_contract_editor_sdl_window.cpp
 new file mode 100644
-index 0000000000..bc15b6aeec
+index 0000000000000000000000000000000000000000..0c14dd8990a50c7eb69b60c3fa9d4a6f2c16c202
 --- /dev/null
 +++ b/test/test_standalone_contract_editor_sdl_window.cpp
-@@ -0,0 +1,767 @@
+@@ -0,0 +1,742 @@
 +// test_standalone_contract_editor_sdl_window.cpp: the contract-editor standalone's SDL window,
 +// on SDL's dummy video driver with a recording editor. No display is needed, so
 +// it runs on every desktop platform, macOS included, where the app itself uses
@@ -2303,9 +2293,7 @@ index 0000000000..bc15b6aeec
 +class DropEditor final : public test_support::RecordingContractEditor,
 +                         public format::EditorDropTarget {
 +  public:
-+    DropEditor(format::EditorContext& context, format::EditorRole role)
-+        : RecordingContractEditor(context, role),
-+          who_(role == format::EditorRole::settings ? "settings " : "") {}
++    using RecordingContractEditor::RecordingContractEditor;
 +    void drag_moved(double x, double y) override {
 +        note("move " + at(x, y));
 +    }
@@ -2326,20 +2314,22 @@ index 0000000000..bc15b6aeec
 +    static std::string at(double x, double y) {
 +        return std::to_string(static_cast<int>(x)) + "," + std::to_string(static_cast<int>(y));
 +    }
-+    void note(const std::string& call) const {
-+        contract_log().calls.push_back(who_ + call);
++    static void note(const std::string& call) {
++        contract_log().calls.push_back(call);
 +    }
-+    std::string who_;
 +};
 +class DropFactory final : public format::EditorFactory {
 +  public:
 +    bool supports(format::EditorRole role) const override {
-+        return role == format::EditorRole::editor || role == format::EditorRole::settings;
++        return role == format::EditorRole::editor;
 +    }
 +    std::unique_ptr<format::Editor> create(format::Processor&, format::EditorContext& context,
 +                                           format::EditorRole role) override {
-+        return std::make_unique<DropEditor>(context, role);
++        return std::make_unique<DropEditor>(context, role, alive_);
 +    }
++
++  private:
++    std::shared_ptr<const int> alive_ = std::make_shared<int>(0);
 +};
 +
 +#if defined(__APPLE__)
@@ -2828,31 +2818,6 @@ index 0000000000..bc15b6aeec
 +    REQUIRE(run());
 +    CHECK(count_calls("left") == 1);
 +    CHECK(index_of("left") < index_of("detach"));
-+}
-+
-+TEST_CASE("the SDL standalone's settings window takes its own drops and no lost ones",
-+          "[standalone][standalone-sdl-window]") {
-+    Run run;
-+    DropFactory factory;
-+    run.factory_used = &factory;
-+    run.options.test_open_plugin_settings_frame = 1;
-+    run.on_frame = [&](int frame) {
-+        if (frame == 4) {
-+            REQUIRE(run.id != run.main_id);
-+            contract_log().calls.clear();
-+            // The first drag never ends; its file must not join the second.
-+            run.drop(SDL_EVENT_DROP_BEGIN);
-+            run.drop(SDL_EVENT_DROP_FILE, "/lost.wav", 1, 2);
-+            run.drop(SDL_EVENT_DROP_BEGIN);
-+            run.drop(SDL_EVENT_DROP_FILE, "/a.wav", 3, 4);
-+            run.drop(SDL_EVENT_DROP_COMPLETE, nullptr, 3, 4);
-+        }
-+        if (frame == 6) {
-+            CHECK(contract_log().calls == std::vector<std::string>{"settings drop 3,4 /a.wav"});
-+            run.close_app();
-+        }
-+    };
-+    REQUIRE(run());
 +}
 +
 +TEST_CASE("an SDL standalone editor without the drop interface hears nothing of a drag",

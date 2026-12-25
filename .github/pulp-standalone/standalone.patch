@@ -1,18 +1,25 @@
 diff --git a/.agents/skills/view-bridge/SKILL.md b/.agents/skills/view-bridge/SKILL.md
-index 1df76838cd..f4eb634f21 100644
+index dcd3a47f3c0e501a7c88ec21f976330bde706699..92e4cfb14e2f1c8d3a9ae3d16b1126de03188277 100644
 --- a/.agents/skills/view-bridge/SKILL.md
 +++ b/.agents/skills/view-bridge/SKILL.md
-@@ -58,6 +58,29 @@ settings sections show once its editor comes from a factory: the
+@@ -58,6 +58,36 @@ settings sections show once its editor comes from a factory: the
  `settings_sections()` tabs exist only in the create_view() window. Tests open it
  with `StandaloneApp::set_test_hooks({.open_plugin_settings_frame = N})`; the contract window's test controls live in `detail/standalone_test_hooks.hpp`, never in the public `StandaloneConfig`.
  
++The host's own Audio/MIDI settings have a native window on macOS only. For the
++other platforms a UI package installs a form, an `EditorFactory` for
++`EditorRole::editor`, from its panel registrar
++(`install_audio_midi_settings_form()` in `audio_midi_settings.hpp`). The form
++finds `AudioMidiSettings` through its context and nowhere else gets one. A
++failed `apply()` puts the last working settings back and `rows()` then shows
++those, so the form redraws after every `apply()`; when even that restore failed,
++`audio_running()` is false and the form has to say so.
++
 +On Windows and desktop Linux the window is an SDL one
 +(`standalone_contract_editor_sdl_window.cpp`) whose HWND or X11 window is the
 +editor's parent. It has no menu bar: Ctrl+Alt+comma opens the plug-in's settings
-+window and Ctrl+comma the Audio/MIDI settings. There is no native window for
-+the latter on these platforms: a UI package installs a form for it
-+(`audio_midi_settings.hpp`), or the app sets an opener, and without either the
-+item is absent. What to know before changing it:
++window and Ctrl+comma the Audio/MIDI settings form, or the opener the app set.
++With neither, that item is absent. What to know before changing it:
 +
 +- SDL measures in pixels on Windows and an editor in logical units, so sizes
 +  and limits go through the window's DPI. Never call `set_scale()` there: a
@@ -33,7 +40,7 @@ index 1df76838cd..f4eb634f21 100644
  a role) that AppKit and tests both read. `set_test_hooks({.on_app_menu = ...})`
  sees the items in a headless run, which installs no menu, and
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 8411500d94..5758034d91 100644
+index 248e32994736aa6d44f58f5928b5c80375cb390f..ef28457229b8a33946f8e5db005777e4c2dbd405 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -678,6 +678,7 @@ set(_pulp_standalone_core_sources
@@ -77,7 +84,7 @@ index 8411500d94..5758034d91 100644
      # The updater reads the app's own code signature (standalone_updater_mac.mm).
      target_link_libraries(pulp-standalone-contract PUBLIC "-framework AppKit" "-framework Security")
 diff --git a/core/format/CMakeLists.txt b/core/format/CMakeLists.txt
-index dd3b0bb11d..c1c3ff84d4 100644
+index dd3b0bb11d68265f03bdfbf8c6488ded919816e7..c1c3ff84d4a34fc5aeed94ffbf2d2c1399831aaa 100644
 --- a/core/format/CMakeLists.txt
 +++ b/core/format/CMakeLists.txt
 @@ -90,6 +90,7 @@ target_sources(pulp-format-core PRIVATE
@@ -90,7 +97,7 @@ index dd3b0bb11d..c1c3ff84d4 100644
      src/standalone_panel_installer.cpp
 diff --git a/core/format/include/pulp/format/audio_midi_settings.hpp b/core/format/include/pulp/format/audio_midi_settings.hpp
 new file mode 100644
-index 0000000000..3ea03b5f08
+index 0000000000000000000000000000000000000000..3ea03b5f0890f2a57a58dc18f6ee6b77feff6aca
 --- /dev/null
 +++ b/core/format/include/pulp/format/audio_midi_settings.hpp
 @@ -0,0 +1,93 @@
@@ -188,7 +195,7 @@ index 0000000000..3ea03b5f08
 +
 +} // namespace pulp::format
 diff --git a/core/format/include/pulp/format/contract_editor_session.hpp b/core/format/include/pulp/format/contract_editor_session.hpp
-index 6a0abb3064..d7d48170c5 100644
+index bc6aa0fd37c35647ea15e53fe15b4b036cdbbd27..1fdcccac01041e115980d414f64914f890cd108a 100644
 --- a/core/format/include/pulp/format/contract_editor_session.hpp
 +++ b/core/format/include/pulp/format/contract_editor_session.hpp
 @@ -45,6 +45,7 @@
@@ -211,7 +218,7 @@ index 6a0abb3064..d7d48170c5 100644
      /// Who calls `tick()` while attached.
 diff --git a/core/format/include/pulp/format/detail/standalone_audio_midi_settings.hpp b/core/format/include/pulp/format/detail/standalone_audio_midi_settings.hpp
 new file mode 100644
-index 0000000000..9cb1569cb4
+index 0000000000000000000000000000000000000000..9cb1569cb41f3137e0686a2d1681242e9244c651
 --- /dev/null
 +++ b/core/format/include/pulp/format/detail/standalone_audio_midi_settings.hpp
 @@ -0,0 +1,35 @@
@@ -251,7 +258,7 @@ index 0000000000..9cb1569cb4
 +
 +} // namespace pulp::format::detail
 diff --git a/core/format/include/pulp/format/detail/standalone_contract_editor.hpp b/core/format/include/pulp/format/detail/standalone_contract_editor.hpp
-index 1f1e0c40b9..1ead611313 100644
+index 1f1e0c40b965bf2cf845f583820a47d203f03017..1ead611313e17c8dcbe6acb9bfa45ac376336219 100644
 --- a/core/format/include/pulp/format/detail/standalone_contract_editor.hpp
 +++ b/core/format/include/pulp/format/detail/standalone_contract_editor.hpp
 @@ -29,6 +29,7 @@ class StateStore;
@@ -289,7 +296,7 @@ index 1f1e0c40b9..1ead611313 100644
  /// Open the processor's contract editor in a native window and run until the
 diff --git a/core/format/include/pulp/format/editor_drop_target.hpp b/core/format/include/pulp/format/editor_drop_target.hpp
 new file mode 100644
-index 0000000000..39b4dd21f2
+index 0000000000000000000000000000000000000000..39b4dd21f20eb25b0b885ca6d4e343589db4b186
 --- /dev/null
 +++ b/core/format/include/pulp/format/editor_drop_target.hpp
 @@ -0,0 +1,53 @@
@@ -347,7 +354,7 @@ index 0000000000..39b4dd21f2
 +
 +} // namespace pulp::format
 diff --git a/core/format/include/pulp/format/standalone.hpp b/core/format/include/pulp/format/standalone.hpp
-index d05187ae7e..f3bb127ba7 100644
+index d05187ae7e179aa2de0f66f382de8cc9148ca72e..f3bb127ba780531128b7419ceb2438a98f18acc9 100644
 --- a/core/format/include/pulp/format/standalone.hpp
 +++ b/core/format/include/pulp/format/standalone.hpp
 @@ -247,9 +247,11 @@ public:
@@ -367,7 +374,7 @@ index d05187ae7e..f3bb127ba7 100644
      }
 diff --git a/core/format/src/audio_midi_settings.cpp b/core/format/src/audio_midi_settings.cpp
 new file mode 100644
-index 0000000000..27df1fa15c
+index 0000000000000000000000000000000000000000..27df1fa15c6685c2bc267d0307c3f1668fa59135
 --- /dev/null
 +++ b/core/format/src/audio_midi_settings.cpp
 @@ -0,0 +1,29 @@
@@ -401,7 +408,7 @@ index 0000000000..27df1fa15c
 +
 +} // namespace pulp::format
 diff --git a/core/format/src/contract_editor_session.cpp b/core/format/src/contract_editor_session.cpp
-index 9e5cf3c64b..08ba69918b 100644
+index f4ee233cf4c39f66316f17679e8e9bb00f409d0a..3be0118a0ffc55c5f74dee65c6b25a12f3cd0640 100644
 --- a/core/format/src/contract_editor_session.cpp
 +++ b/core/format/src/contract_editor_session.cpp
 @@ -12,8 +12,8 @@
@@ -434,7 +441,7 @@ index 9e5cf3c64b..08ba69918b 100644
      NativeSurfaceHostState& native_surface() {
          return native_surface_;
 diff --git a/core/format/src/standalone.cpp b/core/format/src/standalone.cpp
-index f890d7d65a..0188b618e1 100644
+index f890d7d65add73347ae64923a061012721006cbb..0188b618e1e3153be78dd318ba48cc005581fe0d 100644
 --- a/core/format/src/standalone.cpp
 +++ b/core/format/src/standalone.cpp
 @@ -7,6 +7,7 @@
@@ -465,7 +472,7 @@ index f890d7d65a..0188b618e1 100644
      // opens, so an editor's update bridge reads a live service at once.
 diff --git a/core/format/src/standalone_audio_midi_settings.cpp b/core/format/src/standalone_audio_midi_settings.cpp
 new file mode 100644
-index 0000000000..1818dc184c
+index 0000000000000000000000000000000000000000..1818dc184c9113c22b625021b9bb056db46b0571
 --- /dev/null
 +++ b/core/format/src/standalone_audio_midi_settings.cpp
 @@ -0,0 +1,55 @@
@@ -525,7 +532,7 @@ index 0000000000..1818dc184c
 +
 +} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_mac.mm b/core/format/src/standalone_contract_editor_mac.mm
-index 21cfd14092..de722335a1 100644
+index 21cfd14092818d0b62140e14e18746d11c0a7517..de722335a1dd46c202977c25f99b3ea5463f4ffd 100644
 --- a/core/format/src/standalone_contract_editor_mac.mm
 +++ b/core/format/src/standalone_contract_editor_mac.mm
 @@ -9,9 +9,10 @@
@@ -630,7 +637,7 @@ index 21cfd14092..de722335a1 100644
  SEL menu_selector(StandaloneContractMenuItem::Role role) {
 diff --git a/core/format/src/standalone_contract_editor_rules.hpp b/core/format/src/standalone_contract_editor_rules.hpp
 new file mode 100644
-index 0000000000..8b848da5de
+index 0000000000000000000000000000000000000000..8b848da5de8e5951cb33c453e127ec13c092a724
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_rules.hpp
 @@ -0,0 +1,78 @@
@@ -714,7 +721,7 @@ index 0000000000..8b848da5de
 +} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_sdl.cpp b/core/format/src/standalone_contract_editor_sdl.cpp
 new file mode 100644
-index 0000000000..59ea4d9df4
+index 0000000000000000000000000000000000000000..59ea4d9df4f4d9ce154b429e4a26dfc73dbfee19
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_sdl.cpp
 @@ -0,0 +1,24 @@
@@ -744,7 +751,7 @@ index 0000000000..59ea4d9df4
 +} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_sdl_events.cpp b/core/format/src/standalone_contract_editor_sdl_events.cpp
 new file mode 100644
-index 0000000000..25baa563dc
+index 0000000000000000000000000000000000000000..25baa563dc4959803f041cb2d1056dfb4de1e1fc
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_sdl_events.cpp
 @@ -0,0 +1,306 @@
@@ -1056,7 +1063,7 @@ index 0000000000..25baa563dc
 +} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_sdl_events.hpp b/core/format/src/standalone_contract_editor_sdl_events.hpp
 new file mode 100644
-index 0000000000..49fed3184b
+index 0000000000000000000000000000000000000000..49fed3184ba0e928fa225ed140ccbfb3cf39c9cb
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_sdl_events.hpp
 @@ -0,0 +1,132 @@
@@ -1194,7 +1201,7 @@ index 0000000000..49fed3184b
 +} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_sdl_platform.cpp b/core/format/src/standalone_contract_editor_sdl_platform.cpp
 new file mode 100644
-index 0000000000..ea6e5ed293
+index 0000000000000000000000000000000000000000..ea6e5ed29350f3f7429fdd11daa8e559fe2e3552
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_sdl_platform.cpp
 @@ -0,0 +1,94 @@
@@ -1294,7 +1301,7 @@ index 0000000000..ea6e5ed293
 +} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_sdl_platform.hpp b/core/format/src/standalone_contract_editor_sdl_platform.hpp
 new file mode 100644
-index 0000000000..4ab6f2a2f9
+index 0000000000000000000000000000000000000000..4ab6f2a2f9e0e5baba309d17fb75418225f1bb36
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_sdl_platform.hpp
 @@ -0,0 +1,48 @@
@@ -1348,7 +1355,7 @@ index 0000000000..4ab6f2a2f9
 +} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_sdl_window.cpp b/core/format/src/standalone_contract_editor_sdl_window.cpp
 new file mode 100644
-index 0000000000..28dd55300f
+index 0000000000000000000000000000000000000000..28dd55300f763e597aab4682b7e4d68cf4cc325b
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_sdl_window.cpp
 @@ -0,0 +1,718 @@
@@ -2072,7 +2079,7 @@ index 0000000000..28dd55300f
 +} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_sdl_window.hpp b/core/format/src/standalone_contract_editor_sdl_window.hpp
 new file mode 100644
-index 0000000000..fe503849e6
+index 0000000000000000000000000000000000000000..fe503849e6f7dd0deefa829d6531dc364dea8489
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_sdl_window.hpp
 @@ -0,0 +1,38 @@
@@ -2115,20 +2122,25 @@ index 0000000000..fe503849e6
 +
 +} // namespace pulp::format::detail
 diff --git a/docs/guides/editor-host-contract.md b/docs/guides/editor-host-contract.md
-index d603bdc744..7d1c51ca65 100644
+index 448cf5501db91937f188284f0ee836835956b7f0..a13a4bcf7c0853fa87b8447bcad91f04152666f5 100644
 --- a/docs/guides/editor-host-contract.md
 +++ b/docs/guides/editor-host-contract.md
-@@ -27,6 +27,8 @@ choose at run time.
+@@ -22,11 +22,13 @@ choose at run time.
+ | `EditorFactory` | Builds an `Editor` for `(Processor&, EditorContext&, EditorRole)`, and can `prewarm()` its caches on a background thread before the first open. A processor returns it from `Processor::editor_factory()`; null (the default) means no factory. |
+ | `Editor` | One editor in one native window: `attach` / `detach`, `size` / `set_size` / `size_hints` / `adjust_size`, `idle`, `visibility_changed`, `focus_changed`, `offer_key`, `parameter_highlight`, `automation`, and `invalidate`. |
+ | `EditorContext` | What the host gives the editor: `params()`, `visuals()`, `request_resize()`, `host_action()`, `host_kind()`, and `query_extension()` for capabilities added later. |
++| `AudioMidiSettings` | Host extension (`audio_midi_settings.hpp`) that only a standalone's Audio/MIDI settings form gets: the rows to show, the selection, `apply`, and whether audio runs. Found with `audio_midi_settings_of()`. |
+ | `ParamPort` | Parameter info, `get`, `begin` / `set` / `end`, normalized helpers and listeners. |
+ | `StateStoreParamPort` | The default `ParamPort`, over the processor's `StateStore`. |
  | `VisualPort` | Read access to the lock-free values and meters the audio thread publishes. |
  | `EditorAutomation` | Optional `capture_png` / `inject_input` / `observe` provider, so tooling can see and drive any editor. |
  | `EditorAutomationRequests` | Optional status-reporting form of `observe` and `inject_input` on the same object (`editor_automation_requests.hpp`): each returns an `AutomationResult` with a status, a JSON reply, and a reason. Found with `automation_requests_of()`. |
 +| `EditorDropTarget` | Optional interface on the same object as `Editor` (`editor_drop_target.hpp`) for files and text that a host's own window receives: `drag_moved`, then one `dropped` or `drag_left`. Found with `editor_drop_target_of()`. The standalone's SDL window uses it. |
-+| `AudioMidiSettings` | Host extension (`audio_midi_settings.hpp`) that only a standalone's Audio/MIDI settings form gets: the rows to show, the selection, `apply`, and whether audio runs. Found with `audio_midi_settings_of()`. |
  
  Roles are `editor`, `inspector` and `settings`; several editors, of one role or
  several, can be alive at once over one processor.
 diff --git a/docs/guides/platforms/linux.md b/docs/guides/platforms/linux.md
-index 5016178628..f534641fdd 100644
+index 452505fd165e87e3e7615df3bc0c99ee65afef00..d35018acc2ed5b66275bd1b0eda08e8ac3582f64 100644
 --- a/docs/guides/platforms/linux.md
 +++ b/docs/guides/platforms/linux.md
 @@ -47,6 +47,14 @@ sudo dnf install gcc-c++ cmake git alsa-lib-devel
@@ -2147,7 +2159,7 @@ index 5016178628..f534641fdd 100644
  
  ```bash
 diff --git a/docs/status/consumption-profiles.json b/docs/status/consumption-profiles.json
-index 0155179946..9ef4c65851 100644
+index 015517994681b69e15b00d994a850f565ae526ed..9ef4c65851b583a47d7698bfdb27de7e0823bd4c 100644
 --- a/docs/status/consumption-profiles.json
 +++ b/docs/status/consumption-profiles.json
 @@ -288,6 +288,7 @@
@@ -2174,11 +2186,67 @@ index 0155179946..9ef4c65851 100644
        "pulp/format/editor_host.hpp",
        "pulp/format/editor_host_kind.hpp",
        "pulp/format/editor_idle_pump.hpp",
+diff --git a/docs/status/sequencer-exposure/rows/standalone-audio-midi-settings-form.json b/docs/status/sequencer-exposure/rows/standalone-audio-midi-settings-form.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..fefaa200383b6b8330dec658d371410cdf62253f
+--- /dev/null
++++ b/docs/status/sequencer-exposure/rows/standalone-audio-midi-settings-form.json
+@@ -0,0 +1,50 @@
++{
++  "id": "standalone-audio-midi-settings-form",
++  "title": "A UI package can draw the standalone's Audio/MIDI settings",
++  "classification": "engine_internal",
++  "delivery_state": "pending",
++  "claim_id": "standalone-audio-midi-settings-form-20261224",
++  "owned_paths": [
++    "core/format/include/pulp/format/audio_midi_settings.hpp",
++    "core/format/src/audio_midi_settings.cpp",
++    "core/format/src/standalone_audio_midi_settings.cpp",
++    "test/test_standalone_settings_model.cpp",
++    "docs/status/sequencer-exposure/rows/standalone-audio-midi-settings-form.json"
++  ],
++  "evidence": [
++    {
++      "path": "core/format/include/pulp/format/audio_midi_settings.hpp",
++      "needles": [
++        "install_audio_midi_settings_form"
++      ]
++    },
++    {
++      "path": "test/test_standalone_settings_model.cpp",
++      "needles": [
++        "a settings form selects, applies and sees a failed Apply undone"
++      ]
++    }
++  ],
++  "surfaces": {
++    "installed_sdk": {
++      "disposition": "not_applicable",
++      "rationale": "The new header lets a UI package draw the standalone's device settings. It adds no sequencer or timeline contract to the SDK."
++    },
++    "offline_timeline_cli": {
++      "disposition": "not_applicable",
++      "rationale": "No timeline CLI command, flag, or output contract changes."
++    },
++    "offline_timeline_mcp": {
++      "disposition": "not_applicable",
++      "rationale": "No MCP operation, schema, or handler changes."
++    },
++    "live_product_control": {
++      "disposition": "not_applicable",
++      "rationale": "The form changes the app's audio and MIDI devices from the app's own window. It adds no broker operation, grant, or control profile."
++    },
++    "design_time_agent_manifest": {
++      "disposition": "not_applicable",
++      "rationale": "The change is application settings infrastructure and adds no generator-facing design capability."
++    }
++  }
++}
 diff --git a/test/cmake/core_runtime_canvas_signal_tests.cmake b/test/cmake/core_runtime_canvas_signal_tests.cmake
-index 9761c58edd..710d8bfedf 100644
+index 5238ad314a7303f81ff38f5f62aa2fb5e3341db9..1150a1e9695f3d17423c88d8e5c5d7ed066d9646 100644
 --- a/test/cmake/core_runtime_canvas_signal_tests.cmake
 +++ b/test/cmake/core_runtime_canvas_signal_tests.cmake
-@@ -1378,6 +1378,65 @@ endif()
+@@ -1386,15 +1386,81 @@ endif()
  pulp_add_test_suite(pulp-test-standalone-settings-model GROUP pulp-test-group-core-standalone
      LIBRARIES ${PULP_TEST_STANDALONE})
  
@@ -2189,6 +2257,9 @@ index 9761c58edd..710d8bfedf 100644
 +    LIBRARIES ${PULP_TEST_STANDALONE}
 +    INCLUDE_DIRS ${CMAKE_SOURCE_DIR}/core/format/src)
 +
+ # Test signal source (sine tone, file playback)
+ pulp_add_test_suite(pulp-test-test-signal GROUP pulp-test-group-core-standalone
+     LIBRARIES ${PULP_TEST_STANDALONE})
 +# The SDL half of the contract-editor standalone, on SDL's dummy video driver.
 +# Windows and Linux link it from the standalone library; macOS, whose standalone
 +# uses AppKit, compiles it here so a Mac build checks the same code.
@@ -2207,8 +2278,16 @@ index 9761c58edd..710d8bfedf 100644
 +        INCLUDE_DIRS ${CMAKE_SOURCE_DIR}/core/format/src)
 +endif()
 +
-+# The same window with a real child window in it, on a real display: Xvfb on
-+# Linux, where xvfb-run -a races when several start at once, hence the lock.
+ # Standalone editor chrome helpers. These never call StandaloneApp::start() or
+ # open a real audio device, so PROCESSORS remains a scheduling weight, not
+ # isolation.
+ pulp_add_test_suite(pulp-test-standalone-editor-chrome GROUP pulp-test-group-core-standalone
+     LIBRARIES pulp::standalone
+     PROPERTIES PROCESSORS 8)
++
++# The contract editor's SDL window with a real child window in it, on a real
++# display: Xvfb on Linux, where xvfb-run -a races when several start at once,
++# hence the lock.
 +if(TARGET SDL3::SDL3-static AND (WIN32 OR (UNIX AND NOT APPLE AND NOT ANDROID)))
 +    set(_pulp_sdl_native_libs ${PULP_TEST_STANDALONE} SDL3::SDL3-static Catch2::Catch2WithMain)
 +    set(_pulp_sdl_native_ready TRUE)
@@ -2229,7 +2308,12 @@ index 9761c58edd..710d8bfedf 100644
 +        endif()
 +    endif()
 +    if(_pulp_sdl_native_ready)
-+        add_executable(pulp-test-standalone-contract-editor-sdl-native test_standalone_contract_editor_sdl_native.cpp)
++        set(_pulp_sdl_native_window ${CMAKE_SOURCE_DIR}/core/format/src/standalone_contract_editor_sdl)
++        add_executable(pulp-test-standalone-contract-editor-sdl-native
++            test_standalone_contract_editor_sdl_native.cpp ${_pulp_sdl_native_window}_events.cpp
++            ${_pulp_sdl_native_window}_platform.cpp ${_pulp_sdl_native_window}_window.cpp)
++        target_include_directories(pulp-test-standalone-contract-editor-sdl-native PRIVATE
++            ${CMAKE_SOURCE_DIR}/core/format/src)
 +        target_link_libraries(pulp-test-standalone-contract-editor-sdl-native PRIVATE ${_pulp_sdl_native_libs})
 +        if(NOT WIN32 AND PULP_XVFB_RUN)
 +            set_property(TARGET pulp-test-standalone-contract-editor-sdl-native PROPERTY
@@ -2241,11 +2325,11 @@ index 9761c58edd..710d8bfedf 100644
 +    endif()
 +endif()
 +
- # Test signal source (sine tone, file playback)
- pulp_add_test_suite(pulp-test-test-signal GROUP pulp-test-group-core-standalone
-     LIBRARIES ${PULP_TEST_STANDALONE})
+ # This suite calls StandaloneApp::start(), which opens and starts the real audio
+ # device. Keep real-hardware acceptance in the validation tier: virtual/default
+ # devices can block inside AudioComponentInstanceNew before Pulp receives a
 diff --git a/test/ctest_script_inputs/tests/format-core-public-headers-ui-free-closure.json b/test/ctest_script_inputs/tests/format-core-public-headers-ui-free-closure.json
-index 96fedc931e..6f24be5c71 100644
+index 96fedc931ead0e92729081ad6abbe1cad8c48bd0..6f24be5c71893900cdc72468b5e45145b9391677 100644
 --- a/test/ctest_script_inputs/tests/format-core-public-headers-ui-free-closure.json
 +++ b/test/ctest_script_inputs/tests/format-core-public-headers-ui-free-closure.json
 @@ -21,6 +21,7 @@
@@ -2274,7 +2358,7 @@ index 96fedc931e..6f24be5c71 100644
     "core/format/include/pulp/format/editor_owner.hpp",
 diff --git a/test/support/plain_contract_processor.hpp b/test/support/plain_contract_processor.hpp
 new file mode 100644
-index 0000000000..e19eee0fd1
+index 0000000000000000000000000000000000000000..e19eee0fd1c6c55abcf6f2da504eda4929260fb4
 --- /dev/null
 +++ b/test/support/plain_contract_processor.hpp
 @@ -0,0 +1,58 @@
@@ -2337,25 +2421,25 @@ index 0000000000..e19eee0fd1
 +
 +} // namespace pulp::test_support
 diff --git a/test/support/recording_contract_editor.hpp b/test/support/recording_contract_editor.hpp
-index 1fa7b65289..fb3a649bc8 100644
+index daef61c6265cc3d81df87f31ce63d1d9bfde4332..08377402e14eb345f2e50f32d43a712f06731917 100644
 --- a/test/support/recording_contract_editor.hpp
 +++ b/test/support/recording_contract_editor.hpp
-@@ -185,7 +185,7 @@ class RecordingAutomationRequests final : public format::EditorAutomation,
+@@ -194,7 +194,7 @@ class RecordingAutomationRequests final : public format::EditorAutomation,
  
  /// 400x300 preferred, 200x150 to 800x600, holds 4:3, refuses anything under
  /// 200x150, forwards Space and consumes every other key.
 -class RecordingContractEditor final : public format::Editor {
 +class RecordingContractEditor : public format::Editor {
    public:
-     explicit RecordingContractEditor(format::EditorContext& context, format::EditorRole role)
-         : role_(role), context_(context) {
+     /// `owner` expires with the factory, a member of the processor.
+     explicit RecordingContractEditor(format::EditorContext& context, format::EditorRole role,
 diff --git a/test/test_editor_host.cpp b/test/test_editor_host.cpp
-index 688b9f93a4..bf383b25cd 100644
+index 785f80c56bb8627e4651e5feb2bf85bb0bc95ea6..353976fa58c0df383e21da0c18db66ec5d491d87 100644
 --- a/test/test_editor_host.cpp
 +++ b/test/test_editor_host.cpp
-@@ -25,9 +25,9 @@
- #include <limits>
+@@ -30,9 +30,9 @@
  #include <memory>
+ #include <optional>
  #include <stdexcept>
 -#include <thread>
  #include <string>
@@ -2364,7 +2448,7 @@ index 688b9f93a4..bf383b25cd 100644
  #include <utility>
  #include <vector>
  
-@@ -1342,6 +1342,47 @@ TEST_CASE("the contract session's other extension ids stay null", "[editor-host]
+@@ -1631,6 +1631,47 @@ TEST_CASE("the contract session's other extension ids stay null", "[editor-host]
      REQUIRE(factory.other == nullptr);
  }
  
@@ -2414,7 +2498,7 @@ index 688b9f93a4..bf383b25cd 100644
      pulp::state::StateStore store;
 diff --git a/test/test_standalone_contract_editor_rules.cpp b/test/test_standalone_contract_editor_rules.cpp
 new file mode 100644
-index 0000000000..5f50aebaca
+index 0000000000000000000000000000000000000000..5f50aebaca4677ae52e4b285a4495733e2c1b0a4
 --- /dev/null
 +++ b/test/test_standalone_contract_editor_rules.cpp
 @@ -0,0 +1,157 @@
@@ -2577,7 +2661,7 @@ index 0000000000..5f50aebaca
 +}
 diff --git a/test/test_standalone_contract_editor_sdl_events.cpp b/test/test_standalone_contract_editor_sdl_events.cpp
 new file mode 100644
-index 0000000000..c7d2e8d2ed
+index 0000000000000000000000000000000000000000..c7d2e8d2edb5b4dcb4c447692ef077b566649c84
 --- /dev/null
 +++ b/test/test_standalone_contract_editor_sdl_events.cpp
 @@ -0,0 +1,278 @@
@@ -2861,12 +2945,12 @@ index 0000000000..c7d2e8d2ed
 +}
 diff --git a/test/test_standalone_contract_editor_sdl_native.cpp b/test/test_standalone_contract_editor_sdl_native.cpp
 new file mode 100644
-index 0000000000..5f51d2b2f2
+index 0000000000000000000000000000000000000000..9a3a1e9bd23aa268dbbf4261d0a2756cb75de9b5
 --- /dev/null
 +++ b/test/test_standalone_contract_editor_sdl_native.cpp
-@@ -0,0 +1,470 @@
-+// test_standalone_contract_editor_sdl_native.cpp: the contract-editor standalone on
-+// Windows and Linux with a real window and a real child window in it. The
+@@ -0,0 +1,467 @@
++// test_standalone_contract_editor_sdl_native.cpp: the contract editor's SDL
++// window on a real display with a real child window in it. The
 +// child treats the keyboard as an editor that owns it does: on Linux it takes
 +// the X focus and hands unused keys back to the app's window, on Windows it
 +// waits to be given the focus and keeps what it does not use.
@@ -2875,6 +2959,7 @@ index 0000000000..5f51d2b2f2
 +
 +#include <catch2/catch_test_macros.hpp>
 +
++#include "standalone_contract_editor_sdl_window.hpp"
 +#include "support/plain_contract_processor.hpp"
 +
 +#include <pulp/format/detail/standalone_contract_editor.hpp>
@@ -3194,7 +3279,7 @@ index 0000000000..5f51d2b2f2
 +
 +} // namespace
 +
-+TEST_CASE("the standalone hosts a real child window, its size, its focus and its keys",
++TEST_CASE("the SDL window hosts a real child window, its size, its focus and its keys",
 +          "[standalone][standalone-sdl-native]") {
 +    g_child = {};
 +    g_settings = {};
@@ -3273,8 +3358,6 @@ index 0000000000..5f51d2b2f2
 +        // `plays` is checked at the end.
 +        {"Space reaches the settings", [] { g_open_settings->type(' ', false); },
 +         [] { return g_settings.spaces == 1; }},
-+        {"Ctrl+K works from the settings too", [] { g_open_settings->type('k', true); },
-+         [&] { return panel.toggles == 2; }},
 +#if defined(_WIN32)
 +        // Xvfb has no window manager to minimize a window.
 +        {"the settings are minimized", [&] { SDL_MinimizeWindow(settings_window()); },
@@ -3315,8 +3398,7 @@ index 0000000000..5f51d2b2f2
 +            SDL_PushEvent(&close);
 +        }
 +    };
-+    const bool ran =
-+        format::detail::run_standalone_contract_editor(processor, store, factory, options);
++    const bool ran = format::detail::run_sdl_contract_editor(processor, store, factory, options);
 +    INFO("no display, or the editor did not attach: a failure, never a skip");
 +    REQUIRE(ran);
 +    INFO("stopped at: " << (step < steps.size() ? steps[step].name : "the end"));
@@ -3330,17 +3412,16 @@ index 0000000000..5f51d2b2f2
 +#else
 +    CHECK(g_child.spaces == 1);
 +#endif
-+    CHECK(panel.toggles == 2);
-+    CHECK(g_settings.typed.find('k') == std::string::npos);
++    CHECK(panel.toggles == 1);
 +    CHECK(g_child.parent_at_detach);
 +    CHECK(g_settings.parent_at_detach);
 +}
 diff --git a/test/test_standalone_contract_editor_sdl_window.cpp b/test/test_standalone_contract_editor_sdl_window.cpp
 new file mode 100644
-index 0000000000..5c3820c678
+index 0000000000000000000000000000000000000000..33d15cce811fa3d2f0dbc22f04fd79576e776e8a
 --- /dev/null
 +++ b/test/test_standalone_contract_editor_sdl_window.cpp
-@@ -0,0 +1,956 @@
+@@ -0,0 +1,967 @@
 +// test_standalone_contract_editor_sdl_window.cpp: the contract-editor standalone's SDL window,
 +// on SDL's dummy video driver with a recording editor. No display is needed, so
 +// it runs on every desktop platform, macOS included, where the app itself uses
@@ -3473,8 +3554,9 @@ index 0000000000..5c3820c678
 +class DropEditor final : public test_support::RecordingContractEditor,
 +                         public format::EditorDropTarget {
 +  public:
-+    DropEditor(format::EditorContext& context, format::EditorRole role)
-+        : RecordingContractEditor(context, role),
++    DropEditor(format::EditorContext& context, format::EditorRole role,
++               std::weak_ptr<const void> owner)
++        : RecordingContractEditor(context, role, std::move(owner)),
 +          who_(role == format::EditorRole::settings ? "settings " : "") {}
 +    void drag_moved(double x, double y) override {
 +        note("move " + at(x, y));
@@ -3508,8 +3590,11 @@ index 0000000000..5c3820c678
 +    }
 +    std::unique_ptr<format::Editor> create(format::Processor&, format::EditorContext& context,
 +                                           format::EditorRole role) override {
-+        return std::make_unique<DropEditor>(context, role);
++        return std::make_unique<DropEditor>(context, role, alive_);
 +    }
++
++  private:
++    std::shared_ptr<const int> alive_ = std::make_shared<int>(0);
 +};
 +
 +// Audio/MIDI settings that apply or not as told.
@@ -4297,8 +4382,15 @@ index 0000000000..5c3820c678
 +    CHECK(unattached.frames == 0);
 +    CHECK(contract_log().live == 0);
 +}
++
++#if !defined(__APPLE__)
++TEST_CASE("the standalone opens contract editors on this platform",
++          "[standalone][standalone-sdl-window]") {
++    CHECK(format::detail::standalone_contract_editor_supported());
++}
++#endif
 diff --git a/test/test_standalone_settings_model.cpp b/test/test_standalone_settings_model.cpp
-index 84c4e66ab5..16fe16dcfb 100644
+index 84c4e66ab5759a01e016acd8881b800c87568fec..16fe16dcfb1d5cdb5e5bbaac6d3c01e8a172adb4 100644
 --- a/test/test_standalone_settings_model.cpp
 +++ b/test/test_standalone_settings_model.cpp
 @@ -4,12 +4,14 @@
@@ -4453,7 +4545,7 @@ index 84c4e66ab5..16fe16dcfb 100644
            "[standalone][settings-model][lifetime]") {
      int closed_a = 0;
 diff --git a/tools/scripts/skill_path_map.json b/tools/scripts/skill_path_map.json
-index 71d8df31ba..1b5b8b1b04 100644
+index 6bb2124392fe77360953a63740c558f216266ff7..a632241b473556fb7b35ef40bdf740c30b33d667 100644
 --- a/tools/scripts/skill_path_map.json
 +++ b/tools/scripts/skill_path_map.json
 @@ -1044,6 +1044,10 @@

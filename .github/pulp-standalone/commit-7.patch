@@ -1,191 +1,5 @@
-diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 8411500d94..3af13f0022 100644
---- a/CMakeLists.txt
-+++ b/CMakeLists.txt
-@@ -678,6 +678,7 @@ set(_pulp_standalone_core_sources
-     core/format/src/standalone.cpp
-     core/format/src/standalone_control_host.cpp
-     core/format/src/null_audio_device.cpp
-+    core/format/src/standalone_audio_midi_settings.cpp
-     core/format/src/standalone_settings_model.cpp
-     core/format/src/standalone_updater.cpp
-     core/format/src/test_signal.cpp)
-diff --git a/core/format/CMakeLists.txt b/core/format/CMakeLists.txt
-index dd3b0bb11d..c1c3ff84d4 100644
---- a/core/format/CMakeLists.txt
-+++ b/core/format/CMakeLists.txt
-@@ -90,6 +90,7 @@ target_sources(pulp-format-core PRIVATE
-     src/descriptor_validation.cpp
-     src/native_core_processor.cpp
-     src/transport_quantizer.cpp
-+    src/audio_midi_settings.cpp
-     src/editor_prewarm.cpp
-     src/standalone_panel.cpp
-     src/standalone_panel_installer.cpp
-diff --git a/core/format/include/pulp/format/audio_midi_settings.hpp b/core/format/include/pulp/format/audio_midi_settings.hpp
-new file mode 100644
-index 0000000000..3ea03b5f08
---- /dev/null
-+++ b/core/format/include/pulp/format/audio_midi_settings.hpp
-@@ -0,0 +1,93 @@
-+#pragma once
-+
-+/// @file audio_midi_settings.hpp
-+/// The standalone's Audio/MIDI settings, drawn by a UI integration.
-+///
-+/// The standalone has a native settings window on macOS only. Elsewhere a UI
-+/// integration can supply the form: an `EditorFactory` for
-+/// `EditorRole::editor` that the standalone opens in a window of its own. The
-+/// form reaches the settings through its `EditorContext`:
-+///
-+///     auto* settings = audio_midi_settings_of(context);
-+///
-+/// Every other host answers null, the plug-in's own editors included.
-+
-+#include <pulp/format/editor_host.hpp>
-+
-+#include <cstdint>
-+#include <string>
-+#include <string_view>
-+#include <vector>
-+
-+namespace pulp::format {
-+
-+/// `EditorContext::query_extension()` id of `AudioMidiSettings`.
-+inline constexpr std::string_view audio_midi_settings_extension_id =
-+    "dev.pulp.standalone.audio-midi-settings/1";
-+
-+/// Values are stable; new ones are only appended.
-+enum class AudioMidiSetting : std::uint8_t {
-+    output_device = 0,
-+    input_device = 1,
-+    sample_rate = 2,
-+    buffer_size = 3,
-+    midi_input = 4,
-+};
-+
-+/// One choice the form offers.
-+struct AudioMidiSettingRow {
-+    AudioMidiSetting setting = AudioMidiSetting::output_device;
-+    std::string label;
-+    /// UTF-8. Two entries may read the same, so tell them apart by index.
-+    std::vector<std::string> items;
-+    int selected = -1; ///< -1 for none
-+};
-+
-+/// Owned by the standalone. Valid until the form is detached or invalidated.
-+/// Main thread only.
-+class AudioMidiSettings {
-+  public:
-+    /// The rows to show, in order. A setting this app does not have, such as
-+    /// the input of an instrument, has no row.
-+    virtual std::vector<AudioMidiSettingRow> rows() const = 0;
-+    /// Choose an item. This can change other rows: a device has its own sample
-+    /// rates and buffer sizes. Nothing changes in the app until `apply()`.
-+    virtual void select(AudioMidiSetting setting, int index) = 0;
-+    /// "Latency: 5.3 ms" for the selected buffer size and sample rate.
-+    virtual std::string latency_text() const = 0;
-+    /// Read the devices and the app's settings again. Drops what was selected
-+    /// and not applied.
-+    virtual void refresh() = 0;
-+    /// Restart audio with the selection and save it. False when it could not
-+    /// start that way; the app then went back to its last working settings.
-+    /// That can fail too: `audio_running()` then answers false until an
-+    /// `apply()` works. Either way the rows now show the settings the app has.
-+    virtual bool apply() = 0;
-+    /// Whether the app's audio runs now. A form should tell the user when it
-+    /// does not.
-+    virtual bool audio_running() const = 0;
-+
-+  protected:
-+    ~AudioMidiSettings() = default;
-+};
-+
-+inline AudioMidiSettings* audio_midi_settings_of(EditorContext& context) {
-+    return static_cast<AudioMidiSettings*>(
-+        context.query_extension(audio_midi_settings_extension_id));
-+}
-+
-+/// Offer `form` as this app's Audio/MIDI settings form. It must live as long as
-+/// the app. Call it from a function announced in the
-+/// `PULP_STANDALONE_PANEL_PROVIDERS` list (standalone_panel.hpp), on the main
-+/// thread. There is one form: offering the same one again does nothing, and
-+/// another one is refused with a log line.
-+bool install_audio_midi_settings_form(EditorFactory& form);
-+
-+namespace detail {
-+/// The installed form, or null.
-+EditorFactory* audio_midi_settings_form();
-+/// Test-only: forget it.
-+void reset_audio_midi_settings_form_for_testing();
-+} // namespace detail
-+
-+} // namespace pulp::format
-diff --git a/core/format/include/pulp/format/contract_editor_session.hpp b/core/format/include/pulp/format/contract_editor_session.hpp
-index 6a0abb3064..d7d48170c5 100644
---- a/core/format/include/pulp/format/contract_editor_session.hpp
-+++ b/core/format/include/pulp/format/contract_editor_session.hpp
-@@ -45,6 +45,7 @@
- #include <functional>
- #include <memory>
- #include <mutex>
-+#include <string_view>
- #include <vector>
- 
- namespace pulp::state {
-@@ -115,6 +116,9 @@ class ContractEditorSession : public std::enable_shared_from_this<ContractEditor
-         /// The host never shows the editor's window; the context then answers
-         /// `editor_offscreen_extension_id`.
-         bool offscreen = false;
-+        /// Answers `query_extension()` ids the session itself does not. Null
-+        /// answers null. Not asked once the owner is gone.
-+        std::function<void*(std::string_view)> extension;
-     };
- 
-     /// Who calls `tick()` while attached.
-diff --git a/core/format/include/pulp/format/detail/standalone_audio_midi_settings.hpp b/core/format/include/pulp/format/detail/standalone_audio_midi_settings.hpp
-new file mode 100644
-index 0000000000..9cb1569cb4
---- /dev/null
-+++ b/core/format/include/pulp/format/detail/standalone_audio_midi_settings.hpp
-@@ -0,0 +1,35 @@
-+#pragma once
-+
-+// The settings a StandaloneApp hands to an Audio/MIDI settings form
-+// (audio_midi_settings.hpp), over the same StandaloneSettingsModel as the
-+// native macOS window.
-+
-+#include <pulp/format/audio_midi_settings.hpp>
-+#include <pulp/format/standalone_settings_model.hpp>
-+
-+namespace pulp::format {
-+class StandaloneApp;
-+}
-+
-+namespace pulp::format::detail {
-+
-+class StandaloneAudioMidiSettings final : public AudioMidiSettings {
-+  public:
-+    /// Reads nothing until `refresh()`. `app` outlives this.
-+    explicit StandaloneAudioMidiSettings(StandaloneApp& app) : app_(app) {}
-+
-+    std::vector<AudioMidiSettingRow> rows() const override;
-+    void select(AudioMidiSetting setting, int index) override;
-+    std::string latency_text() const override {
-+        return model_.latency_text();
-+    }
-+    void refresh() override;
-+    bool apply() override;
-+    bool audio_running() const override;
-+
-+  private:
-+    StandaloneApp& app_;
-+    StandaloneSettingsModel model_;
-+};
-+
-+} // namespace pulp::format::detail
 diff --git a/core/format/include/pulp/format/detail/standalone_contract_editor.hpp b/core/format/include/pulp/format/detail/standalone_contract_editor.hpp
-index 1f1e0c40b9..3ddc453cac 100644
+index 1f1e0c40b965bf2cf845f583820a47d203f03017..3ddc453cac4775c85b8e087840661f9e53c1fb5d 100644
 --- a/core/format/include/pulp/format/detail/standalone_contract_editor.hpp
 +++ b/core/format/include/pulp/format/detail/standalone_contract_editor.hpp
 @@ -107,8 +107,9 @@ bool standalone_contract_editor_supported();
@@ -202,7 +16,7 @@ index 1f1e0c40b9..3ddc453cac 100644
  /// Open the processor's contract editor in a native window and run until the
 diff --git a/core/format/include/pulp/format/editor_drop_target.hpp b/core/format/include/pulp/format/editor_drop_target.hpp
 new file mode 100644
-index 0000000000..39b4dd21f2
+index 0000000000000000000000000000000000000000..39b4dd21f20eb25b0b885ca6d4e343589db4b186
 --- /dev/null
 +++ b/core/format/include/pulp/format/editor_drop_target.hpp
 @@ -0,0 +1,53 @@
@@ -259,137 +73,8 @@ index 0000000000..39b4dd21f2
 +}
 +
 +} // namespace pulp::format
-diff --git a/core/format/src/audio_midi_settings.cpp b/core/format/src/audio_midi_settings.cpp
-new file mode 100644
-index 0000000000..27df1fa15c
---- /dev/null
-+++ b/core/format/src/audio_midi_settings.cpp
-@@ -0,0 +1,29 @@
-+#include <pulp/format/audio_midi_settings.hpp>
-+
-+#include <pulp/runtime/log.hpp>
-+
-+namespace pulp::format {
-+namespace {
-+EditorFactory* g_form = nullptr; // main thread only
-+} // namespace
-+
-+bool install_audio_midi_settings_form(EditorFactory& form) {
-+    if (g_form != nullptr && g_form != &form) {
-+        runtime::log_error(
-+            "Standalone: a second Audio/MIDI settings form was refused; the first one stays");
-+        return false;
-+    }
-+    g_form = &form;
-+    return true;
-+}
-+
-+namespace detail {
-+EditorFactory* audio_midi_settings_form() {
-+    return g_form;
-+}
-+void reset_audio_midi_settings_form_for_testing() {
-+    g_form = nullptr;
-+}
-+} // namespace detail
-+
-+} // namespace pulp::format
-diff --git a/core/format/src/contract_editor_session.cpp b/core/format/src/contract_editor_session.cpp
-index 9e5cf3c64b..08ba69918b 100644
---- a/core/format/src/contract_editor_session.cpp
-+++ b/core/format/src/contract_editor_session.cpp
-@@ -12,8 +12,8 @@
- 
- #include <algorithm>
- #include <atomic>
--#include <exception>
- #include <chrono>
-+#include <exception>
- #include <optional>
- #include <thread>
- #include <utility>
-@@ -222,11 +222,13 @@ class ContractEditorSession::Context final : public EditorContext {
-     void* query_extension(std::string_view id) override {
-         if (id == native_surface_extension_id)
-             return as_extension(native_surface_);
--        if (id == editor_keys_after_native_pass_extension_id && hooks_.keys_after_native_pass)
--            return &hooks_;
--        if (id == editor_offscreen_extension_id && hooks_.offscreen)
--            return &hooks_;
--        return nullptr;
-+        if (id == editor_keys_after_native_pass_extension_id)
-+            return hooks_.keys_after_native_pass ? &hooks_ : nullptr;
-+        if (id == editor_offscreen_extension_id)
-+            return hooks_.offscreen ? &hooks_ : nullptr;
-+        if (owner_gone_.load() || !hooks_.extension)
-+            return nullptr;
-+        return hooks_.extension(id);
-     }
-     NativeSurfaceHostState& native_surface() {
-         return native_surface_;
-diff --git a/core/format/src/standalone_audio_midi_settings.cpp b/core/format/src/standalone_audio_midi_settings.cpp
-new file mode 100644
-index 0000000000..1818dc184c
---- /dev/null
-+++ b/core/format/src/standalone_audio_midi_settings.cpp
-@@ -0,0 +1,55 @@
-+#include <pulp/format/detail/standalone_audio_midi_settings.hpp>
-+
-+#include <pulp/format/standalone.hpp>
-+
-+namespace pulp::format::detail {
-+
-+std::vector<AudioMidiSettingRow> StandaloneAudioMidiSettings::rows() const {
-+    using Setting = AudioMidiSetting;
-+    std::vector<AudioMidiSettingRow> rows;
-+    rows.push_back(
-+        {Setting::output_device, "Output Device", model_.output_items(), model_.output_selected()});
-+    if (model_.input_visible())
-+        rows.push_back({Setting::input_device, StandaloneSettingsModel::input_label(),
-+                        model_.input_items(), model_.input_selected()});
-+    rows.push_back({Setting::sample_rate, "Sample Rate", model_.sample_rate_items(),
-+                    model_.sample_rate_selected()});
-+    rows.push_back({Setting::buffer_size, "Buffer Size", model_.buffer_size_items(),
-+                    model_.buffer_size_selected()});
-+    rows.push_back(
-+        {Setting::midi_input, "MIDI Input", model_.midi_items(), model_.midi_selected()});
-+    return rows;
-+}
-+
-+void StandaloneAudioMidiSettings::select(AudioMidiSetting setting, int index) {
-+    switch (setting) {
-+    case AudioMidiSetting::output_device:
-+        return model_.select_output(index);
-+    case AudioMidiSetting::input_device:
-+        return model_.select_input(index);
-+    case AudioMidiSetting::sample_rate:
-+        return model_.select_sample_rate(index);
-+    case AudioMidiSetting::buffer_size:
-+        return model_.select_buffer_size(index);
-+    case AudioMidiSetting::midi_input:
-+        return model_.select_midi(index);
-+    }
-+}
-+
-+void StandaloneAudioMidiSettings::refresh() {
-+    // Asked for each time: a restart replaces the app's audio and MIDI systems.
-+    model_.set_config(app_.config());
-+    model_.refresh(app_.audio_system(), app_.midi_system());
-+}
-+
-+bool StandaloneAudioMidiSettings::apply() {
-+    const bool applied = app_.apply_config(model_.config());
-+    refresh();
-+    return applied;
-+}
-+
-+bool StandaloneAudioMidiSettings::audio_running() const {
-+    return app_.is_running();
-+}
-+
-+} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_mac.mm b/core/format/src/standalone_contract_editor_mac.mm
-index 21cfd14092..de722335a1 100644
+index 21cfd14092818d0b62140e14e18746d11c0a7517..de722335a1dd46c202977c25f99b3ea5463f4ffd 100644
 --- a/core/format/src/standalone_contract_editor_mac.mm
 +++ b/core/format/src/standalone_contract_editor_mac.mm
 @@ -9,9 +9,10 @@
@@ -494,7 +179,7 @@ index 21cfd14092..de722335a1 100644
  SEL menu_selector(StandaloneContractMenuItem::Role role) {
 diff --git a/core/format/src/standalone_contract_editor_rules.hpp b/core/format/src/standalone_contract_editor_rules.hpp
 new file mode 100644
-index 0000000000..8b848da5de
+index 0000000000000000000000000000000000000000..8b848da5de8e5951cb33c453e127ec13c092a724
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_rules.hpp
 @@ -0,0 +1,78 @@
@@ -578,7 +263,7 @@ index 0000000000..8b848da5de
 +} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_sdl_events.cpp b/core/format/src/standalone_contract_editor_sdl_events.cpp
 new file mode 100644
-index 0000000000..58c5146c9c
+index 0000000000000000000000000000000000000000..58c5146c9c97cae0be6571e686ac0808e5b4737e
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_sdl_events.cpp
 @@ -0,0 +1,308 @@
@@ -892,7 +577,7 @@ index 0000000000..58c5146c9c
 +} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_sdl_events.hpp b/core/format/src/standalone_contract_editor_sdl_events.hpp
 new file mode 100644
-index 0000000000..985ba38e65
+index 0000000000000000000000000000000000000000..985ba38e652bb907558ca301851f24430bddee5d
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_sdl_events.hpp
 @@ -0,0 +1,124 @@
@@ -1022,7 +707,7 @@ index 0000000000..985ba38e65
 +} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_sdl_platform.cpp b/core/format/src/standalone_contract_editor_sdl_platform.cpp
 new file mode 100644
-index 0000000000..ea6e5ed293
+index 0000000000000000000000000000000000000000..ea6e5ed29350f3f7429fdd11daa8e559fe2e3552
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_sdl_platform.cpp
 @@ -0,0 +1,94 @@
@@ -1122,7 +807,7 @@ index 0000000000..ea6e5ed293
 +} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_sdl_platform.hpp b/core/format/src/standalone_contract_editor_sdl_platform.hpp
 new file mode 100644
-index 0000000000..4ab6f2a2f9
+index 0000000000000000000000000000000000000000..4ab6f2a2f9e0e5baba309d17fb75418225f1bb36
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_sdl_platform.hpp
 @@ -0,0 +1,48 @@
@@ -1176,7 +861,7 @@ index 0000000000..4ab6f2a2f9
 +} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_sdl_window.cpp b/core/format/src/standalone_contract_editor_sdl_window.cpp
 new file mode 100644
-index 0000000000..951f09fd11
+index 0000000000000000000000000000000000000000..951f09fd118564eb991c313c36e7fa590f0c0e6f
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_sdl_window.cpp
 @@ -0,0 +1,668 @@
@@ -1850,7 +1535,7 @@ index 0000000000..951f09fd11
 +} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_sdl_window.hpp b/core/format/src/standalone_contract_editor_sdl_window.hpp
 new file mode 100644
-index 0000000000..fe503849e6
+index 0000000000000000000000000000000000000000..fe503849e6f7dd0deefa829d6531dc364dea8489
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_sdl_window.hpp
 @@ -0,0 +1,38 @@
@@ -1893,39 +1578,22 @@ index 0000000000..fe503849e6
 +
 +} // namespace pulp::format::detail
 diff --git a/docs/guides/editor-host-contract.md b/docs/guides/editor-host-contract.md
-index d603bdc744..7d1c51ca65 100644
+index 448cf5501db91937f188284f0ee836835956b7f0..f6e7fe9d6fbd094a99152d3ec2108d5ff9d7f1c4 100644
 --- a/docs/guides/editor-host-contract.md
 +++ b/docs/guides/editor-host-contract.md
-@@ -27,6 +27,8 @@ choose at run time.
+@@ -27,6 +27,7 @@ choose at run time.
  | `VisualPort` | Read access to the lock-free values and meters the audio thread publishes. |
  | `EditorAutomation` | Optional `capture_png` / `inject_input` / `observe` provider, so tooling can see and drive any editor. |
  | `EditorAutomationRequests` | Optional status-reporting form of `observe` and `inject_input` on the same object (`editor_automation_requests.hpp`): each returns an `AutomationResult` with a status, a JSON reply, and a reason. Found with `automation_requests_of()`. |
 +| `EditorDropTarget` | Optional interface on the same object as `Editor` (`editor_drop_target.hpp`) for files and text that a host's own window receives: `drag_moved`, then one `dropped` or `drag_left`. Found with `editor_drop_target_of()`. The standalone's SDL window uses it. |
-+| `AudioMidiSettings` | Host extension (`audio_midi_settings.hpp`) that only a standalone's Audio/MIDI settings form gets: the rows to show, the selection, `apply`, and whether audio runs. Found with `audio_midi_settings_of()`. |
  
  Roles are `editor`, `inspector` and `settings`; several editors, of one role or
  several, can be alive at once over one processor.
 diff --git a/docs/status/consumption-profiles.json b/docs/status/consumption-profiles.json
-index 0155179946..9ef4c65851 100644
+index 015517994681b69e15b00d994a850f565ae526ed..9e65edfccf2cf9bb082531ab4fe4cb4afbb39d8c 100644
 --- a/docs/status/consumption-profiles.json
 +++ b/docs/status/consumption-profiles.json
-@@ -288,6 +288,7 @@
-       "pulp/format/au_v2_midi_processor.hpp",
-       "pulp/format/au_v3_entry.hpp",
-       "pulp/format/audio_input_provider.hpp",
-+      "pulp/format/audio_midi_settings.hpp",
-       "pulp/format/audio_workgroup_client.hpp",
-       "pulp/format/background_task_lane.hpp",
-       "pulp/format/bus_role.hpp",
-@@ -320,6 +321,7 @@
-       "pulp/format/detail/screenshot_capture.hpp",
-       "pulp/format/detail/standalone_audio_capture_rolling_wav.hpp",
-       "pulp/format/detail/standalone_audio_capture_wav.hpp",
-+      "pulp/format/detail/standalone_audio_midi_settings.hpp",
-       "pulp/format/detail/standalone_audio_probe_json.hpp",
-       "pulp/format/detail/standalone_audio_scope_json.hpp",
-       "pulp/format/detail/standalone_contract_editor.hpp",
-@@ -347,6 +349,7 @@
+@@ -347,6 +347,7 @@
        "pulp/format/editor_automation.hpp",
        "pulp/format/editor_automation_requests.hpp",
        "pulp/format/editor_automation_result.hpp",
@@ -1934,10 +1602,10 @@ index 0155179946..9ef4c65851 100644
        "pulp/format/editor_host_kind.hpp",
        "pulp/format/editor_idle_pump.hpp",
 diff --git a/test/cmake/core_runtime_canvas_signal_tests.cmake b/test/cmake/core_runtime_canvas_signal_tests.cmake
-index 9761c58edd..af681b033c 100644
+index 5238ad314a7303f81ff38f5f62aa2fb5e3341db9..6a2bd9caa6c0cc46380999e914930dacd6653ec9 100644
 --- a/test/cmake/core_runtime_canvas_signal_tests.cmake
 +++ b/test/cmake/core_runtime_canvas_signal_tests.cmake
-@@ -1378,6 +1378,27 @@ endif()
+@@ -1386,9 +1386,30 @@ endif()
  pulp_add_test_suite(pulp-test-standalone-settings-model GROUP pulp-test-group-core-standalone
      LIBRARIES ${PULP_TEST_STANDALONE})
  
@@ -1948,6 +1616,9 @@ index 9761c58edd..af681b033c 100644
 +    LIBRARIES ${PULP_TEST_STANDALONE}
 +    INCLUDE_DIRS ${CMAKE_SOURCE_DIR}/core/format/src)
 +
+ # Test signal source (sine tone, file playback)
+ pulp_add_test_suite(pulp-test-test-signal GROUP pulp-test-group-core-standalone
+     LIBRARIES ${PULP_TEST_STANDALONE})
 +# The SDL half of the contract-editor standalone, on SDL's dummy video driver.
 +# Compiled into the test, so a Mac build, whose standalone uses AppKit, checks
 +# the same code.
@@ -1962,30 +1633,14 @@ index 9761c58edd..af681b033c 100644
 +        INCLUDE_DIRS ${CMAKE_SOURCE_DIR}/core/format/src)
 +endif()
 +
- # Test signal source (sine tone, file playback)
- pulp_add_test_suite(pulp-test-test-signal GROUP pulp-test-group-core-standalone
-     LIBRARIES ${PULP_TEST_STANDALONE})
+ # Standalone editor chrome helpers. These never call StandaloneApp::start() or
+ # open a real audio device, so PROCESSORS remains a scheduling weight, not
+ # isolation.
 diff --git a/test/ctest_script_inputs/tests/format-core-public-headers-ui-free-closure.json b/test/ctest_script_inputs/tests/format-core-public-headers-ui-free-closure.json
-index 96fedc931e..6f24be5c71 100644
+index 96fedc931ead0e92729081ad6abbe1cad8c48bd0..2c93a05f6e5a805d79375884d8322c26ccb59ac5 100644
 --- a/test/ctest_script_inputs/tests/format-core-public-headers-ui-free-closure.json
 +++ b/test/ctest_script_inputs/tests/format-core-public-headers-ui-free-closure.json
-@@ -21,6 +21,7 @@
-    "core/format/include/pulp/format/au_v2_midi_processor.hpp",
-    "core/format/include/pulp/format/au_v3_entry.hpp",
-    "core/format/include/pulp/format/audio_input_provider.hpp",
-+   "core/format/include/pulp/format/audio_midi_settings.hpp",
-    "core/format/include/pulp/format/audio_workgroup_client.hpp",
-    "core/format/include/pulp/format/background_task_lane.hpp",
-    "core/format/include/pulp/format/bus_role.hpp",
-@@ -52,6 +53,7 @@
-    "core/format/include/pulp/format/detail/screenshot_capture.hpp",
-    "core/format/include/pulp/format/detail/standalone_audio_capture_rolling_wav.hpp",
-    "core/format/include/pulp/format/detail/standalone_audio_capture_wav.hpp",
-+   "core/format/include/pulp/format/detail/standalone_audio_midi_settings.hpp",
-    "core/format/include/pulp/format/detail/standalone_audio_probe_json.hpp",
-    "core/format/include/pulp/format/detail/standalone_audio_scope_json.hpp",
-    "core/format/include/pulp/format/detail/standalone_contract_editor.hpp",
-@@ -75,6 +77,7 @@
+@@ -75,6 +75,7 @@
     "core/format/include/pulp/format/editor_automation.hpp",
     "core/format/include/pulp/format/editor_automation_requests.hpp",
     "core/format/include/pulp/format/editor_automation_result.hpp",
@@ -1995,7 +1650,7 @@ index 96fedc931e..6f24be5c71 100644
     "core/format/include/pulp/format/editor_owner.hpp",
 diff --git a/test/support/plain_contract_processor.hpp b/test/support/plain_contract_processor.hpp
 new file mode 100644
-index 0000000000..e19eee0fd1
+index 0000000000000000000000000000000000000000..e19eee0fd1c6c55abcf6f2da504eda4929260fb4
 --- /dev/null
 +++ b/test/support/plain_contract_processor.hpp
 @@ -0,0 +1,58 @@
@@ -2058,84 +1713,21 @@ index 0000000000..e19eee0fd1
 +
 +} // namespace pulp::test_support
 diff --git a/test/support/recording_contract_editor.hpp b/test/support/recording_contract_editor.hpp
-index 1fa7b65289..fb3a649bc8 100644
+index daef61c6265cc3d81df87f31ce63d1d9bfde4332..08377402e14eb345f2e50f32d43a712f06731917 100644
 --- a/test/support/recording_contract_editor.hpp
 +++ b/test/support/recording_contract_editor.hpp
-@@ -185,7 +185,7 @@ class RecordingAutomationRequests final : public format::EditorAutomation,
+@@ -194,7 +194,7 @@ class RecordingAutomationRequests final : public format::EditorAutomation,
  
  /// 400x300 preferred, 200x150 to 800x600, holds 4:3, refuses anything under
  /// 200x150, forwards Space and consumes every other key.
 -class RecordingContractEditor final : public format::Editor {
 +class RecordingContractEditor : public format::Editor {
    public:
-     explicit RecordingContractEditor(format::EditorContext& context, format::EditorRole role)
-         : role_(role), context_(context) {
-diff --git a/test/test_editor_host.cpp b/test/test_editor_host.cpp
-index 688b9f93a4..bf383b25cd 100644
---- a/test/test_editor_host.cpp
-+++ b/test/test_editor_host.cpp
-@@ -25,9 +25,9 @@
- #include <limits>
- #include <memory>
- #include <stdexcept>
--#include <thread>
- #include <string>
- #include <string_view>
-+#include <thread>
- #include <utility>
- #include <vector>
- 
-@@ -1342,6 +1342,47 @@ TEST_CASE("the contract session's other extension ids stay null", "[editor-host]
-     REQUIRE(factory.other == nullptr);
- }
- 
-+TEST_CASE("a contract session asks its host for the extensions it does not have itself",
-+          "[editor-host]") {
-+    pulp::state::StateStore store;
-+    SilentProcessor processor;
-+    struct ContextGrab final : public EditorFactory {
-+        bool supports(EditorRole role) const override {
-+            return role == EditorRole::editor;
-+        }
-+        std::unique_ptr<Editor> create(Processor&, EditorContext& given, EditorRole) override {
-+            context = &given;
-+            return std::make_unique<ProbeEditor>(given);
-+        }
-+        EditorContext* context = nullptr;
-+    } factory;
-+    int host_object = 0;
-+    std::vector<std::string> asked;
-+    ContractEditorSession::HostHooks hooks;
-+    hooks.extension = [&](std::string_view id) -> void* {
-+        asked.emplace_back(id);
-+        return id == "dev.pulp.test.example/1" ? &host_object : nullptr;
-+    };
-+    auto session = ContractEditorSession::create(processor, store, factory, std::move(hooks),
-+                                                 ContractEditorSession::IdleSource::host_driven);
-+    REQUIRE(session);
-+    REQUIRE(factory.context->query_extension("dev.pulp.test.example/1") == &host_object);
-+    REQUIRE(factory.context->query_extension("dev.pulp.test.example/2") == nullptr);
-+    REQUIRE(asked ==
-+            std::vector<std::string>{"dev.pulp.test.example/1", "dev.pulp.test.example/2"});
-+
-+    // The session's own ids are never the hook's, not even one it declines.
-+    REQUIRE(factory.context->query_extension(native_surface_extension_id) != nullptr);
-+    REQUIRE(factory.context->query_extension(editor_offscreen_extension_id) == nullptr);
-+    REQUIRE(factory.context->query_extension(editor_keys_after_native_pass_extension_id) ==
-+            nullptr);
-+    REQUIRE(asked.size() == 2);
-+
-+    session->disconnect_owner();
-+    REQUIRE(factory.context->query_extension("dev.pulp.test.example/1") == nullptr);
-+    REQUIRE(asked.size() == 2);
-+}
-+
- TEST_CASE("a contract session answers the offscreen extension only when its host asks",
-           "[editor-host]") {
-     pulp::state::StateStore store;
+     /// `owner` expires with the factory, a member of the processor.
+     explicit RecordingContractEditor(format::EditorContext& context, format::EditorRole role,
 diff --git a/test/test_standalone_contract_editor_rules.cpp b/test/test_standalone_contract_editor_rules.cpp
 new file mode 100644
-index 0000000000..5f50aebaca
+index 0000000000000000000000000000000000000000..5f50aebaca4677ae52e4b285a4495733e2c1b0a4
 --- /dev/null
 +++ b/test/test_standalone_contract_editor_rules.cpp
 @@ -0,0 +1,157 @@
@@ -2298,7 +1890,7 @@ index 0000000000..5f50aebaca
 +}
 diff --git a/test/test_standalone_contract_editor_sdl_events.cpp b/test/test_standalone_contract_editor_sdl_events.cpp
 new file mode 100644
-index 0000000000..ba4129cd0b
+index 0000000000000000000000000000000000000000..ba4129cd0b750493ba9ec190a956368341ba72d6
 --- /dev/null
 +++ b/test/test_standalone_contract_editor_sdl_events.cpp
 @@ -0,0 +1,275 @@
@@ -2579,10 +2171,10 @@ index 0000000000..ba4129cd0b
 +}
 diff --git a/test/test_standalone_contract_editor_sdl_window.cpp b/test/test_standalone_contract_editor_sdl_window.cpp
 new file mode 100644
-index 0000000000..bc15b6aeec
+index 0000000000000000000000000000000000000000..b9bd2ad1ee6bbf0d6bda3f7347912977c9636a1a
 --- /dev/null
 +++ b/test/test_standalone_contract_editor_sdl_window.cpp
-@@ -0,0 +1,767 @@
+@@ -0,0 +1,771 @@
 +// test_standalone_contract_editor_sdl_window.cpp: the contract-editor standalone's SDL window,
 +// on SDL's dummy video driver with a recording editor. No display is needed, so
 +// it runs on every desktop platform, macOS included, where the app itself uses
@@ -2714,8 +2306,9 @@ index 0000000000..bc15b6aeec
 +class DropEditor final : public test_support::RecordingContractEditor,
 +                         public format::EditorDropTarget {
 +  public:
-+    DropEditor(format::EditorContext& context, format::EditorRole role)
-+        : RecordingContractEditor(context, role),
++    DropEditor(format::EditorContext& context, format::EditorRole role,
++               std::weak_ptr<const void> owner)
++        : RecordingContractEditor(context, role, std::move(owner)),
 +          who_(role == format::EditorRole::settings ? "settings " : "") {}
 +    void drag_moved(double x, double y) override {
 +        note("move " + at(x, y));
@@ -2749,8 +2342,11 @@ index 0000000000..bc15b6aeec
 +    }
 +    std::unique_ptr<format::Editor> create(format::Processor&, format::EditorContext& context,
 +                                           format::EditorRole role) override {
-+        return std::make_unique<DropEditor>(context, role);
++        return std::make_unique<DropEditor>(context, role, alive_);
 +    }
++
++  private:
++    std::shared_ptr<const int> alive_ = std::make_shared<int>(0);
 +};
 +
 +#if defined(__APPLE__)
@@ -3350,173 +2946,3 @@ index 0000000000..bc15b6aeec
 +    CHECK(unattached.frames == 0);
 +    CHECK(contract_log().live == 0);
 +}
-diff --git a/test/test_standalone_settings_model.cpp b/test/test_standalone_settings_model.cpp
-index 84c4e66ab5..16fe16dcfb 100644
---- a/test/test_standalone_settings_model.cpp
-+++ b/test/test_standalone_settings_model.cpp
-@@ -4,12 +4,14 @@
- #include <catch2/catch_test_macros.hpp>
- 
- #include <pulp/format/detail/null_audio_device.hpp>
-+#include <pulp/format/detail/standalone_audio_midi_settings.hpp>
- #include <pulp/format/detail/standalone_settings_window.hpp>
- #include <pulp/format/standalone.hpp>
- #include <pulp/format/standalone_settings_model.hpp>
- 
- #include <algorithm>
- #include <string>
-+#include <string_view>
- #include <vector>
- 
- using namespace pulp;
-@@ -548,6 +550,7 @@ namespace {
- // Wraps the null device so open() can be made to fail on demand.
- struct OpenGate {
-     bool fail = false;
-+    int refused_buffer = 0; // never a real size
- };
- 
- class GatedDevice final : public audio::AudioDevice {
-@@ -555,7 +558,7 @@ class GatedDevice final : public audio::AudioDevice {
-     GatedDevice(std::unique_ptr<audio::AudioDevice> inner, OpenGate& gate)
-         : inner_(std::move(inner)), gate_(gate) {}
-     bool open(const audio::DeviceConfig& c) override {
--        return !gate_.fail && inner_->open(c);
-+        return !gate_.fail && c.buffer_size != gate_.refused_buffer && inner_->open(c);
-     }
-     void close() override {
-         inner_->close();
-@@ -659,6 +662,118 @@ TEST_CASE("after a failed Apply that could not restore, the next valid Apply res
-     app.stop();
- }
- 
-+TEST_CASE("a settings form selects, applies and sees a failed Apply undone",
-+          "[standalone][settings-model][apply][settings-form]") {
-+    using format::AudioMidiSetting;
-+    OpenGate gate;
-+    format::StandaloneApp app(&make_midi_processor);
-+    format::StandaloneMidiTestAccess::install(
-+        app, [] { return std::make_unique<FakeMidi>(); },
-+        [&gate] { return std::make_unique<GatedSystem>(gate); });
-+    app.set_config(apply_test_config());
-+    REQUIRE(app.start());
-+
-+    format::detail::StandaloneAudioMidiSettings settings(app);
-+    settings.refresh();
-+    const auto row = [&](AudioMidiSetting setting) {
-+        for (auto& r : settings.rows())
-+            if (r.setting == setting)
-+                return r;
-+        return format::AudioMidiSettingRow{};
-+    };
-+    const auto choose_buffer = [&](std::string_view frames) {
-+        const auto items = row(AudioMidiSetting::buffer_size).items;
-+        for (std::size_t i = 0; i < items.size(); ++i)
-+            if (items[i].starts_with(frames))
-+                settings.select(AudioMidiSetting::buffer_size, static_cast<int>(i));
-+    };
-+    const auto buffer = [&] {
-+        const auto r = row(AudioMidiSetting::buffer_size);
-+        return r.selected < 0 ? std::string() : r.items[static_cast<std::size_t>(r.selected)];
-+    };
-+    REQUIRE(buffer().starts_with("256"));
-+    for (const auto& r : settings.rows())
-+        CHECK_FALSE(r.label.empty());
-+
-+    // A selection is only the form's until it is applied.
-+    const auto latency = settings.latency_text();
-+    choose_buffer("512");
-+    CHECK(buffer().starts_with("512"));
-+    CHECK(settings.latency_text() != latency);
-+    CHECK(app.config().buffer_size == 256);
-+    settings.refresh();
-+    CHECK(buffer().starts_with("256"));
-+
-+    choose_buffer("512");
-+    REQUIRE(settings.apply());
-+    CHECK(app.config().buffer_size == 512);
-+    CHECK(buffer().starts_with("512"));
-+
-+    gate.refused_buffer = 1024;
-+    choose_buffer("1024");
-+    REQUIRE(buffer().starts_with("1024"));
-+    REQUIRE_FALSE(settings.apply());
-+    CHECK(settings.audio_running());
-+    CHECK(app.is_running());
-+    CHECK(app.config().buffer_size == 512);
-+    CHECK(buffer().starts_with("512"));
-+
-+    // Going back fails too: the same answer from apply(), but audio is off.
-+    gate.fail = true;
-+    choose_buffer("256");
-+    REQUIRE_FALSE(settings.apply());
-+    CHECK_FALSE(settings.audio_running());
-+    CHECK(buffer().starts_with("512"));
-+    gate.fail = false;
-+    REQUIRE(settings.apply());
-+    CHECK(settings.audio_running());
-+    CHECK(buffer().starts_with("512"));
-+    app.stop();
-+}
-+
-+TEST_CASE("a settings form has no input row for an app without audio input",
-+          "[standalone][settings-model][settings-form]") {
-+    using format::AudioMidiSetting;
-+    format::StandaloneApp app(&make_midi_processor);
-+    format::detail::StandaloneAudioMidiSettings settings(app);
-+    const auto offered = [&](bool input) {
-+        auto config = apply_test_config();
-+        config.supports_audio_input = input;
-+        app.set_config(config);
-+        settings.refresh();
-+        std::vector<AudioMidiSetting> kinds;
-+        for (const auto& r : settings.rows())
-+            kinds.push_back(r.setting);
-+        return kinds;
-+    };
-+    CHECK(offered(true) == std::vector{AudioMidiSetting::output_device,
-+                                       AudioMidiSetting::input_device,
-+                                       AudioMidiSetting::sample_rate, AudioMidiSetting::buffer_size,
-+                                       AudioMidiSetting::midi_input});
-+    CHECK(offered(false) ==
-+          std::vector{AudioMidiSetting::output_device, AudioMidiSetting::sample_rate,
-+                      AudioMidiSetting::buffer_size, AudioMidiSetting::midi_input});
-+}
-+
-+TEST_CASE("one settings form can be installed", "[standalone][settings-form]") {
-+    struct Form final : public format::EditorFactory {
-+        bool supports(format::EditorRole role) const override {
-+            return role == format::EditorRole::editor;
-+        }
-+        std::unique_ptr<format::Editor> create(format::Processor&, format::EditorContext&,
-+                                               format::EditorRole) override {
-+            return {};
-+        }
-+    } first, second;
-+    format::detail::reset_audio_midi_settings_form_for_testing();
-+    CHECK(format::detail::audio_midi_settings_form() == nullptr);
-+    CHECK(format::install_audio_midi_settings_form(first));
-+    CHECK(format::install_audio_midi_settings_form(first));
-+    CHECK_FALSE(format::install_audio_midi_settings_form(second));
-+    CHECK(format::detail::audio_midi_settings_form() == &first);
-+    format::detail::reset_audio_midi_settings_form_for_testing();
-+}
-+
- TEST_CASE("stop() and destruction close only this app's settings window",
-           "[standalone][settings-model][lifetime]") {
-     int closed_a = 0;
-diff --git a/tools/scripts/skill_path_map.json b/tools/scripts/skill_path_map.json
-index 71d8df31ba..1b5b8b1b04 100644
---- a/tools/scripts/skill_path_map.json
-+++ b/tools/scripts/skill_path_map.json
-@@ -1044,6 +1044,10 @@
-         "core/format/include/pulp/format/detail/standalone_key_driver.hpp",
-         "core/format/include/pulp/format/detail/standalone_key_schedule.hpp",
-         "core/format/include/pulp/format/detail/standalone_key_sequence.hpp",
-+        "core/format/include/pulp/format/audio_midi_settings.hpp",
-+        "core/format/src/audio_midi_settings.cpp",
-+        "core/format/src/standalone_audio_midi_settings.cpp",
-+        "core/format/include/pulp/format/detail/standalone_audio_midi_settings.hpp",
-         "core/format/src/standalone_settings_model.cpp",
-         "core/format/src/standalone_settings_window_mac.mm",
-         "core/format/src/standalone_settings_window_stub.cpp",
