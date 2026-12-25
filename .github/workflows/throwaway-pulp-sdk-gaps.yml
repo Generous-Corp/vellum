@@ -395,3 +395,33 @@ jobs:
           & "$env:USERPROFILE\.pulp\bin\pulp.exe" ship package --version 1.0.1
           "exit $LASTEXITCODE"
           if ($LASTEXITCODE -eq 0) { exit 1 } else { exit 0 }
+  linux-i:
+    if: "contains(github.event.head_commit.message, '[i]')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env: { FIX: fix-i }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libsm-dev libice-dev git-lfs ninja-build libasound2-dev libjack-jackd2-dev jackd2 dbus dpkg-dev \
+            libdbus-1-dev libfontconfig1-dev libfreetype-dev libx11-dev libxext-dev libxcursor-dev libxrandr-dev libxi-dev libxss-dev \
+            libxtst-dev libxkbcommon-dev libxfixes-dev libwayland-dev wayland-protocols libegl1-mesa-dev libgl1-mesa-dev libglib2.0-dev libvulkan-dev libxinerama-dev libxrender-dev nsis > /dev/null
+      - run: bash "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps/fetch.sh"
+        working-directory: ${{ runner.temp }}
+      - run: bash "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps/linux-i.sh"
+        working-directory: ${{ runner.temp }}
+  windows-i:
+    if: "contains(github.event.head_commit.message, '[i]')"
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env: { FIX: fix-i }
+    steps:
+      - shell: bash
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - shell: bash
+        working-directory: ${{ runner.temp }}
+        run: bash "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps/fetch.sh" && bash "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps/windows-i.sh"
