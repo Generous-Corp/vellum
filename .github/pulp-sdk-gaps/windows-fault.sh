@@ -1,7 +1,7 @@
 #!/bin/bash
 # What the released Windows CLI's installer does, and what links and dialogs do.
 set -uo pipefail
-here=$(cd "$(dirname "$0")" && pwd); V=1.308.0; R=https://github.com/Generous-Corp/pulp/releases/download/v$V
+here=$(cd "$(dirname "$0")" && pwd); V=${PULP_V:-1.308.0}; R=https://github.com/Generous-Corp/pulp/releases/download/v$V
 say() { echo; echo "##### $*"; }
 mkdir -p /c/w; cd /c/w
 curl -fsSL $R/SHA256SUMS -o SHA256SUMS
@@ -23,4 +23,16 @@ for v in 32 64; do echo "registry view $v:"; reg query 'HKLM\Software\Microsoft\
 say "links and dialogs"
 cmake -S "$here/probe" -B pb -DCMAKE_PREFIX_PATH="$prefix" > pb.log 2>&1 && cmake --build pb --config Release > pb2.log 2>&1 || tail -25 pb.log pb2.log
 timeout 60 ./pb/Release/platform_probe.exe; echo "exit $?"
+say "Vellum in the SDK"; grep -rlE 'Pulp::vellum|pulp-vellum' "$prefix/lib/cmake" | head -5; ls "$prefix/lib" | grep -i vellum; echo "(end of list)"
+say "plug-ins from the SDK"
+sed -n "/^mkdir -p proj\/src/,/^try()/p" "$here/linux-fault.sh" | sed '$d' > proj.sh; . ./proj.sh
+cmake -S proj -B build -DCMAKE_PREFIX_PATH="$prefix" > cfg.log 2>&1 || { echo "CONFIGURE FAILED"; tail -25 cfg.log; }
+for t in audio_app GainPlain_CLAP GainEditor_CLAP; do if cmake --build build --config Release --target $t > b.log 2>&1; then echo "$t: OK"; else echo "$t: FAILED"; grep -E 'error' b.log | sort -u | cut -c1-240 | head -8; fi; done
+say "a plug-in that includes windows.h and uses std::max"
+cp -R "$here/nominmax" nm; sed -i '/^#define NOMINMAX/d' nm/src/gain.cpp
+nm() { rm -rf nb; cmake -S nm -B nb -DCMAKE_PREFIX_PATH="$prefix" "$@" > nb.log 2>&1 && cmake --build nb --config Release --target Gain_CLAP >> nb.log 2>&1 && echo OK || { echo FAILED; grep -E error nb.log | sort -u | head -4 | cut -c1-240; }; }
+echo "as it is:"; nm; echo "with NOMINMAX set by hand:"; sed -i '/^add_compile_options/a add_compile_definitions(NOMINMAX)' nm/CMakeLists.txt; nm
+say "pulp create"; mkdir -p c; cd c; git config --global user.name probe; git config --global user.email probe@example.invalid
+(timeout 300 "$pulp" create vdemo --ui vellum --no-build; echo "create --ui vellum exit $?") 2>&1 | tail -15
+(timeout 1800 "$pulp" create demo; echo "create exit $?") > create.log 2>&1; tail -40 create.log | cut -c1-240
 exit 0

@@ -2,7 +2,7 @@
 # linux-fault.sh DISTRO: what a new developer meets with the released SDK and
 # only the packages the Linux guide names. Reports; does not judge.
 set -uo pipefail
-distro=$1; here=$(cd "$(dirname "$0")" && pwd); V=1.308.0
+distro=$1; here=$(cd "$(dirname "$0")" && pwd); V=${PULP_V:-1.308.0}
 R=https://github.com/Generous-Corp/pulp/releases/download/v$V
 say() { echo; echo "##### $*"; }
 case $distro in
@@ -65,10 +65,17 @@ try "documented packages only"
 case $distro in ubuntu) x="libx11-dev libxext-dev libsm-dev libice-dev"; j=libjack-jackd2-dev;; fedora) x="libX11-devel libXext-devel libSM-devel libICE-devel"; j=pipewire-jack-audio-connection-kit-devel;; arch) x="libx11 libxext libsm libice"; j=jack2;; esac
 add $j; try "plus JACK ($j)"
 add $x; try "plus X11 ($x)"
+if [ $distro != ubuntu ]; then mkdir -p /usr/lib/x86_64-linux-gnu
+  for l in X11 Xext SM ICE; do ln -sf "$(ldconfig -p | grep -oE "/[^ ]*lib$l\.so$" | head -1 || true)" /usr/lib/x86_64-linux-gnu/lib$l.so; done; ls -l /usr/lib/x86_64-linux-gnu/lib{X11,Xext,SM,ICE}.so
+  try "plus links at the Debian paths"; fi
 say "what the built files need"
 find build -name audio_app -type f -o -name '*.clap' -type f | while read -r f; do echo "$f: $(readelf -d "$f" | grep NEEDED | sed 's/.*\[\(.*\)\]/\1/' | tr '\n' ' ')"; done
 [ -x build/audio_app ] && ./build/audio_app 2>&1 | tail -3
 if [ -x build/audio_app ]; then say "the app without libjack"; mkdir /hidden; for l in $(find / -xdev -name 'libjack.so.0*' 2>/dev/null); do mv "$l" /hidden/; done; ldconfig; ./build/audio_app; echo "exit $?"; fi
+say "Vellum in the SDK"; grep -rlE 'Pulp::vellum|pulp-vellum' "$prefix"/lib/cmake "$prefix"/lib 2>/dev/null | head -5; echo "(end of list)"
+say "pulp create"; mkdir -p /w/c; cd /w/c; git config --global user.name probe; git config --global user.email probe@example.invalid
+(timeout 300 "$pulp" create vdemo --ui vellum --no-build; echo "create --ui vellum exit $?") 2>&1 | tail -15
+(timeout 1500 "$pulp" create demo; echo "create exit $?") > create.log 2>&1; tail -40 create.log | cut -c1-240; cd /w
 say "links and dialogs"; mkdir -p fake; cat > fake/xdg-open <<'S'
 #!/bin/sh
 echo "xdg-open $1 LD_LIBRARY_PATH=[${LD_LIBRARY_PATH}]" >> /w/opened.txt

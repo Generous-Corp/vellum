@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.24)
+project(Closer LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+add_executable(closer closer.cpp)
+target_link_libraries(closer PRIVATE ole32 user32 uuid)
