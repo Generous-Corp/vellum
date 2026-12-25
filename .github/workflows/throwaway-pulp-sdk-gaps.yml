@@ -11,6 +11,25 @@ permissions:
   actions: read
 
 jobs:
+  ship-scan:
+    if: "contains(github.event.head_commit.message, '[scan]')"
+    name: ship scan (${{ matrix.p }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { p: linux-x64, os: ubuntu-24.04 }
+          - { p: darwin-arm64, os: macos-15 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libasound2-dev libfontconfig-dev libjack-jackd2-dev libx11-dev libxext-dev libsm-dev libice-dev git-lfs dpkg-dev > /dev/null
+      - run: bash "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps/ship-scan.sh" ${{ matrix.p }}
   release-linux:
     if: "contains(github.event.head_commit.message, '[create]')"
     name: release (${{ matrix.distro }})
