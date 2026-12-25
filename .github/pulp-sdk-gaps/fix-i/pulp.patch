@@ -1300,18 +1300,22 @@ index 35ac318ed2e590780a0766e1749e452a4aeea1f5..da87726c8ce08f39d61719b30702057f
          // Snapshot validity before moving the owning pointers.  `ok()` checks
          // both surfaces; after the moves the temporary is necessarily empty,
 diff --git a/integrations/legacy-platform-hosts/win/src/plugin_view_host_win.cpp b/integrations/legacy-platform-hosts/win/src/plugin_view_host_win.cpp
-index a8757ce90b127bce03f822082e88a498a0f40156..9ffcb5b1225dce9ab63ab6f16da68b23b82726ea 100644
+index a8757ce90b127bce03f822082e88a498a0f40156..ff017f590ec91f53cd9b4bab43349058990749c9 100644
 --- a/integrations/legacy-platform-hosts/win/src/plugin_view_host_win.cpp
 +++ b/integrations/legacy-platform-hosts/win/src/plugin_view_host_win.cpp
-@@ -788,8 +788,13 @@ class WinPluginViewHost : public PluginViewHost, private win_input::InputRouterH
+@@ -788,8 +788,17 @@ class WinPluginViewHost : public PluginViewHost, private win_input::InputRouterH
          // This opt-in seam makes the attach rollback test deterministic without
          // changing the production timer API or exhausting the process timer
          // quota. It is inert unless a test sets the variable.
 -        const char* force_failure = std::getenv("PULP_TEST_FORCE_WIN_FRAME_TIMER_FAILURE");
 -        if ((force_failure && std::strcmp(force_failure, "1") == 0) || !hwnd_ ||
 +#if PULP_DEV_BUILD
-+        const char* env = std::getenv("PULP_TEST_FORCE_WIN_FRAME_TIMER_FAILURE");
-+        const bool force_failure = env && std::strcmp(env, "1") == 0;
++        // Not getenv: the C runtime does not see a variable that the test sets
++        // with SetEnvironmentVariable.
++        char value[2]{};
++        const bool force_failure =
++            GetEnvironmentVariableA("PULP_TEST_FORCE_WIN_FRAME_TIMER_FAILURE", value, 2) == 1 &&
++            value[0] == '1';
 +#else
 +        constexpr bool force_failure = false;
 +#endif
@@ -1319,7 +1323,7 @@ index a8757ce90b127bce03f822082e88a498a0f40156..9ffcb5b1225dce9ab63ab6f16da68b23
              SetTimer(hwnd_, kFrameTimerId, kFrameTimerPeriodMs, nullptr) == 0) {
              runtime::log_warn("WinPluginViewHost: SetTimer frame pump failed");
              frame_pump_.suspend();
-@@ -981,10 +986,15 @@ class WinPluginViewHost : public PluginViewHost, private win_input::InputRouterH
+@@ -981,10 +990,15 @@ class WinPluginViewHost : public PluginViewHost, private win_input::InputRouterH
          geometry.width = width; // the caller may be mid-resize
          geometry.height = height;
          // FU-2 partial repaint, default OFF.
@@ -2650,9 +2654,18 @@ index 2d6c7eebfb076ef89b76f7932bd72c7d8f28cd83..97c231df227e42b8ccb2d5ced960e456
 +                                !ContainsSubstring("CLAP\\icudtl.dat"));
 +}
 diff --git a/test/test_plugin_view_host_factory.cpp b/test/test_plugin_view_host_factory.cpp
-index a1f1ca57b490fd840c03f8eef412c963bcd17c42..461e863f750e2629b799392fe64e6e4bf82a5c66 100644
+index a1f1ca57b490fd840c03f8eef412c963bcd17c42..47b9144bfbfc2002d72579a2b88fc8c4e016c794 100644
 --- a/test/test_plugin_view_host_factory.cpp
 +++ b/test/test_plugin_view_host_factory.cpp
+@@ -1171,7 +1171,7 @@ TEST_CASE("Windows attached editor requires detach before changing parent",
+         REQUIRE(original_surface.state == PluginViewHost::GpuSurfaceState::ready);
+         REQUIRE(original_surface.surface != nullptr);
+     } else {
+-        SKIP("Dawn GPU unavailable: repeated-attachment GPU lifetime checks unavailable");
++        WARN("Dawn GPU unavailable: only the window and timer checks run");
+     }
+     int surface_notifications = 0;
+     auto subscription = host->observe_gpu_surface(
 @@ -1196,7 +1196,9 @@ TEST_CASE("Windows attached editor requires detach before changing parent",
          CHECK(host->gpu_surface_status().surface == original_surface.surface);
          CHECK(surface_notifications == 1);
