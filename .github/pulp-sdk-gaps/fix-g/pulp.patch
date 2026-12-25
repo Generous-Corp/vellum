@@ -1,5 +1,5 @@
 diff --git a/.agents/skills/cli-maintenance/SKILL.md b/.agents/skills/cli-maintenance/SKILL.md
-index 3cb7ba2c92ff2781276378dc600923cbe1361be9..737043b08ad20800700c010e9422f780ac681c9b 100644
+index 3cb7ba2c92ff2781276378dc600923cbe1361be9..cbf87a0a9f3a084ac72267a376052845899fc593 100644
 --- a/.agents/skills/cli-maintenance/SKILL.md
 +++ b/.agents/skills/cli-maintenance/SKILL.md
 @@ -616,6 +616,15 @@ creates no targets, so link-graph assertions there are vacuous; a link-closure
@@ -18,10 +18,13 @@ index 3cb7ba2c92ff2781276378dc600923cbe1361be9..737043b08ad20800700c010e9422f780
  ### `pulp graph` is split across `tools/cli/cmd_graph*.cpp`
  
  `cmd_graph.cpp` is the dispatcher, the single-document handlers (inspect,
-@@ -3882,6 +3891,10 @@ Plumbing:
+@@ -3882,6 +3891,13 @@ Plumbing:
  
  Gotchas:
  
++- **Download on Windows through `powershell_download()`**
++  (`tools/cli/powershell_download.hpp`). A plain `Invoke-WebRequest` draws a
++  progress bar that made the SDK take about eight minutes instead of seconds.
 +- **Move an unpacked SDK, do not copy it.** `move_directory_contents()`
 +  (`tools/cli/move_directory.hpp`) renames it into `~/.pulp/sdk/<version>`, which
 +  is on the same volume. A copy writes thousands of files a second time, and on
@@ -29,7 +32,7 @@ index 3cb7ba2c92ff2781276378dc600923cbe1361be9..737043b08ad20800700c010e9422f780
  - **Don't compare the local filename against the URL filename.** They're
    intentionally different — local pins the version (so cache lookup
    misses on stale tarballs), URL doesn't (because that's the GitHub
-@@ -4883,3 +4896,14 @@ The repository publishes non-SDK prereleases (`artifact/<name>/<sha>`) alongside
+@@ -4883,3 +4899,14 @@ The repository publishes non-SDK prereleases (`artifact/<name>/<sha>`) alongside
  ## AAX scaffold substitution
  
  When pulp create emits an AAX entry point, keep the AAX_ENTRY substitution in both the template verifier's known-variable set and cmd_create.cpp's substitution map. The Vellum choice is resolved per platform and should not leave an unresolved template token in generated projects.
@@ -710,21 +713,46 @@ index 72c6bda46359f7c6e45bd4bbe5d7ea371b4063be..9d36f9c9a07239da8c3bfef458dae1ef
 +    CHECK(build_config_args("CMAKE_GENERATOR:INTERNAL=Ninja\n", std::nullopt, {}).empty());
 +    CHECK(build_config_args(std::nullopt, std::nullopt, {}).empty());
 +}
+diff --git a/test/test_cli_create_shellout.cpp b/test/test_cli_create_shellout.cpp
+index 6cfbfffa9b252ad6b851896b493995a528185553..564f6b256cb4953cdaac2d014b4f4e7bba523e4b 100644
+--- a/test/test_cli_create_shellout.cpp
++++ b/test/test_cli_create_shellout.cpp
+@@ -1596,9 +1596,8 @@ TEST_CASE("pulp-cpp create --ui vellum rejects an installed SDK without Pulp::ve
+     INFO(result.stderr_output);
+     REQUIRE_FALSE(result.timed_out);
+     REQUIRE(result.exit_code != 0);
+-    CHECK(result.stderr_output.find("Pulp SDK's optional pulp-vellum integration") !=
+-          std::string::npos);
+-    CHECK(result.stderr_output.find("Pulp::vellum") != std::string::npos);
++    CHECK(result.stderr_output.find("does not include the Vellum UI") != std::string::npos);
++    CHECK(result.stderr_output.find("without --ui") != std::string::npos);
+     CHECK_FALSE(fs::exists(out_dir));
+ }
+ 
+@@ -1618,6 +1617,6 @@ TEST_CASE("pulp-cpp create --ui vellum rejects an SDK exporting only Pulp::vellu
+                              source_root());
+     REQUIRE_FALSE(result.timed_out);
+     REQUIRE(result.exit_code != 0);
+-    CHECK(result.stderr_output.find("Pulp::vellum") != std::string::npos);
++    CHECK(result.stderr_output.find("does not include the Vellum UI") != std::string::npos);
+     CHECK_FALSE(fs::exists(out_dir));
+ }
 diff --git a/test/test_cli_fetchcontent_cache.cpp b/test/test_cli_fetchcontent_cache.cpp
-index defafa0fdeec982b6b93e62c50c076aa275713eb..fb3da4c82b667c7d6e37cd09b6f101ae6447bfac 100644
+index defafa0fdeec982b6b93e62c50c076aa275713eb..3db84d5d652caaca5fb7d583dd7228afdbc06083 100644
 --- a/test/test_cli_fetchcontent_cache.cpp
 +++ b/test/test_cli_fetchcontent_cache.cpp
-@@ -10,7 +10,9 @@
+@@ -10,7 +10,10 @@
  // One additional set of tests covers `parse_declared_refs_from_text`
  // (the CMakeLists.txt scrape) and `apply_fixes` (the dry-run path).
  
 +#include "support/unique_temp_dir.hpp"
  #include "tools/cli/fetchcontent_cache.hpp"
 +#include "tools/cli/move_directory.hpp"
++#include "tools/cli/powershell_download.hpp"
  
  #include <catch2/catch_test_macros.hpp>
  
-@@ -938,3 +940,31 @@ TEST_CASE("default_cache_root: PULP_SHARED_FETCHCONTENT_SOURCE_DIR override",
+@@ -938,3 +941,41 @@ TEST_CASE("default_cache_root: PULP_SHARED_FETCHCONTENT_SOURCE_DIR override",
      unsetenv("PULP_SHARED_FETCHCONTENT_SOURCE_DIR");
  #endif
  }
@@ -755,6 +783,16 @@ index defafa0fdeec982b6b93e62c50c076aa275713eb..fb3da4c82b667c7d6e37cd09b6f101ae
 +    CHECK_FALSE(fs::exists(from / "include"));
 +    CHECK_FALSE(fs::exists(from / "version.txt"));
 +    fs::remove_all(root);
++}
++
++TEST_CASE("a PowerShell download has no progress bar and takes names literally",
++          "[cli][cache][windows]") {
++    const auto command =
++        pulp::cli::powershell_download("https://example.invalid/a.zip", "C:\\Users\\O'Neil\\a.zip");
++    CHECK(command.rfind("$ProgressPreference = 'SilentlyContinue'; ", 0) == 0);
++    CHECK(command.find("-OutFile 'C:\\Users\\O''Neil\\a.zip'") != std::string::npos);
++    // The callers put it in double quotes.
++    CHECK(command.find('"') == std::string::npos);
 +}
 diff --git a/test/test_cli_sdk_tarball_filename.cpp b/test/test_cli_sdk_tarball_filename.cpp
 index 65d130ec70ef41ac3b04366ace20b0e7ee6795c1..fe3d0b104b71d2c986aab2ca3998eaef9c9eff02 100644
@@ -836,14 +874,15 @@ index 09c4b63da86e7bd53f5b497815060a6fa090ebfc..aad3d0607c3b69d98a873e53176ecb1a
      hot_reload.unset();
      CHECK_FALSE(format::ViewBridge::Options::hosted_editor().enable_hot_reload);
 diff --git a/tools/cli/cli_sdk.cpp b/tools/cli/cli_sdk.cpp
-index 2a871da159b434b00a25158cda8585b4331094b0..45c596b4a7cf17cad2c56ef5e358a09ee0501844 100644
+index 2a871da159b434b00a25158cda8585b4331094b0..474588053c721ac90f78a2d12595faa0f57ec9f8 100644
 --- a/tools/cli/cli_sdk.cpp
 +++ b/tools/cli/cli_sdk.cpp
-@@ -9,10 +9,12 @@
+@@ -9,10 +9,13 @@
  
  #include "cli_common.hpp"
  #include "fetchcontent_cache.hpp"
 +#include "move_directory.hpp"
++#include "powershell_download.hpp"
  #include "private_temp_dir.hpp"
  #include "release_checksum.hpp"
  #include "upgrade_url.hpp"
@@ -852,7 +891,16 @@ index 2a871da159b434b00a25158cda8585b4331094b0..45c596b4a7cf17cad2c56ef5e358a09e
  #include "tartci_lease.hpp"
  #include "version_diag.hpp"
  #include "update_check.hpp"
-@@ -348,7 +350,8 @@ fs::path ensure_sdk(const std::string& version) {
+@@ -102,7 +105,7 @@ fs::path sdk_cache_path(const std::string& version) {
+ // including an HTTP error status.
+ static std::string download_command(const std::string& url, const std::string& dest) {
+ #ifdef _WIN32
+-    return "powershell -Command \"Invoke-WebRequest -Uri '" + url + "' -OutFile '" + dest + "'\"";
++    return "powershell -NoProfile -Command \"" + pulp::cli::powershell_download(url, dest) + "\"";
+ #else
+     return "curl -fsSL -o " + shell_quote(dest) + " " + shell_quote(url);
+ #endif
+@@ -348,7 +351,8 @@ fs::path ensure_sdk(const std::string& version) {
      // Extract
      std::string extract_cmd;
  #ifdef _WIN32
@@ -862,7 +910,7 @@ index 2a871da159b434b00a25158cda8585b4331094b0..45c596b4a7cf17cad2c56ef5e358a09e
  #else
      extract_cmd = "tar -xzf " + tmp_dir + "/" + tarball + " -C " + tmp_dir;
  #endif
-@@ -368,14 +371,7 @@ fs::path ensure_sdk(const std::string& version) {
+@@ -368,14 +372,7 @@ fs::path ensure_sdk(const std::string& version) {
      }
  
      try {
@@ -893,6 +941,46 @@ index a905703b373fef90744c1efb9a12c26aa4d4fe08..9fd1b813b4ce28ab722b96c826d50a09
  
      // Pass through extra args (e.g., --target, -j)
      for (auto& arg : capped_build.args) {
+diff --git a/tools/cli/cmd_create.cpp b/tools/cli/cmd_create.cpp
+index 3fc58c1ad385c65b994ab6bf922891a4553aa66c..f10275ff7325ec7b15efc0a34649e014738885f9 100644
+--- a/tools/cli/cmd_create.cpp
++++ b/tools/cli/cmd_create.cpp
+@@ -197,9 +197,9 @@ static bool reject_missing_installed_vellum(const std::string& ui, const fs::pat
+             continue;
+         if (installed_pulp_package_has_vellum(prefix))
+             return false;
+-        std::cerr
+-            << "Error: --ui vellum needs the Pulp SDK's optional pulp-vellum integration; "
+-               "the installed SDK has no Pulp::vellum target. Install a Vellum-enabled SDK.\n";
++        std::cerr << "Error: the installed Pulp SDK for " << detect_platform()
++                  << " does not include the Vellum UI. Run the same command without --ui to use "
++                     "Pulp's own UI.\n";
+         return true;
+     }
+     return false;
+diff --git a/tools/cli/cmd_misc.cpp b/tools/cli/cmd_misc.cpp
+index 165d1bb4b1a509ae08e5c962251d8ccd85cae6ec..660e4d5b3c2ae640d5ff085b6a323666ca219b71 100644
+--- a/tools/cli/cmd_misc.cpp
++++ b/tools/cli/cmd_misc.cpp
+@@ -4,6 +4,7 @@
+ // surface can grow independently.
+ 
+ #include "cli_common.hpp"
++#include "powershell_download.hpp"
+ #include "sdk_cache_paths.hpp"
+ #include "shell_redirect.hpp"
+ #include "tartci_lease.hpp"
+@@ -715,8 +716,8 @@ int cmd_cache(const std::vector<std::string>& args) {
+ 
+         std::string download_cmd;
+ #ifdef _WIN32
+-        download_cmd = "powershell -Command \"Invoke-WebRequest -Uri '" + url
+-                     + "' -OutFile '" + sdk_cache.string() + "'\"";
++        download_cmd = "powershell -NoProfile -Command \"" +
++                       pulp::cli::powershell_download(url, sdk_cache.string()) + "\"";
+ #else
+         download_cmd = "curl -fSL -o " + sdk_cache.string() + " " + url;
+ #endif
 diff --git a/tools/cli/cmd_upgrade.cpp b/tools/cli/cmd_upgrade.cpp
 index f1dbac021c297f84163a14b7bd8f7d9dc7c6df45..1f4ce1d4c5965abad883a083d32d0afb01537dfc 100644
 --- a/tools/cli/cmd_upgrade.cpp
@@ -969,6 +1057,35 @@ index 2e101d90caf246115ffd09989e73be445f2934ab..29aec5dccd7f1249614fc7247a09040f
          const std::string cached =
              cmake_cache_value(*in.existing_cache, "CMAKE_BUILD_TYPE").value_or("");
          std::string explicit_type;
+diff --git a/tools/cli/importer_install.cpp b/tools/cli/importer_install.cpp
+index d532fe800603f9752612e984fdd41a84fc46b614..24e3077c498390c73abfabb047d48523079ec6ab 100644
+--- a/tools/cli/importer_install.cpp
++++ b/tools/cli/importer_install.cpp
+@@ -26,6 +26,7 @@
+ // Vendor-agnostic: no framework or vendor name appears in this file. Framework
+ // identity is runtime DATA carried by the registry descriptor.
+ 
++#include "powershell_download.hpp"
+ #include "tool_registry.hpp"
+ #include "import_spi.hpp"
+ 
+@@ -401,11 +402,11 @@ ImporterInstallResult install_importer(const ToolDescriptor& tool,
+ 
+     if (is_remote) {
+ #ifdef _WIN32
+-        auto dl = pulp::platform::exec(
+-            "powershell",
+-            {"-Command", "Invoke-WebRequest -Uri '" + source + "' -OutFile '" +
+-                             archive_path.string() + "'"},
+-            300000);
++        auto dl =
++            pulp::platform::exec("powershell",
++                                 {"-NoProfile", "-Command",
++                                  pulp::cli::powershell_download(source, archive_path.string())},
++                                 300000);
+ #else
+         auto dl = pulp::platform::exec(
+             "curl", {"-sSfL", "-o", archive_path.string(), source}, 300000);
 diff --git a/tools/cli/move_directory.hpp b/tools/cli/move_directory.hpp
 new file mode 100644
 index 0000000000000000000000000000000000000000..c7b178fc56b88123f158cf237afe203c970429db
@@ -1001,6 +1118,58 @@ index 0000000000000000000000000000000000000000..c7b178fc56b88123f158cf237afe203c
 +            fs::copy(path, target,
 +                     fs::copy_options::recursive | fs::copy_options::overwrite_existing);
 +    }
++}
++
++} // namespace pulp::cli
+diff --git a/tools/cli/package_registry.cpp b/tools/cli/package_registry.cpp
+index 40d5892b47830d5d707f54a95e53c953e389613c..26ea185bdffd6eb11fc8ba959dab0195856914e6 100644
+--- a/tools/cli/package_registry.cpp
++++ b/tools/cli/package_registry.cpp
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: MIT
+ #include "package_registry.hpp"
+ #include "json_writer.hpp"
++#include "powershell_download.hpp"
+ #include <pulp/platform/child_process.hpp>
+ #include <pulp/runtime/crypto.hpp>
+ 
+@@ -595,8 +596,9 @@ fs::path default_cache_dir() {
+ static bool download_file(const std::string& url, const fs::path& dest) {
+     fs::create_directories(dest.parent_path());
+ #ifdef _WIN32
+-    auto r = pulp::platform::exec("powershell", {"-Command",
+-        "Invoke-WebRequest -Uri '" + url + "' -OutFile '" + dest.string() + "'"}, 60000);
++    auto r = pulp::platform::exec(
++        "powershell",
++        {"-NoProfile", "-Command", pulp::cli::powershell_download(url, dest.string())}, 60000);
+ #else
+     auto r = pulp::platform::exec("curl", {"-sSfL", "-o", dest.string(), url}, 60000);
+ #endif
+diff --git a/tools/cli/powershell_download.hpp b/tools/cli/powershell_download.hpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..3097e6bbc575a66593cf20364a10552254f83691
+--- /dev/null
++++ b/tools/cli/powershell_download.hpp
+@@ -0,0 +1,22 @@
++#pragma once
++
++#include <string>
++
++namespace pulp::cli {
++
++// The PowerShell command that downloads `url` to the file `dest`, for
++// `powershell -Command`. The progress bar of Windows PowerShell 5 makes a large
++// download many times slower: 88 seconds instead of 0.2 for the CLI archive.
++inline std::string powershell_download(const std::string& url, const std::string& dest) {
++    // A single-quoted PowerShell string takes everything literally but the quote.
++    const auto literal = [](const std::string& text) {
++        std::string out = "'";
++        for (const char c : text)
++            out += c == '\'' ? std::string("''") : std::string(1, c);
++        return out + "'";
++    };
++    return "$ProgressPreference = 'SilentlyContinue'; Invoke-WebRequest -UseBasicParsing -Uri " +
++           literal(url) + " -OutFile " + literal(dest);
 +}
 +
 +} // namespace pulp::cli
@@ -1070,18 +1239,20 @@ index fbf9378347c32bd0d1ac49a86a7762b901794f67..e777be63166406d9a857d422310cdc32
          command += " " + shell_quote(arg);
      command = apply_build_dir_lock(
 diff --git a/tools/cli/tool_registry.cpp b/tools/cli/tool_registry.cpp
-index eac9aa5eb330641ab0538ed78d58adc40ef92f24..2ddcec8658ac4ea760b4be6e473accfce4c5a5ec 100644
+index eac9aa5eb330641ab0538ed78d58adc40ef92f24..7d15ac43d764579028c41e2bc8924c4e38c6d554 100644
 --- a/tools/cli/tool_registry.cpp
 +++ b/tools/cli/tool_registry.cpp
-@@ -2,6 +2,7 @@
+@@ -1,7 +1,9 @@
+ // SPDX-License-Identifier: MIT
  #include "tool_registry.hpp"
++#include "powershell_download.hpp"
  #include "json_parser.hpp"
  #include "json_writer.hpp"
 +#include "tar_program.hpp"
  #include <pulp/platform/child_process.hpp>
  
  #include <algorithm>
-@@ -505,8 +506,8 @@ static std::string archive_member_refusal(const fs::path& archive, const std::st
+@@ -505,8 +507,8 @@ static std::string archive_member_refusal(const fs::path& archive, const std::st
          // tar (bsdtar or GNU) escapes control characters in a name, so each
          // member is exactly one line in both listings.
          const std::string z = format == "tar.gz" ? "z" : format == "tar.xz" ? "J" : "";
@@ -1092,7 +1263,7 @@ index eac9aa5eb330641ab0538ed78d58adc40ef92f24..2ddcec8658ac4ea760b4be6e473accfc
          if (short_list.exit_code != 0 || long_list.exit_code != 0)
              return cannot_list();
          names = output_lines(short_list.stdout_output);
-@@ -532,7 +533,8 @@ static bool run_extractor(const fs::path& archive, const fs::path& dest,
+@@ -532,7 +534,8 @@ static bool run_extractor(const fs::path& archive, const fs::path& dest,
      // PR diff coverage is macOS-only; Windows archive extraction is covered by
      // the Windows x64 build/test gate and cannot be exercised in this lane.
      if (format == "zip" || format == "tar.gz" || format == "tar.xz") {
@@ -1102,6 +1273,19 @@ index eac9aa5eb330641ab0538ed78d58adc40ef92f24..2ddcec8658ac4ea760b4be6e473accfc
          return r.exit_code == 0;
      }
      return false;
+@@ -1375,8 +1378,10 @@ ToolInstallResult install_binary_tool(const ToolDescriptor& tool, bool force) {
+     // Download
+     std::cout << "  Downloading " << tool.display_name << " " << version << "...\n";
+ #ifdef _WIN32
+-    auto dl = pulp::platform::exec("powershell", {"-Command",
+-        "Invoke-WebRequest -Uri '" + url + "' -OutFile '" + archive_path.string() + "'"}, 300000);
++    auto dl = pulp::platform::exec(
++        "powershell",
++        {"-NoProfile", "-Command", pulp::cli::powershell_download(url, archive_path.string())},
++        300000);
+ #else
+     auto dl = pulp::platform::exec("curl", {"-sSfL", "-o", archive_path.string(), url}, 300000);
+ #endif
 diff --git a/tools/cmake/PulpPlugin.cmake b/tools/cmake/PulpPlugin.cmake
 index ef3036e3cf8a1df6753797442a54ec11511ac265..b0260d598716d79be3454bee51236fe870aba5f7 100644
 --- a/tools/cmake/PulpPlugin.cmake
