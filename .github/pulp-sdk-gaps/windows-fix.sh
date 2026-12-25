@@ -28,6 +28,7 @@ one() { # one case by itself, so a hang names its test and shows its threads
 }
 one "the wait for a dialog's thread*"
 one "open_async shows*"
+one "a dialog cancelled before*"
 one "destroying the scope closes the save*"
 one "a chosen file name*"
 one "destroying the scope also*"
@@ -57,20 +58,22 @@ ok test -f "$(cygpath -u "$un")"
 "$(cygpath -u "$un")" //S; sleep 8; echo "--- after uninstall"; state
 ok test ! -e "$C/VST3/Gain Demo.vst3"; ok test ! -e "$C/CLAP/Gain Demo.clap"
 if reg query "$key" //reg:64 > /dev/null 2>&1; then echo "NOT: the entry is gone"; bad=1; fi
-control() { # name old new test: that test must hang or fail without the line
+control() { # name file old new test: that test must hang or fail without the line
   say "control: $1"
-  python - "$2" "$3" <<'P'
+  python - "$2" "$3" "$4" <<'P'
 import sys
-p='core/platform/src/dialog_worker.hpp'; s=open(p,newline='').read(); a,b=sys.argv[1:]
+p,a,b=sys.argv[1:]; s=open(p,newline='').read()
 assert s.count(a)==1,a; open(p,'w',newline='').write(s.replace(a,b))
 P
   b pulp-test-windows-native-dialogs
-  rc=0; timeout 60 "$(exe pulp-test-windows-native-dialogs)" "$4" > ../c.log 2>&1 || rc=$?; tail -5 ../c.log; echo "exit $rc (124 is a hang)"
+  rc=0; timeout 60 "$(exe pulp-test-windows-native-dialogs)" "$5" -r compact -s > ../c.log 2>&1 || rc=$?; tail -5 ../c.log | cut -c1-250; echo "exit $rc (124 is a hang)"
   [ $rc != 0 ] || { echo "control passed: the test cannot fail"; bad=1; }
   git checkout -q -- core
 }
-control "sent messages are not answered" "WAIT_OBJECT_0 + 1)" "WAIT_OBJECT_0 + 99)" "destroying the scope closes the save*"
-control "COM calls are not answered" "if (apartment &&" "if (false && apartment &&" "the wait for a dialog's thread*"
+worker=core/platform/src/dialog_worker.hpp
+control "sent messages are not answered" $worker "WAIT_OBJECT_0 + 1)" "WAIT_OBJECT_0 + 99)" "destroying the scope closes the save*"
+control "COM calls are not answered" $worker "if (apartment &&" "if (false && apartment &&" "the wait for a dialog's thread*"
+control "IFileDialog::Close instead of Cancel" core/platform/platform/win/file_dialog_win.cpp "PostMessageW(own, WM_COMMAND, IDCANCEL, 0);" "t_dialog->Close(HRESULT_FROM_WIN32(ERROR_CANCELLED));" "open_async shows*"
 say "SDK consumer"
 cmake --build build --parallel 4 --target pulp-sdk-install-dependencies -- -k 0 > ../build2.log 2>&1 || { grep -nE "error|FAILED|unresolved|ninja:" ../build2.log | cut -c1-400 | head -40; exit 1; }
 no_redefinition

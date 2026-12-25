@@ -1,8 +1,8 @@
 diff --git a/.agents/skills/ci/SKILL.md b/.agents/skills/ci/SKILL.md
-index d6e8f616eb5d767b33589f244a041bdae010ef91..4805e25e17b3cc0d04f0c3c61f0dea43d734c996 100644
+index 9bdf66159ac775a49519576d29796650ef369db2..0c767a3e4828f75cb4be5f09e060f0baa014f847 100644
 --- a/.agents/skills/ci/SKILL.md
 +++ b/.agents/skills/ci/SKILL.md
-@@ -11624,6 +11624,16 @@ prefix, then configures a minimal downstream `find_package(Pulp)` +
+@@ -11653,6 +11653,16 @@ prefix, then configures a minimal downstream `find_package(Pulp)` +
  `pulp_add_plugin(...)` project against that prefix. Failures here
  match what a real downstream (e.g. Spectr) would hit.
  
@@ -20,7 +20,7 @@ index d6e8f616eb5d767b33589f244a041bdae010ef91..4805e25e17b3cc0d04f0c3c61f0dea43
  `${CMAKE_SOURCE_DIR}/tools/cmake/...` or `${CMAKE_SOURCE_DIR}/core/...` —
  those patterns inside files that ship in the SDK tarball resolve to
 diff --git a/.agents/skills/cli-maintenance/SKILL.md b/.agents/skills/cli-maintenance/SKILL.md
-index 9b583669ab1c6e96af2b3f44ca591f0e61287936..779db54bd86e257e38c52c9b80f3212c39c019dc 100644
+index 3cb7ba2c92ff2781276378dc600923cbe1361be9..609f14bf7a796bea548cfec2f720924a9b680d3c 100644
 --- a/.agents/skills/cli-maintenance/SKILL.md
 +++ b/.agents/skills/cli-maintenance/SKILL.md
 @@ -86,6 +86,12 @@ the Rust crate would ship a check nobody reaches. Verify the split rather than
@@ -36,6 +36,50 @@ index 9b583669ab1c6e96af2b3f44ca591f0e61287936..779db54bd86e257e38c52c9b80f3212c
  The WidgetBridge doctor row keeps its own list of the generator's input files
  (`input_rels`). When the generator reads a capability table from a new header,
  mirror the path there too, or the row reports a stale surface as current.
+diff --git a/.agents/skills/hosting/SKILL.md b/.agents/skills/hosting/SKILL.md
+index 8c41a4aeee6855d270ed34ec3ba2c16ee533e5a4..96845bd0e4eb72e3c7aae7c15f04d097e1be0a4c 100644
+--- a/.agents/skills/hosting/SKILL.md
++++ b/.agents/skills/hosting/SKILL.md
+@@ -3744,6 +3744,15 @@ Android branch in `core/host/CMakeLists.txt` defines `HAVE_COPY_FILE_RANGE=0`.
+ The `android-build` job runs only on main pushes (it is skipped for
+ `pull_request` and `merge_group`), so a host-side C break shows up only there.
+ 
++### NOMINMAX is defined as empty on Windows
++
++`core/host/CMakeLists.txt` passes `NOMINMAX=`, not `NOMINMAX`, to
++`pulp-host-lilv`, like the root build and `pulp_add_plugin()`. A bare `NOMINMAX`
++defines it as `1`, so a source with its own plain `#define NOMINMAX` gets MSVC
++warning C4005 (macro redefinition), an error under `/WX`. Keep the `=` in any
++new Windows target. A header that defines `NOMINMAX` itself, such as
++`dl_shim.hpp`, still needs `#ifndef` around it: SDK users may set their own value.
++
+ ## Saved identity documents
+ 
+ `GraphSerializer::to_saved_document` writes saved-identity v7: the graph
+diff --git a/.agents/skills/packages/SKILL.md b/.agents/skills/packages/SKILL.md
+index 6bdbc1a0de35727046343cf34c9784138a54ac90..b48e729f338b838351d8f4e4b7e859fadc1a6979 100644
+--- a/.agents/skills/packages/SKILL.md
++++ b/.agents/skills/packages/SKILL.md
+@@ -327,6 +327,19 @@ downloading the assets yourself; a release that publishes no digest of its own
+ means the download you hash is the only evidence, so download twice into
+ separate empty directories and compare.
+ 
++### A system library a finished plug-in may not find
++
++The "Pulp Boundary" column in the system-library table of `DEPENDENCIES.md` says
++whether Pulp links the library or opens it at run time. This decides whether a
++plug-in loads on a machine without the library, so keep it true to the CMake.
++
++- A linked library, such as ALSA, must be installed on every user's machine. If
++  it is missing, the plug-in or app does not start.
++- For an optional library, use its headers at build time and `dlopen` it by
++  soname at run time, as `core/audio/platform/linux/jack_api.cpp` does for
++  JACK. Do not also pass it to `target_link_libraries`, even `PRIVATE`: a
++  static Pulp library hands private link dependencies on to SDK users.
++
+ ### Writing a NOTICE entry
+ 
+ Copy the license **verbatim from the dependency's own tree or pinned upstream
 diff --git a/.agents/skills/ship/SKILL.md b/.agents/skills/ship/SKILL.md
 index 87aa27d35de1201e0168b7d59549fd1db04d35d3..d3a91e4a9c63d5b62a007e0aa5eb79150b273b46 100644
 --- a/.agents/skills/ship/SKILL.md
@@ -75,65 +119,32 @@ index 87aa27d35de1201e0168b7d59549fd1db04d35d3..d3a91e4a9c63d5b62a007e0aa5eb7915
  (or `$LOCALAPPDATA\Programs\Common\...` for `--per-user`), and **standalone
  apps get a Start-menu shortcut** under `$SMPROGRAMS\<publisher>` (removed on
  uninstall); plugins get none. When you touch the generator, add/extend the
-diff --git a/.github/vellum-expansion-watch-events/20261224-pulp-sdk-consumer-gaps-watch.json b/.github/vellum-expansion-watch-events/20261224-pulp-sdk-consumer-gaps-watch.json
+diff --git a/.github/vellum-expansion-watch-events/20261225-pulp-linux-sdk-consumer-watch.json b/.github/vellum-expansion-watch-events/20261225-pulp-linux-sdk-consumer-watch.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..60ec0d1b3786670ac246fb6396c22873a310ccf1
+index 0000000000000000000000000000000000000000..004bc71c9acc1fde92397ca18ec8e39ade3af5b4
 --- /dev/null
-+++ b/.github/vellum-expansion-watch-events/20261224-pulp-sdk-consumer-gaps-watch.json
-@@ -0,0 +1,24 @@
++++ b/.github/vellum-expansion-watch-events/20261225-pulp-linux-sdk-consumer-watch.json
+@@ -0,0 +1,21 @@
 +{
 +  "schema_version": 1,
 +  "kind": "authority-expansion-watch-change",
-+  "event_id": "20261224-pulp-sdk-consumer-gaps-watch",
-+  "created_at": "2026-12-24T23:53:08Z",
++  "event_id": "20261225-pulp-linux-sdk-consumer-watch",
++  "created_at": "2026-12-25T00:50:00Z",
 +  "acceptance_id": "full-design-import-render-v1-pulp-watch",
 +  "acceptance_sha256": "1535d76e34dfc80eda55247c1b0d47b9f47b3e58a08b6f1ab4b749692e6056fd",
 +  "capability_families": [
 +    "render-assets-and-backends"
 +  ],
-+  "rationale": "The packaging paths change what a finished Pulp SDK or installer contains: libjack is loaded at run time, X11 is linked by name, and the Windows and Debian packagers use the right folders and names. No design import, Chromium, rendering or Vellum packaging authority moves.",
++  "rationale": "The packaging paths change what a finished Pulp SDK or Linux package contains: libjack is loaded at run time, X11 is linked by name, and the Debian packager writes a valid name and its dependencies. No design import, Chromium, rendering or Vellum packaging authority moves.",
 +  "tests": [
 +    "ctest --test-dir build -R pulp-test-audio-io-timing",
 +    "ctest --test-dir build -R pulp-test-jack-device",
-+    "ctest --test-dir build -R pulp-test-linux-native-dialogs",
 +    "ctest --test-dir build -R pulp-test-linux-packaging",
-+    "ctest --test-dir build -R pulp-test-nsis-installer",
-+    "ctest --test-dir build -R pulp-test-windows-native-dialogs",
 +    "python3 tools/scripts/vellum_expansion_watch_check.py --base <merge-base origin/main HEAD> --head <HEAD>",
 +    "vellum-expansion-watch"
 +  ],
 +  "disposition": "watch-only-no-authority",
 +  "authority_effect": "none"
-+}
-diff --git a/.github/vellum-export-events/20261225-pulp-native-links-and-dialogs.json b/.github/vellum-export-events/20261225-pulp-native-links-and-dialogs.json
-new file mode 100644
-index 0000000000000000000000000000000000000000..39819bca9a8bbb1ea17e03d17913fafebb473d64
---- /dev/null
-+++ b/.github/vellum-export-events/20261225-pulp-native-links-and-dialogs.json
-@@ -0,0 +1,24 @@
-+{
-+  "schema_version": 1,
-+  "event_id": "20261225-pulp-native-links-and-dialogs",
-+  "kind": "exported-path-change",
-+  "created_at": "2026-12-25T00:40:45Z",
-+  "receipt_export_id": "20261107-f0ac0a4ff392",
-+  "paths": [
-+    "core/platform/include/pulp/platform/file_dialog.hpp",
-+    "core/platform/include/pulp/platform/open_url.hpp",
-+    "core/platform/src/dialog_internal.hpp",
-+    "core/platform/src/dialog_worker.hpp",
-+    "core/platform/src/file_dialog_async.cpp",
-+    "core/platform/src/platform_dialogs_stub.cpp",
-+    "core/platform/src/reveal_in_file_manager.cpp",
-+    "core/view/src/file_browser.cpp"
-+  ],
-+  "vellum_inherits": false,
-+  "rationale": "Pulp now opens links and shows asynchronous file dialogs on Windows and Linux, and starts xdg-open without the host's LD_LIBRARY_PATH. Vellum has the same gaps in its own copy and ports the fix under its own issue rather than through a re-export.",
-+  "vellum_needs_basis": "vellum_ref",
-+  "vellum_ref": "Generous-Corp/vellum#1603",
-+  "covers_commits": [
-+    "acb0b7cc9134e3f0e11a4ea4c6f7c87323475fde"
-+  ]
 +}
 diff --git a/.github/workflows/install-consumer-smoke.yml b/.github/workflows/install-consumer-smoke.yml
 index 79c74f2a97ad202faec901b1189955e2fba05153..432e52cf217a1e0d44b36b34ee15c4e4af80b626 100644
@@ -160,7 +171,7 @@ index 79c74f2a97ad202faec901b1189955e2fba05153..432e52cf217a1e0d44b36b34ee15c4e4
 +        run: tools/ci/documented_packages_smoke.sh "${RUNNER_TEMP}/pulp-install"
          shell: bash
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 8411500d9419a11d003e60ec83d3171abd63367f..ff035fd1e5410f877a6e61923bcfc6fc9e0d3f05 100644
+index 835057de67664440d1bc5d7bb3e7b0c6f2bb5a1f..a417ff1cacdefa30b33c269d757c0a939adcc624 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -454,7 +454,7 @@ if(MSVC AND NOT DEFINED CMAKE_MSVC_RUNTIME_LIBRARY)
@@ -173,7 +184,7 @@ index 8411500d9419a11d003e60ec83d3171abd63367f..ff035fd1e5410f877a6e61923bcfc6fc
  
  # ── Build acceleration (optional) ──────────────────────────────────────────
 diff --git a/DEPENDENCIES.md b/DEPENDENCIES.md
-index 377c8be405767c70cbea78e2aaa3d6b4d6cb3b43..f248ed19dc0d4eeae2ffb5fe67f2d59295dd9701 100644
+index caa88a549373d98e0689f4c626d1c8f26a9e0cd6..c86c8efa5b0e28df16ec82c14a649dec73b6b4bc 100644
 --- a/DEPENDENCIES.md
 +++ b/DEPENDENCIES.md
 @@ -161,7 +161,7 @@ public licensing page (`docs/reference/licensing.md`).
@@ -897,7 +908,7 @@ index 0000000000000000000000000000000000000000..bf617e00473333c35c1fd20ab8427e78
 +
 +} // namespace pulp::platform::detail
 diff --git a/core/platform/platform/win/file_dialog_win.cpp b/core/platform/platform/win/file_dialog_win.cpp
-index 410121480215ff3f71ac54da1a4e7c32b6579553..5da187810f2bc07fb567bc66b07c835ea50063aa 100644
+index 410121480215ff3f71ac54da1a4e7c32b6579553..10f87bed7674fab071ecd202af8167968967ec06 100644
 --- a/core/platform/platform/win/file_dialog_win.cpp
 +++ b/core/platform/platform/win/file_dialog_win.cpp
 @@ -14,12 +14,16 @@
@@ -925,7 +936,7 @@ index 410121480215ff3f71ac54da1a4e7c32b6579553..5da187810f2bc07fb567bc66b07c835e
  #include <vector>
  
  namespace pulp::platform {
-@@ -69,144 +74,147 @@ std::optional<std::string> item_path(IShellItem* item) {
+@@ -69,144 +74,153 @@ std::optional<std::string> item_path(IShellItem* item) {
      return p;
  }
  
@@ -981,8 +992,6 @@ index 410121480215ff3f71ac54da1a4e7c32b6579553..5da187810f2bc07fb567bc66b07c835e
 +void CALLBACK close_if_cancelled(HWND, UINT, UINT_PTR, DWORD) {
 +    if (!t_dialog || !t_spec->cancelled->load(std::memory_order_relaxed))
 +        return;
-+    // A prompt on top, such as "replace the existing file?", has a loop of its
-+    // own that Close does not end. Answer No to it first.
 +    HWND own = nullptr;
 +    IOleWindow* window = nullptr;
 +    if (SUCCEEDED(t_dialog->QueryInterface(IID_PPV_ARGS(&window))) && window) {
@@ -992,22 +1001,30 @@ index 410121480215ff3f71ac54da1a4e7c32b6579553..5da187810f2bc07fb567bc66b07c835e
 -    if (status) *status = hr;
 -    dlg->Release();
 -    return result;
-+    EnumThreadWindows(
-+        GetCurrentThreadId(),
-+        [](HWND top, LPARAM dialog) -> BOOL {
-+            wchar_t name[16] = {};
-+            GetClassNameW(top, name, 16);
-+            if (top != reinterpret_cast<HWND>(dialog) && IsWindowVisible(top) &&
-+                std::wstring_view(name) == L"#32770") {
-+                PostMessageW(top, TDM_CLICK_BUTTON, IDNO, 0); // a task dialog
-+                PostMessageW(top, WM_COMMAND, IDNO, 0);       // a message box
-+                PostMessageW(top, WM_CLOSE, 0, 0);            // one that can be cancelled
-+            }
-+            return TRUE;
-+        },
-+        reinterpret_cast<LPARAM>(own));
-+    // Fails until the dialog is up; the next tick tries again.
-+    t_dialog->Close(HRESULT_FROM_WIN32(ERROR_CANCELLED));
++    if (!own || !IsWindowVisible(own))
++        return; // not up yet; the next tick tries again
++    // A prompt on top, such as "replace the existing file?", has a loop of its
++    // own and disables the dialog. Answer No to it first.
++    if (!IsWindowEnabled(own)) {
++        EnumThreadWindows(
++            GetCurrentThreadId(),
++            [](HWND top, LPARAM dialog) -> BOOL {
++                wchar_t name[16] = {};
++                GetClassNameW(top, name, 16);
++                if (top != reinterpret_cast<HWND>(dialog) && IsWindowVisible(top) &&
++                    std::wstring_view(name) == L"#32770") {
++                    PostMessageW(top, TDM_CLICK_BUTTON, IDNO, 0); // a task dialog
++                    PostMessageW(top, WM_COMMAND, IDNO, 0);       // a message box
++                    PostMessageW(top, WM_CLOSE, 0, 0);            // one that can be cancelled
++                }
++                return TRUE;
++            },
++            reinterpret_cast<LPARAM>(own));
++        return;
++    }
++    // Press Cancel. IFileDialog::Close returns S_OK here but leaves an open
++    // dialog, or one that showed a prompt, on the screen.
++    PostMessageW(own, WM_COMMAND, IDCANCEL, 0);
  }
  
 -// Multi-select folder picker.
@@ -1182,7 +1199,7 @@ index 410121480215ff3f71ac54da1a4e7c32b6579553..5da187810f2bc07fb567bc66b07c835e
      };
      return backend;
  }
-@@ -226,4 +234,43 @@ FileDialog::SaveCopyBackend make_win_file_dialog_save_copy_backend() {
+@@ -226,4 +240,43 @@ FileDialog::SaveCopyBackend make_win_file_dialog_save_copy_backend() {
      };
  }
  
@@ -1686,7 +1703,7 @@ index 41511caa3d3dda5f037fbdd420818a8f5c9fab45..44d93bac3f917ad706e85ccc555d1b32
  
  ## Create and run
 diff --git a/docs/guides/platforms/linux.md b/docs/guides/platforms/linux.md
-index 50161786282383435c4103ae8a3aee1ad4044636..704e68b0e2272c17ade0b6ebdee2ea243d783751 100644
+index 452505fd165e87e3e7615df3bc0c99ee65afef00..d48c1e481abd698209947c1d88f038bdfe4f18af 100644
 --- a/docs/guides/platforms/linux.md
 +++ b/docs/guides/platforms/linux.md
 @@ -20,13 +20,16 @@ unknown. ARM64 packaging must measure the final binary; do not apply the x64
@@ -1782,7 +1799,7 @@ index 117ebdc3b4504792866ae43019a3f99b773a7463..527994125061f7171555d36dfbe908ce
  ### No C++20 support
  
 diff --git a/docs/reference/cli.md b/docs/reference/cli.md
-index 3ff08331872f93f447712c6bcc32b68ca5ab9000..088c2cf9d560b450bf6e19d59dfbb13f78b5d6c4 100644
+index c98214c55fc4b7717250028d4e5e090b2d08cef8..696ad0fa00db3d1e46d4aac828ad0dea8c25e6cf 100644
 --- a/docs/reference/cli.md
 +++ b/docs/reference/cli.md
 @@ -663,7 +663,7 @@ no-op and exits 0 so cross-platform scripts do not need OS conditionals.
@@ -2197,6 +2214,23 @@ index 5fe373773fa1140d1f6ccec1ecc242bb6f75d5da..3632d0a1d83bbb5871a538bdf3c4c1c1
      nsi << "  WriteUninstaller \"$INSTDIR\\uninstall.exe\"\n";
      nsi << "  WriteRegStr " << reg_hive << " \"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\"
          << config.product_name << "\" \"DisplayName\" \"" << config.product_name << "\"\n";
+diff --git a/test/cmake/cmake_smoke_tests.cmake b/test/cmake/cmake_smoke_tests.cmake
+index 44fa39dac85f269141cc1d204a01544b83d6ddc6..4e79a36e76f922f0afba9097f84121aab3ed0301 100644
+--- a/test/cmake/cmake_smoke_tests.cmake
++++ b/test/cmake/cmake_smoke_tests.cmake
+@@ -383,6 +383,12 @@ add_test(NAME cmake-fetchcontent-base-dir
+ set_tests_properties(cmake-fetchcontent-base-dir PROPERTIES
+     LABELS "cmake;fetchcontent;windows;issue-4039"
+     TIMEOUT 30)
++add_test(NAME cmake-install-skia-tree-native-path
++    COMMAND ${CMAKE_COMMAND} -P
++        ${CMAKE_CURRENT_SOURCE_DIR}/cmake/test_install_skia_tree_native_path.cmake)
++set_tests_properties(cmake-install-skia-tree-native-path PROPERTIES
++    LABELS "cmake;install;windows"
++    TIMEOUT 60)
+ # wgpu-native runtime archives are used only when their SHA-256 matches the
+ # manifest pin: a wrong digest, a tampered shared cache, or a download under
+ # FETCHCONTENT_FULLY_DISCONNECTED is refused. file:// fixtures, no network.
 diff --git a/test/cmake/core_runtime_canvas_signal_tests.cmake b/test/cmake/core_runtime_canvas_signal_tests.cmake
 index 9761c58edd028dfd574cf7eaf7c27564395fb0fa..85338433e3b4a69febec915e0692e8a2629c0a8a 100644
 --- a/test/cmake/core_runtime_canvas_signal_tests.cmake
@@ -2219,6 +2253,41 @@ index 9761c58edd028dfd574cf7eaf7c27564395fb0fa..85338433e3b4a69febec915e0692e8a2
  # D-Bus client + Linux xdg-desktop-portal file-dialog backend
  pulp_add_test_suite(pulp-test-dbus GROUP pulp-test-group-core-platform
      LIBRARIES pulp::platform)
+diff --git a/test/cmake/test_install_skia_tree_native_path.cmake b/test/cmake/test_install_skia_tree_native_path.cmake
+new file mode 100644
+index 0000000000000000000000000000000000000000..0ca5be0db7e2f31ec3a8a4a92c4310f2d9465d65
+--- /dev/null
++++ b/test/cmake/test_install_skia_tree_native_path.cmake
+@@ -0,0 +1,29 @@
++# The installed SDK must contain the Skia tree when its path is written with
++# backslashes, as on Windows. Runs on any host: the project below says it is
++# Windows, and the path mixes both separators.
++cmake_minimum_required(VERSION 3.24)
++
++get_filename_component(_root "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
++set(_work "${CMAKE_CURRENT_BINARY_DIR}/install-skia-tree-native-path")
++file(REMOVE_RECURSE "${_work}")
++file(WRITE "${_work}/Users/skia/build/lib.a" "library")
++file(WRITE "${_work}/Users/skia/.skia-source-archive.zip" "archive")
++file(WRITE "${_work}/src/CMakeLists.txt" "
++cmake_minimum_required(VERSION 3.24)
++project(InstallSkia LANGUAGES NONE)
++set(CMAKE_HOST_WIN32 TRUE)
++include(\"${_root}/tools/cmake/PulpSkiaCache.cmake\")
++pulp_install_skia_tree([[${_work}\\Users\\skia]])
++")
++
++execute_process(COMMAND "${CMAKE_COMMAND}" -S "${_work}/src" -B "${_work}/build"
++    COMMAND_ERROR_IS_FATAL ANY)
++execute_process(COMMAND "${CMAKE_COMMAND}" --install "${_work}/build" --prefix "${_work}/sdk"
++    COMMAND_ERROR_IS_FATAL ANY)
++if(NOT EXISTS "${_work}/sdk/external/skia-build/build/lib.a")
++    message(FATAL_ERROR "the Skia library was not installed")
++endif()
++if(EXISTS "${_work}/sdk/external/skia-build/.skia-source-archive.zip")
++    message(FATAL_ERROR "the downloaded archive was installed too")
++endif()
++file(REMOVE_RECURSE "${_work}")
 diff --git a/test/ctest_script_inputs/executables/pulp-test-linux-native-dialogs.json b/test/ctest_script_inputs/executables/pulp-test-linux-native-dialogs.json
 new file mode 100644
 index 0000000000000000000000000000000000000000..f76b678095a6e3d6033cb661930f2b69ed9bc898
@@ -2258,6 +2327,18 @@ index 08848d5af1f7a64c55e8e1bd57e14903831d9a7d..579f8dce071c3282f37955cd5f0657a2
      if (!has_physical_playback)
          SKIP("JACK server exposes no physical playback ports");
  #endif
+diff --git a/test/test_file_dialog.cpp b/test/test_file_dialog.cpp
+index 4e814be21c37a92cdab178844dffb063461078bd..04582a75d99b8a8d81a0c2125a14c217304c41a2 100644
+--- a/test/test_file_dialog.cpp
++++ b/test/test_file_dialog.cpp
+@@ -91,6 +91,7 @@ TEST_CASE("FileDialog save_copy writes while the selected destination is owned",
+     std::ifstream copied(destination, std::ios::binary);
+     REQUIRE(std::string(std::istreambuf_iterator<char>(copied), {}) ==
+             "exact patch bytes\n");
++    copied.close(); // Windows does not delete an open file
+     FileDialog::clear_backend();
+     fs::remove_all(root);
+ }
 diff --git a/test/test_jack_device.cpp b/test/test_jack_device.cpp
 index 68baa2c94dc21566f8f25fadcea60131b209cc71..cc306cdc969b07ea23ef4ac16041da671850f3de 100644
 --- a/test/test_jack_device.cpp
@@ -2919,10 +3000,39 @@ index 2d6c7eebfb076ef89b76f7932bd72c7d8f28cd83..f76e6ee94ef76b8aaa52998bdaa838f2
      REQUIRE(script.find("C:/Ignored") == std::string::npos);
  }
 diff --git a/test/test_platform_dialog_delivery.cpp b/test/test_platform_dialog_delivery.cpp
-index 904890541f04e762eb1e550eb3e7dadad330a275..4da4ebae893868da1aa1ba3a663b16378fb9ec94 100644
+index 904890541f04e762eb1e550eb3e7dadad330a275..da5596c2c64e8cb5a1baa107158108e08f064238 100644
 --- a/test/test_platform_dialog_delivery.cpp
 +++ b/test/test_platform_dialog_delivery.cpp
-@@ -186,3 +186,21 @@ TEST_CASE("a menu still showing is cancelled by scope teardown", "[platform][dia
+@@ -14,6 +14,11 @@
+ 
+ #if defined(__APPLE__)
+ #include <CoreFoundation/CoreFoundation.h>
++#elif defined(_WIN32)
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#include <windows.h>
+ #endif
+ 
+ #include <chrono>
+@@ -36,6 +41,16 @@ template <typename Pred> bool pump_until(Pred done) {
+             return false;
+         CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
+     }
++#elif defined(_WIN32)
++    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
++    while (!done()) {
++        if (std::chrono::steady_clock::now() > deadline)
++            return false;
++        MSG message;
++        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE))
++            DispatchMessageW(&message);
++        Sleep(5);
++    }
+ #endif
+     return done();
+ }
+@@ -186,3 +201,21 @@ TEST_CASE("a menu still showing is cancelled by scope teardown", "[platform][dia
      set_menu_presenter({});
      REQUIRE(cancels == 1);
  }
@@ -2946,10 +3056,10 @@ index 904890541f04e762eb1e550eb3e7dadad330a275..4da4ebae893868da1aa1ba3a663b1637
 +}
 diff --git a/test/test_windows_native_dialogs.cpp b/test/test_windows_native_dialogs.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..ca171adfad03780fd803083e35073882ca574ff3
+index 0000000000000000000000000000000000000000..7b201a8937b155463ec3d1e955b0e456df958b98
 --- /dev/null
 +++ b/test/test_windows_native_dialogs.cpp
-@@ -0,0 +1,231 @@
+@@ -0,0 +1,248 @@
 +// The Windows asynchronous file dialog, shown for real. It opens a window, so
 +// it runs only with PULP_TEST_NATIVE_DIALOGS=1 (a hosted runner, not a desk).
 +
@@ -3048,6 +3158,23 @@ index 0000000000000000000000000000000000000000..ca171adfad03780fd803083e35073882
 +    REQUIRE(answered_on == GetCurrentThreadId());
 +    REQUIRE(got.empty());
 +    REQUIRE(dialog_window(L"Pulp open test") == nullptr);
++    REQUIRE(IsWindowEnabled(owner.window));
++}
++
++TEST_CASE("a dialog cancelled before it is up still closes", "[platform][file-dialog][windows]") {
++    if (!enabled())
++        SKIP("opens a window; set PULP_TEST_NATIVE_DIALOGS=1");
++    Owner owner;
++    int calls = 0;
++    MainThreadScope scope;
++    FileDialog::OpenRequest request;
++    request.title = "Pulp early test";
++    auto session = FileDialog::open_async(scope, owner.view, request,
++                                          [&](std::vector<std::string>) { ++calls; });
++    session.cancel();
++    REQUIRE(pump_until([&] { return calls > 0; }));
++    REQUIRE(calls == 1);
++    REQUIRE(dialog_window(L"Pulp early test") == nullptr);
 +    REQUIRE(IsWindowEnabled(owner.window));
 +}
 +
@@ -3349,11 +3476,27 @@ index 154eca823b675a465bb80a1746543cf010df6917..b43143fd91d7c366d70e4bd222356b9c
              auto tar_path = artifacts / (product_name + "-" + version + ".tar.gz");
              if (pulp::ship::create_tar_gz(product_name, build_dir.string(), tar_path.string(),
                                            linux_bundle_args)) {
+diff --git a/tools/cmake/PulpInstallRules.cmake b/tools/cmake/PulpInstallRules.cmake
+index 71ed621fffc4ac0f96ed7386170d63576d5990d6..3d0066a8fbd4dbe32141372f10d7472077781c83 100644
+--- a/tools/cmake/PulpInstallRules.cmake
++++ b/tools/cmake/PulpInstallRules.cmake
+@@ -1513,9 +1513,8 @@ if(PULP_HAS_SKIA)
+     # used (e.g. a worktree whose external/skia-build holds only headers). Using
+     # the resolved SKIA_DIR makes the installed SDK self-contained either way.
+     if(SKIA_DIR AND EXISTS "${SKIA_DIR}")
+-        install(DIRECTORY "${SKIA_DIR}/" DESTINATION external/skia-build
+-            PATTERN ".skia-source-archive.zip" EXCLUDE
+-        )
++        include("${CMAKE_CURRENT_LIST_DIR}/PulpSkiaCache.cmake")
++        pulp_install_skia_tree("${SKIA_DIR}")
+     else()
+         install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/external/skia-build"
+             DESTINATION external
 diff --git a/tools/cmake/PulpPlugin.cmake b/tools/cmake/PulpPlugin.cmake
-index 9a7abbb197b3096def82ce840609e4e6f3ed8d48..720657ec8a7476ccf3b434eea7f913073e4f0e41 100644
+index ef3036e3cf8a1df6753797442a54ec11511ac265..9279d8ad54e9ee67566652b845fa7f3c8ebb0eac 100644
 --- a/tools/cmake/PulpPlugin.cmake
 +++ b/tools/cmake/PulpPlugin.cmake
-@@ -641,6 +641,7 @@ function(pulp_add_plugin target)
+@@ -651,6 +651,7 @@ function(pulp_add_plugin target)
          target_link_libraries(${target}_Core INTERFACE ${_pulp_core_format_target})
          target_include_directories(${target}_Core INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
          target_compile_definitions(${target}_Core INTERFACE
@@ -3361,7 +3504,7 @@ index 9a7abbb197b3096def82ce840609e4e6f3ed8d48..720657ec8a7476ccf3b434eea7f91307
              PULP_PLUGIN_NAME="${PLUGIN_PLUGIN_NAME}"
              PULP_PLUGIN_VENDOR="${PLUGIN_MANUFACTURER}"
              PULP_PLUGIN_MANUFACTURER="${PLUGIN_MANUFACTURER}"
-@@ -657,6 +658,7 @@ function(pulp_add_plugin target)
+@@ -667,6 +668,7 @@ function(pulp_add_plugin target)
      set(PULP_${target}_CORE_OBJECTS "${_PULP_CORE_OBJECTS}" CACHE INTERNAL "")
      if(PLUGIN_SOURCES)
          target_compile_definitions(${target}_Core PUBLIC
@@ -3369,7 +3512,7 @@ index 9a7abbb197b3096def82ce840609e4e6f3ed8d48..720657ec8a7476ccf3b434eea7f91307
              PULP_PLUGIN_NAME="${PLUGIN_PLUGIN_NAME}"
              PULP_PLUGIN_VENDOR="${PLUGIN_MANUFACTURER}"
              PULP_PLUGIN_MANUFACTURER="${PLUGIN_MANUFACTURER}"
-@@ -996,6 +998,7 @@ function(pulp_add_plugin_bundle target)
+@@ -1006,6 +1008,7 @@ function(pulp_add_plugin_bundle target)
          set_target_properties(${target}_Core PROPERTIES POSITION_INDEPENDENT_CODE ON)
          target_link_libraries(${target}_Core PUBLIC ${_pulp_bundle_format_target})
          target_include_directories(${target}_Core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -3377,7 +3520,7 @@ index 9a7abbb197b3096def82ce840609e4e6f3ed8d48..720657ec8a7476ccf3b434eea7f91307
          target_compile_definitions(${target}_Core PRIVATE
              PULP_PLUGIN_NAME="${BUNDLE_BUNDLE_NAME}"
              PULP_BUNDLE_ID="${BUNDLE_BUNDLE_ID}"
-@@ -1004,6 +1007,7 @@ function(pulp_add_plugin_bundle target)
+@@ -1014,6 +1017,7 @@ function(pulp_add_plugin_bundle target)
          add_library(${target}_Core INTERFACE)
          target_link_libraries(${target}_Core INTERFACE ${_pulp_bundle_format_target})
          target_include_directories(${target}_Core INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -3385,6 +3528,25 @@ index 9a7abbb197b3096def82ce840609e4e6f3ed8d48..720657ec8a7476ccf3b434eea7f91307
      endif()
      set(PULP_${target}_CORE_OBJECTS "" CACHE INTERNAL "")
      # Bundle formats use the same editor host as ordinary non-native plugins.
+diff --git a/tools/cmake/PulpSkiaCache.cmake b/tools/cmake/PulpSkiaCache.cmake
+index ab27f131a37561c588c9ee000252ec6fe832a0bd..2accd6c2d0294ad70d902b4d317918e4b5b57208 100644
+--- a/tools/cmake/PulpSkiaCache.cmake
++++ b/tools/cmake/PulpSkiaCache.cmake
+@@ -57,3 +57,14 @@ function(pulp_resolve_skia_cache matrix_platform legacy_suffix out_dest out_fetc
+     set(${out_dest} "${_pulp_cache_dest}" PARENT_SCOPE)
+     set(${out_fetch_args} "${_pulp_fetch_args}" PARENT_SCOPE)
+ endfunction()
++
++# Installs the Skia tree the build linked. On Windows the path can come from
++# Python or an environment variable with backslashes, and CMake writes it into
++# cmake_install.cmake unescaped, where "\U" is a syntax error.
++function(pulp_install_skia_tree skia_dir)
++    if(CMAKE_HOST_WIN32)
++        string(REPLACE "\\" "/" skia_dir "${skia_dir}")
++    endif()
++    install(DIRECTORY "${skia_dir}/" DESTINATION external/skia-build
++        PATTERN ".skia-source-archive.zip" EXCLUDE)
++endfunction()
 diff --git a/tools/editor-open/CMakeLists.txt b/tools/editor-open/CMakeLists.txt
 index a456e41829b557b5e642067e37305f2acb694657..177c0011501d22b44c8b71aa391405da6257b971 100644
 --- a/tools/editor-open/CMakeLists.txt

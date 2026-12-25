@@ -28,7 +28,7 @@ jobs:
         with: { persist-credentials: false }
       - run: docker run --rm -e PULP_V=1.309.0 -v "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps:/gaps:ro" ${{ matrix.image }} bash /gaps/linux-fault.sh ${{ matrix.distro }}
   release-windows:
-    if: "contains(github.event.head_commit.message, '[release]')"
+    if: "contains(github.event.head_commit.message, '[release windows]')"
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
@@ -38,7 +38,7 @@ jobs:
         env: { PULP_V: 1.309.0 }
         run: bash "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps/windows-fault.sh"
   closer:
-    if: "contains(github.event.head_commit.message, '[release]')"
+    if: "contains(github.event.head_commit.message, '[closer]')"
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -117,3 +117,13 @@ jobs:
       - shell: bash
         working-directory: ${{ runner.temp }}
         run: bash "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps/windows-fix.sh"
+  windows-base:
+    if: "contains(github.event.head_commit.message, '[fix]')"
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - shell: bash
+        working-directory: ${{ runner.temp }}
+        run: bash "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps/windows-base.sh"
