@@ -16,8 +16,7 @@ name: Windows
 # on this platform yet, so a per-change run only reports a
 # failure no change caused. The nightly keeps the signal.
 on:
-  push:
-    branches: [throwaway/c-full-1]
+  workflow_dispatch:
 
 permissions:
   contents: read
