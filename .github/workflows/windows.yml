@@ -3,6 +3,10 @@ name: Windows build
 # Throwaway: the Pulp standalone's SDL window on a hosted runner. Never merged.
 on:
   workflow_dispatch:
+    inputs:
+      only:
+        description: "all, or vellum for the Vellum-mode consumer alone"
+        default: all
 
 permissions:
   contents: read
@@ -12,6 +16,7 @@ env:
 
 jobs:
   standalone:
+    if: inputs.only == 'all'
     runs-on: windows-2022
     timeout-minutes: 150
     steps:
@@ -54,7 +59,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [plain, vellum]
+        mode: ${{ fromJSON(inputs.only == 'vellum' && '["vellum"]' || '["plain", "vellum"]') }}
     runs-on: windows-2022
     timeout-minutes: 300
     env:

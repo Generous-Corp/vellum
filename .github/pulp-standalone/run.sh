@@ -87,7 +87,7 @@ consumer)
     # What Vellum's adapter still needs on Linux and is not on main yet.
     git apply "$here/adapter-1.patch" "$here/adapter-2.patch"
     # Pulp's Vellum-mode install under CMake 3, and its CLI under MSVC.
-    git apply "$here/adapter-3.patch"
+    git apply "$here/adapter-3.patch" "$here/adapter-4.patch" "$here/adapter-5.patch"
     args=(-DPULP_BUILD_TESTS=OFF -DPULP_ENABLE_GPU=ON -DVellum_DIR="$VELLUM_DIR"
       -DPULP_ENABLE_PULP_VELLUM=ON -DPULP_ENABLE_PULP_VELLUM_AUDIO=ON -DPULP_ENABLE_PULP_VELLUM_GRAPH=ON
       -DPULP_ENABLE_PULP_VELLUM_COMPONENTS=ON -DPULP_UI_FROM_VELLUM_IN_TREE=ON)

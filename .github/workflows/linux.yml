@@ -143,7 +143,13 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP" && mkdir app out
           gh api repos/$GITHUB_REPOSITORY/actions/artifacts/17826755128/zip > app.zip && unzip -q app.zip -d app
-          ls -la app; chmod +x "app/Vellum App"
+          chmod +x "app/Vellum App"
+          # The Vellum SDK it was built with holds the libraries it links.
+          mkdir sdk prefix; gh api repos/$GITHUB_REPOSITORY/actions/artifacts/17804765285/zip > sdk.zip && unzip -q sdk.zip -d sdk
+          archive=sdk/vellum-sdk-0.2.12-linux-x64.tar.gz
+          echo "97fcb014cd6783f4e0adad8801d50a6cef9243dd1b15ed90ceb3fdd755e5959c  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C prefix
+          export LD_LIBRARY_PATH="$(dirname "$(find "$RUNNER_TEMP/prefix" -name 'libvellum-skia-dawn-provider*' | head -1)")"; echo "$LD_LIBRARY_PATH"
           "$GITHUB_WORKSPACE/.github/pulp-standalone/drive.sh" "$RUNNER_TEMP/app/Vellum App" "$RUNNER_TEMP/out"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: ${{ !cancelled() }}
