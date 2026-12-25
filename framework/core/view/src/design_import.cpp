@@ -9,6 +9,7 @@
 #include <vellum/view/view.hpp>
 #include <vellum/platform/child_process.hpp>
 #include <vellum/runtime/crypto.hpp>
+#include <vellum/runtime/safe_relative_path.hpp>
 #include <vellum/runtime/temporary_file.hpp>
 #include <vellum/state/store.hpp>
 #include <choc/text/choc_JSON.h>
@@ -905,6 +906,23 @@ static void cache_network_asset(const std::string& url,
 
 // ── Contained reads of design-named files (design_asset_containment.hpp) ──
 
+// The path a link holds. A junction may hold it in the form the Windows kernel
+// uses, `\??\C:\x` or `\??\Volume{...}\x`; the first is `C:\x`, the second
+// opens as `\\?\Volume{...}\x`.
+static fs::path read_link_target(const fs::path& link, std::error_code& ec) {
+    fs::path target = fs::read_symlink(link, ec);
+#ifdef _WIN32
+    constexpr std::wstring_view kKernelPrefix = L"\\??\\";
+    const std::wstring& text = target.native();
+    if (text.starts_with(kKernelPrefix)) {
+        const auto rest = text.substr(kKernelPrefix.size());
+        const bool drive = rest.size() >= 2 && rest[1] == L':';
+        return drive ? fs::path(rest) : fs::path(L"\\\\?\\" + rest);
+    }
+#endif
+    return target;
+}
+
 fs::path resolve_asset_path_components(const fs::path& path) {
     std::error_code ec;
     const fs::path absolute = path.is_absolute() ? path : fs::absolute(path, ec);
@@ -923,13 +941,13 @@ fs::path resolve_asset_path_components(const fs::path& path) {
         }
         const fs::path next = resolved / part;
         const auto status = fs::symlink_status(next, ec);
-        if (ec || !fs::is_symlink(status)) {
+        if (ec || !runtime::is_filesystem_link(status)) {
             ec.clear();
             resolved = next;
             continue;
         }
         if (++links > 40) return {};
-        const fs::path target = fs::read_symlink(next, ec);
+        const fs::path target = read_link_target(next, ec);
         if (ec) return {};
         if (target.is_absolute()) resolved = target.root_path();
         const fs::path target_rest = target.relative_path();
