@@ -296,7 +296,7 @@ Vellum dependencies. Versions and licenses were cross-checked against Pulp's
 |---|---|---|---|---|
 | Abseil | `af5aede14a0b4013be6890148d34e0fd7b1fac69` | Apache-2.0 | not mirrored; no landed unit consumes it yet (planned renderer and V8 units) | MIT-compatible; transitive notice |
 | Brotli | `v1.2.1` (`db24a98a`) | MIT | `canvas` unit external input (`framework/core/canvas/`, WOFF2 decoder); bytes not mirrored | MIT-compatible |
-| CHOC | `pulp-webview-dnd-poc2` (`b586f33d`) | ISC | `foundation`, `state-core`, `view-core`, `design-import` and `view-script` unit external input, patched (JSON exponent, V8 compatibility); bytes not mirrored | MIT-compatible; retain fork attribution |
+| CHOC | `pulp-webview-dnd-poc2` (`b586f33d`) | ISC | `foundation`, `state-core`, `view-core`, `design-import` and `view-script` unit external input, patched (JSON exponent, JSON input length and nesting bounds, V8 compatibility); bytes not mirrored | MIT-compatible; retain fork attribution |
 | cpp-httplib | vendored snapshot | MIT | `framework/external/cpp-httplib/` (`foundation` unit) | MIT-compatible |
 | Dawn and Tint | `34b40be8613254ef6e726db2c1f856707f9fbfb5` | BSD-3-Clause | `canvas` unit external input: headers inside the Skia build tree; bytes not mirrored | MIT-compatible; renderer notice exists |
 | Expat | `6154446fccefbf3ca644894f598969113b0c7bcd` | MIT | not mirrored; no landed unit consumes it yet (planned renderer units) | MIT-compatible; renderer notice exists |
