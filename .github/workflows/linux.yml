@@ -215,6 +215,50 @@ jobs:
           if [ "$ARCH" = x64 ]; then
             valgrind --smc-check=all --num-callers=40 --undef-value-errors=no --error-exitcode=99 --show-mismatched-frees=no "$exe" "[close-in-call]" 2>&1 | cut -c1-260 | tail -80; echo "WIRING valgrind pass"; fi
 
+      - name: Two controls for the hand-over's own cases, each must fail
+        if: ${{ !cancelled() && steps.pulp.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pulp"; h=integrations/pulp-vellum/include/pulp/vellum/editor.hpp
+          t="An editor destroyed while it closes leaves no view behind for the host's input"
+          export CI=0 PULP_HEADLESS=0 PULP_TEST_MODE=0 PULP_DISABLE_PLUGIN_EDITOR=0 PULP_EDITOR_PREWARM=1 DISPLAY=:0
+          build() { cmake --build build --parallel 4 --target pulp-test-vellum-scripted-wiring > "$RUNNER_TEMP/wc.log" 2>&1 || {
+            grep -nE "error:|FAILED|undefined" "$RUNNER_TEMP/wc.log" | cut -c1-400 | head -30; exit 1; }; }
+          exe=$(find build -name pulp-test-vellum-scripted-wiring -type f -perm -u+x | head -1); test -n "$exe"
+          # 1: ~Editor() does not cut the views off again. Must fail without a memory checker.
+          python3 -I - "$h" <<'PY'
+          import sys
+          p = sys.argv[1]; s = open(p).read(); a = "        (void)cut_off_views();\n"
+          assert s.count(a) == 1; open(p, "w").write(s.replace(a, ""))
+          PY
+          git diff "$h"; build; rc=0
+          "$exe" "$t" > "$RUNNER_TEMP/c1.txt" 2>&1 || rc=$?
+          grep -aE -A6 "FAILED:|test cases:|assertions:" "$RUNNER_TEMP/c1.txt" | head -60
+          echo "WIRING control 1 (line in ~Editor() removed): exit $rc"
+          test "$rc" != 0; grep -aqE "FAILED:" "$RUNNER_TEMP/c1.txt"; git checkout -q -- "$h"
+          # 2: the end of the views is asked for before the end of the editor. Must show under valgrind.
+          python3 -I - "$h" <<'PY'
+          import sys
+          p = sys.argv[1]; s = open(p).read()
+          for a, b in (("            if (removed)\n                held.cut", "            if (!removed)\n                break;\n            if (removed)\n                held.cut"),):
+              assert s.count(a) == 1, a
+              s = s.replace(a, b)
+          open(p, "w").write(s)
+          PY
+          git diff "$h"; build
+          rc=0; "$exe" "$t" > "$RUNNER_TEMP/c2.txt" 2>&1 || rc=$?; echo "WIRING control 2 (null view asked first), plain: exit $rc"
+          if [ "$ARCH" = x64 ]; then rc=0
+            valgrind --smc-check=all --num-callers=40 --undef-value-errors=no --error-exitcode=99 --show-mismatched-frees=no "$exe" "$t" > "$RUNNER_TEMP/c2.txt" 2>&1 || rc=$?
+            grep -aE -A8 "Invalid (read|write)" "$RUNNER_TEMP/c2.txt" | head -40 | cut -c1-220
+            echo "WIRING control 2, valgrind: exit $rc, invalid $(grep -acE "Invalid (read|write)" "$RUNNER_TEMP/c2.txt" || true)"
+            grep -aqE "Invalid (read|write)" "$RUNNER_TEMP/c2.txt"; fi
+          git checkout -q -- "$h"
+
+      - name: Put the hand-over back
+        if: ${{ !cancelled() && steps.pulp.outcome == 'success' }}
+        run: git -C "$RUNNER_TEMP/pulp" checkout -q -- integrations
+
       - name: Control, only the hand-over removed, must fail
         if: ${{ !cancelled() && steps.pulp.outcome == 'success' }}
         shell: bash
