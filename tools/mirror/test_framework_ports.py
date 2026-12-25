@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 HERE = Path(__file__).resolve().parent
@@ -673,21 +674,13 @@ class PlatformScopeTest(unittest.TestCase):
         self.assertEqual(errors, [])
         scopes, errors = fp.scopes(HERE.parents[1], set())
         self.assertEqual(errors, [])
-        self.assertEqual(self.lost_platforms(rows, scopes), {})
+        self.assertEqual(fp.lost_platforms(rows, scopes), {})
         # Control: the same check sees a narrowing across a removal.
         history = [row(platforms=["macos-arm64", "linux-x64"]),
                    row(change="removed", target=None, framework_blob=None), row(platforms=["macos-arm64"])]
         _, _, narrowed, errors = fp.replay_scoped(history, set())
         self.assertEqual(errors, [])
-        self.assertEqual(self.lost_platforms(history, narrowed), {history[0]["framework_path"]: ["linux-x64"]})
-
-    @staticmethod
-    def lost_platforms(rows: list, scopes: dict) -> dict:
-        ever: dict[str, set[str]] = {}
-        for entry in rows:
-            if entry["change"] in ("added", "scoped") and entry["framework_path"] in scopes:
-                ever.setdefault(entry["framework_path"], set()).update(fp.platforms_of(entry))
-        return {path: sorted(seen - scopes[path]) for path, seen in ever.items() if seen - scopes[path]}
+        self.assertEqual(fp.lost_platforms(history, narrowed), {history[0]["framework_path"]: ["linux-x64"]})
 
     def test_platform_targets_follow_the_newest_row(self) -> None:
         scope = ["linux-x64", "macos-arm64"]
@@ -977,8 +970,25 @@ class ShippedLedgerScopeTest(unittest.TestCase):
                             mismatches.append(f"{platform}: {framework_path}")
         return mismatches
 
-    def test_linux_arm64_closure_sources_have_matching_ledger_scopes(self) -> None:
-        self.assertEqual(self.closure_scope_mismatches(HERE.parents[1], ("linux-arm64",)), [])
+    # The platforms whose sources have all landed. Add a platform with the change that lands its last one.
+    COMPLETE_PLATFORMS = ("linux-arm64", "macos-arm64")
+
+    def test_complete_platforms_scope_every_source_their_closures_compile(self) -> None:
+        self.assertEqual(self.closure_scope_mismatches(HERE.parents[1], self.COMPLETE_PLATFORMS), [])
+
+    def test_a_merge_that_keeps_one_of_two_rows_with_the_same_number_is_seen(self) -> None:
+        # Two branches each wrote row 2 for a source. Keeping one file drops the other branch's platform,
+        # and no row is left to say so: only the closure still names the source there.
+        path = "framework/core/a/src/new.cpp"
+        first = row(platforms=["macos-arm64"])
+        kept = row(change="scoped", target="a-target", framework_blob=None, platforms=["macos-arm64", "linux-x64"])
+        both = row(change="scoped", target="a-target", framework_blob=None, platforms=["macos-arm64", "linux-x64", "linux-arm64"])
+        closure = {"targets": [{"name": "a", "sources": ["core/a/src/new.cpp"]}]}
+        for newest, expected in ((kept, [f"linux-arm64: {path}"]), (both, [])):
+            with mock.patch.object(fp, "load", return_value=([first, newest], [])), \
+                    mock.patch.object(platform_closures, "index", return_value={"linux-arm64": "a"}), \
+                    mock.patch.object(platform_closures, "load_record", return_value=({}, [("a", closure)])):
+                self.assertEqual(self.closure_scope_mismatches(HERE.parents[1], ("linux-arm64",)), expected)
 
     def test_error_scopes_are_compiled_beside_the_binding_that_calls_them(self) -> None:
         repo = HERE.parent.parent
