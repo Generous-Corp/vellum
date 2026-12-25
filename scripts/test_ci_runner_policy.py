@@ -3172,6 +3172,13 @@ class RunnerPolicyTests(unittest.TestCase):
                     if re.match(r"\s+(?:python3|tar|shasum|test -x)\b", line)
                     and "sterile_proof_vm.py\" exec" not in line]
         self.assertEqual(commands, [], "a journey command bypasses sterile_proof_vm.py exec")
+        # The browser's control socket lies in the journey's TMPDIR, and macOS
+        # allows 103 bytes for its path. The seal creates that directory with
+        # a short name outside RUNNER_TEMP, and the journey uses exactly it.
+        (template,) = re.findall(r'(?m)^          mktemp -d (\S+) > "\$stage/tmpdir"$', by_name[sealed[0]])
+        self.assertRegex(template, r"\A/tmp/[a-z]+\.X{6}\Z")
+        self.assertIn('journey_tmp="$(cat "$stage/tmpdir")"\n', journey)
+        self.assertEqual(re.findall(r'--tmpdir (\S+)', journey), ['"$journey_tmp"'])
         # The baseline holds runner tokens; nothing may upload it.
         self.assertNotIn("baseline.env", by_name["Retain the in-VM journey evidence"])
         # sterile-consumer's Mac journey steps all stand down only for a
@@ -3546,6 +3553,26 @@ class RunnerPolicyTests(unittest.TestCase):
             self.assertIn(f"path: ${{{{ runner.temp }}}}/sdk-android-{abi}/*", upload)
             self.assertIn("if-no-files-found: error", upload)
             self.assertIn("retention-days: 90", upload)
+
+    def test_every_release_leg_also_runs_nightly_and_on_request(self) -> None:
+        gpu = (WORKFLOWS / "gpu-macos.yml").read_text()
+        jobs = workflow_jobs(gpu)
+        legs = [name for name in jobs if name.startswith("sdk-")]
+        self.assertEqual(legs, ["sdk-intel-release"])
+        for name in legs:
+            with self.subTest(leg=name):
+                self.assertIn(
+                    "    if: >-\n      (github.event_name == 'push' &&\n"
+                    "      (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/dry-run/v'))) ||\n"
+                    "      github.event_name == 'schedule' || inputs.release_legs\n", jobs[name])
+                # A request can name any branch, so a leg holds no secret and only a hosted runner.
+                self.assertNotIn("secrets.", jobs[name])
+                self.assertNotIn("    environment:", jobs[name])
+                self.assertRegex(jobs[name], r"(?m)^    runs-on: (?:ubuntu-latest|macos-15|macos-15-intel)$")
+        self.assertIn("      release_legs:\n", gpu)
+        self.assertIn("        type: boolean\n        default: false\n", gpu)
+        # The four-hourly proof dispatches this workflow too, and must not pay for the legs.
+        self.assertNotIn("release_legs", (ROOT / "scripts/gpu_proof_periodic.py").read_text())
 
     def test_release_selects_intel_from_the_tagged_source(self) -> None:
         finalizer = (WORKFLOWS / "sdk-release.yml").read_text()
@@ -6512,7 +6539,7 @@ class BareBracketGuardTests(unittest.TestCase):
                     self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
                     self.assertNotIn("REACHED", done.stdout)
                     self.assertIn("::error::", done.stdout)
-        self.assertEqual(count, 39)
+        self.assertEqual(count, 40)
 
     def test_the_bare_form_does_not_stop_bash_before_4_1(self) -> None:
         # Why the explicit form exists. Runs only where /bin/bash is older

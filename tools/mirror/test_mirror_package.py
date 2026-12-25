@@ -4173,6 +4173,30 @@ class IndexedRecordGeneratedInputsTest(unittest.TestCase):
             self.assertTrue((Path(result["build_info_dir"]) / "vellum/runtime/build_info.hpp").is_file())
 
 
+class LinuxIndexedSourceTest(unittest.TestCase):
+    def test_linux_closure_sources_match_the_framework_and_ports_ledger(self) -> None:
+        repo = HERE.parents[1]
+        _, added, removed, scopes = mp.framework_file_set_scoped(repo)
+        rows, errors = mp.framework_ports.load(repo)
+        self.assertEqual(errors, [])
+        overrides = mp.framework_ports.platform_targets(rows)
+        for platform in ("linux-x64", "linux-arm64"):
+            _, units = mp.platform_closures.load_record(repo, platform)
+            for unit, closure in units:
+                for target in closure["targets"]:
+                    for source in target["sources"]:
+                        if source.startswith("@build/") or mp.ledger_removed(repo, source, removed):
+                            continue
+                        path = mp.mirrored(repo, source, confined=True)
+                        relative = path.relative_to(repo).as_posix()
+                        with self.subTest(platform=platform, unit=unit, source=source):
+                            self.assertTrue(path.is_file())
+                            if relative in added:
+                                self.assertIn(platform, scopes[relative])
+                                self.assertEqual(mp.framework_ports.target_on(
+                                    overrides, relative, added[relative], platform), target["name"])
+
+
 class GpuComputeHeaderTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("c++"), "requires a C++ compiler")
     def test_compute_header_builds_with_and_without_the_separate_runtime(self) -> None:

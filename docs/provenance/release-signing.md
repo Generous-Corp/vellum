@@ -144,7 +144,8 @@ this job's identity check both moved to that App. That is an owner-run change to
 ## Release dry run
 
 A release cannot be undone, so the whole path is rehearsed on GitHub first. A dry run starts by itself when an observatory
-reconcile on `main` covers a change to a release-path file (`release_dry_run.RELEASE_PATHS`), so the commit it
+reconcile on `main` covers a change to a release-path file (`release_dry_run.RELEASE_PATHS`: the release workflows and
+scripts, the renderer lock and the SDK packaging), so the commit it
 tags contains the change; every Monday as a canary; and optionally by hand (Actions > Sign the release tag > Run
 workflow). `dry-run-gate` decides, and refuses while a release tag's GPU proof or provenance run, or any finalizer
 run, is not finished. Push runs keep one concurrency group, so a release's select and sign stay together;
@@ -158,15 +159,21 @@ and provenance runs need (`release_dry_run.REQUIRED_JOBS`), and the SDK finalize
 `FINALIZER_JOBS`: each platform's installed SDK, the universal SDK and the draft release. Two commits are equivalent when their trees differ only by
 what an observatory reconcile may change: the cursor, the two reports and new event files.
 
-A push whose commit would be tagged always starts a dry run of that commit, and `select-release-commit` waits for it
-after the content checks pass, up to five hours. When it is green, the same workflow run signs that commit in the
-`release` environment, so no later reconcile is needed. When a leg fails, no tag is made, and the error names each
-failed leg, its step and its run. Then:
+A push whose commit would be tagged starts a dry run of that commit, unless the newest dry run of equivalent source is
+known to be green already, and `select-release-commit` waits for it after the content checks pass, up to five hours.
+When it is green, the same workflow run signs that commit in the `release` environment, so no later reconcile is
+needed. When a leg fails, no tag is made, and the error names each failed leg, its step and its run. Then:
 
 - to fix the cause, land the fix; the reconcile that covers it starts the next dry run by itself;
 - to retry an infrastructure failure, use **Re-run all jobs** on that `Sign the release tag` run. Re-running the dry
   run's own GPU run cannot work, because its tag is already deleted;
 - when the dry run was green and a later job failed, use **Re-run failed jobs**, which keeps the green dry run.
+
+A dry run can only tag a reconciled commit on `main`: the release key signs nothing else, and a tag runs the workflows
+of the commit it names, so signing a branch would run unreviewed code under a release-key signature. To rehearse a
+change before it lands, run `gpu-macos.yml` by hand on its branch with `release_legs` on. It builds the same legs with no
+tag, key or draft. It does not count as the green dry run; the push that would sign the release starts that itself.
+Every release leg also builds nightly on `main`.
 
 A commit at or before `sdk-release.yml`'s `legacy_boundary`, or one for which that workflow's own platform selection
 step does not pick the Intel SDK, is refused before any run is read. A new release must ship the Intel and universal SDKs; the finalizer's legacy-only path only serves
@@ -199,7 +206,10 @@ Two workflows make a missing release loud instead of silent:
 
 - `release-watchdog.yml` opens one issue per workflow (`Release pipeline failed: <name>`) when `version-at-land.yml`
   or `release-tag.yml` fails on `main`, or when the GPU proof, provenance or SDK finalizer fails for a release tag,
-  and closes it on the next successful run.
+  and closes it on the next successful run. A failed dry run has its own issue (`Release rehearsal failed: <name>`),
+  and so has the nightly GPU proof when a release leg or the reproducibility check fails
+  (`Nightly release legs failed`). The issue names each failed job, its step, its first error and an owner (the
+  `VELLUM_PIPELINE_OWNER` repository variable), and every further failure adds a comment.
 - `release-cadence-check.yml` runs every hour and judges the outcome (`scripts/release_cadence.py`): a version on
   `main` with no tag six hours after it landed, a newest unretired tag with no published release six hours after it
   was tagged, a version on `main` that is retired, or one older than the newest tag. It keeps one issue
@@ -232,9 +242,11 @@ accepts exactly one of two closed shapes:
   "i agree with your recommendations"). `v0.2.7` ships the same way by the owner's decision (2026-12-15: the drain
   lead recommended waiving `v0.2.7`, and the owner replied "go with recommendation"). `v0.2.8` ships the same way
   by a Vellum lead ruling (2026-12-19) under the owner's delegation of release rulings to the drain lead, `v0.2.9`
-  by the same delegation (2026-12-20), `v0.2.11` by the same delegation (2026-12-21; `v0.2.10` is retired), and
-  `v0.2.12` by the same delegation (2026-12-23; the parity ports are not finished, so it claims no parity). The list is
-  exact tag names; every later release needs `parity-completion-1.json`.
+  by the same delegation (2026-12-20), `v0.2.11` by the same delegation (2026-12-21; `v0.2.10` is retired),
+  `v0.2.12` by the same delegation (2026-12-23; the parity ports are not finished, so it claims no parity), and
+  `v0.2.13` by the same delegation (2026-12-24; owner `@vellum-lead`; same terms, for this version only, and the
+  release notes must say that it claims no parity and name the known limits per platform). The list is exact tag
+  names; every later release needs `parity-completion-1.json`.
   It binds:
   - the promoted commit and tree;
   - the exact-boundary acknowledgement;
