@@ -232,12 +232,13 @@ jobs:
             git status --short --untracked-files=all -- \
               . ':(exclude).receiver-pulp/**' | \
               awk '{print $2}' | while read -r path; do
+              # macOS bash 3.2 needs the opening parentheses inside $( ).
               case "$path" in
-                provenance/pulp-observatory/cursor.json|\
+                (provenance/pulp-observatory/cursor.json|\
                 provenance/pulp-observatory/reports/current.json|\
                 provenance/pulp-observatory/reports/current.md|\
                 provenance/pulp-observatory/events/*.yaml) ;;
-                *) printf '%s\n' "$path" ;;
+                (*) printf '%s\n' "$path" ;;
               esac
             done
           } || true)"
