@@ -108,11 +108,11 @@ def package_contents(path: Path) -> str:
         raise ValueError(f"empty package: {path.name}")
     components = (
         ("CLI", "bin/vellum"),
-        ("GPU renderer", "*vellum-gpu.*"),
+        ("GPU renderer", tuple(f"*vellum-gpu.{ext}" for ext in ("dylib", "so", "a", "dll", "lib"))),
         ("mirror libraries", "VellumMirrorTargets.cmake"),
-        ("authoring", "*vellum-authoring.*"),
+        ("authoring", tuple(f"*vellum-authoring.{ext}" for ext in ("dylib", "so", "a", "dll", "lib"))),
         ("application host", "vellum-app-host"),
-        ("host C API", "*vellum-host-c.*"),
+        ("host C API", tuple(f"*vellum-host-c.{ext}" for ext in ("dylib", "so", "a", "dll", "lib"))),
         ("RmlUi editor", "VellumRmlUiConfig.cmake"),
         ("Node", "node/bin/node"),
         ("native design tools", "vellum-design-tool"),
@@ -122,8 +122,9 @@ def package_contents(path: Path) -> str:
         ("RmlUi Native and Metal", "VellumRmlUiNativeConfig.cmake"),
     )
     present, absent = [], []
-    for label, suffix in components:
-        (present if any(fnmatch.fnmatchcase(name, pattern) for name in names
+    for label, suffixes in components:
+        suffixes = (suffixes,) if isinstance(suffixes, str) else suffixes
+        (present if any(fnmatch.fnmatchcase(name, pattern) for name in names for suffix in suffixes
                         for pattern in (suffix, "*/" + suffix, "*/" + suffix + ".exe"))
          else absent).append(label)
     if not present:

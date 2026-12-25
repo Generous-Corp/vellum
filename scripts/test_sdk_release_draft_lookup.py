@@ -467,6 +467,9 @@ class ReleaseNotesTest(unittest.TestCase):
             self.assertNotEqual(notes, changed)
             with self.assertRaisesRegex(ValueError, "package contents required"):
                 release_notes.render(self.REPOSITORY, "v0.2.14", {name})
+            write(["bin/vellum", "include/vellum-gpu.h"])
+            headers_only = release_notes.render(self.REPOSITORY, "v0.2.14", {name}, package_paths={name: path})
+            self.assertIn("Contains: CLI. Not packaged: GPU renderer", headers_only)
             write([])
             with self.assertRaisesRegex(ValueError, "empty package"):
                 release_notes.render(self.REPOSITORY, "v0.2.14", {name}, package_paths={name: path})
