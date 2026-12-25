@@ -35,7 +35,11 @@ for f in "50 50" "50 35" "25 50" "50 65"; do set -- $f
   xdotool mousemove --window "$id" $((WIDTH*$1/100)) $((HEIGHT*$2/100)); sleep .3; xdotool mousedown 1
   for i in $(seq 1 12); do xdotool mousemove_relative -- 5 -5; sleep .05; done; xdotool mouseup 1; sleep .7; shot "2-drag-$1-$2"
 done
-xdotool click 4; sleep .5; shot 3-wheel
+# The wheel over the knob, in the middle of the window, both ways; then beside it.
+xdotool mousemove --window "$id" $((WIDTH/2)) $((HEIGHT/2)); sleep .5; shot 3-wheel-0
+xdotool click --repeat 20 --delay 60 4; sleep .7; shot 3-wheel-up
+xdotool click --repeat 40 --delay 60 5; sleep .7; shot 3-wheel-down
+xdotool mousemove --window "$id" 20 $((HEIGHT-20)); sleep .5; shot 3-wheel-away; xdotool click --repeat 20 --delay 60 4; sleep .7; shot 3-wheel-beside
 xdotool windowsize "$id" $((WIDTH*3/2)) $((HEIGHT*3/2)); sleep 2; shot 4-larger
 xdotool key --clearmodifiers space; sleep .5
 xdotool key --clearmodifiers ctrl+comma; sleep 2; xwininfo -root -tree | grep -E '"(Pulp )?Vellum App|ettings' | sed 's/^ */window: /'
