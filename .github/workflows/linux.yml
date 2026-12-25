@@ -122,9 +122,9 @@ jobs:
         run: |
           set -euo pipefail
           t=vellum-framework-linux-plugin-view-host-x11-test
-          git rev-parse HEAD; git merge-base --is-ancestor 0b5901b73c5123378a15c9c849117f214bc987d6 HEAD
-          echo "C++ and CMake files that differ from 0b5901b73c5123378a15c9c849117f214bc987d6:"; git diff --stat 0b5901b73c5123378a15c9c849117f214bc987d6 HEAD -- '*.cpp' '*.hpp' '*.mm' '*.h' '*.cmake' '*CMakeLists.txt'; echo "(end)"
-          git diff --exit-code 0b5901b73c5123378a15c9c849117f214bc987d6 HEAD -- framework/core/view tools/framework-tests
+          git rev-parse HEAD; git merge-base --is-ancestor 7f7daffa1b00435c1be968657685578079783d67 HEAD
+          echo "C++ and CMake files that differ from 7f7daffa1b00435c1be968657685578079783d67:"; git diff --stat 7f7daffa1b00435c1be968657685578079783d67 HEAD -- '*.cpp' '*.hpp' '*.mm' '*.h' '*.cmake' '*CMakeLists.txt'; echo "(end)"
+          git diff --exit-code 7f7daffa1b00435c1be968657685578079783d67 HEAD -- framework/core/view tools/framework-tests
           san='-g1 -fsanitize=address -fno-omit-frame-pointer'
           cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="$san" -DCMAKE_C_FLAGS="$san" -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address -DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=address -DVELLUM_BUILD_TESTS=ON \
             -DVELLUM_ENABLE_GPU=ON -DVELLUM_ENABLE_GRAPHICS=ON \
