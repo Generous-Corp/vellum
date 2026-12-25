@@ -12,11 +12,12 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPULP_DEV_BUILD=OFF -DP
 cmake --build build --parallel 4 --target pulp-cli PulpGain_VST3 PulpGain_CLAP PulpGain_Standalone \
   pulp-test-nsis-installer pulp-test-cli-ship-shellout -- -k 0 > ../build.log 2>&1 || { grep -nE "error|FAILED|unresolved|undefined|ninja:" ../build.log | cut -c1-400 | head -40; exit 1; }
 bad=0
+cli=$(find "$PWD/build/tools/cli" -maxdepth 2 -type f \( -name pulp -o -name pulp-cpp -o -name pulp.exe -o -name pulp-cpp.exe \) | head -1)
+export PULP_CLI_PATH="$cli"
 for t in nsis-installer cli-ship-shellout; do
   exe=$(find build -type f \( -name "pulp-test-$t" -o -name "pulp-test-$t.exe" \) | head -1)
   echo "##### $t"; timeout 600 "$exe" 2>&1 | tail -15 || bad=1
 done
-cli=$(find "$PWD/build/tools/cli" -maxdepth 2 -type f \( -name pulp -o -name pulp-cpp -o -name pulp.exe -o -name pulp-cpp.exe \) | head -1)
 printf 'a preset\n' > ../preset.txt
 [ -z "$windows" ] || export PATH="$PATH:/c/Program Files (x86)/NSIS"
 echo "##### pulp ship package"
