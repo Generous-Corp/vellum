@@ -996,7 +996,7 @@ index 3a77705b1f..3d5e0dfe97 100644
  
  } // namespace pulp::vellum
 diff --git a/integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp b/integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp
-index f44e4d8362..9b8fef44cc 100644
+index 1386cdc599..9b8fef44cc 100644
 --- a/integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp
 +++ b/integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp
 @@ -1,12 +1,9 @@
@@ -1104,7 +1104,7 @@ index f44e4d8362..9b8fef44cc 100644
          ::vellum::view::PluginViewHost::clear_factory();
      }
  };
-@@ -275,343 +220,6 @@ TEST_CASE("Scripted root forwards surface replacement and unsubscribes on close"
+@@ -275,347 +220,6 @@ TEST_CASE("Scripted root forwards surface replacement and unsubscribes on close"
      REQUIRE(RecordingSession::attachments.size() == 6);
  }
  
@@ -1295,16 +1295,20 @@ index f44e4d8362..9b8fef44cc 100644
 -            arm();
 -        Root::content_ready = true;
 -        std::vector<std::uint8_t> png;
--        if (asked == 'i')
+-        // The call changes `destroyed`, so its answer is stored before the check.
+-        if (asked == 'i') {
 -            raw->idle();
--        else if (asked == 's')
--            CHECK(raw->set_size({320, 200, 1.0}) == !destroyed);
--        else if (asked == 'p')
--            CHECK(raw->automation()->capture_png(png) == !destroyed);
--        else if (asked == 'd')
+-        } else if (asked == 's') {
+-            const bool resized = raw->set_size({320, 200, 1.0});
+-            CHECK(resized == !destroyed);
+-        } else if (asked == 'p') {
+-            const bool captured = raw->automation()->capture_png(png);
+-            CHECK(captured == !destroyed);
+-        } else if (asked == 'd') {
 -            raw->detach();
--        else if (asked == 'x')
+-        } else if (asked == 'x') {
 -            raw->invalidate();
+-        }
 -        CHECK((editor == nullptr) == destroyed);
 -        calls_that_destroyed += destroyed;
 -        on_editor_call = {};

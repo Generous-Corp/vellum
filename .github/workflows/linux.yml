@@ -140,7 +140,7 @@ jobs:
           cd "$RUNNER_TEMP" && git clone -q --filter=blob:none https://github.com/Generous-Corp/pulp pulp && cd pulp
           git checkout -q b6b9ec7dcf7e42a2da66449d1a46851fe58a2c72
           git apply --index "$GITHUB_WORKSPACE/.github/closing/pulp.patch"
-          git write-tree; test "$(git write-tree)" = 7ea07e78e020d6ec54b5d7b79f003f258d74e501
+          git write-tree; test "$(git write-tree)" = 82c89156e6bbbb6b344f485412ec5918a4cad654
           git diff --cached --stat
           ./setup.sh --ci --deps-only > "$RUNNER_TEMP/setup.log" 2>&1 || { tail -60 "$RUNNER_TEMP/setup.log"; exit 1; }
 
@@ -189,16 +189,20 @@ jobs:
                 grep -aE -A32 "Invalid (read|write|free)|Process terminating" "$log" | head -80 | cut -c1-240; fi
             done; done; done; done; exit $bad
           SH
+          cat > "$RUNNER_TEMP/edits.sh" <<'SH'
+          cd "$RUNNER_TEMP/pulp" || exit 2; exe=$(find build -name pulp-test-editor-formats-x11 -type f -perm -u+x | head -1)
+          for f in CLAP VST3; do for c in "a click" "a drag" "a timer" "an animation frame" "a key" "a pressed control"; do
+            timeout 300 xvfb-run -a "$exe" "a host may close a $f editor inside the editor's own callback" -c "from $c" -s > "$RUNNER_TEMP/s.log" 2>&1 || true
+            echo "EDITS $1 $f from $c: $(grep -aoE 'edits := "[BVE]*"' "$RUNNER_TEMP/s.log" | sort -u | tr '\n' ' ')"
+          done; done
+          SH
           cd "$RUNNER_TEMP/pulp"; bad=0; exe=$(find build -name pulp-test-editor-formats-x11 -type f -perm -u+x | head -1); "$exe" --list-tests | cut -c1-120
           for f in CLAP VST3; do for t in "a scripted $f editor follows its host in an X11 window" "a $f editor has the X11 keyboard only while the user types"; do
             rc=0; timeout 300 xvfb-run -a "$exe" "$t" > "$RUNNER_TEMP/r.log" 2>&1 || rc=$?
             echo "CASE exit $rc $(grep -a 'All tests passed' "$RUNNER_TEMP/r.log"): $t"; if [ $rc != 0 ]; then bad=1; tail -60 "$RUNNER_TEMP/r.log" | cut -c1-240; fi
           done; done
           bash "$RUNNER_TEMP/close.sh" fixed 5 || bad=1
-          for f in CLAP VST3; do for c in "a click" "a drag" "a timer" "an animation frame" "a key" "a pressed control"; do
-            timeout 300 xvfb-run -a "$exe" "a host may close a $f editor inside the editor's own callback" -c "from $c" -s > "$RUNNER_TEMP/s.log" 2>&1 || true
-            echo "EDITS $f from $c: $(grep -aoE 'edits := "[BVE]*"' "$RUNNER_TEMP/s.log" | sort -u | tr '\n' ' ')"
-          done; done
+          bash "$RUNNER_TEMP/edits.sh" fixed
           exit $bad
 
       - name: Every close under valgrind
@@ -283,5 +287,6 @@ jobs:
           git apply --index "$GITHUB_WORKSPACE/.github/closing/without-hand-over.patch"
           test "$(git write-tree)" = 6173734a28a0951acdd190e55f6600131f51c5e3
           bash "$RUNNER_TEMP/b.sh" control
+          bash "$RUNNER_TEMP/edits.sh" control || true
           if bash "$RUNNER_TEMP/close.sh" control 1; then echo "CLOSE control passed: this run proves nothing"; exit 1; fi
           echo "CLOSE control failed as it must"
