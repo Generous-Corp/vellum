@@ -1,7 +1,9 @@
 #include <vellum/runtime/log.hpp>
+#include <vellum/view/accessibility_provider.hpp>
 #include <vellum/view/click_counter.hpp>
 #include <vellum/view/frame_clock.hpp>
 #include <vellum/view/host_frame_pump.hpp>
+#include <vellum/view/hover_cursor.hpp>
 #include <vellum/view/overlay_dismissal.hpp>
 #include <vellum/view/plugin_key_routing.hpp>
 #include <vellum/view/plugin_view_host.hpp>
@@ -21,7 +23,9 @@
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
 
+#include "x11_cursor.hpp"
 #include "x11_resize_echo.hpp"
+#include "x11_screen_reader.hpp"
 #include "x11_text_input.hpp"
 
 #include <algorithm>
@@ -145,6 +149,7 @@ public:
     }
 
     ~X11PluginViewHost() override {
+        screen_reader_.close();
         if (root_.frame_clock() == &frame_clock_) root_.set_frame_clock(nullptr);
 #if SK_MILESTONE >= 160
         retry_.cancel();
@@ -202,6 +207,7 @@ public:
 #endif
         if (!display_ || !window_ || !attached_) return;
         const IgnoreXErrors ignore(display_);
+        screen_reader_.close();
         if (!release_key_focus() || !abandon_input()) return;
         return_keyboard();
         XUnmapWindow(display_, window_);
@@ -323,6 +329,7 @@ public:
             animating_ = tick.animating;
         }
         retry_failed_frame();
+        if (still_open()) serve_screen_reader();
     }
 
     void pump_x_events() override {
@@ -399,6 +406,8 @@ private:
         // A timer or script may have moved the focus or closed an overlay.
         sync_keyboard_from_tick();
         if (hover_changed) needs_repaint_ = true;
+        if (window_)
+            if (const auto style = hover_cursor_.poll(root_)) cursor_.show(display_, window_, *style);
         return true;
     }
 
@@ -457,11 +466,13 @@ private:
                 if (still_open()) sync_keyboard(event.xbutton.time);
                 break;
             case MotionNotify:
+                hover_cursor_.set_pointer(root_point(event.xmotion.x, event.xmotion.y));
                 pointer_.motion(root_point(event.xmotion.x, event.xmotion.y),
                                 modifiers_from(event.xmotion.state),
                                 held_buttons_from(event.xmotion.state));
                 break;
             case EnterNotify:
+                hover_cursor_.set_pointer(root_point(event.xcrossing.x, event.xcrossing.y));
                 pointer_.motion(root_point(event.xcrossing.x, event.xcrossing.y),
                                 modifiers_from(event.xcrossing.state),
                                 held_buttons_from(event.xcrossing.state));
@@ -505,10 +516,15 @@ private:
                y < static_cast<int>(size_.height);
     }
 
-    void pointer_left() { deliver_hover_move(root_, {-1.0f, -1.0f}, kModNone); }
+    void pointer_left() {
+        hover_cursor_.clear_pointer();
+        cursor_.clear(display_, window_);
+        deliver_hover_move(root_, {-1.0f, -1.0f}, kModNone);
+    }
 
     // The DAW destroyed its window, and this one with it, before the editor.
     void window_destroyed() {
+        screen_reader_.close();
         window_ = None;
         attached_ = false;
         frame_pump_.suspend();
@@ -781,6 +797,32 @@ private:
                frame_clock_.has_activity_subscribers();
     }
 
+    // Only an application's editor answers screen readers. It connects on a
+    // tick, not when attached, because the content may be added in between and
+    // the exported tree is the one of that moment.
+    void serve_screen_reader() {
+        if (!owns_keyboard_) return;
+        const auto alive = pointer_.alive_token();
+        screen_reader_.serve(root_, [&] { return *alive && attached_; },
+                             [this](void* provider) { report_place(provider); });
+    }
+
+    // The window gets no event when the one around it moves, so this asks.
+    void report_place(void* provider) {
+        const IgnoreXErrors ignore(display_);
+        int x = 0, y = 0;
+        Window child = None;
+        if (!XTranslateCoordinates(display_, window_, DefaultRootWindow(display_), 0, 0, &x, &y,
+                                   &child))
+            return;
+        float scale = 1, scale_y = 1, offset_x = 0, offset_y = 0;
+        if (!design_viewport_transform(scale, scale_y, offset_x, offset_y)) {
+            scale = 1;
+            offset_x = offset_y = 0;
+        }
+        accessibility_set_window_geometry(provider, x, y, scale, offset_x, offset_y);
+    }
+
     // A frame that did not reach the screen is painted again when it is due,
     // even when nothing asks for one.
     void retry_failed_frame() {
@@ -954,6 +996,9 @@ private:
     X11ResizeEcho resize_echo_;
     Window window_ = 0;
     HostPointerSession pointer_{root_};
+    HoverCursorTracker hover_cursor_;
+    X11Cursor cursor_;
+    X11ScreenReader screen_reader_;
     ClickCounter clicks_;
     const bool owns_keyboard_;
     bool keyboard_borrowed_ = false;
