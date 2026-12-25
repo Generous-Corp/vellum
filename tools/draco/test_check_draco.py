@@ -3,6 +3,7 @@
 
 import json
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -159,6 +160,41 @@ class SymbolChecks(unittest.TestCase):
     def test_a_missing_library_is_an_inspection_error_not_an_empty_list(self) -> None:
         with self.assertRaises(cd.InspectionError):
             cd.defined_symbols(Path("/nonexistent/libvellum-skia-dawn-provider.dylib"))
+
+
+class PlatformGate(unittest.TestCase):
+    """The universal SDK's two legs each build Draco for one macOS architecture; nothing else may."""
+
+    def configure(self, system: str, processor: str, architectures: str = "") -> subprocess.CompletedProcess:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        (root / "draco").mkdir()
+        (root / "draco/CMakeLists.txt").write_text("add_library(draco_static INTERFACE)\n", encoding="utf-8")
+        (root / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.24)\nproject(gate LANGUAGES NONE)\n"
+            f'set(CMAKE_SYSTEM_NAME "{system}")\nset(CMAKE_SYSTEM_PROCESSOR "{processor}")\n'
+            f'set(CMAKE_OSX_ARCHITECTURES "{architectures}")\n'
+            "set(VELLUM_ENABLE_DRACO ON)\nset(VELLUM_ENABLE_MIRROR ON)\n"
+            f'include("{REPO / cd.MODULE}")\n', encoding="utf-8")
+        return subprocess.run(["cmake", "-S", str(root), "-B", str(root / "build"),
+                               f"-DFETCHCONTENT_SOURCE_DIR_VELLUM_DRACO={root / 'draco'}"],
+                              capture_output=True, text=True, check=False)
+
+    def test_one_macos_architecture_is_admitted(self) -> None:
+        for arguments in (("Darwin", "arm64"), ("Darwin", "arm64", "arm64"),
+                          ("Darwin", "x86_64", "x86_64"), ("Darwin", "arm64", "x86_64")):
+            with self.subTest(arguments=arguments):
+                done = self.configure(*arguments)
+                self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_other_platforms_and_a_two_architecture_build_are_refused(self) -> None:
+        for arguments in (("Linux", "x86_64"), ("Windows", "AMD64"), ("iOS", "arm64"), ("Darwin", "i386"),
+                          ("Darwin", "arm64", "arm64;x86_64"), ("Darwin", "arm64", "arm64e")):
+            with self.subTest(arguments=arguments):
+                done = self.configure(*arguments)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn("VELLUM_ENABLE_DRACO is supported only on macOS", " ".join(done.stderr.split()))
 
 
 if __name__ == "__main__":

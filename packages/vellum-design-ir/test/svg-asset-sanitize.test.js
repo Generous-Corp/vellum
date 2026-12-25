@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import { importSvgAsset, SVG_ASSET_LIMITS, svgAssetToDesignIR, SvgAssetRefusal } from '../src/index.js';
 import { svgAssetTesting } from '../src/svg-asset.js';
+import { pathologicalInputs, pathologicalSvgs } from './support/pathological-svg.js';
 
 const wrap = (body, attributes = '') =>
     `<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"${attributes}>${body}</svg>`;
@@ -256,71 +257,41 @@ test('a clipPath transform is read from its style as well as its attribute', () 
     }
 });
 
-const N = 100000;
-const PATHOLOGICAL = {
-    'spaces': ' '.repeat(N),
-    'an unterminated url(': `url(${' '.repeat(N)}!`,
-    'an unterminated local url(': `url(#a${' '.repeat(N)}x`,
-    'nested parentheses': '('.repeat(N),
-    'unbalanced parentheses': `${'(('.repeat(N / 2)})`,
-    'closing parentheses': ')'.repeat(N),
-    'an unterminated colour function': `rgb(${' '.repeat(N)}!`,
-    'a long digit run': `${'1'.repeat(N)}x`,
-    'a long fraction before a percent': `1.${'1'.repeat(N)}%x`,
-    'a long exponent': `1e${'1'.repeat(N)}`,
-    'repeated comment openers': '<!--'.repeat(N / 4),
-    'repeated CSS comment openers': '/*'.repeat(N / 2),
-    'a long scheme without a colon': `${'a'.repeat(N)}!`,
-    'an unterminated tag of attributes': `<a${' b="c"'.repeat(N / 6)}`,
-    'an unterminated tag of spaces': `<a${' '.repeat(N)}`,
-    'a near-miss important': `x${' '.repeat(N)}!importan`,
-    'repeated ampersands': '&amp'.repeat(N / 4),
-    'repeated url openers': 'url('.repeat(N / 4),
-    'repeated transforms': 'matrix('.repeat(N / 7),
-};
+const PATHOLOGICAL = pathologicalInputs(100000);
 
-// The fastest of three runs, so a busy machine does not fail a linear scan;
-// a backtracking one takes seconds to minutes on these inputs.
-function fastest(run) {
-    let best = Infinity;
-    for (let attempt = 0; attempt < 3 && best >= 200; attempt += 1) {
-        const start = performance.now();
-        try { run(); } catch (error) {
-            if (!(error instanceof SvgAssetRefusal) && !(error instanceof TypeError)) throw error;
-        }
-        best = Math.min(best, performance.now() - start);
+// Linear work is asserted by count in svg-asset-work.test.js. That count does
+// not see inside a regular expression or a string method, so these two tests
+// also bound CPU time: a backtracking expression takes seconds to minutes on
+// these inputs. CPU time, unlike wall time, does not grow while the process
+// waits for a busy host.
+const CPU_LIMIT_MS = 2000;
+
+function cpuMilliseconds(run) {
+    const start = process.cpuUsage();
+    try { run(); } catch (error) {
+        if (!(error instanceof SvgAssetRefusal) && !(error instanceof TypeError)) throw error;
     }
-    return best;
+    const spent = process.cpuUsage(start);
+    return (spent.user + spent.system) / 1000;
 }
 
-test('every scanner that reads asset text runs in linear time on pathological input', () => {
+test('no scanner that reads asset text backtracks on pathological input', () => {
     for (const [scanner, scan] of Object.entries(svgAssetTesting.scanners)) {
         for (const [shape, input] of Object.entries(PATHOLOGICAL)) {
-            const elapsed = fastest(() => scan(input));
-            assert.ok(elapsed < 200, `${scanner} on ${shape} took ${elapsed.toFixed(1)} ms`);
+            const elapsed = cpuMilliseconds(() => scan(input));
+            assert.ok(elapsed < CPU_LIMIT_MS, `${scanner} on ${shape} took ${elapsed.toFixed(1)} ms of CPU`);
         }
     }
 });
 
-test('a whole import of pathological attribute values stays fast', () => {
-    const svgs = { 'the reported unterminated url(': `<svg xmlns="http://www.w3.org/2000/svg"><rect fill="url(${' '.repeat(N)}!"/></svg>` };
-    for (const [shape, input] of Object.entries(PATHOLOGICAL)) {
-        if (/[<&"]/.test(input)) continue;
-        for (const attribute of ['fill', 'style', 'transform', 'd', 'points', 'stop-color', 'clip-path', 'id']) {
-            svgs[`${shape} in ${attribute}`] = wrap(`<path ${attribute}="${input}"/>`);
-        }
-    }
-    for (const [shape, input] of Object.entries(PATHOLOGICAL)) {
-        const body = input.replace(/[<&]/g, ' ');
-        svgs[`${shape} as title text`] = wrap(`<title>${body}</title><rect width="1" height="1"/>`);
-        svgs[`${shape} as text`] = wrap(`<text>${body}</text>`);
-    }
+test('a whole import of pathological attribute values does not backtrack', () => {
+    const svgs = pathologicalSvgs(100000);
     const source = { key: 's', adapter: 'svg', adapterVersion: '1', formatVersion: '1.1', revision: 't' };
     for (const [name, svg] of Object.entries(svgs)) {
-        const imported = fastest(() => importSvgAsset(svg, { sourceKey: 's' }));
-        assert.ok(imported < 200, `${name} took ${imported.toFixed(1)} ms`);
-        const normalized = fastest(() => svgAssetToDesignIR(svg, { source }));
-        assert.ok(normalized < 200, `${name} through DesignIR took ${normalized.toFixed(1)} ms`);
+        const imported = cpuMilliseconds(() => importSvgAsset(svg, { sourceKey: 's' }));
+        assert.ok(imported < CPU_LIMIT_MS, `${name} took ${imported.toFixed(1)} ms of CPU`);
+        const normalized = cpuMilliseconds(() => svgAssetToDesignIR(svg, { source }));
+        assert.ok(normalized < CPU_LIMIT_MS, `${name} through DesignIR took ${normalized.toFixed(1)} ms of CPU`);
     }
 });
 
