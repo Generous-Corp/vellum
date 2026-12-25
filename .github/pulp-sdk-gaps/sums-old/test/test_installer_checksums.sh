@@ -37,6 +37,7 @@ for opener in open xdg-open; do
     printf '#!/bin/sh\necho "%s $*" >> "%s"\nexit 1\n' "$opener" "$work/opened" > "$work/bin/$opener"
     chmod +x "$work/bin/$opener"
 done
+export PATH="$work/bin:$PATH"
 
 # check NAME EXPECTED(installed|refused) MESSAGE OUTPUT DIR
 check() {

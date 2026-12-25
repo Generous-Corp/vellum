@@ -6,8 +6,6 @@
 # Or with options:
 #   $env:PULP_VERSION = "0.1.0"; irm https://www.generouscorp.com/pulp/install.ps1 | iex
 #
-# PULP_INSTALL_ARCHIVE installs a release .zip that is already on disk;
-# PULP_INSTALL_CHECKSUMS checks it against this SHA256SUMS file.
 # PULP_ALLOW_UNVERIFIED=1 installs a release too old to have a SHA256SUMS file.
 #
 # Scope:
@@ -29,7 +27,6 @@ $InstallDir = if ($env:PULP_INSTALL_DIR) { $env:PULP_INSTALL_DIR } else { "$env:
 $InstallDir = [System.IO.Path]::GetFullPath($InstallDir)
 $Version = if ($env:PULP_VERSION) { $env:PULP_VERSION } else { "latest" }
 $NoModifyPath = $env:PULP_NO_MODIFY_PATH -eq "1"
-$LocalArchive = $env:PULP_INSTALL_ARCHIVE
 
 # ── Platform detection ───────────────────────────────────────────────────────
 
@@ -47,12 +44,7 @@ Write-Host "Installing Pulp CLI for $Platform..." -ForegroundColor Cyan
 
 # ── Download ─────────────────────────────────────────────────────────────────
 
-if ($LocalArchive) {
-    if (-not (Test-Path -LiteralPath $LocalArchive -PathType Leaf)) {
-        Write-Host "Error: PULP_INSTALL_ARCHIVE is not a file: $LocalArchive" -ForegroundColor Red
-        exit 1
-    }
-} elseif ($Version -eq "latest") {
+if ($Version -eq "latest") {
     Write-Host "Fetching latest release..."
     $ReleaseUrl = "https://api.github.com/repos/$Repo/releases/latest"
     try {
@@ -66,7 +58,7 @@ if ($LocalArchive) {
     $DownloadUrl = "https://github.com/$Repo/releases/download/v$Version/pulp-$Platform.zip"
 }
 
-if (-not $LocalArchive -and -not $DownloadUrl) {
+if (-not $DownloadUrl) {
     Write-Host ""
     Write-Host "Error: could not find release for $Platform" -ForegroundColor Red
     Write-Host ""
@@ -98,37 +90,24 @@ New-Item -ItemType Directory -Path $TmpDir -Force | Out-Null
 
 try {
     $ZipPath = Join-Path $TmpDir "pulp.zip"
-    if ($LocalArchive) {
-        Write-Host "Using local archive $LocalArchive"
-        Copy-Item -LiteralPath $LocalArchive -Destination $ZipPath
-        if ($env:PULP_INSTALL_CHECKSUMS) {
-            Confirm-PulpArchive $ZipPath "pulp-$Platform.zip" $env:PULP_INSTALL_CHECKSUMS
+    Write-Host "Downloading $DownloadUrl..."
+    Invoke-WebRequest -Uri $DownloadUrl -OutFile $ZipPath -UseBasicParsing
+    $SumsPath = Join-Path $TmpDir "SHA256SUMS"
+    $HasSums = $true
+    try {
+        Invoke-WebRequest -Uri ($DownloadUrl -replace '[^/]+$', 'SHA256SUMS') -OutFile $SumsPath -UseBasicParsing
+    } catch {
+        if (-not $_.Exception.Response -or [int]$_.Exception.Response.StatusCode -ne 404) {
+            throw "Could not download SHA256SUMS; nothing was installed. $_"
         }
+        $HasSums = $false
+    }
+    if ($HasSums) {
+        Confirm-PulpArchive $ZipPath ($DownloadUrl -split '/')[-1] $SumsPath
+    } elseif ($env:PULP_ALLOW_UNVERIFIED -eq "1") {
+        Write-Host "Warning: this release has no SHA256SUMS file; installing it without a check." -ForegroundColor Yellow
     } else {
-        Write-Host "Downloading $DownloadUrl..."
-        # The progress bar of Windows PowerShell 5 makes a large download many
-        # times slower. The block keeps the setting out of the caller's session.
-        & {
-            $ProgressPreference = "SilentlyContinue"
-            Invoke-WebRequest -Uri $DownloadUrl -OutFile $ZipPath -UseBasicParsing
-        }
-        $SumsPath = Join-Path $TmpDir "SHA256SUMS"
-        $HasSums = $true
-        try {
-            Invoke-WebRequest -Uri ($DownloadUrl -replace '[^/]+$', 'SHA256SUMS') -OutFile $SumsPath -UseBasicParsing
-        } catch {
-            if (-not $_.Exception.Response -or [int]$_.Exception.Response.StatusCode -ne 404) {
-                throw "Could not download SHA256SUMS; nothing was installed. $_"
-            }
-            $HasSums = $false
-        }
-        if ($HasSums) {
-            Confirm-PulpArchive $ZipPath ($DownloadUrl -split '/')[-1] $SumsPath
-        } elseif ($env:PULP_ALLOW_UNVERIFIED -eq "1") {
-            Write-Host "Warning: this release has no SHA256SUMS file; installing it without a check." -ForegroundColor Yellow
-        } else {
-            throw "This release has no SHA256SUMS file, so its download cannot be checked. Install a newer release, or set PULP_ALLOW_UNVERIFIED=1 to install it anyway."
-        }
+        throw "This release has no SHA256SUMS file, so its download cannot be checked. Install a newer release, or set PULP_ALLOW_UNVERIFIED=1 to install it anyway."
     }
 
     # Create install directory

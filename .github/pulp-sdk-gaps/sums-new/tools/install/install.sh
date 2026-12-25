@@ -13,7 +13,6 @@
 #   PULP_NO_MODIFY_PATH — set to 1 to skip shell-profile modification
 #   PULP_INSTALL_ARCHIVE — install this local release archive instead of
 #     downloading one (used by the release smoke)
-#   PULP_INSTALL_CHECKSUMS: check that archive against this SHA256SUMS file
 #   PULP_ALLOW_UNVERIFIED: set to 1 to install a release that is too old to
 #     have a SHA256SUMS file
 #   PULP_ACCEPT_CONTROL_BROKER_CUSTOM_INSTALL_ROOT — set to 1 to allow the
@@ -146,9 +145,6 @@ if [ -n "${PULP_INSTALL_ARCHIVE:-}" ]; then
     trap "rm -rf $TMP_DIR" EXIT
     echo "Using local archive $PULP_INSTALL_ARCHIVE"
     cp "$PULP_INSTALL_ARCHIVE" "$TMP_DIR/pulp.tar.gz"
-    if [ -n "${PULP_INSTALL_CHECKSUMS:-}" ]; then
-        verify_archive "$TMP_DIR/pulp.tar.gz" "pulp-$PLATFORM.tar.gz" "$PULP_INSTALL_CHECKSUMS"
-    fi
 else
     if [ "$VERSION" = "latest" ]; then
         RELEASE_URL="https://api.github.com/repos/$REPO/releases/latest"

@@ -84,7 +84,7 @@ try {
     Test-Install 'checksum file cannot be fetched' 503 '' 1 $false 'ould not download SHA256SUMS'
     Test-Install 'no connection' 0 '' 1 $false 'ould not download SHA256SUMS'
 } finally {
-    Stop-Job $server; Receive-Job $server; Remove-Job $server
+    Remove-Job $server -Force
     Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
 }
 Write-Host "PowerShell $($PSVersionTable.PSVersion): $script:failures failed"

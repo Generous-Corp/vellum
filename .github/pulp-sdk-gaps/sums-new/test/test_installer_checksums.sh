@@ -35,6 +35,7 @@ for opener in open xdg-open; do
     printf '#!/bin/sh\necho "%s $*" >> "%s"\nexit 1\n' "$opener" "$work/opened" > "$work/bin/$opener"
     chmod +x "$work/bin/$opener"
 done
+export PATH="$work/bin:$PATH"
 
 # check NAME EXPECTED(installed|refused) MESSAGE OUTPUT DIR
 check() {
@@ -48,7 +49,7 @@ check() {
 sh_scenario() {
     local dir="$work/sh-$RANDOM"; mkdir -p "$dir"
     printf '%s\n' "$3" > "$work/sums"
-    env HOME="$dir" PATH="$work/bin:$PATH" SUMS_MOCK="$work/sums" SUMS_STATUS_MOCK="$2" \
+    env HOME="$dir" SUMS_MOCK="$work/sums" SUMS_STATUS_MOCK="$2" \
         ARCHIVE_MOCK="$work/archive" PULP_ALLOW_UNVERIFIED="$4" PULP_VERSION=0.0.0-test \
         PULP_SKIP_SDK_INSTALL=1 PULP_NO_MODIFY_PATH=1 PULP_INSTALL_DIR="$dir/pulp" \
         sh "$root/tools/install/install.sh" > "$dir/out" 2>&1
