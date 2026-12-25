@@ -258,9 +258,9 @@ if(APPLE)
     # The pre-link step completes the list from the rules: every strong
     # Vellum-owned definition of the provider's own objects and of the static
     # libraries it links is exported, so a function or method a consumer
-    # starts calling needs no list edit. Weak definitions stay as the
-    # committed list names them; each one exported costs a coalescing search
-    # when a plug-in loads. Added once every library is linked, at the end of
+    # starts calling needs no list edit. Weak definitions stay private: dyld
+    # would share one with a plug-in built on another Vellum version
+    # (scripts/provider_exports.py check refuses any). Added once every library is linked, at the end of
     # the top-level directory.
     cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL _vellum_provider_add_link_list)
 endif()
