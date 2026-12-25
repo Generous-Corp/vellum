@@ -1,8 +1,11 @@
 // A Windows editor window without a GPU: one that asked for none, one whose GPU
 // fails to start, and one that loses it later. The colours are read back from
-// the screen, because drawing that the window accepts can still stay invisible.
+// the picture that Windows makes of the window, and from the screen too unless
+// another window covers it, because drawing that the window accepts can still
+// stay invisible.
 
 #include "framework_test.hpp"
+#include "windows_test_window.hpp"
 
 #include <vellum/canvas/canvas.hpp>
 #include <vellum/platform/win32_sane.hpp>
@@ -18,6 +21,8 @@
 #include <vector>
 
 using namespace vellum::view;
+using framework_test::window_under;
+using framework_test::WindowPicture;
 using State = PluginViewHost::GpuSurfaceState;
 
 namespace {
@@ -64,9 +69,10 @@ struct Scene : View {
 };
 
 HWND make_parent() {
+    // Without SS_NOTIFY, WindowFromPoint looks through it.
     HWND parent = CreateWindowExW(WS_EX_TOPMOST, L"STATIC", L"editor parent",
-                                  WS_POPUP | WS_VISIBLE, 40, 40, 900, 700, nullptr, nullptr,
-                                  GetModuleHandleW(nullptr), nullptr);
+                                  WS_POPUP | WS_VISIBLE | SS_NOTIFY, 40, 40, 900, 700, nullptr,
+                                  nullptr, GetModuleHandleW(nullptr), nullptr);
     UpdateWindow(parent);
     return parent;
 }
@@ -99,32 +105,21 @@ struct Editor {
         ClientToScreen(window(), &point);
         return point;
     }
-    // The colour on the screen at a logical position, as 0xRRGGBB.
-    uint32_t screen(int x, int y) const {
-        const POINT point = on_screen(x, y);
-        const HDC dc = GetDC(nullptr);
-        const COLORREF colour = GetPixel(dc, point.x, point.y);
-        ReleaseDC(nullptr, dc);
-        return static_cast<uint32_t>(GetRValue(colour)) << 16 |
-               static_cast<uint32_t>(GetGValue(colour)) << 8 | GetBValue(colour);
-    }
-    bool shows_scene(double seconds = 5) const {
-        const auto close = [](uint32_t a, uint32_t b) {
-            for (int shift = 0; shift < 24; shift += 8)
-                if (std::abs(static_cast<int>(a >> shift & 255) -
-                             static_cast<int>(b >> shift & 255)) > 3)
-                    return false;
-            return true;
-        };
+    bool shows_scene() const {
         const bool shown = run_until([&] {
-            return close(screen(10, 200), root.left) && close(screen(390, 290), root.right) &&
-                   close(screen(190, 200), root.left) && close(screen(210, 200), root.right);
-        }, seconds);
-        if (!shown)
-            std::printf("  screen %06x %06x, expected %06x %06x\n",
-                        static_cast<unsigned>(screen(10, 200)),
-                        static_cast<unsigned>(screen(390, 290)),
-                        static_cast<unsigned>(root.left), static_cast<unsigned>(root.right));
+            const WindowPicture picture(window());
+            return picture.at(on_screen(10, 200)).is(root.left) &&
+                   picture.at(on_screen(390, 290)).is(root.right) &&
+                   picture.at(on_screen(190, 200)).is(root.left) &&
+                   picture.at(on_screen(210, 200)).is(root.right);
+        }, 5);
+        if (!shown) {
+            const WindowPicture picture(window());
+            framework_test::print("left", picture.at(on_screen(10, 200)));
+            framework_test::print("right", picture.at(on_screen(390, 290)));
+            std::printf("  expected %06x %06x\n", static_cast<unsigned>(root.left),
+                        static_cast<unsigned>(root.right));
+        }
         return shown;
     }
     void recolour(uint32_t left, uint32_t right) {
@@ -153,6 +148,28 @@ FRAMEWORK_TEST(an_editor_that_wants_no_gpu_is_painted) {
         e.recolour(0x102030, 0xE0D0C0);
         CHECK(e.shows_scene());
         e.host->set_size(400, 320);
+        CHECK(e.shows_scene());
+    }
+}
+
+// The other cases may run behind the runner's own setup window. This one shows
+// on every machine what they read then.
+FRAMEWORK_TEST(an_editor_behind_another_window_is_read_all_the_same) {
+    const Environment allow(allow_software, "1");
+    for (const bool use_gpu : {false, true}) {
+        Editor e(use_gpu, 1.5f);
+        e.host->attach_to_parent(e.parent);
+        if (use_gpu && !has_gpu(e)) return;
+        CHECK(e.shows_scene());
+        HWND& cover = framework_test::cover_of_the_test();
+        cover = make_parent();
+        CHECK(!WindowPicture(e.window()).at(e.on_screen(10, 200)).screen);
+        e.recolour(0x3050F0, 0x102030);
+        CHECK(e.shows_scene());
+        CHECK(!WindowPicture(e.window()).at(e.on_screen(10, 200)).is(0x102030));
+        CHECK(window_under(e.window(), e.on_screen(100, 200)) == e.window());
+        DestroyWindow(cover);
+        cover = nullptr;
         CHECK(e.shows_scene());
     }
 }
@@ -233,7 +250,7 @@ FRAMEWORK_TEST(an_editor_that_loses_its_gpu_is_painted_and_gets_it_back) {
         CHECK(e.shows_scene());
         // The window over the old GPU one leaves the pointer to the editor.
         CHECK(e.cover() != nullptr);
-        CHECK(WindowFromPoint(e.on_screen(100, 200)) == e.window());
+        CHECK(window_under(e.window(), e.on_screen(100, 200)) == e.window());
     }
     e.host->detach();
     CHECK(e.host->gpu_surface_state() == State::pending);
