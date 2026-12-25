@@ -75,8 +75,19 @@ $run = Start-Process $setup.FullName -ArgumentList '/S' -Wait -PassThru
 if ($run.ExitCode -ne 0) { Write-Error "the installer ended with $($run.ExitCode)"; exit 1 }
 foreach ($kind in 'VST3', 'CLAP') {
     $folder = Join-Path $env:CommonProgramFiles $kind
-    if (-not (Get-ChildItem $folder -Filter "*.$($kind.ToLower())" -ErrorAction SilentlyContinue)) {
+    if (-not (Get-ChildItem $folder -Recurse -Filter "*.$($kind.ToLower())" -ErrorAction SilentlyContinue)) {
         Write-Error "the installer put no $kind plug-in in $folder"; exit 1
+    }
+}
+# A .clap has no bundle for its runtime files, and stops its host without them.
+foreach ($record in Get-ChildItem build-ship\CLAP -Filter *.pulp-build-info.json) {
+    $clap = $record.Name -replace '\.pulp-build-info\.json$', '.clap'
+    $installed = Get-ChildItem "$env:CommonProgramFiles\CLAP" -Recurse -Filter $clap | Select-Object -First 1
+    if (-not $installed) { Write-Error "the installer left out $clap"; exit 1 }
+    foreach ($library in (Get-Content $record.FullName -Raw | ConvertFrom-Json).bundled_runtime_libraries) {
+        if (-not (Test-Path (Join-Path $installed.DirectoryName $library.file))) {
+            Write-Error "the installer left $($library.file) out from beside $clap"; exit 1
+        }
     }
 }
 Write-Host 'OK: the page works on a clean Windows machine.'

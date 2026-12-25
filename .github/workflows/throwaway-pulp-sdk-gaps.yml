@@ -321,3 +321,24 @@ jobs:
           $rc = $LASTEXITCODE
           Get-ChildItem "$env:CommonProgramFiles\VST3", "$env:CommonProgramFiles\CLAP" -Recurse -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
           exit $rc
+  windows-e:
+    if: "contains(github.event.head_commit.message, '[clap]')"
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env: { FIX: fix-e, EXTRA: pulp-test-nsis-installer }
+    steps:
+      - shell: bash
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - shell: bash
+        working-directory: ${{ runner.temp }}
+        run: bash "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps/fetch.sh" && bash "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps/windows-d.sh"
+      - shell: powershell
+        run: |
+          choco install nsis -y --no-progress | Select-Object -Last 2
+          $env:PULP_SMOKE_CLI = "$env:RUNNER_TEMP\a\cli.zip"; $env:PULP_SMOKE_SDK = "$env:RUNNER_TEMP\a\sdk.tgz"
+          & .github\pulp-sdk-gaps\smoke\tools\ci\published_sdk_smoke.ps1
+          $rc = $LASTEXITCODE
+          Get-ChildItem "$env:CommonProgramFiles\VST3", "$env:CommonProgramFiles\CLAP" -Recurse -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
+          exit $rc
