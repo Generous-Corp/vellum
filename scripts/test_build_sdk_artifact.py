@@ -568,13 +568,14 @@ class ProviderDsym(unittest.TestCase):
             skia.write_bytes(b"skia")
 
             def fake_run(arguments):
-                if arguments[:2] == ["cmake", "-S"]:
+                self.assertNotEqual(arguments[0], "cmake", "the build used the CMake on PATH")
+                if arguments[:2] == ["/pinned/cmake", "-S"]:
                     build_dir = Path(arguments[arguments.index("-B") + 1])
                     build_dir.mkdir(parents=True, exist_ok=True)
                     (build_dir / "CMakeCache.txt").write_text(
                         f"CMAKE_PROJECT_VERSION:STATIC={builder.FRAMEWORK_VERSION}\n", encoding="utf-8"
                     )
-                elif arguments[:2] == ["cmake", "--install"]:
+                elif arguments[:2] == ["/pinned/cmake", "--install"]:
                     install_dir = Path(arguments[arguments.index("--prefix") + 1])
                     provider = install_dir / "lib/libvellum-skia-dawn-provider.dylib"
                     provider.parent.mkdir(parents=True, exist_ok=True)
@@ -599,6 +600,7 @@ class ProviderDsym(unittest.TestCase):
                  mock.patch.object(builder, "source_identity", return_value=("commit", True)), \
                  mock.patch.object(builder, "deterministic_build_flags", return_value={}), \
                  mock.patch.object(builder, "generator_options", return_value=[]), \
+                 mock.patch.object(builder.pinned_cmake, "provide", return_value=(Path("/pinned/cmake"), "4.3.3")), \
                  mock.patch.object(builder, "run", side_effect=fake_run), \
                  mock.patch.object(builder, "static_archives", return_value=[]), \
                  mock.patch.object(builder, "normalize_macho_dylibs"), \
@@ -1070,6 +1072,38 @@ class UpstreamLeaks(unittest.TestCase):
             touch(tree, "include/vellum/rmlui/session.hpp")
             touch(tree, "lib/libvellum-rmlui-core.0.1.dylib")
             self.assertEqual(builder.upstream_rmlui_leaks(tree), [])
+
+
+class PackageCMakeTests(unittest.TestCase):
+    PROFILE = object()
+
+    def test_both_published_macos_sdks_use_the_cmake_the_source_pins(self):
+        for target in ("darwin-arm64", "darwin-x64"):
+            with self.subTest(target=target), \
+                 mock.patch.object(builder.pinned_cmake, "provide",
+                                   return_value=(Path("/pinned/cmake"), "4.3.3")) as provide:
+                self.assertEqual(builder.package_cmake(builder.REPO, target, self.PROFILE, Path("/work")), "/pinned/cmake")
+                provide.assert_called_once_with(builder.REPO, Path("/work"))
+
+    def test_other_builds_use_the_cmake_on_path_and_fetch_nothing(self):
+        for target, profile in (("darwin-arm64", None), ("linux-x64", self.PROFILE),
+                                ("windows-x64", self.PROFILE), ("ios-device-arm64", self.PROFILE)):
+            with self.subTest(target=target), mock.patch.object(builder.pinned_cmake, "provide") as provide:
+                self.assertEqual(builder.package_cmake(builder.REPO, target, profile, Path("/work")), "cmake")
+                provide.assert_not_called()
+
+    def test_an_unavailable_pin_stops_the_build_instead_of_using_path(self):
+        for error in (builder.pinned_cmake.PinnedCMakeError("digest"), tarfile.ReadError("cut short"), EOFError()):
+            with self.subTest(error=error), \
+                 mock.patch.object(builder.pinned_cmake, "provide", side_effect=error), \
+                 self.assertRaisesRegex(builder.ArtifactError, "pinned CMake is unavailable"):
+                builder.package_cmake(builder.REPO, "darwin-x64", self.PROFILE, Path("/work"))
+
+    def test_the_component_install_uses_the_same_cmake(self):
+        with tempfile.TemporaryDirectory() as text, mock.patch.object(builder, "run") as run:
+            root = Path(text)
+            builder.remove_install_component(root / "build", root / "tree", "X", root / "scratch", "/pinned/cmake")
+            self.assertEqual(run.call_args.args[0][:2], ["/pinned/cmake", "--install"])
 
 
 class RemoveInstallComponent(unittest.TestCase):

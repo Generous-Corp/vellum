@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-d6c66dd69a9ea34ac59e4b4d517f0c919cd8a1ae",
+  "kind": "resolution",
+  "created_at": "2026-12-24T18:30:00Z",
+  "resolves": "vellum-d6c66dd69a9ea34ac59e4b4d517f0c919cd8a1ae",
+  "disposition": "framework-only",
+  "rationale": "Holds the shadow's area still in the damage control of Vellum's effect GPU test on software adapters. Test code only. In Pulp d8441b6eaf0ef29e77f034f41aaeb2f1ca03c9b9, git grep finds 0 files for effect_gpu_test, coverage_detail, damage_rule_controls; the control begin_host_frame finds 19 files. Pulp has its own helper for this, is_software_adapter in test/support/gpu_software_adapter.hpp, which already covers the same adapters and recognises WARP by vendor too; nothing to port. Pulp has no exact picture comparison on a GPU that this allowance could serve: test/test_partial_repaint_equivalence.cpp compares exactly but on Skia's CPU raster, and test/test_partial_repaint_gpu.cpp counts pixels within a colour tolerance and is built on Apple only. test/test_font_rendering_goldens_vulkan.cpp names llvmpipe, but it is a placeholder that is off by default, and its planned comparison allows 20 percent.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "d6c66dd69a9ea34ac59e4b4d517f0c919cd8a1ae"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}
