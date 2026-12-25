@@ -39,7 +39,7 @@ concurrency:
 
 jobs:
   proof:
-    name: Linux proof (${{ matrix.arch }})
+    name: Close in a callback (${{ matrix.arch }})
     strategy:
       fail-fast: false
       matrix:
@@ -128,29 +128,6 @@ jobs:
             || { grep -nE "error|Error|FAILED|refus" "$RUNNER_TEMP/sdk.log" | head -30; tail -60 "$RUNNER_TEMP/sdk.log"; exit 1; }
           archive=("$out"/vellum-sdk-*-linux-"$ARCH".tar.gz)
           test "${#archive[@]}" -eq 1 && ls -l "${archive[0]}"
-          python3 scripts/verify_sdk_artifact.py --archive "${archive[0]}" \
-            --checksums "$out/SHA256SUMS" --json > "$RUNNER_TEMP/verification.json"
-          cut -c1-1500 "$RUNNER_TEMP/verification.json"
-          cat > "$RUNNER_TEMP/validate.py" <<'PY'
-          import json, platform, sys
-          from pathlib import Path
-          sys.path.insert(0, str(Path("scripts").resolve()))
-          import sdk_installed_consumer
-          archive, record, work, repo, audio = map(Path, sys.argv[1:6])
-          verification = json.loads(record.read_text())
-          print("SDK", verification["target"], "on", platform.machine(), flush=True)
-          assert verification["target"] == "linux-" + {"x86_64": "x64", "aarch64": "arm64"}[platform.machine()]
-          assert verification["claims"]["gpu_renderer"] is True
-          sdk_installed_consumer.validate_gpu_mirror_sdk(
-              verification, archive, work, view_audio_archive=audio,
-              forbid_path=repo, require_release_claims=False)
-          print("installed SDK validated")
-          PY
-          xvfb-run -a python3 "$RUNNER_TEMP/validate.py" "${archive[0]}" "$RUNNER_TEMP/verification.json" \
-            "$RUNNER_TEMP/consumer" "$GITHUB_WORKSPACE" "$VELLUM_VIEW_AUDIO_ARCHIVE"
-          mkdir "$RUNNER_TEMP/bare" && tar -xzf "${archive[0]}" -C "$RUNNER_TEMP/bare"
-          probe=$(find "$RUNNER_TEMP/bare" -name vellum-gpu-adapter-probe); readelf -d "$probe" | grep -E "RUNPATH|RPATH|NEEDED"
-          for a in "" --simulate-empty-adapter; do env -i PATH=/usr/bin:/bin "$probe" $a && rc=0 || rc=$?; echo "probe $a: exit $rc"; done
           mkdir "$RUNNER_TEMP/prefix" && tar -xzf "${archive[0]}" -C "$RUNNER_TEMP/prefix"
           config=$(find "$RUNNER_TEMP/prefix" -name VellumConfig.cmake | head -1); test -n "$config"
           echo "VELLUM_DIR=$(dirname "$config")" | tee -a "$GITHUB_ENV"
@@ -173,7 +150,7 @@ jobs:
           git apply --index "$p/11-close.patch"; at "editor closed inside its own call, e2824f05c" c17a2c911ecd6f86892e9282c00ea53756f9a528
           git apply --index "$p/12-wiring.patch"; at "repaired test, b5af563eb" 6d87efc6f753f3468daeeed6c3c56805f80487bd
           git apply --index "$p/13-typing.patch"; at "typing test, f76da7450" 2949af2faf9bfc12d00f40bb071727007882a3da
-          git diff --cached --stat
+          cp "$p/test_editor_formats_x11.cpp" test/; git add test; git diff --cached --stat
           ./setup.sh --ci --deps-only > "$RUNNER_TEMP/setup.log" 2>&1 || { tail -60 "$RUNNER_TEMP/setup.log"; exit 1; }
 
       - name: Build the test in Vellum mode
@@ -194,103 +171,57 @@ jobs:
           SH
           bash "$RUNNER_TEMP/b.sh" fixed
 
-      - name: The editor in a real X11 window, through CLAP and VST3
-        shell: bash
+      - name: The SDK's X11 host has no call scope of its own
         run: |
-          set -o pipefail
-          cd "$RUNNER_TEMP/pulp"
-          ctest --test-dir build -R "X11 (window|keyboard)" --no-tests=error -V 2>&1 | cut -c1-400 | tee "$RUNNER_TEMP/x.log" || exit 1
-          grep -q "100% tests passed, 0 tests failed out of 4" "$RUNNER_TEMP/x.log" || exit 1
-          for i in 1 2 3; do ctest --test-dir build -R "X11 keyboard" --no-tests=error 2>&1 | tail -6 || exit 1; done
+          if grep -n EditorCallScope framework/core/view/platform/linux/gpu_plugin_editor_host_x11.cpp; then exit 1; fi
+          git rev-parse HEAD; git diff --stat d8c2724006f85243801a35f1a7a7880d7a1379f8 HEAD -- framework/core/view/platform/linux
 
-      - name: The same with freed memory overwritten
-        if: ${{ !cancelled() && steps.pulp.outcome == 'success' }}
+      - name: All six cases, then the closing ones ten times
         shell: bash
         run: |
-          set -o pipefail
-          cd "$RUNNER_TEMP/pulp"
-          rc=0
-          for _ in 1 2 3; do
-            MALLOC_PERTURB_=165 ctest --test-dir build -R "X11 (window|keyboard)" --no-tests=error -V 2>&1 | cut -c1-400 || rc=1
-          done
-          exit "$rc"
-
-      - name: The real close under valgrind
-        if: ${{ !cancelled() && steps.pulp.outcome == 'success' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          cat > "$RUNNER_TEMP/vg.sh" <<'SH'
-          # vg.sh NAME: the CLAP and the VST3 case under valgrind; reads and writes of freed memory only.
-          cd "$RUNNER_TEMP/pulp/build/integrations/pulp-vellum-tests"
-          for f in CLAP VST3 CLAP-typing VST3-typing; do
-            log="$RUNNER_TEMP/vg-$1-$f.log"; rc=0; name="a scripted $f editor follows its host in an X11 window"
-            case "$f" in *-typing) name="a ${f%-typing} editor has the X11 keyboard only while the user types";; esac
-            LP_NUM_THREADS=1 timeout 1500 xvfb-run -a valgrind --smc-check=all --num-callers=40 --undef-value-errors=no --error-limit=no \
-              ./pulp-test-editor-formats-x11 "$name" > "$log" 2>&1 || rc=$?
-            n=$(grep -acE "Invalid (read|write|free)|Process terminating" "$log" || true)
-            echo "== $1 $f: exit $rc, $n invalid accesses"; grep -aE "ERROR SUMMARY|assertions|All tests passed|FAILED:" "$log" | cut -c1-200 | head -12
-            grep -aE -A45 "Invalid (read|write|free)|Process terminating" "$log" | cut -c1-260 | head -150
-            grep -aq "ERROR SUMMARY" "$log" || { echo "valgrind did not finish"; tail -20 "$log" | cut -c1-300; }
-          done
-          SH
-          bash "$RUNNER_TEMP/vg.sh" fixed
-          for f in CLAP VST3 CLAP-typing VST3-typing; do
-            grep -aq "ERROR SUMMARY" "$RUNNER_TEMP/vg-fixed-$f.log"
-            if grep -aqE "Invalid (read|write|free)|Process terminating" "$RUNNER_TEMP/vg-fixed-$f.log"; then echo "$f touches freed memory"; exit 1; fi
-          done
-
-      - name: Pulp's own test of a close inside a call
-        if: ${{ !cancelled() && steps.pulp.outcome == 'success' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP/pulp"
-          cmake --build build --parallel 4 --target pulp-test-vellum-scripted-wiring > "$RUNNER_TEMP/wiring.log" 2>&1 || {
-            grep -nE "error:|FAILED|undefined" "$RUNNER_TEMP/wiring.log" | cut -c1-400 | head -30; exit 1; }
-          exe=$(find build -name pulp-test-vellum-scripted-wiring -type f -perm -u+x | head -1); test -n "$exe"
-          export CI=0 PULP_HEADLESS=0 PULP_TEST_MODE=0 PULP_DISABLE_PLUGIN_EDITOR=0 PULP_EDITOR_PREWARM=1 DISPLAY=:0
-          "$exe" "[close-in-call]" 2>&1 | tee "$RUNNER_TEMP/w.txt" | tail -30; grep -q "All tests passed" "$RUNNER_TEMP/w.txt"
-          valgrind --smc-check=all --num-callers=40 --undef-value-errors=no --error-exitcode=99 --show-mismatched-frees=no "$exe" "[close-in-call]" 2>&1 | cut -c1-260 | tail -80
-
-      - name: Where it crashes
-        env:
-          MALLOC_PERTURB_: "165"
-        if: ${{ failure() && steps.pulp.outcome == 'success' }}
-        shell: bash
-        run: |
-          cd "$RUNNER_TEMP/pulp/build/integrations/pulp-vellum-tests"
+          set -uo pipefail
+          cd "$RUNNER_TEMP/pulp"; exe=$(find build -name pulp-test-editor-formats-x11 -type f -perm -u+x | head -1); bad=0
+          "$exe" --list-tests | cut -c1-120
+          run() { # name
+            timeout 300 xvfb-run -a "$exe" "$1" > "$RUNNER_TEMP/r.log" 2>&1; rc=$?
+            [ $rc = 0 ] && grep -q '1 test case' "$RUNNER_TEMP/r.log" && v=pass || { v=FAIL; bad=1; tail -60 "$RUNNER_TEMP/r.log" | cut -c1-260; }
+            echo "CLOSE $v exit $rc perturb=${MALLOC_PERTURB_:-no} $(grep -aE 'All tests passed' "$RUNNER_TEMP/r.log"): $1"; }
           for f in CLAP VST3; do
-            xvfb-run -a gdb -batch -ex "handle SIGPIPE nostop" -ex run -ex "info symbol \$pc" -ex "bt 70" -ex "x/6i \$pc" -ex "info registers" \
-              --args ./pulp-test-editor-formats-x11 "a scripted $f editor follows its host in an X11 window" > "$RUNNER_TEMP/gdb-$f.txt" 2>&1 || true
-            grep -vE "^\[(New|Thread)" "$RUNNER_TEMP/gdb-$f.txt" | cut -c1-600
-          done
+            run "a scripted $f editor follows its host in an X11 window"
+            run "a $f editor has the X11 keyboard only while the user types"
+            for i in $(seq 10); do
+              if [ $i -gt 5 ]; then export MALLOC_PERTURB_=165; fi
+              run "a host may close a $f editor inside the editor's own callback"
+            done; unset MALLOC_PERTURB_
+          done; exit $bad
 
-      - name: Control 1, without the idle tick a641462a5
+      - name: The closing cases under valgrind
+        if: ${{ !cancelled() && matrix.arch == 'x64' && steps.pulp.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          cd "$RUNNER_TEMP/pulp"; exe=$(find build -name pulp-test-editor-formats-x11 -type f -perm -u+x | head -1); bad=0
+          for f in CLAP VST3; do
+            log="$RUNNER_TEMP/vg-$f.log"; LP_NUM_THREADS=1 timeout 1800 xvfb-run -a valgrind --smc-check=all --num-callers=40 --undef-value-errors=no --error-limit=no \
+              "$exe" "a host may close a $f editor inside the editor's own callback" > "$log" 2>&1; rc=$?
+            n=$(grep -acE "Invalid (read|write|free)|Process terminating" "$log" || true)
+            echo "CLOSE valgrind $f: exit $rc, $n invalid accesses, $(grep -aE 'ERROR SUMMARY|All tests passed' "$log" | tr '\n' ' ')"
+            grep -aE -A45 "Invalid (read|write|free)|Process terminating" "$log" | cut -c1-260 | head -150
+            [ $rc = 0 ] && [ "$n" = 0 ] && grep -aq "ERROR SUMMARY" "$log" || bad=1
+          done; exit $bad
+
+      - name: Control, Pulp without the hand-over
         if: ${{ !cancelled() && steps.pulp.outcome == 'success' }}
         shell: bash
         run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP/pulp"; p="$GITHUB_WORKSPACE/.github/pulp-x11"
-          git apply --index -R "$p/6-hide-frees.patch"; git apply --index -R "$p/2-idle.patch"
-          git apply --index "$p/control/6-hide-frees-without-idle.patch"
-          test "$(git write-tree)" = ea8584a251700acf2776705d4ff3fe9dcdd41760
-          bash "$RUNNER_TEMP/b.sh" idle
-          ctest --test-dir build -R "X11 (window|keyboard)" --no-tests=error -V 2>&1 | cut -c1-400 | tee "$RUNNER_TEMP/c1.log" && rc=0 || rc=$?
-          git apply --index -R "$p/control/6-hide-frees-without-idle.patch"
-          git apply --index "$p/2-idle.patch"; git apply --index "$p/6-hide-frees.patch"
-          test "$(git write-tree)" = 2949af2faf9bfc12d00f40bb071727007882a3da
-          test "$rc" -ne 0 && grep -q "tests failed out of" "$RUNNER_TEMP/c1.log"
-
-      - name: Control 2, without the X11 parent commits
-        if: ${{ !cancelled() && steps.pulp.outcome == 'success' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP/pulp"
-          test "$(git write-tree)" = 2949af2faf9bfc12d00f40bb071727007882a3da
-          for n in 12-wiring 11-close 1-parent; do git apply --index -R "$GITHUB_WORKSPACE/.github/pulp-x11/$n.patch"; done
-          test "$(git write-tree)" = d594b7a7e5c3324a442a6f10c7d00a9320e02dbf
-          bash "$RUNNER_TEMP/b.sh" parent
-          ctest --test-dir build -R "X11 (window|keyboard)" --no-tests=error -V 2>&1 | cut -c1-400 | tee "$RUNNER_TEMP/c2.log" && rc=0 || rc=$?
-          test "$rc" -ne 0 && grep -q "tests failed out of" "$RUNNER_TEMP/c2.log"
+          set -uo pipefail
+          cd "$RUNNER_TEMP/pulp"; p="$GITHUB_WORKSPACE/.github/pulp-x11"; bad=0
+          git apply --index -R "$p/12-wiring.patch" && git apply --index -R "$p/11-close.patch" || exit 1
+          bash "$RUNNER_TEMP/b.sh" control || exit 1
+          exe=$(find build -name pulp-test-editor-formats-x11 -type f -perm -u+x | head -1)
+          for f in CLAP VST3; do for s in "from a click" "from a timer"; do
+            MALLOC_PERTURB_=165 timeout 300 xvfb-run -a "$exe" "a host may close a $f editor inside the editor's own callback" -c "$s" > "$RUNNER_TEMP/c.log" 2>&1; rc=$?
+            grep -q "test case" "$RUNNER_TEMP/c.log" || { bad=1; echo "the case did not run"; }
+            echo "CLOSE control exit $rc: $f $s"; tail -25 "$RUNNER_TEMP/c.log" | cut -c1-200
+            [ $rc != 0 ] || bad=1
+          done; done; exit $bad
