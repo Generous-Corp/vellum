@@ -149,6 +149,7 @@ jobs:
           [ "$rc" = 0 ] && grep -q "x11_what_a_callback_closes" "$RUNNER_TEMP/x.txt" && grep -Eq '^[0-9]+ cases, 0 failed, 0 skipped' "$RUNNER_TEMP/x.txt" || bad=1
           h=framework/core/view/platform/linux/gpu_plugin_editor_host_x11.cpp
           sed -i '/^        const EditorCallScope call;$/d' "$h"; git diff --stat "$h"
+          cmake -S . -B build-asan > "$RUNNER_TEMP/configure2.log" 2>&1 || { tail -40 "$RUNNER_TEMP/configure2.log"; exit 1; }
           cmake --build build-asan --parallel 4 --target vellum-framework-linux-plugin-view-host-x11-test > "$RUNNER_TEMP/build.log" 2>&1 || { tail -30 "$RUNNER_TEMP/build.log"; exit 1; }
           run_x "control without the scopes (must fail)"
           [ "$rc" != 0 ] || { echo "CONTROL PASSED: wrong"; bad=1; }
