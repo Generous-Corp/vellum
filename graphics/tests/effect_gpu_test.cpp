@@ -12,15 +12,16 @@
 #include <algorithm>
 #include <array>
 #include <cstdlib>
-#include <cstdlib>
 #include <cmath>
 #include <cstdint>
 #include <functional>
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -233,7 +234,7 @@ struct NamedScene final {
     bool needs_enclosure = true;
 };
 
-std::vector<NamedScene> effect_scenes() {
+std::vector<NamedScene> filter_scenes() {
     const hooks::PartialRedrawRules filters_off{
         .enclose_group_layers = false, .enclose_effects = false, .enclose_backdrops = false};
     return {
@@ -241,6 +242,11 @@ std::vector<NamedScene> effect_scenes() {
         {"a colour matrix", filter_scene({channel_swap()}), filters_off, false},
         {"a drop shadow", filter_scene({drop_shadow()}), filters_off},
         {"a filter chain", chain_scene(), filters_off},
+    };
+}
+
+std::vector<NamedScene> backdrop_scenes() {
+    return {
         {"a backdrop blur", backdrop_scene(backdrop(4.0F)), {.enclose_backdrops = false}},
         {"frosted glass", backdrop_scene(glass()), {.enclose_backdrops = false}},
     };
@@ -307,7 +313,7 @@ std::string sweep_detail(const SweepCount& count) {
 
 Scene without_effects(Scene scene);
 
-void sweeps() {
+void sweeps(const std::vector<NamedScene>& scenes) {
     Scene control = filter_scene({});
     std::erase_if(control.root.children, [](const SceneNode& child) { return child.id == "fx"; });
     const auto bare = sweep_damage_edges(control, 2.0F, false);
@@ -317,7 +323,7 @@ void sweeps() {
     expect(stale.differing == 1 && stale.partial > 0 && stale.first.starts_with("x=1:"),
            "negative control: one stale column at one edge fails that edge alone",
            sweep_detail(stale));
-    for (const auto& sweep : effect_scenes()) {
+    for (const auto& sweep : scenes) {
         for (const float scale : {1.0F, 2.0F}) {
             for (const bool cached : {false, true}) {
                 const std::string label = std::string(cached ? "cache on @" : "cache off @") +
@@ -1111,9 +1117,58 @@ void extension_material_renders_without_it() {
     (void)MaterialRegistry::shared().unregister_extension(app.id);
 }
 
+void checks_part() {
+    pass_captures();
+    budget_fallback();
+    cached_layers();
+    extension_material_renders_without_it();
+    offscreen_filter_inputs();
+    material_group_opacity();
+    nested_effects();
+    cross_feature_effects();
+    damage_rule_controls();
+    edit_sequences();
+}
+
+void filter_sweeps_part() { sweeps(filter_scenes()); }
+
+void backdrop_sweeps_part() { sweeps(backdrop_scenes()); }
+
+// CTest runs each part as a test of its own, because together they come close to
+// the time one test may take. Without `--part` the program runs all of them.
+struct Part final {
+    std::string_view name;
+    void (*run)();
+};
+constexpr Part kParts[] = {
+    {"checks", checks_part},
+    {"filter-sweeps", filter_sweeps_part},
+    {"backdrop-sweeps", backdrop_sweeps_part},
+};
+
+// CMake passes the parts registered with CTest. A part missing there would never run.
+bool every_part_is_registered() {
+    std::istringstream words(VELLUM_EFFECT_PARTS);
+    std::set<std::string> registered;
+    for (std::string word; words >> word;) registered.insert(word);
+    return std::ranges::all_of(kParts, [&](const Part& part) {
+        return registered.contains(std::string(part.name));
+    });
+}
+
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    const std::string_view only = argc == 3 && std::string_view(argv[1]) == "--part"
+        ? std::string_view(argv[2]) : std::string_view{};
+    if (argc > 1 && std::ranges::none_of(kParts, [&](const Part& part) {
+            return part.name == only;
+        })) {
+        std::cerr << "FAIL unknown arguments; the parts are " VELLUM_EFFECT_PARTS "\n";
+        return 2;
+    }
+    expect(every_part_is_registered(), "every part of this test is registered with CTest",
+           VELLUM_EFFECT_PARTS);
     try {
         std::string error;
         if (!harness::prepare_device(&error)) {
@@ -1129,17 +1184,9 @@ int main() {
                               : std::string("every edge"))
                       << '\n';
         }
-        pass_captures();
-        budget_fallback();
-        cached_layers();
-        extension_material_renders_without_it();
-        offscreen_filter_inputs();
-        material_group_opacity();
-        nested_effects();
-        cross_feature_effects();
-        damage_rule_controls();
-        edit_sequences();
-        sweeps();
+        for (const auto& part : kParts) {
+            if (only.empty() || only == part.name) part.run();
+        }
     } catch (const std::exception& exception) {
         std::cerr << "FAIL " << exception.what() << '\n';
         return 1;

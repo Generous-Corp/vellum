@@ -406,7 +406,9 @@
       "vellum.gpu.clipped_text_overflow",
       "vellum.gpu.design-ir-compositing",
       "vellum.gpu.device-recovery",
-      "vellum.gpu.effects",
+      "vellum.gpu.effects-backdrop-sweeps",
+      "vellum.gpu.effects-checks",
+      "vellum.gpu.effects-filter-sweeps",
       "vellum.gpu.faded_command_layers",
       "vellum.gpu.frame-debug",
       "vellum.gpu.frame-driver",
@@ -929,7 +931,19 @@
       "graphics/tests/device_recovery_gpu_test.cpp",
       "graphics/tests/support/scene_capture_harness.hpp"
     ],
-    "vellum.gpu.effects": [
+    "vellum.gpu.effects-backdrop-sweeps": [
+      "graphics/tests/effect_gpu_test.cpp",
+      "graphics/tests/support/damage_edges.hpp",
+      "graphics/tests/support/scene_capture_harness.hpp",
+      "graphics/tests/support/software_adapter.hpp"
+    ],
+    "vellum.gpu.effects-checks": [
+      "graphics/tests/effect_gpu_test.cpp",
+      "graphics/tests/support/damage_edges.hpp",
+      "graphics/tests/support/scene_capture_harness.hpp",
+      "graphics/tests/support/software_adapter.hpp"
+    ],
+    "vellum.gpu.effects-filter-sweeps": [
       "graphics/tests/effect_gpu_test.cpp",
       "graphics/tests/support/damage_edges.hpp",
       "graphics/tests/support/scene_capture_harness.hpp",
