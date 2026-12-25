@@ -3,6 +3,10 @@ name: Linux build
 # Throwaway: the Pulp standalone's SDL window on a hosted runner. Never merged.
 on:
   workflow_dispatch:
+    inputs:
+      only:
+        description: "all, or vellum for the Vellum-mode consumer alone"
+        default: all
 
 permissions:
   contents: read
@@ -13,6 +17,7 @@ env:
 
 jobs:
   standalone:
+    if: inputs.only != 'vellum'
     strategy:
       fail-fast: false
       matrix:
@@ -64,7 +69,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04]
-        mode: [plain, vellum]
+        mode: ${{ fromJSON(inputs.only == 'vellum' && '["vellum"]' || '["plain", "vellum"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     steps:
@@ -109,3 +114,7 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: ${{ !cancelled() && matrix.mode == 'vellum' }}
         with: {name: standalone-shots, path: "${{ runner.temp }}/outside/shots", retention-days: 3}
+      # To drive the app again without building it.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: ${{ !cancelled() && matrix.mode == 'vellum' }}
+        with: {name: vellum-app, path: "${{ runner.temp }}/outside/build/Vellum App*", retention-days: 3}

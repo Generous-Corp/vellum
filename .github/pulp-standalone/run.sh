@@ -126,7 +126,11 @@ consumer)
   if [ "$2" = vellum ] && [ "${RUNNER_OS:-}" = Windows ]; then
     app=$(find "$work/build" -type f -name '*Vellum*App*.exe' | head -1); echo "vellum app: $app"
     powershell -NoProfile -ExecutionPolicy Bypass -File "$here/drive.ps1" "$(cygpath -w "$app")" "$(cygpath -w "$work")"
-  elif [ "$2" = vellum ]; then "$here/drive.sh" "$(find "$work/build" -type f -name '*VellumApp*' -perm -u+x ! -name '*.*' | head -1)" "$work"; fi ;;
+  elif [ "$2" = vellum ]; then
+    app=$(find "$work/build" -type f -name 'Vellum App*' -perm -u+x ! -name '*.*' | head -1); echo "vellum app: $app"
+    [ -n "$app" ] || { find "$work/build" -maxdepth 2 -type f -perm -u+x; exit 1; }
+    "$here/drive.sh" "$app" "$work"
+  fi ;;
 commits)
   # Each commit below the last one, by itself: it must build and pass.
   for i in 1 2 3 4 5 6 7 8; do

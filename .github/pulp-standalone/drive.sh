@@ -16,7 +16,7 @@ start() { # name
   "$app" > "$out/$1.log" 2>&1 & pid=$!
   id=""
   for _ in $(seq 1 60); do id=$(xdotool search --onlyvisible --name "Pulp Vellum App" 2>/dev/null | head -1); [ -n "$id" ] && break; sleep 1; done
-  [ -n "$id" ] || { echo "drive: no window"; cat "$out/$1.log"; exit 1; }
+  [ -n "$id" ] || { echo "drive: no window"; xwininfo -root -tree | head -40; cat "$out/$1.log"; exit 1; }
   sleep 6; xdotool windowactivate --sync "$id"
 }
 shot() { import -window "$id" "$out/$1.png"; echo "shot $1: $(colours "$out/$1.png") $(xdotool getwindowgeometry "$id" | tr '\n' ' ')"; }
