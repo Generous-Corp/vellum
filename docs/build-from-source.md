@@ -105,6 +105,25 @@ The host must register a Dawn bootstrap before it creates a GPU surface. See
 [GPU boundary](architecture/gpu-boundary.md) and the minimal consumer in
 [`apps/minimal-scene`](../apps/minimal-scene/CMakeLists.txt).
 
+### Known limit: GPU plug-in editors on macOS
+
+As of v0.2.12 the SDK does not register Dawn for a plug-in. A GPU plug-in editor
+built directly on the macOS SDK must register it before it opens the editor, or
+the editor gets no GPU. Pass your plug-in's own bundle identifier:
+
+```cpp
+#include <vellum/graphics/dawn_native_bootstrap.hpp>
+
+std::string error;
+if (!vellum::app_host::register_native_dawn_bootstrap_for_bundle(
+        "com.example.my-plugin", &error)) {
+    // Report `error` and use a non-GPU editor.
+}
+```
+
+Pulp plug-ins need nothing extra: Pulp registers Dawn for them, when the plug-in
+image loads or when its Vellum editor opens.
+
 ## The installed C++ surface
 
 The installed `Vellum::Gpu` target exposes the renderer-neutral `Scene`,
