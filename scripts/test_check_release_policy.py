@@ -1784,10 +1784,10 @@ class RunAllowlist(unittest.TestCase):
                     job + "    permissions:\n      contents: write\n"):
             with self.subTest(new=new):
                 self.assert_unsupported(self.judged(policy.VERSION_WORKFLOW, job, new))
-        sign = "    runs-on: ubuntu-latest\n    environment: release\n"
+        sign = "    runs-on: ubuntu-24.04\n    environment: release\n"
         self.assertEqual(self.workflows[policy.SIGNING_WORKFLOW].count(sign), 2)
         for new in ("    runs-on: macos-latest\n    environment: release\n",
-                    "    runs-on: ubuntu-latest\n    environment: release\n    env:\n      BASH_ENV: x.sh\n"):
+                    "    runs-on: ubuntu-24.04\n    environment: release\n    env:\n      BASH_ENV: x.sh\n"):
             with self.subTest(new=new):
                 text = self.workflows[policy.SIGNING_WORKFLOW].replace(sign, new, 1)
                 problems = policy.run_body_problems(policy.SIGNING_WORKFLOW, text)

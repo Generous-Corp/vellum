@@ -1400,9 +1400,9 @@ STATUS_OR_CHECK_WRITERS = {
     ("readme-quick-start.yml", "clean-release"):
         "92589d40a8337d314e1dc8344ed9f0fc7f32e0b69af3295e45afd6d56ffe0c3d",
     ("release-tag.yml", "sign-dry-run-tag"):
-        "c43ce47050c98c7dded180f7d627be973cf25af0480f9d408e6d99b88fa4c2c4",
+        "64eb2fc784a3d2065fb77941180e5f6b0cbdde6ac1f5813a51c1799926dfd5db",
     ("release-tag.yml", "sign-release-tag"):
-        "92b5f7a772248ebcca07ffb2dd71259d1978ada7210e771795efb1bbcf200c59",
+        "4faa3648a4af9bfc7cb3c59d22a680a2eb1ba0123494f6e38e907be44e26d27b",
     ("review-verdict.yml", "review-verdict"):
         "b208bd77b97b8bee19be4d9640900c6f3994604b16364e4d547370639646c622",
 }
