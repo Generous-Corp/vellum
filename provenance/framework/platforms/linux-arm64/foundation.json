@@ -25,6 +25,7 @@
       "CMAKE_SYSTEM_NAME": "Linux",
       "CMAKE_SYSTEM_PROCESSOR": "aarch64",
       "MSVC": "0",
+      "PULP_ANDROID_UI": "ON",
       "PULP_AUDIO_QUALITY_LAB_GATE": "OFF",
       "PULP_AUV3_DISABLE_LIBRARY_VALIDATION": "OFF",
       "PULP_BENCHMARK": "OFF",
@@ -110,7 +111,7 @@
       "PULP_RUST_CLI_TARGET": "",
       "PULP_SANITIZER": "",
       "PULP_SIMD_BACKEND": "auto",
-      "PULP_SKIA_AUTOFETCH": "ON",
+      "PULP_SKIA_AUTOFETCH": "OFF",
       "PULP_STRICT_PLUGIN_IDENTITY": "OFF",
       "PULP_SYSTEM_ICU": "OFF",
       "PULP_TEST_PCH": "OFF",
@@ -132,7 +133,7 @@
       "PULP_VIEW_JS_DIR": "core/view/js",
       "PULP_VULKAN_AVAILABLE": "OFF"
     },
-    "options_sha256": "1b3c1485027cd0ee358573b658137d5479b2cc8c73c846fcb1bbb3639c2c9485"
+    "options_sha256": "b67167a1eca5dbf8af1ccad6c7bed634e6a6d836f4924dd0338d392edd829833"
   },
   "external_inputs": [
     {
@@ -1282,7 +1283,7 @@
         "core/runtime/CMakeLists.txt",
         "core/runtime/include/pulp/runtime/build_info.hpp.in"
       ],
-      "sha256": "c3e1f8b851855fff39e4bf49ff34804216e44e25110cdca2573cf06e124b3a64"
+      "sha256": "d8376dc458db57111b9fe61f4e38ddb7c49d23d6f2ebb789d8c21bc2b4bd4cef"
     }
   ],
   "missing_targets": [],
