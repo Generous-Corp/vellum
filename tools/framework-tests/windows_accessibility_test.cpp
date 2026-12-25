@@ -1,4 +1,4 @@
-#include "framework_test.hpp"
+#include "windows_test_window.hpp"
 
 #include <vellum/platform/win32_sane.hpp>
 #include <vellum/view/accessibility.hpp>
@@ -214,10 +214,12 @@ void with_uia_client(View& root, Test test, UiaTransformSource transform = {}) {
         return;
     }
     const auto hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE, window_class, L"UIA test",
-                                     WS_POPUP | WS_VISIBLE, 80, 80, 400, 300,
+                                     WS_POPUP, 80, 80, 400, 300,
                                      nullptr, nullptr, instance, nullptr);
     CHECK(hwnd != nullptr);
     if (!hwnd) return;
+    if (!framework_test::may_use_the_screen()) framework_test::make_transparent(hwnd);
+    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     AccessibilityRegistration registration;
     install_uia_window_subclass(root, hwnd, registration, std::move(transform));
     CHECK(registration.get() != nullptr);
@@ -445,8 +447,10 @@ void check_bounds_and_hit_testing(bool behind_another_window) {
         if (behind_another_window) {
             on_window_thread(hwnd, [&] {
                 cover = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE, window_class, L"in front",
-                                        WS_POPUP | WS_VISIBLE, origin.x, origin.y, 400, 300,
-                                        nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+                                        WS_POPUP, origin.x, origin.y, 400, 300, nullptr, nullptr,
+                                        GetModuleHandleW(nullptr), nullptr);
+                if (!framework_test::may_use_the_screen()) framework_test::make_transparent(cover);
+                ShowWindow(cover, SW_SHOWNOACTIVATE);
             });
             CHECK(cover != nullptr);
         }
@@ -469,7 +473,8 @@ void check_bounds_and_hit_testing(bool behind_another_window) {
             CHECK(control_at(handle, hwnd, {left, bounds.bottom}) != "Target");
 
             // Windows asks the window in front, which can be one of the system:
-            // a runner may still show its setup screen.
+            // a runner may still show its setup screen. A window that the user
+            // must not see lets the point through.
             const HWND front = WindowFromPoint(hit);
             CHECK(!behind_another_window || front != hwnd);
             if (front != hwnd) {

@@ -479,11 +479,15 @@ class FrameworkTestsRegisterOnEveryPlatformTest(unittest.TestCase):
         self.assertEqual(self.unregistered(line_comment, "Windows"), ["design_asset_containment_seam_test.cpp"])
 
     def test_controls_a_fallback_removed_from_the_other_platforms_is_caught(self) -> None:
-        text = self.mutate("else()\n    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES\n"
-                           "        windows_accessibility_test.cpp)\nendif()\n", "endif()\n")
+        # The list names every Windows-only test, so read it instead of fixing its text here.
+        fallback = re.search(r"else\(\)\n    set_property\(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES\n"
+                             r"        (windows_accessibility_test\.cpp[^()]*)\)\nendif\(\)\n", self.text)
+        self.assertIsNotNone(fallback, "the control's anchor changed")
+        text = self.mutate(fallback.group(0), "endif()\n")
         self.assertEqual(self.unregistered(text, "Windows"), [])
-        self.assertEqual(self.unregistered(text, "Linux"), ["windows_accessibility_test.cpp"])
-        self.assertEqual(self.unregistered(text, "Darwin"), ["windows_accessibility_test.cpp"])
+        for system in ("Linux", "Darwin"):
+            self.assertCountEqual(self.unregistered(text, system), fallback.group(1).split(), system)
+
 
 def evaluate_guard(condition: str, system: str) -> bool:
     """A CMake `if()` made only of AND terms: STREQUAL on CMAKE_SYSTEM_NAME, NOT, and TARGET (taken as present).

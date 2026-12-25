@@ -92,7 +92,7 @@ namespace {
 // press reached no view, or an overlay or a recognizer took it), ask for the
 // frame in which hover settles again.
 void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton button) {
-    vellum::view::View* root = view.rootView;
+    vellum::view::View* root = [view inputRoot];
     if (!root) return;
     bool pressed = false;
     for (const auto& record : root->tree_interaction().pressed_targets)
@@ -135,6 +135,8 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
     // `dispatch_block_create` blocks do not, and cancelling a non-dispatch
     // block aborts.
     std::shared_ptr<std::atomic<bool>> _deferredClickAlive;
+    // Input was stopped, and what this view held of it is gone.
+    BOOL _inputForgotten;
     BOOL _pendingFirstMouse;
     // Holds drag motion between presented frames. See
     // -submitDragSample:modifiers:clickCount: for the ordering rules that
@@ -182,6 +184,52 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
     _relativeMouseMode = NO;
     if (_deferredClickAlive)
         _deferredClickAlive->store(false);
+}
+
+// `rootView` stays set: the editor is still open, a screen reader still reads
+// it, and a handler further up the stack may still be finishing its event.
+- (vellum::view::View*)inputRoot {
+    vellum::view::View* root = self.rootView;
+    if (!root || !root->drop_stopped_input()) return root;
+    if (_inputForgotten) return nullptr;
+    _inputForgotten = YES;
+    _dragTargetCapture.reset();
+    _pointerCoalescer.reset();
+    _hoverCursor.clear_pointer();
+    _focusedView = nullptr;
+    if (_deferredClickAlive) _deferredClickAlive->store(false);
+    // The next frame gives the keyboard back.
+    [self setNeedsDisplay:YES];
+    return nullptr;
+}
+
+- (void)cancelHeldPress {
+    const ScopedKeepAlive keep_alive(self);
+    vellum::view::View* root = [self inputRoot];
+    if (!root) return;
+    vellum::view::View* target = _dragTargetCapture.live_in(*root);
+    _dragTargetCapture.reset();
+    _pointerCoalescer.reset();
+    // A press that a gesture recognizer took has no target, but the recognizer
+    // still has to hear that it ended.
+    const auto& presses = root->tree_interaction().pressed_targets;
+    const bool left_down = std::any_of(presses.begin(), presses.end(), [](const auto& press) {
+        return press.button == vellum::view::MouseButton::left;
+    });
+    if (!target && presses.empty()) return;
+    auto point = _relativeMouseWindowPoint;
+    if (self.pointTransform) point = self.pointTransform(point);
+    try {
+        vellum::view::cancel_host_press(*root, point,
+                                        modifiers_from_ns_flags(NSEvent.modifierFlags), target,
+                                        target || left_down ? vellum::view::MouseButton::left
+                                                            : vellum::view::MouseButton::none,
+                                        1, /*buttons_lost=*/true);
+    } catch (const std::exception& e) {
+        std::cerr << "MacWindowHost press cancel error: " << e.what() << "\n";
+    } catch (...) {
+        std::cerr << "MacWindowHost press cancel error: unknown exception\n";
+    }
 }
 
 - (void)setRelativeMouseMode:(BOOL)enabled {
@@ -307,7 +355,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 
 - (void)scrollWheel:(NSEvent*)event {
     const ScopedKeepAlive keep_alive(self);
-    if (!self.rootView) return;
+    if (![self inputRoot]) return;
     auto pt = [self localPoint:event];
 
     // Routing (popup bypass, empty-pane scroll fallback, value-widget step, W3C
@@ -322,7 +370,9 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
     // needs the difference to size its scroll step.
     const vellum::view::WheelAttributes attributes{modifiers_from_ns_flags(event.modifierFlags),
                                                    event.hasPreciseScrollingDeltas == YES};
-    vellum::view::deliver_mouse_wheel(*self.rootView, pt, static_cast<float>(event.scrollingDeltaX),
+    // AppKit's values say how far the content moves; ours how far the view does,
+    // positive to the right and down.
+    vellum::view::deliver_mouse_wheel(*self.rootView, pt, static_cast<float>(-event.scrollingDeltaX),
                                       static_cast<float>(-event.scrollingDeltaY), attributes, host);
 }
 
@@ -330,7 +380,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
     const ScopedKeepAlive keep_alive(self);
     @try {
         try {
-            if (!self.rootView) return;
+            if (![self inputRoot]) return;
             // -makeFirstResponder: does not ask -acceptsFirstResponder, so ask
             // here. A plug-in editor that shares the keyboard with its DAW
             // refuses it until a text field or navigation view is focused, and
@@ -338,6 +388,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
             if (self.window.firstResponder != self && [self acceptsFirstResponder]) {
                 [self.window makeFirstResponder:self];
             }
+            if (!self.rootView) return;
             auto pt = [self localPoint:event];
             // The button is down whatever this press reaches: nothing, a
             // disabled view, an overlay that consumes it or a recognizer that
@@ -474,6 +525,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
         }
 
         if (mac_should_yield_to_gesture(self.rootView, pt, event, vellum::view::MousePhase::press, true)) { _dragTargetCapture.reset(); [self startAnimationTimerIfNeeded]; [self setNeedsDisplay:YES]; return; }
+        if (!self.rootView) return;  // the recognizer closed the editor
         auto* dragTarget = prepareDragTarget(self.rootView->hit_test(pt));
         if (dragTarget && self.rootView) {
             // Delivery — modern press, legacy on_mouse_down, and the W3C
@@ -534,7 +586,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
     PULP_TRACE_SCOPE_NAMED("state", "native_drag_dispatch");
     PULP_TRACE_COUNTER("state", "delivered_drag_samples",
                        ++_deliveredDragSamples);
-    if (!self.rootView) return;
+    if (![self inputRoot]) return;
     auto* dragTarget = _dragTargetCapture.live_in(*self.rootView);
     if (!dragTarget) { _dragTargetCapture.reset(); return; }
     vellum::view::deliver_mouse_drag(*self.rootView, dragTarget, pt,
@@ -603,6 +655,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 
 - (void)mouseDragged:(NSEvent*)event {
     const ScopedKeepAlive keep_alive(self);
+    if (![self inputRoot]) return;
     PULP_TRACE_SCOPE_NAMED("state", "mac_mouse_dragged");
     PULP_TRACE_COUNTER("state", "raw_drag_samples", ++_rawDragSamples);
     @try {
@@ -657,6 +710,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
                 // strand it until some later frame delivered it to a target
                 // whose gesture had already ended.
                 [self flushCoalescedPointerInput];
+                if (!self.rootView) return;
                 // Claim landed after the press was delivered — close that
                 // bracket (contract in pointer_dispatch.hpp) and drop it.
                 vellum::view::ViewCapture handoffCapture = _dragTargetCapture;
@@ -697,6 +751,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 
 - (void)mouseUp:(NSEvent*)event {
     const ScopedKeepAlive keep_alive(self);
+    if (![self inputRoot]) return;
     // However this release is routed, the left button is now up. When that ends
     // a press no delivery ended, ask for the frame that settles hover.
     struct LeftButtonUp {
@@ -751,6 +806,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
             if (mac_should_yield_to_gesture(self.rootView, pt, event, vellum::view::MousePhase::release, false)) {
                 // A double-tap claims on its SECOND release, by which point
                 // the press was delivered; same bracket rule as the drag.
+                if (!self.rootView) return;
                 auto* handoffTarget = releasedTarget.live_in(*self.rootView);
                 vellum::view::deliver_gesture_handoff(
                     *self.rootView, handoffTarget, pt,
@@ -763,6 +819,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
                 [self setNeedsDisplay:YES];
                 return;
             }
+            if (!self.rootView) return;
             auto* dragTarget = releasedTarget.live_in(*self.rootView);
             if (!dragTarget) {
                 // The pressed view left the tree, or a gesture already took the
@@ -783,7 +840,10 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
                 std::shared_ptr<std::atomic<bool>> aliveToken = _deferredClickAlive;
                 auto global_click = self.rootView->on_global_click;
                 vellum::view::MouseUpHost up_host;
-                up_host.fire_click = [aliveToken, global_click](
+                vellum::view::View* root = self.rootView;
+                const std::weak_ptr<const std::uint64_t> root_alive =
+                    root->import_binding_lifetime_token();
+                up_host.fire_click = [aliveToken, global_click, root, root_alive](
                         const std::function<void()>& click_handler_ref,
                         const std::string& clicked_id, uint16_t mods) {
                     // global_click reports the immediate hit id (matches the
@@ -810,6 +870,9 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
                     dispatch_async(dispatch_get_main_queue(), ^{
                         if (!aliveToken || !aliveToken->load())
                             return;
+                        // Input may have been stopped since the release.
+                        if (!root_alive.expired() && root->drop_stopped_input())
+                            return;
                         @try {
                             try {
                                 if (click_handler) click_handler();
@@ -828,6 +891,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
                 };
                 vellum::view::deliver_mouse_up(*self.rootView, dragTarget, pt, modifiers,
                                              static_cast<int>(event.clickCount), up_host);
+                if (!self.rootView) return;  // the release closed the editor
                 if (auto* target = releasedTarget.live_in(*self.rootView)) {
                     set_ns_cursor_for_style(target->cursor());
                     _hoverCursor.note_published(target->cursor());
@@ -853,7 +917,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
     const ScopedKeepAlive keep_alive(self);
     @try {
         try {
-            if (!self.rootView) return;
+            if (![self inputRoot]) return;
             auto pt = [self localPoint:event];
             // The right button is down until -rightMouseUp:, whatever the press
             // opens.
@@ -889,7 +953,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 // the script dispatcher, leaving Cmd shortcut listeners silently dead.
 - (BOOL)performKeyEquivalent:(NSEvent*)event {
     const ScopedKeepAlive keep_alive(self);
-    if (!self.rootView) return NO;
+    if (![self inputRoot]) return NO;
     auto key  = key_code_from_ns(event.keyCode);
     auto mods = modifiers_from_ns_flags(event.modifierFlags);
     vellum::view::KeyEvent gke;
@@ -906,6 +970,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
         }
     }
 
+    if (!self.rootView) return NO;  // the key closed the editor
     // Honor consumption: a chord the root hook claims (e.g. the shell's
     // CommandRegistry dispatch) returns YES — no menu fallthrough, and no
     // script fan-out so the command can't double-fire a JS 'keydown'.
@@ -930,6 +995,10 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 
 - (void)keyDown:(NSEvent*)event {
     const ScopedKeepAlive keep_alive(self);
+    if (![self inputRoot]) {
+        [super keyDown:event];
+        return;
+    }
     @try {
         try {
             auto key = key_code_from_ns(event.keyCode);
@@ -1105,7 +1174,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
     // Drag motion held for the next frame happened before this key; deliver
     // it first, as mouseUp does, so an older sample cannot arrive after the
     // change and undo the mode it selected.
-    [self flushCoalescedPointerInput];
+    if ([self inputRoot]) [self flushCoalescedPointerInput];
     if (self.rootView &&
         vellum::view::deliver_modifier_keys_changed(
             *self.rootView, modifiers_from_ns_flags(event.modifierFlags)))
@@ -1118,6 +1187,10 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 // stick). Routes the global-key hook (is_down=false) then the focused view.
 - (void)keyUp:(NSEvent*)event {
     const ScopedKeepAlive keep_alive(self);
+    if (![self inputRoot]) {
+        [super keyUp:event];
+        return;
+    }
     @try {
         try {
             vellum::view::KeyEvent ke;
@@ -1180,7 +1253,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 }
 
 - (void)cursorUpdate:(NSEvent*)event {
-    if (!self.rootView) { [super cursorUpdate:event]; return; }
+    if (![self inputRoot]) { [super cursorUpdate:event]; return; }
     if ([self noteNativeChildOwnsEvent:event]) { [super cursorUpdate:event]; return; }
     auto pt = [self localPoint:event];
     _hoverCursor.set_pointer(pt);
@@ -1216,7 +1289,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 // when it changed, from the frame path: AppKit re-asks on pointer motion only,
 // so content sliding under a still pointer would otherwise keep a stale cursor.
 - (void)refreshHoverCursor {
-    if (!self.rootView || !_hoverCursor.has_pointer()) return;
+    if (![self inputRoot] || !_hoverCursor.has_pointer()) return;
     if (_pointerOverNativeChild) return;
     auto style = [self resolveHoverCursorAt:_hoverCursor.pointer()];
     if (!style) return;
@@ -1225,7 +1298,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 }
 
 - (BOOL)reconcileStationaryHover {
-    if (!self.rootView || !_hoverCursor.has_pointer()) return NO;
+    if (![self inputRoot] || !_hoverCursor.has_pointer()) return NO;
     // A native child can move onto or off a pointer that stayed put, and only a
     // pointer event re-notes ownership; ask again with this frame's geometry.
     if (_hasPointerWindowPoint)
@@ -1239,7 +1312,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
     const ScopedKeepAlive keep_alive(self);
     @try {
         try {
-            if (!self.rootView) return;
+            if (![self inputRoot]) return;
             auto pt = [self localPoint:event];
 
             // Inspector hover intercept
@@ -1310,7 +1383,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
     _hasPointerWindowPoint = NO;
     @try {
         try {
-            if (!self.rootView) return;
+            if (![self inputRoot]) return;
             self.rootView->simulate_hover({-1, -1});
             [self startAnimationTimerIfNeeded];
             [self setNeedsDisplay:YES];
@@ -1330,7 +1403,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 
 - (void)magnifyWithEvent:(NSEvent*)event {
     const ScopedKeepAlive keep_alive(self);
-    if (!self.rootView) return;
+    if (![self inputRoot]) return;
     auto pt = [self localPoint:event];
     auto* target = vellum::view::route_passive_pointer(*self.rootView, pt).target;  // null when blocked
     if (!target) return;
@@ -1349,7 +1422,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 }
 
 - (void)rotateWithEvent:(NSEvent*)event {
-    if (!self.rootView) return;
+    if (![self inputRoot]) return;
     auto pt = [self localPoint:event];
     auto* target = vellum::view::route_passive_pointer(*self.rootView, pt).target;  // null when blocked
     if (!target) return;

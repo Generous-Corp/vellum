@@ -1,0 +1,10 @@
+{
+  "change": "added",
+  "framework_blob": null,
+  "framework_path": "framework/core/view/platform/cpu_editor_frame.hpp",
+  "origin": "native",
+  "pulp_commits": [],
+  "pulp_path": null,
+  "reason": "Draws an editor's scene into memory for the window hosts that paint without a GPU, and tells the user when a GPU was needed. Written for Vellum from the macOS host's own code.",
+  "target": null
+}

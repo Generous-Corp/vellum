@@ -412,6 +412,11 @@ vellum_add_framework_test(host-pointer-session
     SOURCES host_pointer_session_test.cpp
     UNITS Vellum::MirrorView_core)
 
+# Stopping an editor's input from another thread, without a window.
+vellum_add_framework_test(stop-input
+    SOURCES stop_input_test.cpp
+    UNITS Vellum::MirrorView_core)
+
 vellum_add_framework_test(pointer-input
     SOURCES pointer_input_test.cpp
     UNITS Vellum::MirrorView_core)
@@ -1395,21 +1400,74 @@ if(WIN32)
         SOURCES windows_accessibility_test.cpp
         UNITS Vellum::MirrorView_core)
     target_link_libraries(vellum-framework-windows-accessibility-test PRIVATE ole32 oleaut32)
+    vellum_add_framework_test(windows-editor-pointer
+        SOURCES windows_editor_pointer_test.cpp
+        UNITS Vellum::MirrorView_core)
+    # These share the desktop's cursor, focus and topmost windows.
+    set_tests_properties(vellum.framework.windows-editor-pointer
+        PROPERTIES RESOURCE_LOCK windows-desktop)
+    vellum_add_framework_test(windows-editor-keyboard
+        SOURCES windows_editor_keyboard_test.cpp
+        UNITS Vellum::MirrorView_core)
+    set_tests_properties(vellum.framework.windows-editor-keyboard
+        PROPERTIES RESOURCE_LOCK windows-desktop)
+    vellum_add_framework_test(windows-editor-frames
+        SOURCES windows_editor_frames_test.cpp
+        UNITS Vellum::MirrorView_core)
+    set_tests_properties(vellum.framework.windows-editor-frames
+        PROPERTIES RESOURCE_LOCK windows-desktop)
+    vellum_add_framework_test(windows-editor-cpu-paint
+        SOURCES windows_editor_cpu_paint_test.cpp
+        UNITS Vellum::MirrorView_core Vellum::DawnHeaders)
+    set_tests_properties(vellum.framework.windows-editor-cpu-paint
+        PROPERTIES RESOURCE_LOCK windows-desktop SKIP_RETURN_CODE 77)
+    vellum_add_framework_test(windows-editor-drop
+        SOURCES windows_editor_drop_test.cpp
+        UNITS Vellum::MirrorView_core)
+    set_tests_properties(vellum.framework.windows-editor-drop
+        PROPERTIES RESOURCE_LOCK windows-desktop SKIP_RETURN_CODE 77 TIMEOUT 120)
+    target_link_libraries(vellum-framework-windows-editor-drop-test PRIVATE ole32 shell32)
+    vellum_add_framework_test(windows-editor-stop-input
+        SOURCES windows_editor_stop_input_test.cpp
+        UNITS Vellum::MirrorView_core)
+    set_tests_properties(vellum.framework.windows-editor-stop-input
+        PROPERTIES RESOURCE_LOCK windows-desktop TIMEOUT 120)
+    target_link_libraries(vellum-framework-windows-editor-stop-input-test
+        PRIVATE ole32 oleaut32)
+    vellum_add_framework_test(windows-sdl-window-wheel
+        SOURCES windows_sdl_window_wheel_test.cpp
+        UNITS Vellum::MirrorView_core)
+    vellum_add_framework_test(windows-sdl-window-offscreen
+        SOURCES windows_sdl_window_offscreen_test.cpp
+        UNITS Vellum::MirrorView_core
+        ARGS --except an_ordinary_window_is_on_the_screen)
+    # The control: the same window without the setting.
+    add_test(NAME vellum.framework.windows-sdl-window-on-screen
+        COMMAND vellum-framework-windows-sdl-window-offscreen-test
+            --cases an_ordinary_window_is_on_the_screen)
+    set_tests_properties(vellum.framework.windows-sdl-window-on-screen
+        PROPERTIES LABELS framework ENVIRONMENT "VELLUM_TEST_SHOW_WINDOWS=1")
+    set_tests_properties(vellum.framework.windows-sdl-window-offscreen
+        vellum.framework.windows-sdl-window-on-screen
+        PROPERTIES RESOURCE_LOCK windows-desktop SKIP_RETURN_CODE 77)
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
-        windows_accessibility_test.cpp)
+        windows_accessibility_test.cpp windows_editor_pointer_test.cpp
+        windows_editor_keyboard_test.cpp windows_editor_frames_test.cpp
+        windows_editor_cpu_paint_test.cpp windows_editor_drop_test.cpp
+        windows_sdl_window_wheel_test.cpp windows_editor_stop_input_test.cpp
+        windows_sdl_window_offscreen_test.cpp)
 endif()
 
 # The Windows editor's pointer, keyboard and surface-lifecycle logic carries no
 # <windows.h>, so these run on every platform rather than only on Windows.
-vellum_add_framework_test(win-plugin-input-router
-    SOURCES win_plugin_input_router_test.cpp
-    UNITS Vellum::MirrorView_core)
-
 vellum_add_framework_test(host-window-input
     SOURCES host_window_input_test.cpp
     UNITS Vellum::MirrorView_core)
 
+vellum_add_framework_test(editor-keyboard
+    SOURCES editor_keyboard_test.cpp
+    UNITS Vellum::MirrorView_core)
 vellum_add_framework_test(win-pointer-input
     SOURCES win_pointer_input_test.cpp
     UNITS Vellum::MirrorView_core)
@@ -1568,10 +1626,27 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     # window is never ordered in.
     vellum_add_framework_test(plugin-view-host-wheel
         SOURCES plugin_view_host_wheel_test.mm
-        UNITS Vellum::MirrorView_core)
+        UNITS Vellum::MirrorView_core Vellum::MirrorView_script)
     target_link_libraries(vellum-framework-plugin-view-host-wheel-test PRIVATE
         "-framework AppKit")
     set_tests_properties(vellum.framework.plugin-view-host-wheel PROPERTIES TIMEOUT 60)
+
+    # An editor whose input is stopped from another thread; the window is never
+    # ordered in.
+    vellum_add_framework_test(plugin-view-host-stop-input
+        SOURCES plugin_view_host_stop_input_test.mm
+        UNITS Vellum::MirrorView_core)
+    target_link_libraries(vellum-framework-plugin-view-host-stop-input-test PRIVATE
+        "-framework AppKit")
+    set_tests_properties(vellum.framework.plugin-view-host-stop-input PROPERTIES TIMEOUT 120)
+
+    # The same events through the SDL window, which is never shown.
+    vellum_add_framework_test(mac-sdl-window-wheel
+        SOURCES mac_sdl_window_wheel_test.mm
+        UNITS Vellum::MirrorView_core)
+    target_link_libraries(vellum-framework-mac-sdl-window-wheel-test PRIVATE
+        "-framework AppKit")
+    set_tests_properties(vellum.framework.mac-sdl-window-wheel PROPERTIES TIMEOUT 60)
 
     vellum_add_framework_test(plugin-view-host-prewarm
         SOURCES plugin_view_host_prewarm_test.mm
@@ -1651,6 +1726,7 @@ else()
         macos_accessibility_roles_test.mm macos_text_accessibility_test.mm
         macos_window_host_accessibility_test.mm
         web_view_test.mm plugin_view_host_cursor_test.mm plugin_view_host_wheel_test.mm
+        mac_sdl_window_wheel_test.mm plugin_view_host_stop_input_test.mm
         plugin_view_host_native_child_test.mm
         plugin_view_host_prewarm_test.mm
         plugin_view_host_key_ownership_test.mm

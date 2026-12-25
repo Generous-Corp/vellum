@@ -8,6 +8,7 @@
 #include <vellum/platform/win32_sane.hpp>
 #include <vellum/view/accessibility.hpp>
 #include <vellum/view/platform/uia_mapping.hpp>
+#include <vellum/view/plugin_view_host.hpp>
 #include <vellum/view/view.hpp>
 #include <UIAutomation.h>
 #include <atomic>
@@ -100,6 +101,18 @@ public:
 private:
     UiaSession* session_ = nullptr;
 };
+
+// COM may call a provider on any thread, so this only reads the flag.
+inline bool uia_input_stopped(const View& view) {
+    const PluginViewHost* host = view.plugin_view_host();
+    return host && host->input_stopped();
+}
+
+// What IsEnabled reports. A client can write to no element whose editor
+// PluginViewHost::stop_input() has cut off, just as to a disabled one.
+inline bool uia_is_disabled(const View& view) {
+    return view.access_disabled() == "true" || uia_input_stopped(view);
+}
 
 // ── Per-widget fragment provider ──────────────────────────────────────────
 
@@ -258,7 +271,10 @@ public:
     IFACEMETHODIMP SetFocus() override {
         Call call(*this);
         if (!call) return UIA_E_ELEMENTNOTAVAILABLE;
-        if (View* v = call.view()) v->set_focus(true);
+        if (View* v = call.view()) {
+            if (uia_input_stopped(*v)) return UIA_E_ELEMENTNOTENABLED;
+            v->set_focus(true);
+        }
         return S_OK;
     }
     IFACEMETHODIMP get_FragmentRoot(
@@ -399,7 +415,7 @@ private:
     }
     // Matches the IsEnabled property GetPropertyValue reports.
     static bool is_disabled(View* view) {
-        return view && view->access_disabled() == "true";
+        return view && uia_is_disabled(*view);
     }
     static AccessibilityValueInterface* value_iface(View* view) {
         return view
