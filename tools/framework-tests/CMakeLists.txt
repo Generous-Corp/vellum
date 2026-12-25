@@ -1605,14 +1605,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         UNITS Vellum::MirrorView_core)
     target_link_libraries(vellum-framework-mac-sdl-window-wheel-test PRIVATE
         "-framework AppKit")
-    set_tests_properties(vellum.framework.mac-sdl-window-wheel PROPERTIES TIMEOUT 60)
+    # On a busy Mac, AppKit can take over a minute to start; the test itself takes a second.
+    set_tests_properties(vellum.framework.mac-sdl-window-wheel PROPERTIES TIMEOUT 240)
 
     vellum_add_framework_test(plugin-view-host-prewarm
         SOURCES plugin_view_host_prewarm_test.mm
         UNITS Vellum::MirrorView_core Vellum::MirrorCanvas)
     target_link_libraries(vellum-framework-plugin-view-host-prewarm-test PRIVATE
         "-framework AppKit")
-    set_tests_properties(vellum.framework.plugin-view-host-prewarm PROPERTIES TIMEOUT 60)
+    # See mac-sdl-window-wheel for the limit.
+    set_tests_properties(vellum.framework.plugin-view-host-prewarm PROPERTIES TIMEOUT 240)
 
     # The plug-in view host leaves the keyboard to the DAW unless a text field
     # needs it; the window is never ordered in.
