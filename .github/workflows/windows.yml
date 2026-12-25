@@ -1,41 +1,15 @@
 name: Windows
 
-# Builds Vellum with MSVC on Windows x64 and ARM64. The x64 leg uses the
-# Windows mirror closure and locked Skia/Dawn archive; ARM64 stays on the
-# non-mirror profile until its GPU compute port is available.
-#
-# Tests: every registered test not run by the Python interpreter (the C++
-# binaries and the CMake install-consumer scripts) must pass, and a named set
-# of them must be present. The Python repository tooling tests are left to the
-# macOS and Linux lanes. The JUnit report is uploaded, so a change in what
-# Windows covers is visible in the artifact rather than inferred from a green
-# check.
-#
-# Advisory: not a required check. It runs nightly and on demand, not on
-# pull requests, pushes or merge groups: the mirror closure does not configure
-# on this platform yet, so a per-change run only reports a
-# failure no change caused. The nightly keeps the signal.
+# Throwaway branch only: builds and tests the tree that holds every platform
+# stack. Never merged.
 on:
-  schedule:
-    - cron: '7 10 * * *'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 env:
-  # A pull request must class every test it adds in scripts/ctest_classes.json.
-  # A merge group or main run, where a test added by a sibling PR may not be
-  # listed yet, runs an unlisted test as gpu and warns instead of failing.
-  VELLUM_UNLISTED_TEST_POLICY: ${{ github.event_name == 'pull_request' && 'fail' || 'gpu' }}
-  # No git call may wait for a person. A configure or install that clones or
-  # fetches over HTTPS (RmlUi's FetchContent, the mirror's pinned fetches,
-  # emsdk) and is refused by the server must fail at once, not sit on a
-  # credential prompt until the job times out. The checkout keeps no
-  # credentials, so no step needs a helper. Git asks its helpers before it
-  # looks at the terminal, and a keychain helper blocks on a locked keychain,
-  # so the empty value clears every helper the runner's own git config names
-  # and the askpass programs answer no at once.
+  VELLUM_UNLISTED_TEST_POLICY: gpu
   GIT_TERMINAL_PROMPT: "0"
   GIT_ASKPASS: /usr/bin/false
   SSH_ASKPASS: /usr/bin/false
@@ -44,13 +18,9 @@ env:
   GIT_CONFIG_KEY_0: credential.helper
   GIT_CONFIG_VALUE_0: ""
 
-concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('vellum-windows-pr-{0}', github.ref) || format('vellum-windows-run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
   windows:
-    name: Windows MSVC (${{ matrix.arch }})
+    name: Windows MSVC (${{ matrix.arch }}, mirror ${{ matrix.mirror_gpu }})
     strategy:
       fail-fast: false
       matrix:
@@ -62,9 +32,9 @@ jobs:
           - arch: ARM64
             runs_on: '["windows-11-arm"]'
             renderer_platform: windows-arm64
-            mirror_gpu: 'OFF'
+            mirror_gpu: 'ON'
     runs-on: ${{ fromJSON(matrix.runs_on) }}
-    timeout-minutes: 120
+    timeout-minutes: 180
     env:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
@@ -119,23 +89,19 @@ jobs:
           printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
           printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$(cygpath -m "$archive")" >> "$GITHUB_ENV"
 
-      - name: Fetch and verify the pinned Pulp view-audio archive
+      - name: Fetch and verify the pinned view-audio archive
         if: matrix.mirror_gpu == 'ON'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # The installed package test proves the mirror's view unit inert
-          # against this archive's symbols, so it has to be the Windows build.
-          tmp="$(cygpath -m "$RUNNER_TEMP")"
-          python3 -I tools/mirror/fetch_view_audio_archive.py \
-            --root "$(cygpath -m "$GITHUB_WORKSPACE")" \
-            --repository Generous-Corp/pulp \
-            --platform "$WINDOWS_RENDERER_PLATFORM" \
-            --output-dir "$tmp/pulp-view-audio"
-          printf 'VELLUM_VIEW_AUDIO_ARCHIVE=%s\n' \
-            "$tmp/pulp-view-audio/pulp-view-audio.lib" >> "$GITHUB_ENV"
+          python3 -I tools/mirror/fetch_view_audio_archive.py --root "$GITHUB_WORKSPACE" \
+            --repository Generous-Corp/pulp --platform "$WINDOWS_RENDERER_PLATFORM" \
+            --output-dir "$RUNNER_TEMP/view-audio" --json
+          archive="$(find "$(cygpath -u "$RUNNER_TEMP")/view-audio" -type f \( -name '*.lib' -o -name '*.a' \) | head -1)"
+          test -s "$archive"
+          printf 'VELLUM_VIEW_AUDIO_ARCHIVE=%s\n' "$(cygpath -m "$archive")" >> "$GITHUB_ENV"
 
       - name: Configure
         shell: bash
@@ -146,7 +112,7 @@ jobs:
             renderer_args=(
               -DCMAKE_BUILD_TYPE=Release
               "-DVELLUM_SKIA_ARCHIVE=${VELLUM_SKIA_ARCHIVE:?missing locked renderer archive}"
-              "-DVELLUM_VIEW_AUDIO_ARCHIVE=${VELLUM_VIEW_AUDIO_ARCHIVE:?missing pinned view-audio archive}"
+              "-DVELLUM_VIEW_AUDIO_ARCHIVE=${VELLUM_VIEW_AUDIO_ARCHIVE:?missing view-audio archive}"
             )
           fi
           cmake -S . -B build-windows \
@@ -169,86 +135,34 @@ jobs:
               || { echo "::error::$option must be $WINDOWS_MIRROR_GPU"; exit 1; }
           done
 
-      - name: Build
-        shell: bash
-        run: cmake --build build-windows --config Release --parallel 4
-
-      - name: Test the C++
+      - name: The accessibility test on a screen that it may use and on one that it may not
         shell: bash
         run: |
-          set -euo pipefail
-          # Every registered test that is not run by the Python interpreter:
-          # the C++ test binaries and the CMake install-consumer scripts. A new
-          # C++ test joins without editing this list. The Python repository
-          # tooling tests are POSIX-specific today and run on the macOS and
-          # Linux lanes.
-          ctest --test-dir build-windows -C Release --show-only=json-v1 > "$RUNNER_TEMP/tests.json"
-          regex="$(python3 -I - "$RUNNER_TEMP/tests.json" <<'PY'
-          import json, os, re, sys
-          tests = json.load(open(sys.argv[1], encoding="utf-8"))["tests"]
-          def python(test):
-              command = test.get("command") or [""]
-              return "python" in command[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
-          names = [t["name"] for t in tests if not python(t)]
-          # Controls: tests that must be here, so a broken selection or a
-          # configure that registered nothing cannot pass.
-          required = ["vellum.foundation", "vellum.runtime", "vellum.value.feed",
-                      "vellum.install-consumer", "gpu-runtime.bootstrap"]
-          if os.environ["WINDOWS_MIRROR_GPU"] == "ON":
-              required.append("vellum.framework.windows-accessibility")
-          for name in required:
-              if name not in names:
-                  sys.exit(f"::error::{name} is not registered")
-          if len(names) < 20:
-              sys.exit(f"::error::only {len(names)} C++ tests registered")
-          print(f"{len(names)} C++ tests of {len(tests)}", file=sys.stderr)
-          if not all(re.fullmatch(r"[A-Za-z0-9._-]+", n) for n in names):
-              sys.exit("::error::a test name needs escaping beyond '.' and '_'")
-          print("^(" + "|".join(n.replace(".", r"\.") for n in names) + ")$")
-          PY
-          )"
-          # Tests of the slow class (scripts/ctest_classes.json) rebuild or
-          # reinstall large trees, and one of them took 23 minutes and ate the
-          # step's budget. They run last, in their own ctest call with their own
-          # per-test timeout, so a slow or hung one cannot hide the fast
-          # results, and every test has a timeout so none can run unbounded.
-          fast_status=0
-          ctest --test-dir build-windows -C Release --output-on-failure \
-            --no-tests=error --label-exclude '^slow$' --timeout 300 -R "$regex" \
-            --output-junit "$RUNNER_TEMP/windows-ctest.xml" || fast_status=$?
-          # Only the GPU mirror build registers slow tests.
-          slow_no_tests=error
-          if [ "$WINDOWS_MIRROR_GPU" != ON ]; then slow_no_tests=ignore; fi
-          slow_status=0
-          ctest --test-dir build-windows -C Release --output-on-failure \
-            --no-tests="$slow_no_tests" --label-regex '^slow$' --timeout 1800 -R "$regex" \
-            --output-junit "$RUNNER_TEMP/windows-ctest-slow.xml" || slow_status=$?
-          if [ "$fast_status" -ne 0 ] || [ "$slow_status" -ne 0 ]; then
-            echo "::error::ctest exited $fast_status (fast tests) and $slow_status (slow tests)"
-            exit 1
-          fi
-
-      # The static package on its own, on both architectures: a program that
-      # installs it links the locked Dawn archive directly.
-      - name: Test the installed gpu-runtime package
-        if: ${{ !cancelled() && env.VELLUM_SKIA_ARCHIVE != '' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          cmake -S gpu-runtime -B build-gpu-runtime -A "$WINDOWS_ARCH" \
-            "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded" \
-            "-DGPU_RUNTIME_RENDERER_ARCHIVE=$VELLUM_SKIA_ARCHIVE" \
-            -DGPU_RUNTIME_REQUIRE_DEVICE=ON -DGPU_RUNTIME_BUILD_TESTS=ON
-          cmake --build build-gpu-runtime --config Release --parallel 4 --target \
-            gpu-runtime-device gpu-runtime-skia-log-bridge
-          ctest --test-dir build-gpu-runtime -C Release --output-on-failure \
-            --no-tests=error --timeout 600 -R '^gpu-runtime\.windows-std-exceptions$'
+          set +e -uo pipefail
+          logs="$(cygpath -u "$RUNNER_TEMP")"; bad=0
+          cmake --build build-windows --config Release --parallel 4 --target vellum-skia-icu-data \
+            vellum-framework-windows-accessibility-test > "$logs/build.log" 2>&1 \
+            || { grep -A12 -E "error|Error" "$logs/build.log" | head -60; exit 1; }
+          run() { # label runner-environment
+            RUNNER_ENVIRONMENT="$2" ctest --test-dir build-windows -C Release --verbose --no-tests=error \
+              --timeout 600 -R '^vellum\.framework\.windows-accessibility$' > "$logs/$1.log" 2>&1
+            code=$?
+            echo "== $1: ctest exit $code"
+            grep -E "PASS|FAIL|SKIP|cases,|not checked|at the point|above the test|Test +#" "$logs/$1.log" | cut -c1-220
+            [ "$code" -eq 0 ] || bad=1
+          }
+          run may-use-the-screen github-hosted
+          run may-not-use-the-screen self-hosted
+          # There the test's windows let the point through, for every scale of both cases.
+          [ "$(grep -c "not checked: the element under a point" "$logs/may-not-use-the-screen.log")" -eq 6 ] \
+            || { echo "::error::a window that must not be seen took the point"; bad=1; }
+          exit "$bad"
 
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: vellum-windows-${{ matrix.arch }}
+          name: vellum-windows-${{ matrix.arch }}-${{ matrix.mirror_gpu }}
           path: |
             ${{ runner.temp }}/windows-ctest.xml
             ${{ runner.temp }}/windows-ctest-slow.xml
