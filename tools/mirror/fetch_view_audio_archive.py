@@ -3,19 +3,31 @@
 
 A package with a view unit proves its view-audio debts inert against the
 symbols Pulp's pulp-view-audio archive defines (verify_mirror_inertness.py
---view-audio-archive). That archive must come from the same Pulp commit the
-mirror was exported from, built by Pulp's own hosted workflow, never from a
-local build. provenance/mirror/pulp-view-audio-archive.json pins it:
+--view-audio-archive). That archive must come from the same Pulp commit as the
+closures the mirror is built from, built by Pulp's own hosted workflow, never
+from a local build. provenance/mirror/pulp-view-audio-archive.json pins it:
 
-  * source_sha must equal the newest export receipt's pulp_sha, and the
-    descriptor must name that receipt;
+Pulp publishes one release per platform, because a symbol floor only fits the
+object format and C++ library it was read from. Each platform has its own
+descriptor and its own release tag; the name above is darwin-arm64's, the
+default, and another platform's ends in -<platform>.json. The rules are the
+same for all of them:
+
+  * source_sha must equal the pulp_sha of the closures the platform is built
+    from, and the descriptor must name the file that records them. For
+    darwin-arm64 that is the newest export receipt (export_receipt). For every
+    other platform it is the platform's own record under
+    provenance/framework/platforms (platform_record); a platform the index
+    lists no record for is refused, and the receipt never stands in for it;
   * the six release assets of Pulp's immutable artifact/pulp-view-audio/<sha>
     release (archive, manifest, symbol floor, floor-gate output, SHA256SUMS,
     Sigstore bundle) are each pinned by sha256, and the output directory holds
     exactly those six; SHA256SUMS lists the first four and holds;
   * the floor and the gate output match the manifest, the floor is not empty,
     and the manifest records an identical separate-build-dir rebuild;
-  * the manifest must name the same commit, archive digest, size and run,
+  * the manifest must name the same platform, commit, archive digest, size and
+    run (only a darwin-arm64 manifest may name no platform; Pulp's first
+    releases predate the field),
     and record a passing symbol-floor gate;
   * `gh attestation verify`, run without a token from the bundle, must accept
     all five attested files (everything but the bundle) as
@@ -24,10 +36,10 @@ local build. provenance/mirror/pulp-view-audio-archive.json pins it:
     runner.
 
     fetch_view_audio_archive.py --root . --repository Generous-Corp/pulp \
-        --output-dir DIR [--json]
+        --output-dir DIR [--platform linux-arm64] [--json]
     fetch_view_audio_archive.py --root . --repository Generous-Corp/pulp --check
 
-`--check` validates the descriptor against the receipt without the network.
+`--check` validates the descriptor against that file without the network.
 Any unpinned, missing or mismatched input fails closed.
 
 Exit codes: 0 = verified, 1 = mismatch, 2 = descriptor unusable or unpinned.
@@ -74,6 +86,15 @@ MANIFEST_SCHEMA = "pulp.view-audio-archive.v1"
 INDEX_SCHEMA = "vellum.mirror-receipt-index.v1"
 RECEIPT_SCHEMA = "pulp.vellum.export-receipt.v2"
 SIGNER_WORKFLOW_PATH = ".github/workflows/view-audio-archive.yml"
+# Pulp's release tag prefix for each platform it builds the archive on.
+LEGACY_PLATFORM = "darwin-arm64"
+TAG_PREFIXES = {
+    LEGACY_PLATFORM: "artifact/pulp-view-audio",
+    "linux-arm64": "artifact/pulp-view-audio-linux-arm64",
+    "linux-x64": "artifact/pulp-view-audio-linux-x64",
+    "windows-arm64": "artifact/pulp-view-audio-windows-arm64",
+    "windows-x64": "artifact/pulp-view-audio-windows-x64",
+}
 SHA40 = re.compile(r"^([0-9a-f]{64}|[0-9a-f]{40})$")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 EXPORT_RECEIPT_PATH = re.compile(r"provenance/mirror/receipts/[A-Za-z0-9._-]+\.json")
@@ -132,26 +153,65 @@ def newest_receipt(root: Path) -> tuple[str, dict[str, Any]]:
     return relative, receipt
 
 
-def check_descriptor(root: Path, repository: str) -> tuple[dict[str, Any], str]:
+def platform_record(root: Path, platform: str) -> tuple[str, dict[str, Any]]:
+    """The indexed closure record of a platform the export receipt does not describe."""
+    # Loaded here so the darwin-arm64 path depends on nothing but the receipt.
+    records = _load_sibling("platform_closures")
+    try:
+        listed = records.index(root)
+    except records.RecordError as error:
+        raise Unusable(str(error)) from error
+    if platform not in listed:
+        raise Unusable(f"{records.INDEX} lists no closure record for {platform}")
+    relative = listed[platform]
+    record = load_json(root / relative)
+    if not isinstance(record, dict) or record.get("schema") != records.RECORD_SCHEMA:
+        raise Unusable(f"{relative} is not a {records.RECORD_SCHEMA} record")
+    if record.get("platform") != platform:
+        raise Unusable(f"{relative} records platform {record.get('platform')!r}, not {platform!r}")
+    return relative, record
+
+
+def closure_source(root: Path, platform: str) -> tuple[str, str, dict[str, Any]]:
+    """The descriptor key, path and contents of the file that pins the platform's Pulp commit."""
+    if platform == LEGACY_PLATFORM:
+        return ("export_receipt", *newest_receipt(root))
+    return ("platform_record", *platform_record(root, platform))
+
+
+def descriptor_path(platform: str) -> str:
+    if platform == LEGACY_PLATFORM:
+        return DESCRIPTOR_PATH
+    return DESCRIPTOR_PATH.removesuffix(".json") + f"-{platform}.json"
+
+
+def check_descriptor(root: Path, repository: str,
+                     platform: str = LEGACY_PLATFORM) -> tuple[dict[str, Any], str]:
     """Return the checked descriptor and the SHA-256 of the bytes it came from."""
-    descriptor, data = load_json_document(root / DESCRIPTOR_PATH)
+    path = descriptor_path(platform)
+    if not (root / path).is_file():
+        raise Unusable(f"{path} does not exist: Pulp's {platform} archive is not pinned yet")
+    descriptor, data = load_json_document(root / path)
     if not isinstance(descriptor, dict) or descriptor.get("schema") != DESCRIPTOR_SCHEMA:
-        raise Unusable(f"{DESCRIPTOR_PATH} is not a {DESCRIPTOR_SCHEMA} descriptor")
-    relative, receipt = newest_receipt(root)
+        raise Unusable(f"{path} is not a {DESCRIPTOR_SCHEMA} descriptor")
+    key, relative, source = closure_source(root, platform)
+    noun = key.rpartition("_")[2]
     problems = []
+    if descriptor.get("platform", LEGACY_PLATFORM) != platform:
+        problems.append(f"{path} pins platform {descriptor.get('platform', LEGACY_PLATFORM)!r}, not {platform!r}")
     if descriptor.get("pulp_repository") != repository:
         problems.append(f"descriptor repository {descriptor.get('pulp_repository')!r} != {repository!r}")
-    if receipt.get("pulp_repository") != repository:
-        problems.append(f"receipt repository {receipt.get('pulp_repository')!r} != {repository!r}")
-    if descriptor.get("export_receipt") != relative:
-        problems.append(f"descriptor names receipt {descriptor.get('export_receipt')!r}, newest is {relative!r}")
+    if source.get("pulp_repository") != repository:
+        problems.append(f"{noun} repository {source.get('pulp_repository')!r} != {repository!r}")
+    if descriptor.get(key) != relative:
+        problems.append(f"descriptor names {noun} {descriptor.get(key)!r}, not {relative!r}")
     source_sha = descriptor.get("source_sha")
     if not isinstance(source_sha, str) or not SHA40.fullmatch(source_sha):
         raise Unusable(f"descriptor source_sha {source_sha!r} is not a full commit")
-    if source_sha != receipt.get("pulp_sha"):
-        problems.append(f"descriptor source_sha {source_sha} != receipt pulp_sha {receipt.get('pulp_sha')}")
-    if descriptor.get("release_tag") != f"artifact/pulp-view-audio/{source_sha}":
-        problems.append(f"release_tag {descriptor.get('release_tag')!r} is not this commit's archive release")
+    if source_sha != source.get("pulp_sha"):
+        problems.append(f"descriptor source_sha {source_sha} != {noun} pulp_sha {source.get('pulp_sha')}")
+    if descriptor.get("release_tag") != f"{TAG_PREFIXES[platform]}/{source_sha}":
+        problems.append(f"release_tag {descriptor.get('release_tag')!r} is not this commit's {platform} archive release")
     if problems:
         raise Mismatch("; ".join(problems))
     unpinned = []
@@ -180,7 +240,7 @@ def check_descriptor(root: Path, repository: str) -> tuple[dict[str, Any], str]:
         unpinned.append("archive.size")
     if unpinned:
         raise Unusable(
-            f"{DESCRIPTOR_PATH} is not pinned yet ({', '.join(unpinned)}); a package with a "
+            f"{path} is not pinned yet ({', '.join(unpinned)}); a package with a "
             "view unit needs Pulp's published archive for this commit")
     return descriptor, hashlib.sha256(data).hexdigest()
 
@@ -249,6 +309,9 @@ def check_manifest(manifest: Any, descriptor: dict[str, Any], repository: str) -
         "symbol_floor_gate.exit_code": 0,
     }
     problems = []
+    platform = descriptor.get("platform", LEGACY_PLATFORM)
+    if manifest.get("platform", LEGACY_PLATFORM) != platform:
+        problems.append(f"manifest platform {manifest.get('platform', LEGACY_PLATFORM)!r} != {platform!r}")
     for dotted, want in expected.items():
         value: Any = manifest
         for key in dotted.split("."):
@@ -298,8 +361,9 @@ def fetch_receipt(descriptor: dict[str, Any], descriptor_sha256: str, output_dir
 
 
 def fetch(root: Path, repository: str, output_dir: Path, gh: str,
-          fetcher: Callable[[str, Path], None] = download) -> dict[str, Any]:
-    descriptor, descriptor_sha256 = check_descriptor(root, repository)
+          fetcher: Callable[[str, Path], None] = download,
+          platform: str = LEGACY_PLATFORM) -> dict[str, Any]:
+    descriptor, descriptor_sha256 = check_descriptor(root, repository, platform)
     output_dir.mkdir(parents=True, exist_ok=True)
     if any(output_dir.iterdir()):
         raise Unusable(f"{output_dir} is not empty; the fetch must hold exactly the six assets")
@@ -335,6 +399,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument("--repository", required=True)
+    parser.add_argument("--platform", choices=tuple(TAG_PREFIXES), default=LEGACY_PLATFORM,
+                        help="the platform whose archive to verify (default: %(default)s)")
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--check", action="store_true", help="validate the descriptor only, offline")
     parser.add_argument("--gh", default=shutil.which("gh") or "gh")
@@ -342,12 +408,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.check:
-            descriptor, _ = check_descriptor(args.root.resolve(), args.repository)
+            descriptor, _ = check_descriptor(args.root.resolve(), args.repository, args.platform)
             result: dict[str, Any] = {"status": "pinned", "source_sha": descriptor["source_sha"]}
         else:
             if args.output_dir is None:
                 parser.error("--output-dir is required unless --check is given")
-            result = fetch(args.root.resolve(), args.repository, args.output_dir.resolve(), args.gh)
+            result = fetch(args.root.resolve(), args.repository, args.output_dir.resolve(), args.gh,
+                           platform=args.platform)
     except Unusable as error:
         print(f"pulp-view-audio-archive: {error}", file=sys.stderr)
         return 2
