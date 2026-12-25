@@ -671,6 +671,94 @@ class Workflow(unittest.TestCase):
         listed = apply.split("allowed=(\n", 1)[1].split("\n          )", 1)[0].split()
         self.assertEqual(listed, [*val.VERSION_SURFACES, val.INSTALLER_SUMS])
 
+    def run_apply_step(self, change, *, fail_listing: bool = False) -> subprocess.CompletedProcess[str]:
+        """Run the committed apply step on a real patch in a throwaway repository."""
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root, runner = Path(temporary.name) / "repo", Path(temporary.name) / "runner"
+        root.mkdir()
+        (runner / "bump").mkdir(parents=True)
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+               "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
+
+        def git(*args: str) -> str:
+            return subprocess.run(["git", *args], cwd=root, env=env, check=True,
+                                  capture_output=True, text=True).stdout.strip()
+
+        git("init", "-q", "-b", "main")
+        (root / "CMakeLists.txt").write_text("version 1\n")
+        (root / "forbidden.txt").write_text("not a version surface\n")
+        (root / ".gitmodules").write_text(
+            '[submodule "vendor"]\n\tpath = vendor\n\turl = ./vendor\n\tignore = all\n')
+        (root / "vendor").mkdir()
+        git("add", "CMakeLists.txt", "forbidden.txt", ".gitmodules")
+        git("update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},vendor")
+        git("commit", "-qm", "base")
+        main = git("rev-parse", "HEAD")
+        change(root, git)
+        git("commit", "-qm", "planned bump")
+        patch = subprocess.run(["git", "format-patch", "-1", "--stdout", "--ignore-submodules=none"],
+                               cwd=root, env=env, check=True, capture_output=True).stdout
+        (runner / "bump" / "bump.patch").write_bytes(patch)
+        git("reset", "-q", "--hard", main)
+        script = textwrap.dedent(self.step(self.push_job, "Apply the planned bump").split("run: |\n", 1)[1])
+        if fail_listing:
+            # Whatever lists the paths fails; applying the patch still works.
+            script = ('git() { case " $* " in *" diff "*|*" apply --numstat "*) return 73 ;; esac; '
+                      'command git "$@"; }\n') + script
+        return subprocess.run(["/bin/bash", "--noprofile", "--norc", "-c", script],
+                              cwd=root, env={**env, "MAIN": main, "RUNNER_TEMP": str(runner)},
+                              capture_output=True, text=True)
+
+    def assert_refused(self, result: subprocess.CompletedProcess[str], path: str) -> None:
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"the planned bump touches {path}, which is not a version surface", result.stdout)
+
+    def test_the_apply_step_accepts_a_version_surface_change(self) -> None:
+        def change(root: Path, git) -> None:
+            (root / "CMakeLists.txt").write_text("version 2\n")
+            git("add", "CMakeLists.txt")
+
+        result = self.run_apply_step(change)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_the_apply_step_checks_both_sides_of_a_rename(self) -> None:
+        for source, destination, refused in (("forbidden.txt", "README.md", "forbidden.txt"),
+                                             ("CMakeLists.txt", "elsewhere.txt", "elsewhere.txt")):
+            with self.subTest(source=source, destination=destination):
+                result = self.run_apply_step(lambda root, git: git("mv", source, destination))
+                self.assert_refused(result, refused)
+
+    def test_the_apply_step_sees_a_submodule_that_git_is_told_to_ignore(self) -> None:
+        def change(root: Path, git) -> None:
+            git("update-index", "--cacheinfo", f"160000,{'2' * 40},vendor")
+
+        self.assert_refused(self.run_apply_step(change), "vendor")
+
+    def test_the_apply_step_checks_the_mode_of_each_path(self) -> None:
+        def link(root: Path, git) -> None:
+            (root / "CMakeLists.txt").unlink()
+            (root / "CMakeLists.txt").symlink_to("forbidden.txt")
+            git("add", "CMakeLists.txt")
+
+        def executable(root: Path, git) -> None:
+            git("update-index", "--chmod=+x", "CMakeLists.txt")
+
+        for name, change in (("link", link), ("executable", executable)):
+            with self.subTest(name):
+                result = self.run_apply_step(change)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("must keep CMakeLists.txt a regular file", result.stdout)
+
+    def test_a_failed_path_listing_stops_the_apply_step(self) -> None:
+        def change(root: Path, git) -> None:
+            (root / "CMakeLists.txt").write_text("version 2\n")
+            git("add", "CMakeLists.txt")
+
+        result = self.run_apply_step(change, fail_listing=True)
+        self.assertEqual(result.returncode, 73, result.stdout + result.stderr)
+
     def test_a_standing_bump_is_kept_only_when_it_is_this_exact_patch(self) -> None:
         # An extra file (or commit) on automation/version-bump changes the
         # patch id or the commit count, so the branch is rewritten.
