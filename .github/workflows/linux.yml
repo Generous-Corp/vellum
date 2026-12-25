@@ -140,7 +140,7 @@ jobs:
           cd "$RUNNER_TEMP" && git clone -q --filter=blob:none https://github.com/Generous-Corp/pulp pulp && cd pulp
           git checkout -q b6b9ec7dcf7e42a2da66449d1a46851fe58a2c72
           git apply --index "$GITHUB_WORKSPACE/.github/closing/pulp.patch"
-          git write-tree; test "$(git write-tree)" = 2bd4515def2fb0dfdafd8ab30a88afdd7449c245
+          git write-tree; test "$(git write-tree)" = efa45b365b5447a1c296da065597e13768e526de
           git diff --cached --stat
           ./setup.sh --ci --deps-only > "$RUNNER_TEMP/setup.log" 2>&1 || { tail -60 "$RUNNER_TEMP/setup.log"; exit 1; }
 
@@ -178,7 +178,7 @@ jobs:
           if [ "${3:-}" = valgrind ]; then limit=1500; export LP_NUM_THREADS=1
             pre=(valgrind --smc-check=all --num-callers=40 --undef-value-errors=no --error-limit=no)
           else export MALLOC_PERTURB_=165; fi
-          for f in CLAP VST3; do for c in "a click" "a drag" "a timer" "an animation frame" "a key"; do for p in "" ", with the plug-in"; do
+          for f in CLAP VST3; do for c in "a click" "a drag" "a timer" "an animation frame" "a key" "a pressed control"; do for p in "" ", with the plug-in"; do
             for _ in $(seq "$2"); do
               rc=0; timeout "$limit" xvfb-run -a "${pre[@]}" "$exe" "a host may close a $f editor inside the editor's own callback" -c "from $c$p" > "$log" 2>&1 || rc=$?
               n=$(grep -acE "Invalid (read|write|free)|Process terminating" "$log" || true); v=pass
@@ -222,7 +222,7 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP/pulp"
           git apply --index "$GITHUB_WORKSPACE/.github/closing/without-hand-over.patch"
-          test "$(git write-tree)" = 9cd8509f3e860d0e4f652214a5a18a56891f6181
+          test "$(git write-tree)" = 8427f9cdd3143188d0273ffb0b690a9f42e4740c
           bash "$RUNNER_TEMP/b.sh" control
           if bash "$RUNNER_TEMP/close.sh" control 1; then echo "CLOSE control passed: this run proves nothing"; exit 1; fi
           echo "CLOSE control failed as it must"

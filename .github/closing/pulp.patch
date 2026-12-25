@@ -409,7 +409,7 @@ index e993c20bba..c551e36ac1 100644
  
  A plain `workflow_dispatch` of `build.yml` tests the bare branch head. A head
 diff --git a/integrations/pulp-vellum/include/pulp/vellum/editor.hpp b/integrations/pulp-vellum/include/pulp/vellum/editor.hpp
-index 33e19ffc98..76fb8d2e95 100644
+index 33e19ffc98..a6d2d46a23 100644
 --- a/integrations/pulp-vellum/include/pulp/vellum/editor.hpp
 +++ b/integrations/pulp-vellum/include/pulp/vellum/editor.hpp
 @@ -46,6 +46,7 @@
@@ -429,7 +429,7 @@ index 33e19ffc98..76fb8d2e95 100644
            keys_after_native_pass_(
                context.query_extension(format::editor_keys_after_native_pass_extension_id) !=
                nullptr) {
-@@ -274,14 +275,33 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+@@ -274,14 +275,36 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
      }
  
    public:
@@ -452,6 +452,9 @@ index 33e19ffc98..76fb8d2e95 100644
 -        *alive_ = false;
          detach();
          invalidate();
++        // Again here: an invalidate() that is still running has not cut them all
++        // off when a callback in it ends this editor.
++        (void)cut_off_views();
 +        *alive_ = false;
 +        if constexpr (offers_session) {
 +            if (root_ != nullptr)
@@ -468,7 +471,7 @@ index 33e19ffc98..76fb8d2e95 100644
      }
  
      /// True when the root reports, through an optional
-@@ -318,16 +338,21 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+@@ -318,16 +341,21 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
          if (host_ == nullptr || handle == nullptr || !supports_parent(parent.kind) || attached_ ||
              closing_)
              return false;
@@ -491,7 +494,7 @@ index 33e19ffc98..76fb8d2e95 100644
          // No editor_first_frame slices here: they time Pulp-UI's synchronous
          // content-first open, which this editor does not do. An editor open is
          // compared across UI layers from editor_attach_begin above to the
-@@ -336,6 +361,8 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+@@ -336,6 +364,8 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
          bool attach_skipped_present = false;
          if constexpr (requires(ViewType& view) { view.editor_opened(); }) {
              root_->editor_opened();
@@ -500,7 +503,7 @@ index 33e19ffc98..76fb8d2e95 100644
              // Present the opened tree before attach returns. A host that
              // takes caller_presents_first_frame painted nothing when it
              // parented the view, so this is the open's only frame; an older
-@@ -347,37 +374,50 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+@@ -347,37 +377,50 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
                      kSkipAttachPresentWhenSettling && first_frame_settle_wanted();
                  if (!attach_skipped_present)
                      host_->present_first_frame();
@@ -558,7 +561,7 @@ index 33e19ffc98..76fb8d2e95 100644
      }
  
      format::EditorSize size() const override {
-@@ -390,10 +430,14 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+@@ -390,10 +433,14 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
          size_ = size;
          if (view_size_)
              format::detail::clamp_to_hints(*view_size_, size_.width, size_.height);
@@ -575,7 +578,7 @@ index 33e19ffc98..76fb8d2e95 100644
      }
  
      format::ViewSize size_hints() const override {
-@@ -410,16 +454,22 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+@@ -410,16 +457,22 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
      void idle() override {
          if (!env_.lifetime_)
              return;
@@ -599,7 +602,7 @@ index 33e19ffc98..76fb8d2e95 100644
          bool published = false;
          for (std::size_t i = 0; i < visual_publish_counts_.size(); ++i) {
              const auto count = visual_feed_->publish_count(i);
-@@ -428,6 +478,12 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+@@ -428,6 +481,12 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
          }
          if (published)
              host_->request_frame();
@@ -612,7 +615,7 @@ index 33e19ffc98..76fb8d2e95 100644
      }
  
      // CLAP hides an editor with a call and leaves its view shown, so the host
-@@ -443,6 +499,7 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+@@ -443,6 +502,7 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
      format::KeyDisposition offer_key(const format::EditorKeyEvent& event) override {
          if (invalidated_ || root_ == nullptr)
              return format::KeyDisposition::forward;
@@ -620,7 +623,7 @@ index 33e19ffc98..76fb8d2e95 100644
          return offer_editor_key(*root_, event, !keys_after_native_pass_);
      }
  
-@@ -461,9 +518,15 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+@@ -461,9 +521,15 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
          explicit Automation(Editor& editor) : editor_(editor) {}
  
          bool capture_png(std::vector<std::uint8_t>& png) override {
@@ -638,7 +641,7 @@ index 33e19ffc98..76fb8d2e95 100644
              return !png.empty();
          }
  
-@@ -494,6 +557,7 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+@@ -494,6 +560,7 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
              if (editor_.root_ == nullptr || editor_.invalidated_)
                  return format::AutomationResult::failure(format::AutomationStatus::no_editor,
                                                           "the editor is closed");
@@ -646,7 +649,7 @@ index 33e19ffc98..76fb8d2e95 100644
              return detail::inject_view_input(*editor_.root_, request_json);
          }
  
-@@ -501,18 +565,23 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+@@ -501,18 +568,23 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
          Editor& editor_;
      };
  
@@ -672,7 +675,7 @@ index 33e19ffc98..76fb8d2e95 100644
      }
  
      // Detaching or destroying the host still sends input to the views: held
-@@ -526,15 +595,27 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+@@ -526,15 +598,27 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
      //  - input to the root itself; see EditorEnv::owner_reachable()
      //  - from remove_child(): on_cancelled of a gesture in progress, the end of
      //    a drag that started in a removed view, and on_detached()
@@ -706,7 +709,7 @@ index 33e19ffc98..76fb8d2e95 100644
      }
  
      // A scripted root offers its session through an optional
-@@ -588,6 +669,7 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+@@ -588,6 +672,7 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
                                view.editor_first_frame_session()
                            } -> std::convertible_to<::vellum::view::ScriptedEditorSession*>;
                        }) {
@@ -714,7 +717,7 @@ index 33e19ffc98..76fb8d2e95 100644
              const std::shared_ptr<bool> alive = alive_;
              const std::uint64_t generation = attach_generation_;
              // Still the attachment this task was queued for: not destroyed,
-@@ -643,6 +725,7 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+@@ -643,6 +728,7 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
          }
      }
  
@@ -722,7 +725,7 @@ index 33e19ffc98..76fb8d2e95 100644
      // Ends a deferred open once the root is ready or its timeout has passed.
      // The timeout is measured from attach and checked from idle, so attach
      // itself resumes only a ready root.
-@@ -653,7 +736,10 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+@@ -653,7 +739,10 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
          if constexpr (requires(ViewType& view) {
                            { view.editor_content_ready() } -> std::convertible_to<bool>;
                        }) {
@@ -733,7 +736,7 @@ index 33e19ffc98..76fb8d2e95 100644
          }
          if (!ready && timeout_applies) {
              std::chrono::milliseconds timeout{500};
-@@ -690,21 +776,41 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+@@ -690,21 +779,41 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
          const bool design = has_design_viewport();
          const auto width = design ? view_size_->design_width : size_.width;
          const auto height = design ? view_size_->design_height : size_.height;
@@ -783,7 +786,7 @@ index 33e19ffc98..76fb8d2e95 100644
      std::unique_ptr<::vellum::view::PluginViewHost> host_;
      Automation automation_{*this};
      std::optional<format::ViewSize> view_size_;
-@@ -715,6 +821,8 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+@@ -715,6 +824,8 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
      bool presentation_pending_ = false;
      bool presentation_resumed_ = false;
      bool attached_ = false;
@@ -1137,22 +1140,23 @@ index 897641332b..4b6eb6f46a 100644
              add_executable(pulp-test-vellum-scripted-wiring test_scripted_editor_wiring.cpp)
              target_include_directories(pulp-test-vellum-scripted-wiring PRIVATE ${PULP_ROOT_DIR}/test)
 diff --git a/integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp b/integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp
-index 9b8fef44cc..7e1fd66313 100644
+index 9b8fef44cc..f44e4d8362 100644
 --- a/integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp
 +++ b/integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp
-@@ -1,9 +1,11 @@
+@@ -1,9 +1,12 @@
  #include "../src/scripted_editor_root.hpp"
  
  #include <catch2/catch_test_macros.hpp>
 +#include <catch2/generators/catch_generators.hpp>
  #include <functional>
++#include <vellum/view/pointer_dispatch.hpp>
  #include <vellum/view/scripted_editor_session.hpp>
  #include <pulp/events/main_thread_dispatcher.hpp>
 +#include <pulp/format/contract_editor_session.hpp>
  #include <pulp/format/editor_assets.hpp>
  #include <pulp/format/editor_prewarm.hpp>
  #include <pulp/format/registry.hpp>
-@@ -126,8 +128,25 @@ struct RecordingSession {
+@@ -126,8 +129,38 @@ struct RecordingSession {
      }
  };
  
@@ -1165,6 +1169,19 @@ index 9b8fef44cc..7e1fd66313 100644
 +
  class RecordingHost final : public ::vellum::view::PluginViewHost {
    public:
++    // With a root, the host holds a press on that root's first view and ends it
++    // as a real host does: with the motion it still has when it detaches, and
++    // with a cancel then or when it is destroyed.
++    explicit RecordingHost(::vellum::view::View* root = nullptr) : root_(root) {
++        if (root_ != nullptr)
++            pressed_.set(root_->child_at(0));
++    }
++    ~RecordingHost() override {
++        if (root_ == nullptr)
++            return;
++        cancel_press();
++        children_at_death = static_cast<int>(root_->child_count());
++    }
 +    bool present_first_frame() override {
 +        editor_call('f');
 +        return true;
@@ -1178,7 +1195,7 @@ index 9b8fef44cc..7e1fd66313 100644
      void publish(::vellum::render::GpuSurface* surface) {
          publish_gpu_surface(surface, surface ? GpuSurfaceState::ready : GpuSurfaceState::pending);
      }
-@@ -136,18 +155,22 @@ class RecordingHost final : public ::vellum::view::PluginViewHost {
+@@ -136,18 +169,27 @@ class RecordingHost final : public ::vellum::view::PluginViewHost {
      }
      void attach_to_parent(::vellum::view::NativeViewHandle parent) override {
          attached = parent == this;
@@ -1188,6 +1205,11 @@ index 9b8fef44cc..7e1fd66313 100644
          return attached;
      }
      void detach() override {
++        if (root_ != nullptr) {
++            if (auto* target = pressed_.live_in(*root_))
++                ::vellum::view::deliver_mouse_drag(*root_, target, {2, 2}, 0, 1);
++            cancel_press();
++        }
          attached = false;
 +        editor_call('d');
      }
@@ -1202,7 +1224,23 @@ index 9b8fef44cc..7e1fd66313 100644
      Size get_size() const override {
          return {};
      }
-@@ -167,6 +190,7 @@ class RecordingHost final : public ::vellum::view::PluginViewHost {
+@@ -163,10 +205,23 @@ class RecordingHost final : public ::vellum::view::PluginViewHost {
+     float aspect_ratio = 0;
+     int cache_releases = 0;
+     bool attached = false;
++    static inline int children_at_death = -1;
++
++  private:
++    void cancel_press() {
++        auto* const target = pressed_.live_in(*root_);
++        pressed_.reset();
++        if (target != nullptr)
++            ::vellum::view::deliver_mouse_cancel(*root_, target, {2, 2}, 0, 1,
++                                                 ::vellum::view::MouseButton::left);
++    }
++    ::vellum::view::View* root_;
++    ::vellum::view::ViewCapture pressed_;
+ };
  
  struct FactoryReset {
      ~FactoryReset() {
@@ -1210,7 +1248,7 @@ index 9b8fef44cc..7e1fd66313 100644
          ::vellum::view::PluginViewHost::clear_factory();
      }
  };
-@@ -220,6 +244,317 @@ TEST_CASE("Scripted root forwards surface replacement and unsubscribes on close"
+@@ -220,6 +275,343 @@ TEST_CASE("Scripted root forwards surface replacement and unsubscribes on close"
      REQUIRE(RecordingSession::attachments.size() == 6);
  }
  
@@ -1430,7 +1468,7 @@ index 9b8fef44cc..7e1fd66313 100644
 +
 +namespace {
 +
-+// Reports when it leaves the tree.
++// Reports when it leaves the tree, and counts the input it gets.
 +class LeavingView final : public ::vellum::view::View {
 +  public:
 +    LeavingView() {
@@ -1442,7 +1480,14 @@ index 9b8fef44cc..7e1fd66313 100644
 +    void on_detached() override {
 +        editor_call('l');
 +    }
++    void on_mouse_drag(::vellum::view::Point) override {
++        ++inputs;
++    }
++    void on_mouse_cancel(::vellum::view::Point) override {
++        ++inputs;
++    }
 +    static inline int live = 0;
++    static inline int inputs = 0;
 +};
 +
 +class LeavingRoot final : public ::vellum::view::View {
@@ -1451,18 +1496,24 @@ index 9b8fef44cc..7e1fd66313 100644
 +        for (int i = 0; i < views; ++i)
 +            add_child(std::make_unique<LeavingView>());
 +    }
++    void editor_closing() {
++        editor_call('c');
++    }
 +    static constexpr int views = 3;
 +};
 +
 +} // namespace
 +
 +// An editor whose plug-in is gone takes its views out of the tree before it
-+// detaches, and a view may hear of that and end the editor. Run this under a
-+// memory checker too: without one, a use of the destroyed editor can pass.
-+TEST_CASE("A view that leaves a closing editor may destroy the editor",
++// detaches, so that they get no more input. The root's editor_closing(), or a
++// view that leaves, may end the editor before all of them are out. Run this
++// under a memory checker too: without one, a use of the destroyed editor can
++// pass.
++TEST_CASE("An editor destroyed while it closes leaves no view behind for the host's input",
 +          "[pulp-vellum][scripted-wiring][close-in-call]") {
-+    const char asked = GENERATE('d', 'x');
-+    const int leaving = GENERATE(1, 2, 3);
++    const char asked = GENERATE('d', 'x', 'n');
++    // Which view that leaves destroys the editor; 0 is editor_closing().
++    const int leaving = GENERATE(0, 1, 2, 3);
 +    CAPTURE(asked, leaving);
 +    FactoryReset reset;
 +    pulp::state::StateStore store;
@@ -1471,19 +1522,29 @@ index 9b8fef44cc..7e1fd66313 100644
 +    Processor processor;
 +    RecordingHost* host = nullptr;
 +    ::vellum::view::PluginViewHost::set_factory(
-+        [&](::vellum::view::View&, const ::vellum::view::PluginViewHost::Options&) {
-+            auto result = std::make_unique<RecordingHost>();
++        [&](::vellum::view::View& root, const ::vellum::view::PluginViewHost::Options&) {
++            auto result = std::make_unique<RecordingHost>(&root);
 +            host = result.get();
 +            return result;
 +        });
 +    REQUIRE(LeavingView::live == 0);
++    LeavingView::inputs = 0;
++    RecordingHost::children_at_death = -1;
 +    auto editor = std::make_unique<pulp::vellum::Editor<LeavingRoot>>(context, processor);
 +    REQUIRE(host);
 +    REQUIRE(editor->attach({.kind = pulp::format::NativeParentKind::cocoa_view, .handle = host}));
++    if (asked == 'n') {
++        // The plug-in is still there, so the press ends in its view. This shows
++        // that the checks below can see input that arrives.
++        editor.reset();
++        CHECK(RecordingHost::children_at_death == LeavingRoot::views);
++        CHECK(LeavingView::inputs > 0);
++        return;
++    }
 +    int left = 0;
 +    int live_when_destroyed = -1;
 +    on_editor_call = [&](char call) {
-+        if (call != 'l' || !editor || ++left != leaving)
++        if (!editor || (leaving == 0 ? call != 'c' : call != 'l' || ++left != leaving))
 +            return;
 +        editor.reset();
 +        live_when_destroyed = LeavingView::live;
@@ -1498,6 +1559,9 @@ index 9b8fef44cc..7e1fd66313 100644
 +    // Every view outlived the editor, and none outlived the call.
 +    CHECK(live_when_destroyed == LeavingRoot::views);
 +    CHECK(LeavingView::live == 0);
++    // The host found no view to send the end of its press to.
++    CHECK(RecordingHost::children_at_death == 0);
++    CHECK(LeavingView::inputs == 0);
 +}
 +
 +TEST_CASE("A host resize that ends in destroying the session stops there",
@@ -1540,10 +1604,10 @@ index 0000000000..93300405fd
 +}
 diff --git a/test/test_editor_formats_x11.cpp b/test/test_editor_formats_x11.cpp
 new file mode 100644
-index 0000000000..5cff7741db
+index 0000000000..1f2baffaa0
 --- /dev/null
 +++ b/test/test_editor_formats_x11.cpp
-@@ -0,0 +1,1165 @@
+@@ -0,0 +1,1234 @@
 +// Scripted editors in both plug-in formats, opened through the real CLAP and VST3
 +// code in a real X11 window, and followed from open to close.
 +//
@@ -1663,8 +1727,15 @@ index 0000000000..5cff7741db
 +    "createTextEditor('field', 'page');"
 +    "setFlex('field', 'height', 60);"
 +    "on('field', 'change', edit);";
++constexpr const char kEditOnDial[] = EDITING_PAGE
++    "createKnob('dial', 'page');"
++    "setFlex('dial', 'width', 400);"
++    "setFlex('dial', 'height', 100);"
++    "bindWidgetToParam('dial', 'Gain');"
++    "on('dial', 'change', edit);";
 +#undef EDITING_PAGE
 +constexpr int kPageX = 240, kPageY = 250;
++constexpr int kDialX = 240, kDialY = 110;
 +
 +class ScriptedProcessor final : public format::Processor {
 +  public:
@@ -1813,6 +1884,7 @@ index 0000000000..5cff7741db
 +        set_mapped(true);
 +    }
 +    ~HostWindow() {
++        let_go();
 +        XDestroyWindow(display_, window_);
 +        XSync(display_, False);
 +        XSetErrorHandler(previous_handler_);
@@ -1913,6 +1985,29 @@ index 0000000000..5cff7741db
 +        XSync(display_, False);
 +    }
 +
++    // A press that lasts until let_go().
++    void press(int at_x, int at_y) {
++        move(at_x, at_y);
++        XTestFakeButtonEvent(display_, 1, True, CurrentTime);
++        XSync(display_, False);
++        pressed_ = true;
++    }
++    void move(int at_x, int at_y) const {
++        Window child = 0;
++        int x = 0, y = 0;
++        XTranslateCoordinates(display_, window_, DefaultRootWindow(display_), at_x, at_y, &x, &y,
++                              &child);
++        XTestFakeMotionEvent(display_, -1, x, y, CurrentTime);
++        XSync(display_, False);
++    }
++    // The button belongs to the server: left down, it is down for the next case.
++    void let_go() {
++        if (!std::exchange(pressed_, false))
++            return;
++        XTestFakeButtonEvent(display_, 1, False, CurrentTime);
++        XSync(display_, False);
++    }
++
 +    // Makes this the active window, as a host does when the user clicks it.
 +    void take_keyboard() {
 +        XSelectInput(display_, window_, StructureNotifyMask | KeyPressMask | KeyReleaseMask);
@@ -1949,6 +2044,7 @@ index 0000000000..5cff7741db
 +    Window window_ = 0;
 +    int width_ = kWidth;
 +    int height_ = kHeight;
++    bool pressed_ = false;
 +    XErrorHandler previous_handler_ = nullptr;
 +};
 +
@@ -1972,6 +2068,8 @@ index 0000000000..5cff7741db
 +    std::function<void()> close_all_on_next_edit;
 +    /// Edits the host heard after it closed the editor.
 +    std::function<int()> late_edits;
++    /// Edits the plug-in began and has not ended.
++    std::function<int()> open_edits;
 +    std::function<bool()> closed;
 +    std::function<void()> close;
 +};
@@ -2144,7 +2242,8 @@ index 0000000000..5cff7741db
 +
 +// The host closes the editor in the callback of an edit, while the editor's own
 +// call that made the edit is still running.
-+void run_closing(const HostSide& side, bool plugin_too, const std::function<void()>& cause) {
++void run_closing(const HostSide& side, bool plugin_too, void (*prepare)(const HostSide&),
++                 void (*cause)(const HostSide&)) {
 +    INFO("format: " << side.format << ", the plug-in goes too: " << plugin_too);
 +    const auto soon = [&](const std::function<bool()>& holds) {
 +        const auto deadline = Clock::now() + std::chrono::seconds(10);
@@ -2156,16 +2255,22 @@ index 0000000000..5cff7741db
 +        const auto picture = side.window->picture();
 +        return is_colour(picture.first, 0, 255) && is_colour(picture.last, 0, 255);
 +    }));
++    if (prepare != nullptr)
++        prepare(side);
 +    if (plugin_too)
 +        side.close_all_on_next_edit();
 +    else
 +        side.close_on_next_edit();
-+    cause();
++    cause(side);
 +    REQUIRE(soon([&] { return side.closed(); }));
 +    CHECK(side.window->editor_size() == std::pair{0, 0});
 +    CHECK(side.loop->empty());
-+    if (!plugin_too)
++    side.window->let_go();
++    if (!plugin_too) {
++        // A host records automation until the edit ends.
++        CHECK(side.open_edits() == 0);
 +        side.set_parameter(0.7);
++    }
 +    side.loop->run_for(std::chrono::milliseconds(200));
 +    CHECK(side.late_edits() == 0);
 +    CHECK(g_x_errors == 0);
@@ -2175,6 +2280,8 @@ index 0000000000..5cff7741db
 +    const char* name;
 +    const char* script;
 +    void (*start)(const HostSide&);
++    /// Before the host is told to close.
++    void (*prepare)(const HostSide&) = nullptr;
 +};
 +constexpr EditCause kEditCauses[] = {
 +    // The second click is already waiting when the first closes the editor.
@@ -2188,12 +2295,25 @@ index 0000000000..5cff7741db
 +    {"an animation frame", kEditOnFrame, [](const HostSide& side) { side.set_parameter(0.5); }},
 +    {"a key", kEditOnKey,
 +     [](const HostSide& side) {
++         side.window->tap(XK_a);
++         side.window->tap(XK_b);
++     },
++     [](const HostSide& side) {
 +         side.window->take_keyboard();
 +         side.window->click(kFieldX, kFieldY);
 +         side.loop->run_for(std::chrono::milliseconds(300));
 +         REQUIRE(!side.window->has_keyboard());
-+         side.window->tap(XK_a);
-+         side.window->tap(XK_b);
++     }},
++    // The button stays down, so the editor closes in the middle of an edit.
++    {"a pressed control", kEditOnDial,
++     [](const HostSide& side) {
++         side.window->move(kDialX, kDialY - 30);
++         side.window->move(kDialX, kDialY - 50);
++     },
++     [](const HostSide& side) {
++         side.window->press(kDialX, kDialY);
++         side.loop->run_for(std::chrono::milliseconds(100));
++         REQUIRE(side.open_edits() == 1);
 +     }},
 +};
 +
@@ -2202,7 +2322,7 @@ index 0000000000..5cff7741db
 +        for (const bool plugin_too : {false, true})
 +            DYNAMIC_SECTION("from " << cause.name << (plugin_too ? ", with the plug-in" : "")) {
 +                with_editor(cause.script, [&](const HostSide& side) {
-+                    run_closing(side, plugin_too, [&] { cause.start(side); });
++                    run_closing(side, plugin_too, cause.prepare, cause.start);
 +                });
 +            }
 +}
@@ -2347,13 +2467,18 @@ index 0000000000..5cff7741db
 +        ++late;
 +        host.on_edit = count_late;
 +    };
-+    double heard = -1.0;
++    struct Heard {
++        double value = -1.0;
++        int open = 0;
++    } heard;
 +    clap_output_events_t from_plugin{};
 +    from_plugin.ctx = &heard;
 +    from_plugin.try_push = [](const clap_output_events_t* self, const clap_event_header_t* event) {
++        auto& to = *static_cast<Heard*>(self->ctx);
 +        if (event->type == CLAP_EVENT_PARAM_VALUE)
-+            *static_cast<double*>(self->ctx) =
-+                reinterpret_cast<const clap_event_param_value*>(event)->value;
++            to.value = reinterpret_cast<const clap_event_param_value*>(event)->value;
++        to.open += event->type == CLAP_EVENT_PARAM_GESTURE_BEGIN;
++        to.open -= event->type == CLAP_EVENT_PARAM_GESTURE_END;
 +        return true;
 +    };
 +    HostSide side;
@@ -2400,7 +2525,11 @@ index 0000000000..5cff7741db
 +            return nullptr;
 +        };
 +        params->flush(plugin, &nothing, &from_plugin);
-+        return heard;
++        return heard.value;
++    };
++    side.open_edits = [&] {
++        side.heard();
++        return heard.open;
 +    };
 +    side.close_on_next_edit = [&] {
 +        host.on_edit = [&] {
@@ -2509,6 +2638,7 @@ index 0000000000..5cff7741db
 +                       public Steinberg::Vst::IComponentHandler {
 +  public:
 +    double heard = -1.0;
++    int open_edits = 0;
 +    std::function<void()> on_edit;
 +
 +    Steinberg::tresult PLUGIN_API getName(Steinberg::Vst::String128 name) override {
@@ -2522,6 +2652,7 @@ index 0000000000..5cff7741db
 +        return Steinberg::kNotImplemented;
 +    }
 +    Steinberg::tresult PLUGIN_API beginEdit(Steinberg::Vst::ParamID) override {
++        ++open_edits;
 +        return Steinberg::kResultOk;
 +    }
 +    Steinberg::tresult PLUGIN_API performEdit(Steinberg::Vst::ParamID,
@@ -2532,6 +2663,7 @@ index 0000000000..5cff7741db
 +        return Steinberg::kResultOk;
 +    }
 +    Steinberg::tresult PLUGIN_API endEdit(Steinberg::Vst::ParamID) override {
++        --open_edits;
 +        return Steinberg::kResultOk;
 +    }
 +    Steinberg::tresult PLUGIN_API restartComponent(Steinberg::int32) override {
@@ -2678,6 +2810,7 @@ index 0000000000..5cff7741db
 +            host.on_edit = count_late;
 +        };
 +    };
++    side.open_edits = [&] { return host.open_edits; };
 +    side.late_edits = [&] { return late; };
 +    side.closed = [&] { return closed; };
 +    side.close = [&] {
