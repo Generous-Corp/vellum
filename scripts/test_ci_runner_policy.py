@@ -4868,6 +4868,7 @@ class NonInteractiveGitTests(unittest.TestCase):
         "Stress parallel text shaping with AddressSanitizer": 30,
         "Install the pinned Emscripten SDK": 60,
         "Build the source-matched browser payload": 20,
+        "Test the browser View library": 20,
         "Prove the installed SDK artifact is reproducible": 40,
         "Prove and install the gpu-runtime package for mirror consumers": 20,
         "Prove the RmlUi SDK archive is reproducible and consumable": 20,
@@ -6975,6 +6976,22 @@ class GpuPackageOffslotTests(unittest.TestCase):
         self.assertIn("      receipt_sha256: ${{ steps.receipt.outputs.sha256 }}\n", self.body)
         self.assertIn('echo "sha256=$sha256" >> "$GITHUB_OUTPUT"', self.body)
         self.assertIn("scripts/gpu_package_receipt.py verify", self.body)
+
+
+class WebViewTestStepTests(unittest.TestCase):
+    def test_a_skipped_test_fails_the_step(self) -> None:
+        workflow = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
+        script = "set -euo pipefail\n" + script_span(
+            run_block(workflow, "Test the browser View library"), "ctest --test-dir", "fi")
+        for output, status, passes in (("Test #1: a ... Passed", 0, True), ("Test #1: a ...***Skipped 0.1 sec", 0, False),
+                                       ("Test #1: a ...***Failed", 8, False)):
+            with self.subTest(output=output), tempfile.TemporaryDirectory() as temporary:
+                fake = Path(temporary) / "ctest"
+                fake.write_text(f"#!/bin/sh\necho '{output}'\nexit {status}\n")
+                fake.chmod(0o755)
+                result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False,
+                                        env={"PATH": f"{temporary}:/usr/bin:/bin", "RUNNER_TEMP": temporary})
+                self.assertEqual(result.returncode == 0, passes, result.stdout + result.stderr)
 
 
 class WebEmsdkPinTests(unittest.TestCase):
