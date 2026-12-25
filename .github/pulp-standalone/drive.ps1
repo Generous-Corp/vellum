@@ -55,6 +55,12 @@ if ($p.HasExited) { $good = $false } else {
   $null = $p.CloseMainWindow(); if (-not $p.WaitForExit(20000)) { Write-Output 'drive: did not close'; $good = $false; $p.Kill() }
 }
 $p.WaitForExit(); Write-Output "drive: $What exit $($p.ExitCode)"; Get-Content $out, $err -Tail 40
+if ($What -ne 'text') {
+  # The knob starts at 0.25: the wheel and the drag must move it, and the next start must show the same value.
+  $value = (Get-Content $out | Where-Object { $_ -match 'value ([0-9.]+)' } | Select-Object -Last 1) -replace '.*value ([0-9.]+).*', '$1'
+  if ($What -eq 'wheel') { Set-Content "$shots\value.txt" $value; if (-not $value -or $value -eq '0.2500') { Write-Output 'drive: the value did not move'; $good = $false } }
+  elseif ($value -ne (Get-Content "$shots\value.txt")) { Write-Output 'drive: the value was not restored'; $good = $false }
+}
 if ($What -eq 'text') {
   $last = Get-Content $out | Where-Object { $_ -match '^text field:' } | Select-Object -Last 1
   Write-Output "drive: last $last"; if ($last -ne 'text field: [Hi a,b 12]') { $good = $false }

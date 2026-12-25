@@ -612,12 +612,13 @@ index 0000000000000000000000000000000000000000..5218e12be436fc9ab9bcc26c41ffe163
 +} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_sdl_platform.cpp b/core/format/src/standalone_contract_editor_sdl_platform.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..ea6e5ed29350f3f7429fdd11daa8e559fe2e3552
+index 0000000000000000000000000000000000000000..4581b5d18ceffc1d5527bb71192d1000e984be5f
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_sdl_platform.cpp
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,95 @@
 +#include "standalone_contract_editor_sdl_platform.hpp"
 +
++#include <pulp/format/editor_host.hpp>
 +#include <pulp/runtime/log.hpp>
 +
 +#include <cstdint>
@@ -712,20 +713,22 @@ index 0000000000000000000000000000000000000000..ea6e5ed29350f3f7429fdd11daa8e559
 +} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_sdl_platform.hpp b/core/format/src/standalone_contract_editor_sdl_platform.hpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..4ab6f2a2f9e0e5baba309d17fb75418225f1bb36
+index 0000000000000000000000000000000000000000..422f592d6ad5dced2928339d42b28145dcc8c5a7
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_sdl_platform.hpp
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,50 @@
 +#pragma once
 +
 +// The contract-editor standalone's SDL display and native window handles.
 +// Private to core/format.
 +
-+#include <pulp/format/editor_host.hpp>
-+
 +#include <SDL3/SDL.h>
 +
 +#include <string>
++
++namespace pulp::format {
++struct NativeParent;
++}
 +
 +namespace pulp::format::detail {
 +

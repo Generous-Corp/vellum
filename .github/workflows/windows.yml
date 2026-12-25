@@ -107,15 +107,16 @@ jobs:
             "$url" --output "$archive"
           printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
           printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$(cygpath -m "$archive")" >> "$GITHUB_ENV"
-      # Main's Windows record is still for the previous Skia. This is the last
-      # commit whose own Windows build was green, with the record that matches.
+      # Main's Windows record is still for the previous Skia, and main's Windows
+      # editor takes no input yet. This tree has the matching record, the Dawn
+      # bootstrap and the Windows editor changes that wait to land.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         if: matrix.mode == 'vellum'
         with:
           persist-credentials: false
-          ref: 11a4030e714165a8c95e2f987c45da62cbe4b11e
+          ref: 5b2cc48a31f0c549004aaea986606c383744cdc3
           path: sdk-src
-      - name: Vellum's SDK from the last green Windows build
+      - name: Vellum's SDK from the Windows editor landing tree
         if: matrix.mode == 'vellum'
         shell: bash
         run: |
