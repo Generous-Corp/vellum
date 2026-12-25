@@ -77,7 +77,8 @@ inline constexpr std::uint64_t kMaxDesignAssetBytes = 256ull * 1024 * 1024;
 /// without needing the target to exist. A symlink (on Windows also a directory
 /// junction) is followed through its own text even when it dangles, `..`
 /// applies to the resolved directory rather than the spelled one, and
-/// components that do not exist are joined as written. An empty result means a symlink loop or an unreadable link.
+/// components that do not exist are joined as written. An empty result means a
+/// link loop or an unreadable link.
 std::filesystem::path resolve_asset_path_components(const std::filesystem::path& path);
 
 /// True when `resolved` (already free of symlinks) lies strictly inside

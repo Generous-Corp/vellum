@@ -656,7 +656,9 @@ FRAMEWORK_TEST(captured_knob_art_through_a_directory_junction_stays_inside_the_d
     // A junction that stays inside still works, and so does a design that is
     // itself opened through one.
     CHECK(loads("alias/disc.png", fixture.design));
-    CHECK(loads("bare/disc.png", fixture.design));
+    // PowerShell stores long names, while the temporary directory may be spelled
+    // with short ones (RUNNER~1), so the design is opened by its long name.
+    CHECK(loads("bare/disc.png", fs::canonical(fixture.design)));
     CHECK(loads((fixture.design / "alias" / "disc.png").string(), fixture.design));
     CHECK(loads("art/disc.png", opened));
     CHECK(!loads("out/disc.png", opened));
