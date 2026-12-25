@@ -41,7 +41,9 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import check_release_hooks  # noqa: E402
 import pinned_cmake  # noqa: E402
+import provider_exports  # noqa: E402
 from install_core import (  # noqa: E402
     InstallError, NATIVE_HOST_FILES, NATIVE_HOST_IMAGES, RUNTIME_IMAGES_MANIFEST,
     declared_runtime_images, runtime_images,
@@ -58,7 +60,7 @@ from sdk_native_binaries import (  # noqa: E402,F401  (re-exported for the tests
 
 
 REPO = SCRIPT_DIR.parent
-FRAMEWORK_VERSION = "0.2.12"
+FRAMEWORK_VERSION = "0.2.13"
 CLI_VERSION = FRAMEWORK_VERSION
 CLI_API = 1
 METADATA_SCHEMA = "vellum.sdk-artifact.v1"
@@ -425,6 +427,7 @@ def check_profile_install(install_tree: Path, profile: SdkProfile, target: str) 
     Every profile installs the GPU renderer and the landed mirror's units and
     carries none of RmlUi's own files; the native application profile also
     installs the authoring runtime, the app host and the VellumRmlUi package.
+    No native file may carry a development hook.
     """
 
     images = installed_runtime_images(install_tree, target)
@@ -453,6 +456,8 @@ def check_profile_install(install_tree: Path, profile: SdkProfile, target: str) 
         raise ArtifactError(
             "--skia-archive build did not install the VellumRmlUi package: " + ", ".join(missing)
         )
+    if problems := check_release_hooks.problems([install_tree]):
+        raise ArtifactError("SDK is not fit for release: " + "; ".join(problems))
 
 
 def copy_web_payload(source: Path, destination: Path, commit: str) -> None:
@@ -1304,6 +1309,8 @@ def build(args: argparse.Namespace) -> dict[str, object]:
                 )) if path.is_file() and not path.is_symlink())
                 run([strip_tool, "-S", str(provider_binary)])
                 normalize_darwin_binaries(install_tree, commit, target, profile)
+                if problems := provider_exports.release_problems(provider_binary):
+                    raise ArtifactError("SDK is not fit for release: " + "; ".join(problems))
             if profile:
                 check_profile_install(install_tree, profile, target)
             metadata = copy_payload(

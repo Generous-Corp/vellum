@@ -178,6 +178,7 @@
       "vellum.framework.web-view",
       "vellum.framework.web-view-backend-stub",
       "vellum.framework.web-view-header-consumer",
+      "vellum.framework.wheel-scroll",
       "vellum.framework.widget-bridge",
       "vellum.framework.widget-bridge-param-model",
       "vellum.framework.win-plugin-input-router",
@@ -225,6 +226,7 @@
       "vellum.pointer-router",
       "vellum.provenance-retirement",
       "vellum.provider-exports",
+      "vellum.release-hooks",
       "vellum.render-cache",
       "vellum.rendered-tree-materializer",
       "vellum.renderer-lock-drift",
@@ -452,6 +454,7 @@
       "vellum.provider-dead-strip",
       "vellum.provider-exports-in-tree",
       "vellum.provider-release-symbols",
+      "vellum.release-hooks-in-tree",
       "vellum.rmlui.cpu-blend-control",
       "vellum.rmlui.cpu-vs-metal",
       "vellum.rmlui.first-frame-transform",
@@ -1099,6 +1102,14 @@
     "vellum.provider-release-symbols": [
       "cmake/VellumSkiaDawn.cmake",
       "graphics/tests/test_provider_release_symbols.py"
+    ],
+    "vellum.release-hooks-in-tree": [
+      "framework/core/render/src/skp_capture.cpp",
+      "framework/core/view/src/widget_bridge.cpp",
+      "framework/core/view/src/widget_bridge/platform_services_api.cpp",
+      "scripts/check_release_hooks.py",
+      "tools/mirror/VellumMirror.cmake",
+      "tools/mirror/mirror_package.py"
     ],
     "vellum.rmlui.cpu-bench": [
       "rmlui/tests/cpu_bench.cpp",

@@ -13,6 +13,7 @@
 #include <vellum/runtime/trace.hpp>
 #include <vellum/view/widgets.hpp>
 #include <vellum/view/ui_components.hpp>
+#include <vellum/view/view_lifecycle.hpp>
 #include <vellum/view/continuous_frames.hpp>
 #include <vellum/view/text_editor.hpp>
 #include <vellum/view/modal.hpp>
@@ -32,7 +33,7 @@
 // Keeps an Objective-C receiver alive until the end of the enclosing scope. An
 // input method calls into plug-in code, which may close the editor and so
 // release the view's last owner; the method then returns through a view that
-// must still exist.
+// must still exist. The script and the views are kept as long (`EditorCallScope`).
 namespace {
 struct ScopedKeepAlive {
 #if __has_feature(objc_arc)
@@ -43,6 +44,7 @@ struct ScopedKeepAlive {
     ~ScopedKeepAlive() { [object_ release]; }
     id object_;
 #endif
+    vellum::view::EditorCallScope call_;
     ScopedKeepAlive(const ScopedKeepAlive&) = delete;
     ScopedKeepAlive& operator=(const ScopedKeepAlive&) = delete;
 };
@@ -1395,6 +1397,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
     self.animationTimer = [NSTimer scheduledTimerWithTimeInterval:1.0/60.0
         repeats:YES block:^(NSTimer* timer) {
             (void)timer;
+            const ScopedKeepAlive keep_alive(self);
             if (!self.frameClock && ![self animationTimerHasWork]) {
                 [self.animationTimer invalidate];
                 self.animationTimer = nil;
@@ -1406,7 +1409,9 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
                 // animating, and every tick repaints below.
                 auto tick = vellum::view::begin_host_frame(
                     self.rootView, *self.frameClock, *self.framePump, now, /*needs_repaint=*/true);
-                vellum::view::advance_host_frame(self.rootView, *self.frameClock, tick.dt);
+                if (tick.closed ||
+                    !vellum::view::advance_host_frame(self.rootView, *self.frameClock, tick.dt))
+                    return;
             } else if (self.rootView) {
                 self.rootView->advance_gesture_recognizers();
             }
@@ -1491,6 +1496,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 }
 
 - (void)setFrameSize:(NSSize)newSize {
+    const ScopedKeepAlive keep_alive(self);
     [super setFrameSize:newSize];
     // AppKit resizes us during a window resize. Push the new
     // bounds into the root View immediately and relayout so hit testing,
@@ -1617,8 +1623,8 @@ public:
                 root_.set_bounds({0, 0, w, h});
                 root_.layout_children();
                 [view_ setNeedsDisplay:YES];
-                if (resize_callback_) {
-                    resize_callback_(
+                if (const auto resized = resize_callback_) {
+                    resized(
                         static_cast<uint32_t>(std::max(0.0f, w)),
                         static_cast<uint32_t>(std::max(0.0f, h)));
                 }
@@ -1766,7 +1772,9 @@ public:
             // loop.)
             idle_timer_ = [NSTimer timerWithTimeInterval:1.0/30.0
                 repeats:YES block:^(NSTimer*) {
-                    if (idle_callback_) idle_callback_();
+                    const vellum::view::EditorCallScope call;
+                    // A copy: the callback may close the window and this host.
+                    if (const auto idle = idle_callback_) idle();
                 }];
             [[NSRunLoop currentRunLoop] addTimer:idle_timer_
                                          forMode:NSRunLoopCommonModes];
@@ -1843,10 +1851,12 @@ public:
         @autoreleasepool {
             root_.set_frame_clock(&frame_clock_);
 
-            // arm the dirty tracker for the first frame and
-            // optionally enable debug-printing of the per-frame union rect.
+            // arm the dirty tracker for the first frame and, in a build with
+            // development hooks, optionally enable debug-printing of the
+            // per-frame union rect.
             tracker_.invalidate_all();
             tracker_.set_viewport(options.width, options.height);
+#if VELLUM_DEV_HOOKS
             if (const char* env = std::getenv("PULP_PARTIAL_RENDERING_DEBUG")) {
                 partial_rendering_debug_ = (env[0] == '1');
             }
@@ -1859,6 +1869,7 @@ public:
             }
             test_pointer_drag_ = mac_test_drag::parse_test_pointer_drag(
                 std::getenv("PULP_TEST_POINTER_DRAG"));
+#endif // VELLUM_DEV_HOOKS
             NSRect frame = NSMakeRect(100, 100, options.width, options.height);
 
             // Shared NSWindow construction (style, released-when-closed,
@@ -2692,9 +2703,9 @@ private:
             root_.set_bounds(desired_root_bounds);
             root_.layout_children();
         }
-        if (resize_callback_) {
+        if (const auto resized = resize_callback_) {
             auto alive_token = render_dispatch_alive_;
-            resize_callback_(
+            resized(
                 static_cast<uint32_t>(std::max(0.0f, width)),
                 static_cast<uint32_t>(std::max(0.0f, height)));
             if (!alive_token || !alive_token->load(std::memory_order_acquire))
@@ -3058,6 +3069,7 @@ private:
 #endif
                     const std::shared_ptr<vellum::view::FrameClock> clock =
                         self->frame_clock_holder_;
+                    const vellum::view::EditorCallScope call;
                     const auto host_alive = [&alive_token] {
                         return alive_token && alive_token->load(std::memory_order_acquire);
                     };
@@ -3106,8 +3118,8 @@ private:
                     // Pump idle FIRST so JS rAF callbacks fire (and any
                     // request_repaint they trigger arms needs_repaint_)
                     // before we evaluate whether to render this frame.
-                    if (self->idle_callback_) {
-                        self->idle_callback_();
+                    if (const auto idle = self->idle_callback_) {
+                        idle();
                         if (!alive_token || !alive_token->load(std::memory_order_acquire) || self->close_state_.closed())
                             return;
                     }

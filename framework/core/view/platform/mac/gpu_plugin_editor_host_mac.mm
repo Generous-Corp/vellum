@@ -5,6 +5,7 @@
 #include <vellum/view/modal.hpp>
 #include <vellum/view/plugin_key_routing.hpp>
 #include <vellum/view/ui_components.hpp>
+#include <vellum/view/view_lifecycle.hpp>
 #include <vellum/view/script_event_dispatch.hpp>
 #include <vellum/view/accessibility.hpp>
 #include <vellum/view/text_accessibility.hpp>
@@ -139,7 +140,7 @@ void add_method(Class cls, SEL selector, const char* return_type, id block) {
 // Keeps an Objective-C receiver alive until the end of the enclosing scope. An
 // input method calls into plug-in code, which may close the editor and so
 // release the view's last owner; the method then returns through a view that
-// must still exist.
+// must still exist. The script and the views are kept as long (`EditorCallScope`).
 namespace {
 std::atomic<std::uint64_t> text_warms{0};
 std::atomic<std::uint64_t> host_classes{0};
@@ -155,6 +156,7 @@ struct ScopedKeepAlive {
     ~ScopedKeepAlive() { [object_ release]; }
     id object_;
 #endif
+    vellum::view::EditorCallScope call_;
     ScopedKeepAlive(const ScopedKeepAlive&) = delete;
     ScopedKeepAlive& operator=(const ScopedKeepAlive&) = delete;
 };
@@ -732,13 +734,18 @@ public:
         // frame on the main run loop (see queue_paint()).
         view_.repaintBlock = ^{ this->queue_paint(); };
         view_.backingChangedBlock = ^{ this->handle_backing_change(); };
+        // The step that failed when no GPU comes up, for the log line below.
+        const char* failed_step = "test_fault";
         if (wants_gpu && gpu_init_failure_for_testing() != GpuInitFailure::create) {
             std::string proc_error;
-            if (gpu_runtime::ensure_editor_dawn_procs(&proc_error))
+            failed_step = "create_dawn_null";
+            if (gpu_runtime::ensure_editor_dawn_procs(&proc_error)) {
                 gpu_ = render::GpuSurface::create_dawn();
-            else
+            } else {
+                failed_step = "dawn_procs";
                 runtime::log_error("Plug-in editor: no GPU painting, Dawn is not available: {}",
                                    proc_error);
+            }
         }
         if (gpu_) {
             render::GpuSurface::Config c;
@@ -750,6 +757,7 @@ public:
             c.native_surface_handle =
                 o.offscreen ? nullptr : (__bridge void*)view_.metalLayer;
             const bool initialized = gpu_->initialize(c);
+            failed_step = initialized ? "test_fault" : "initialize";
             const bool fail_after_surface =
                 initialized && gpu_init_failure_for_testing() == GpuInitFailure::after_surface;
             if (fail_after_surface)
@@ -762,6 +770,7 @@ public:
                 skia_ = render::SkiaSurface::create(*gpu_, sc);
                 graphite_surface_creation_ms_ = std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - graphite_start).count();
+                failed_step = skia_ ? "skia_unavailable" : "skia_create_null";
             }
         }
         if (gpu_ && skia_ && skia_->is_available()) {
@@ -777,7 +786,8 @@ public:
             // process: every later editor would fail the same way.
             static std::atomic<bool> fallback_logged{false};
             if (wants_gpu && !fallback_logged.exchange(true))
-                runtime::log_warn("[plugin-gpu-host] gpu init failed falling_back=cpu-paint");
+                runtime::log_warn("[plugin-gpu-host] gpu init failed reason={} falling_back=cpu-paint",
+                                  failed_step);
             // However it got here, a root that needs the GPU says it has none.
             if (root_.requires_gpu_host()) show_gpu_unavailable_notice();
         }
@@ -1594,6 +1604,7 @@ public:
     // Callbacks may throw or destroy this host, as in run_queued_paint().
     void run_frame_tick(const std::shared_ptr<std::atomic<bool>>& alive, std::uint64_t generation,
                         double frame_time) {
+        const EditorCallScope call;
         frame_tick_queued_.store(false, std::memory_order_release);
         if (!frame_link_.is_open()) return;
 #if __has_feature(objc_arc)
