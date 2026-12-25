@@ -25,9 +25,11 @@ namespace {
 using namespace vellum::view;
 using namespace framework_test;
 
+// Runs about 400 times. The editor's timer ticks every 17 ms; three rounds of
+// the loop at least, for a Mac that wakes it late.
 void run_frames() {
-    NSDate* end = [NSDate dateWithTimeIntervalSinceNow:0.08];
-    while (end.timeIntervalSinceNow > 0)
+    NSDate* end = [NSDate dateWithTimeIntervalSinceNow:0.03];
+    for (int round = 0; round < 3 || end.timeIntervalSinceNow > 0; ++round)
         @autoreleasepool {
             [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
                                      beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
