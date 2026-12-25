@@ -236,7 +236,7 @@ jobs:
     if: "contains(github.event.head_commit.message, '[smoke]')"
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    env: { PULP_VERSION: 1.309.0 }
+    env: { PULP_VERSION: 1.310.0 }
     strategy:
       fail-fast: false
       matrix:
@@ -260,7 +260,7 @@ jobs:
     if: "contains(github.event.head_commit.message, '[smoke]')"
     runs-on: macos-15
     timeout-minutes: 45
-    env: { PULP_VERSION: 1.309.0 }
+    env: { PULP_VERSION: 1.310.0 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { persist-credentials: false }
@@ -269,7 +269,7 @@ jobs:
     if: "contains(github.event.head_commit.message, '[smoke]')"
     runs-on: windows-latest
     timeout-minutes: 60
-    env: { PULP_VERSION: 1.309.0 }
+    env: { PULP_VERSION: 1.310.0 }
     strategy: { fail-fast: false, matrix: { c: [''] } }
     name: smoke windows ${{ matrix.c }}
     steps:
@@ -277,6 +277,9 @@ jobs:
         with: { persist-credentials: false }
       - shell: powershell
         run: |
+          $e = $env:RUNNER_ENVIRONMENT; $env:RUNNER_ENVIRONMENT = ''
+          powershell -NoProfile -File .github\pulp-sdk-gaps\smoke\tools\ci\published_sdk_smoke.ps1; "without a hosted runner: exit $LASTEXITCODE"
+          $env:RUNNER_ENVIRONMENT = $e
           choco install nsis -y --no-progress
           if ('${{ matrix.c }}') {
             $u = 'https://github.com/Generous-Corp/pulp/releases/download/v1.309.0'; New-Item -ItemType Directory C:\a | Out-Null

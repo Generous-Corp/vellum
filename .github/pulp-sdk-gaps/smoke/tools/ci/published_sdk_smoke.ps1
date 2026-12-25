@@ -10,6 +10,11 @@
 #
 # PULP_SMOKE_CLI and PULP_SMOKE_SDK, the paths of two release archives, test a
 # release that is not published yet: they replace the page's install line.
+#
+# It installs Pulp and the plug-ins, so it runs only on a GitHub-hosted runner.
+if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or -not $env:RUNNER_TEMP) {
+    Write-Host 'error: this test installs software; it runs only on a GitHub-hosted runner'; exit 1
+}
 $ErrorActionPreference = 'Continue'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $page = Join-Path $root 'docs\guides\platforms\windows-sdk.md'
@@ -29,6 +34,8 @@ $env:Path = @("$env:SystemRoot\System32", $env:SystemRoot, "$env:SystemRoot\Syst
 foreach ($hidden in 'python', 'ninja', 'cl', 'makensis') {
     if (Get-Command $hidden -ErrorAction SilentlyContinue) { Write-Error "$hidden is still on PATH"; exit 1 }
 }
+& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property displayName
+$env:GIT_CONFIG_GLOBAL = Join-Path $env:RUNNER_TEMP 'published-sdk-gitconfig'
 git config --global user.name 'Pulp smoke'
 git config --global user.email 'smoke@example.invalid'
 
@@ -83,7 +90,9 @@ foreach ($kind in 'VST3', 'CLAP') {
     }
 }
 # A .clap has no bundle for its runtime files, and stops its host without them.
-foreach ($record in Get-ChildItem build-ship\CLAP -Filter *.pulp-build-info.json) {
+$records = Get-ChildItem build-ship\CLAP -Filter *.pulp-build-info.json -ErrorAction SilentlyContinue
+if (-not $records) { Write-Error 'no build record in build-ship\CLAP'; exit 1 }
+foreach ($record in $records) {
     $clap = $record.Name -replace '\.pulp-build-info\.json$', '.clap'
     $installed = Get-ChildItem "$env:CommonProgramFiles\CLAP" -Recurse -Filter $clap | Select-Object -First 1
     if (-not $installed) { Write-Error "the installer left out $clap"; exit 1 }

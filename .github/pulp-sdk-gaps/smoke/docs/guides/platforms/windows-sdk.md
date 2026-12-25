@@ -9,8 +9,8 @@ with the latest release.
 ## 1. Install the tools
 
 - Windows 10 version 1903 or later, x64
-- [Visual Studio 2022](https://visualstudio.microsoft.com/downloads/) or its
-  Build Tools, with the **Desktop development with C++** workload
+- [Visual Studio 2022 or later](https://visualstudio.microsoft.com/downloads/),
+  or its Build Tools, with the **Desktop development with C++** workload
 - Git, CMake 3.24 or later, and NSIS if you want to make an installer:
 
 ```text

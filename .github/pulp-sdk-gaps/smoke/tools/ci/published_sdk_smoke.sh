@@ -9,7 +9,8 @@
 #   docker run --rm -v "$PWD:/pulp:ro" ubuntu:24.04 \
 #       bash /pulp/tools/ci/published_sdk_smoke.sh ubuntu
 #
-# On macOS run it on a hosted runner: it installs into $HOME.
+# The macOS case runs only on a GitHub-hosted runner, because it installs into
+# $HOME. The Linux cases also run in a container, as above.
 #
 # PULP_VERSION picks a version; the default is the latest published release.
 # PULP_SMOKE_CLI and PULP_SMOKE_SDK, the paths of two release archives, test a
@@ -19,6 +20,12 @@ set -euo pipefail
 distro=${1:?usage: published_sdk_smoke.sh ubuntu|fedora|arch|macos}
 root=$(cd "$(dirname "$0")/../.." && pwd)
 guide=$root/docs/guides/platforms/linux.md
+
+if [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] &&
+    { [ "$distro" = macos ] || [ ! -e /.dockerenv ]; }; then
+    echo "error: this test installs software; it runs only on a GitHub-hosted runner, and for Linux also in a Docker container" >&2
+    exit 1
+fi
 
 # The container has no curl; the installer needs it, the guide's reader has it.
 case $distro in
@@ -52,6 +59,7 @@ echo "== install Pulp"
 sh "$root/tools/install/install.sh"
 export PATH="$HOME/.pulp/bin:$PATH"
 pulp version
+GIT_CONFIG_GLOBAL=$(mktemp); export GIT_CONFIG_GLOBAL
 git config --global user.name "Pulp smoke"
 git config --global user.email smoke@example.invalid
 
