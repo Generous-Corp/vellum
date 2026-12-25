@@ -202,18 +202,22 @@ public:
     bool is_attached() const noexcept override { return attached_; }
 
     void detach() override {
+        const EditorCallScope call;
 #if SK_MILESTONE >= 160
         retry_.cancel();
 #endif
         if (!display_ || !window_ || !attached_) return;
         const IgnoreXErrors ignore(display_);
         screen_reader_.close();
-        if (!release_key_focus() || !abandon_input()) return;
+        // A callback may have detached or destroyed this host already.
+        if (!release_key_focus() || !abandon_input() || !attached_) return;
         return_keyboard();
         XUnmapWindow(display_, window_);
         XReparentWindow(display_, window_, DefaultRootWindow(display_), 0, 0);
         XFlush(display_);
         attached_ = false;
+        // The leave event of the unmapped window reaches no view.
+        hover_ended_ = true;
         // No later tick is certain, so this waits for the last frame.
         if (skia_ && !gpu_lost()) skia_->wait_for_submitted_work();
         became_hidden();
@@ -351,6 +355,10 @@ private:
     bool drain_x_events() {
         const IgnoreXErrors ignore(display_);
         const auto alive = pointer_.alive_token();
+        if (attached_ && std::exchange(hover_ended_, false)) {
+            pointer_left();
+            if (!*alive) return false;
+        }
         while (XPending(display_)) {
             XEvent event{};
             XNextEvent(display_, &event);
@@ -758,12 +766,12 @@ private:
             // In a DAW only a Control chord may be the editor's own shortcut.
             offer.offer_global_hook = owns_keyboard_ || is_main_modifier(modifiers);
             const auto answer = route_plugin_key(root_, offer);
-            if (!*alive) return;
+            if (!*alive || !attached_) return;
             // Alt with a letter opens a menu; AltGr is another modifier.
             taken = answer == PluginKeyDisposition::consumed ||
                     (answer == PluginKeyDisposition::insert_as_text && down &&
                      (modifiers & kModAlt) == 0 && type_text(event));
-            if (!*alive) return;
+            if (!*alive || !attached_) return;
         }
         taken_keys_[code] = down && (taken || press_taken);
         if (press_taken || (down && taken)) {
@@ -1002,6 +1010,7 @@ private:
     ClickCounter clicks_;
     const bool owns_keyboard_;
     bool keyboard_borrowed_ = false;
+    bool hover_ended_ = false;  // by a detach, not yet told to the views
     bool keys_selected_ = false;
     X11TextInput text_input_;
     // Compared only, never used: either view may be gone.

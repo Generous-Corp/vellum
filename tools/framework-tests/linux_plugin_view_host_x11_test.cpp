@@ -937,8 +937,8 @@ FRAMEWORK_TEST(x11_a_press_a_drag_a_release_or_a_key_may_destroy_the_editor) {
 // An owner that closes the editor in a callback hands the script and the views
 // to EditorCallScope::release(). They live until the host's call returns.
 FRAMEWORK_TEST(x11_what_a_callback_closes_lives_until_the_call_returns) {
-    enum class From { event, event_in_a_tick, idle };
-    for (const From from : {From::event, From::event_in_a_tick, From::idle}) {
+    enum class From { event, event_in_a_tick, idle, detach };
+    for (const From from : {From::event, From::event_in_a_tick, From::idle, From::detach}) {
         Display* display = open_input_display();
         if (!display) return;
         Editor editor(display);
@@ -955,9 +955,17 @@ FRAMEWORK_TEST(x11_what_a_callback_closes_lives_until_the_call_returns) {
         if (from == From::idle)
             editor.host->set_idle_callback(close);
         else
-            pad->on_pointer_event = [&](const vellum::view::MouseEvent&) { close(); };
+            pad->on_pointer_event = [&](const vellum::view::MouseEvent& event) {
+                // Detaching cancels the press that is held.
+                if (from != From::detach || event.is_cancelled) close();
+            };
         XTestFakeMotionEvent(display, DefaultScreen(display), 190, 160, CurrentTime);
         XTestFakeButtonEvent(display, 1, True, CurrentTime);
+        if (from == From::detach) {
+            editor.settle();
+            CHECK(editor.host != nullptr);
+            editor.host->detach();
+        }
         XTestFakeButtonEvent(display, 1, False, CurrentTime);
         XSync(display, False);
         for (int i = 0; i < 20 && editor.host; ++i) {
@@ -1006,6 +1014,25 @@ FRAMEWORK_TEST(x11_a_closed_editor_gets_no_queued_input) {
     CHECK(closed);
     CHECK(late == 0);
     CHECK(editor.root.frame_clock() == nullptr);
+}
+
+// The pointer can leave while the editor is out of the DAW's window.
+FRAMEWORK_TEST(x11_a_detached_editor_keeps_no_hover) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* pad = editor.add<vellum::view::View>({0, 0, 400, 300});
+    XTestFakeMotionEvent(display, DefaultScreen(display), 190, 160, CurrentTime);
+    editor.settle();
+    CHECK(pad->is_hovered());
+    editor.host->detach();
+    editor.settle();
+    XTestFakeMotionEvent(display, DefaultScreen(display), 1, 1, CurrentTime);
+    XSync(display, False);
+    CHECK(editor.host->try_attach_to_parent(
+        reinterpret_cast<void*>(static_cast<uintptr_t>(editor.daw))));
+    editor.settle();
+    CHECK(!pad->is_hovered());
 }
 
 FRAMEWORK_TEST(x11_a_resize_callback_may_destroy_the_editor) {
