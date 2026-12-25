@@ -3160,10 +3160,10 @@ index 0000000000000000000000000000000000000000..c7d2e8d2edb5b4dcb4c447692ef077b5
 +}
 diff --git a/test/test_standalone_contract_editor_sdl_native.cpp b/test/test_standalone_contract_editor_sdl_native.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..b694fc246a40fe728b29000a0cac62361d644125
+index 0000000000000000000000000000000000000000..b6fbcc2ac1019303c45d001b73626347f3f265d3
 --- /dev/null
 +++ b/test/test_standalone_contract_editor_sdl_native.cpp
-@@ -0,0 +1,558 @@
+@@ -0,0 +1,571 @@
 +// test_standalone_contract_editor_sdl_native.cpp: the contract editor's SDL
 +// window on a real display with a real child window in it. The
 +// child treats the keyboard as an editor that owns it does: on Linux it takes
@@ -3650,6 +3650,19 @@ index 0000000000000000000000000000000000000000..b694fc246a40fe728b29000a0cac6236
 +#if defined(_WIN32)
 +        {"the menu item opens the settings", [] { g_open_child->choose_settings(); },
 +#else
++        // The window has grown: its strip may be below the screen, where the
++        // pointer cannot reach.
++        {"the window is wholly on screen", [&] { SDL_SetWindowPosition(window, 0, 0); },
++         [&] {
++             int x = 0, y = 0, w = 0, h = 0;
++             SDL_Rect screen{};
++             SDL_GetWindowPosition(window, &x, &y);
++             SDL_GetWindowSize(window, &w, &h);
++             SDL_GetDisplayBounds(SDL_GetDisplayForWindow(window), &screen);
++             std::fprintf(stderr, "window %d,%d %dx%d on a %dx%d screen\n", x, y, w, h,
++                          screen.w, screen.h);
++             return y + h <= screen.y + screen.h && x + w <= screen.x + screen.w;
++         }},
 +        {"the strip's button opens the settings",
 +         [&] {
 +             int w = 0, h = 0;
