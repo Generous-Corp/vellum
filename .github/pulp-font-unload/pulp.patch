@@ -696,10 +696,10 @@ index faa6cfadf7ffc2bfd5732f668c84196ac6546d51..b3be549073b2a9ad0e43285b89f8878c
  
  void ViewBridge::resize(uint32_t width, uint32_t height) {
 diff --git a/test/cmake/canvas_text_tests.cmake b/test/cmake/canvas_text_tests.cmake
-index fa2f2791ee2e5ad6cd85249098b7b93227d62074..940b3f80bad32ab7bad61365dab4baf92d7de102 100644
+index fa2f2791ee2e5ad6cd85249098b7b93227d62074..a95e199f255a834a64cd089237e650c16356e648 100644
 --- a/test/cmake/canvas_text_tests.cmake
 +++ b/test/cmake/canvas_text_tests.cmake
-@@ -51,6 +51,15 @@ if(PULP_HAS_SKIA)
+@@ -51,6 +51,17 @@ if(PULP_HAS_SKIA)
          LIBRARIES pulp::canvas)
  endif()
  
@@ -710,16 +710,18 @@ index fa2f2791ee2e5ad6cd85249098b7b93227d62074..940b3f80bad32ab7bad61365dab4baf9
 +        LIBRARIES pulp::canvas
 +        COMPILE_DEFINITIONS
 +            PULP_TEST_FONT_PATH="${CMAKE_SOURCE_DIR}/external/fonts/Inter-Regular.ttf")
++    # The release test shapes text, which needs ICU data beside it on Windows.
++    pulp_stage_skia_icu_data(pulp-test-group-canvas-text)
 +endif()
 +
  # UAX #29-lite cluster_step.
  pulp_add_test_suite(pulp-test-cluster-step GROUP pulp-test-group-canvas-text
      LIBRARIES pulp::canvas)
 diff --git a/test/cmake/core_audio_platform_format_tests.cmake b/test/cmake/core_audio_platform_format_tests.cmake
-index 8469a64c51f3035bc9093d3b3dc9b103cfa05b37..c25fc740aa94bbb0d912745449c9e831e96bb70a 100644
+index 8469a64c51f3035bc9093d3b3dc9b103cfa05b37..552223e638e74d145144002af5e5fbaf3c298b1d 100644
 --- a/test/cmake/core_audio_platform_format_tests.cmake
 +++ b/test/cmake/core_audio_platform_format_tests.cmake
-@@ -608,6 +608,26 @@ if(PULP_HAS_CLAP)
+@@ -608,6 +608,28 @@ if(PULP_HAS_CLAP)
              LABELS "format;clap" TIMEOUT 60)
      endif()
  
@@ -738,6 +740,8 @@ index 8469a64c51f3035bc9093d3b3dc9b103cfa05b37..c25fc740aa94bbb0d912745449c9e831
 +            ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/font_unload/font_unload_host.cpp)
 +        target_link_libraries(pulp-test-font-unload-host PRIVATE clap)
 +        add_dependencies(pulp-test-font-unload-host pulp-test-font-unload-clap)
++        # The plug-in shapes text, which needs ICU data beside its module.
++        pulp_stage_skia_icu_data(pulp-test-font-unload-clap)
 +        add_test(NAME font-unload-windows
 +            COMMAND pulp-test-font-unload-host $<TARGET_FILE:pulp-test-font-unload-clap>)
 +        set_tests_properties(font-unload-windows PROPERTIES LABELS "format;clap" TIMEOUT 120)
