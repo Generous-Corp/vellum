@@ -1,11 +1,23 @@
 #include "framework_test.hpp"
+#include "x11_display.hpp"
 
+#include <vellum/view/frame_clock.hpp>
 #include <vellum/view/plugin_view_host.hpp>
+#include <vellum/view/text_editor.hpp>
+#include <vellum/view/ui_components.hpp>
 #include <vellum/view/view.hpp>
 
 #include <X11/Xlib.h>
+#include <X11/cursorfont.h>
+#include <X11/extensions/Xfixes.h>
+#include <X11/extensions/XTest.h>
+#include <X11/keysym.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <cstdlib>
+#include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -14,6 +26,11 @@
 namespace {
 
 using vellum::view::PluginViewHost;
+
+// Xvfb resets when its last client leaves and refuses connections meanwhile, so
+// the next case would skip. One connection stays open across the cases.
+[[maybe_unused]] Display* const keep_server_alive =
+    framework_test::open_x_display();
 
 FRAMEWORK_TEST(x11_child_attaches_resizes_and_maps) {
     Display* display = XOpenDisplay(nullptr);
@@ -124,8 +141,921 @@ FRAMEWORK_TEST(x11_stale_resize_echo_is_not_reported) {
     XCloseDisplay(display);
 }
 
+// Input tests. The X server generates every event through XTest, and reaches
+// the editor inside a window the "DAW" (this test's own connection) owns.
+
+struct Probe : vellum::view::View {
+    std::vector<vellum::view::MouseEvent> events;
+    void on_mouse_event(const vellum::view::MouseEvent& event) override { events.push_back(event); }
+
+    std::vector<vellum::view::MouseEvent> of(vellum::view::MousePhase phase) const {
+        std::vector<vellum::view::MouseEvent> found;
+        for (const auto& event : events)
+            if (!event.is_wheel && event.phase == phase) found.push_back(event);
+        return found;
+    }
+};
+
+using vellum::view::MouseButton;
+using vellum::view::MousePhase;
+
+// A 640x480 DAW window holding a 400x300 editor at (60, 40).
+class Editor {
+public:
+    using Keyboard = PluginViewHost::Options::Keyboard;
+
+    explicit Editor(Display* display, float design_width = 0, float design_height = 0,
+                    Keyboard keyboard = Keyboard::shared_with_host)
+        : display_(display) {
+        daw = XCreateSimpleWindow(display, DefaultRootWindow(display), 30, 20, 640, 480, 0, 0, 0);
+        XSelectInput(display, daw, KeyPressMask | KeyReleaseMask);
+        XMapWindow(display, daw);
+        frame = XCreateSimpleWindow(display, daw, 60, 40, 400, 300, 0, 0, 0);
+        XMapWindow(display, frame);
+        XSync(display, False);
+        XTestFakeMotionEvent(display, DefaultScreen(display), 0, 0, CurrentTime);
+        root.set_bounds({0, 0, 400, 300});
+        PluginViewHost::Options options;
+        options.size = {400, 300};
+        options.keyboard = keyboard;
+        host = PluginViewHost::create(root, options);
+        host->attach_to_parent(reinterpret_cast<void*>(static_cast<uintptr_t>(frame)));
+        if (design_width > 0) host->set_design_viewport(design_width, design_height);
+        settle();
+    }
+    ~Editor() {
+        host.reset();
+        if (daw) XDestroyWindow(display_, daw);
+        XCloseDisplay(display_);
+    }
+
+    template <typename V>
+    V* add(vellum::view::Rect bounds) {
+        auto view = std::make_unique<V>();
+        view->set_bounds(bounds);
+        auto* raw = view.get();
+        root.add_child(std::move(view));
+        return raw;
+    }
+
+    // Coordinates are editor window pixels; they may lie outside it.
+    void move(int x, int y) {
+        XTestFakeMotionEvent(display_, DefaultScreen(display_), 30 + 60 + x, 20 + 40 + y,
+                             CurrentTime);
+        settle();
+    }
+    void button(unsigned number, bool down) {
+        XTestFakeButtonEvent(display_, number, down, CurrentTime);
+        settle();
+    }
+    void click(int x, int y, unsigned number = 1) {
+        move(x, y);
+        button(number, true);
+        button(number, false);
+    }
+    void key(KeySym symbol, bool down) {
+        XTestFakeKeyEvent(display_, XKeysymToKeycode(display_, symbol), down, CurrentTime);
+        settle();
+    }
+    void tap(KeySym symbol) {
+        key(symbol, true);
+        key(symbol, false);
+    }
+    void chord(KeySym modifier, KeySym symbol) {
+        key(modifier, true);
+        tap(symbol);
+        key(modifier, false);
+    }
+    // A physical key, whatever the layout puts on it.
+    void tap_code(unsigned code) {
+        XTestFakeKeyEvent(display_, code, True, CurrentTime);
+        XTestFakeKeyEvent(display_, code, False, CurrentTime);
+        settle();
+    }
+    Window focus() {
+        Window window = None;
+        int revert = 0;
+        XGetInputFocus(display_, &window, &revert);
+        return window;
+    }
+    // Keys that reached the DAW since the last call.
+    struct Key {
+        KeySym symbol;
+        bool down;
+        bool synthetic;
+        bool operator==(const Key&) const = default;
+    };
+    std::vector<Key> daw_keys() { return keys_of(daw); }
+    std::vector<Key> keys_of(Window window) {
+        std::vector<Key> keys;
+        XSync(display_, False);
+        for (XEvent event; XCheckWindowEvent(display_, window, KeyPressMask | KeyReleaseMask, &event);)
+            keys.push_back({XLookupKeysym(&event.xkey, 0), event.type == KeyPress,
+                            event.xkey.send_event != False});
+        return keys;
+    }
+    void settle() {
+        XSync(display_, False);
+        for (int i = 0; i < 6 && host; ++i) {
+            host->pump_x_events();
+            usleep(4000);
+        }
+    }
+
+    Display* display() const { return display_; }
+
+    Window daw = 0;
+    Window frame = 0;
+    vellum::view::View root;
+    std::unique_ptr<PluginViewHost> host;
+
+private:
+    Display* display_;
+};
+
+// The connection an input case uses, or null after marking the case skipped.
+Display* open_input_display() {
+    Display* display = XOpenDisplay(nullptr);
+    if (!display) {
+        framework_test::skip_case("no X display (run under xvfb-run)");
+        return nullptr;
+    }
+    int event = 0, error = 0, major = 0, minor = 0;
+    if (!XTestQueryExtension(display, &event, &error, &major, &minor)) {
+        framework_test::skip_case("the X server has no XTest extension");
+        XCloseDisplay(display);
+        return nullptr;
+    }
+    return display;
+}
+
+FRAMEWORK_TEST(x11_clicks_carry_button_count_modifiers_and_position) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* left = editor.add<Probe>({0, 0, 200, 300});
+    auto* right = editor.add<Probe>({200, 0, 200, 300});
+    int clicks = 0;
+    right->on_click = [&] { ++clicks; };
+
+    editor.click(250, 100);
+    CHECK(clicks == 1);
+    editor.click(250, 100);
+    editor.key(XK_Shift_L, true);
+    editor.click(300, 200, 3);
+    editor.key(XK_Shift_L, false);
+
+    CHECK(left->of(MousePhase::press).empty());
+    const auto presses = right->of(MousePhase::press);
+    CHECK(presses.size() == 3);
+    CHECK(right->of(MousePhase::release).size() == 3);
+    if (presses.size() != 3) return;
+    CHECK(presses[0].position.x == 50 && presses[0].position.y == 100);
+    CHECK(presses[0].button == MouseButton::left && presses[0].click_count == 1);
+    CHECK(presses[0].modifiers == 0);
+    CHECK(presses[1].click_count == 2);
+    CHECK(presses[2].button == MouseButton::right && presses[2].click_count == 1);
+    CHECK(presses[2].modifiers == vellum::view::kModShift);
+}
+
+FRAMEWORK_TEST(x11_a_drag_goes_on_and_ends_outside_the_window) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* probe = editor.add<Probe>({0, 0, 400, 300});
+
+    editor.move(380, 150);
+    CHECK(probe->is_hovered());
+    editor.button(1, true);
+    editor.move(450, 150);  // over the DAW
+    editor.move(-20, 150);
+    editor.button(1, false);
+    const auto drags = probe->of(MousePhase::drag);
+    CHECK(drags.size() >= 2);
+    if (drags.size() >= 2) {
+        CHECK(drags.front().position.x == 450);
+        CHECK(drags.back().position.x == -20);
+    }
+    CHECK(probe->of(MousePhase::release).size() == 1);
+    CHECK(!probe->is_hovered());
+
+    // The drag left nothing held: the next move only hovers.
+    editor.move(100, 100);
+    CHECK(probe->is_hovered());
+    CHECK(probe->of(MousePhase::drag).size() == drags.size());
+    editor.move(450, 150);
+    CHECK(!probe->is_hovered());
+}
+
+FRAMEWORK_TEST(x11_wheel_buttons_scroll_both_axes) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* probe = editor.add<Probe>({0, 0, 400, 300});
+    for (unsigned number : {4u, 5u, 6u, 7u}) editor.click(200, 150, number);
+
+    std::vector<std::pair<float, float>> steps;
+    for (const auto& event : probe->events)
+        if (event.is_wheel) {
+            CHECK(!event.scroll_precise);
+            steps.emplace_back(event.scroll_delta_x, event.scroll_delta_y);
+        }
+    CHECK((steps == std::vector<std::pair<float, float>>{{0, -1}, {0, 1}, {-1, 0}, {1, 0}}));
+    CHECK(probe->of(MousePhase::press).empty());
+}
+
+FRAMEWORK_TEST(x11_an_open_dropdown_takes_clicks_and_keys_over_another_control) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* combo = editor.add<vellum::view::ComboBox>({20, 20, 200, 30});
+    combo->set_items({"Sine", "Saw", "Square"});
+    auto* covered = editor.add<Probe>({0, 60, 400, 240});
+    XSetInputFocus(display, editor.daw, RevertToParent, CurrentTime);
+
+    editor.click(100, 35);
+    CHECK(combo->is_open());
+    float x = 0, y = 0, w = 0, h = 0;
+    CHECK(combo->dropdown_window_rect(x, y, w, h));
+    editor.click(static_cast<int>(x + 20), static_cast<int>(y + h - 6));  // the last row
+    CHECK(combo->selected() == 2);
+    CHECK(!combo->is_open());
+    CHECK(covered->of(MousePhase::press).empty());
+    CHECK(editor.focus() == editor.daw);
+
+    // Open, the dropdown takes its own keys and the DAW keeps the others.
+    editor.click(100, 35);
+    CHECK(combo->is_open());
+    CHECK(editor.focus() != editor.daw);
+    editor.tap(XK_Up);
+    editor.tap(XK_space);
+    editor.tap(XK_Return);
+    CHECK(combo->selected() == 1);
+    CHECK(!combo->is_open());
+    CHECK(editor.focus() == editor.daw);
+    using Keys = std::vector<Editor::Key>;
+    CHECK(editor.daw_keys() == (Keys{{XK_space, true, true}, {XK_space, false, true}}));
+
+    // A window manager's grab may take the release of the key that closed it.
+    editor.click(100, 35);
+    editor.key(XK_Return, true);
+    CHECK(!combo->is_open());
+    CHECK(editor.focus() != editor.daw);
+    XGrabKeyboard(display, DefaultRootWindow(display), False, GrabModeAsync, GrabModeAsync,
+                  CurrentTime);
+    editor.key(XK_Return, false);
+    XUngrabKeyboard(display, CurrentTime);
+    editor.settle();
+    CHECK(editor.focus() == editor.daw);
+    CHECK(editor.daw_keys().empty());
+
+    // The keyboard goes back as soon as a timer or a script closes it, too.
+    editor.click(100, 35);
+    CHECK(editor.focus() != editor.daw);
+    vellum::view::ComboBox::close_active_popup(editor.root);
+    editor.settle();
+    CHECK(editor.focus() == editor.daw);
+
+    // Losing the keyboard closes it.
+    editor.click(100, 35);
+    CHECK(combo->is_open());
+    XSetInputFocus(display, editor.daw, RevertToParent, CurrentTime);
+    editor.move(300, 200);
+    CHECK(!combo->is_open());
+}
+
+FRAMEWORK_TEST(x11_the_daw_keeps_its_keys_under_the_pointer) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    XSetInputFocus(display, editor.daw, RevertToParent, CurrentTime);
+    editor.move(200, 150);
+    editor.tap(XK_a);
+    CHECK(editor.daw_keys() ==
+          (std::vector<Editor::Key>{{XK_a, true, false}, {XK_a, false, false}}));
+}
+
+// Typing. No case sets a locale: a plug-in may not, and a DAW may not have.
+
+using vellum::view::TextEditor;
+
+// Switches the X server's layout, and back when the case ends.
+class Layout {
+public:
+    explicit Layout(const char* name) { set(name); }
+    ~Layout() { set("us"); }
+    void set(const char* name) {
+        ok = std::system((std::string("setxkbmap ") + name).c_str()) == 0;
+    }
+    bool ok = false;
+};
+
+FRAMEWORK_TEST(x11_typing_reaches_a_focused_text_field_and_only_that) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* field = editor.add<TextEditor>({20, 20, 200, 30});
+    XSetInputFocus(display, editor.daw, RevertToParent, CurrentTime);
+
+    editor.click(100, 35);
+    CHECK(editor.focus() != editor.daw);
+    editor.tap(XK_a);
+    editor.chord(XK_Shift_L, XK_b);
+    editor.tap(XK_space);
+    editor.tap(XK_c);
+    CHECK(field->text() == "aB c");
+    editor.tap(XK_BackSpace);
+    editor.tap(XK_Left);
+    editor.tap(XK_x);
+    CHECK(field->text() == "aBx ");
+    editor.chord(XK_Control_L, XK_a);
+    editor.tap(XK_d);
+    CHECK(field->text() == "d");
+
+    // What the field cannot use is the DAW's: its shortcuts and menus.
+    editor.daw_keys();
+    editor.chord(XK_Alt_L, XK_f);
+    editor.tap(XK_F5);
+    CHECK(field->text() == "d");
+    int letters = 0, functions = 0;
+    for (const auto& key : editor.daw_keys()) {
+        letters += key.symbol == XK_f;
+        functions += key.symbol == XK_F5;
+    }
+    CHECK(letters == 2);
+    CHECK(functions == 2);
+
+    // The DAW takes the keyboard, and the field does not take it back.
+    XSetInputFocus(display, editor.daw, RevertToParent, CurrentTime);
+    editor.settle();
+    CHECK(editor.focus() == editor.daw);
+    editor.tap(XK_space);
+    CHECK(field->text() == "d");
+    using Keys = std::vector<Editor::Key>;
+    CHECK(editor.daw_keys() == (Keys{{XK_space, true, false}, {XK_space, false, false}}));
+
+    // The keyboard goes back when the field loses the focus.
+    editor.click(100, 35);
+    CHECK(editor.focus() != editor.daw);
+    field->release_input_focus();
+    editor.settle();
+    CHECK(editor.focus() == editor.daw);
+}
+
+FRAMEWORK_TEST(x11_other_layouts_and_dead_keys_type_their_letters) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* field = editor.add<TextEditor>({20, 20, 200, 30});
+    XSetInputFocus(display, editor.daw, RevertToParent, CurrentTime);
+    editor.click(100, 35);
+
+    // Physical keys, named by the letters of a US keyboard.
+    constexpr unsigned kApostrophe = 48, kEqual = 21, kQ = 24, kE = 26, kA = 38, kRightAlt = 108;
+    Layout layout("de");
+    CHECK(layout.ok);
+    editor.settle();
+    editor.tap_code(kApostrophe);
+    CHECK(field->text() == "\u00e4");
+    editor.tap_code(kEqual);  // the acute accent alone types nothing yet
+    CHECK(field->text() == "\u00e4");
+    editor.tap_code(kE);
+    CHECK(field->text() == "\u00e4\u00e9");
+    XTestFakeKeyEvent(display, kRightAlt, True, CurrentTime);
+    editor.tap_code(kQ);
+    XTestFakeKeyEvent(display, kRightAlt, False, CurrentTime);
+    editor.settle();
+    CHECK(field->text() == "\u00e4\u00e9@");
+
+    layout.set("ru");
+    CHECK(layout.ok);
+    editor.settle();
+    editor.tap_code(kA);
+    CHECK(field->text() == "\u00e4\u00e9@\u0444");
+
+    // The DAW sees neither the composed letter's keys nor their releases.
+    XSync(display, False);
+    for (XEvent event;
+         XCheckWindowEvent(display, editor.daw, KeyPressMask | KeyReleaseMask, &event);) {
+        CHECK(event.xkey.keycode != kEqual);
+        CHECK(event.xkey.keycode != kE);
+    }
+}
+
+// A callback may open a window whose own loop runs the plug-in's timer.
+FRAMEWORK_TEST(x11_a_tick_inside_a_callback_handles_the_events_that_follow) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* field = editor.add<TextEditor>({20, 20, 200, 30});
+    XSetInputFocus(display, editor.daw, RevertToParent, CurrentTime);
+    editor.click(100, 35);
+    std::string inside;
+    int depth = 0, deepest = 0;
+    field->on_change = [&](const std::string&) {
+        deepest = std::max(deepest, ++depth);
+        if (depth == 1) {
+            editor.host->advance_frame(20.0);
+            inside = field->text();
+        }
+        --depth;
+    };
+    // Three keys wait when the tick begins.
+    for (const KeySym symbol : {XK_a, XK_b, XK_c})
+        for (const int down : {True, False})
+            XTestFakeKeyEvent(display, XKeysymToKeycode(display, symbol), down, CurrentTime);
+    XSync(display, False);
+    usleep(20000);
+    editor.host->advance_frame(19.0);
+    editor.settle();
+    CHECK(deepest == 2);
+    CHECK(inside == "abc");
+    CHECK(field->text() == "abc");
+}
+
+FRAMEWORK_TEST(x11_a_text_callback_may_destroy_the_editor) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* field = editor.add<TextEditor>({20, 20, 200, 30});
+    XSetInputFocus(display, editor.daw, RevertToParent, CurrentTime);
+    editor.click(100, 35);
+    int changes = 0;
+    field->on_change = [&](const std::string&) {
+        ++changes;
+        editor.host.reset();
+    };
+    editor.key(XK_a, true);
+    CHECK(changes == 1);
+    CHECK(editor.host == nullptr);
+    editor.key(XK_a, false);
+    CHECK(editor.focus() == editor.daw);
+}
+
+FRAMEWORK_TEST(x11_a_field_focused_by_a_script_types_only_in_the_active_window) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* field = editor.add<TextEditor>({20, 20, 200, 30});
+
+    // Another application has the keyboard, and keeps it.
+    const Window other = XCreateSimpleWindow(display, DefaultRootWindow(display), 700, 20, 50, 50,
+                                             0, 0, 0);
+    XMapWindow(display, other);
+    XSync(display, False);
+    XSetInputFocus(display, other, RevertToParent, CurrentTime);
+    field->claim_input_focus();
+    editor.settle();
+    CHECK(editor.focus() == other);
+
+    field->release_input_focus();
+    XSetInputFocus(display, editor.daw, RevertToParent, CurrentTime);
+    editor.settle();
+    field->claim_input_focus();
+    editor.settle();
+    editor.tap(XK_a);
+    CHECK(field->text() == "a");
+    XDestroyWindow(display, other);
+}
+
+FRAMEWORK_TEST(x11_an_applications_editor_keeps_the_keyboard) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display, 0, 0, Editor::Keyboard::owned);
+    XSelectInput(display, editor.frame, KeyPressMask | KeyReleaseMask);
+    using vellum::view::KeyCode;
+    std::vector<KeyCode> offered;
+    editor.root.on_global_key = [&](const vellum::view::KeyEvent& event) {
+        if (event.is_down) offered.push_back(event.key);
+        return event.key == KeyCode::s;
+    };
+    XSetInputFocus(display, editor.frame, RevertToParent, CurrentTime);
+    editor.settle();
+    const Window child = editor.focus();
+    CHECK(child != editor.frame);
+
+    // Every key is offered to the editor once. The ones it declines go on to
+    // the application's window.
+    editor.tap(XK_space);
+    editor.tap(XK_s);
+    CHECK(offered == (std::vector<KeyCode>{KeyCode::space, KeyCode::s}));
+    using Keys = std::vector<Editor::Key>;
+    CHECK(editor.keys_of(editor.frame) ==
+          (Keys{{XK_space, true, true}, {XK_space, false, true}}));
+
+    // Its text field survives a switch to another window and back.
+    auto* field = editor.add<TextEditor>({20, 20, 200, 30});
+    editor.click(100, 35);
+    editor.tap(XK_a);
+    XSetInputFocus(display, editor.daw, RevertToParent, CurrentTime);
+    editor.settle();
+    CHECK(editor.focus() == editor.daw);
+    XSetInputFocus(display, editor.frame, RevertToParent, CurrentTime);
+    editor.settle();
+    CHECK(editor.focus() == child);
+    editor.tap(XK_b);
+    CHECK(field->text() == "ab");
+}
+
+FRAMEWORK_TEST(x11_a_focus_change_inside_the_daw_does_not_end_a_drag) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* probe = editor.add<Probe>({0, 0, 400, 300});
+    const Window field = XCreateSimpleWindow(display, editor.daw, 0, 0, 40, 20, 0, 0, 0);
+    XMapWindow(display, field);
+    XSetInputFocus(display, editor.daw, RevertToParent, CurrentTime);
+    editor.move(100, 100);
+    editor.button(1, true);
+    XSetInputFocus(display, field, RevertToParent, CurrentTime);
+    editor.move(200, 150);
+    CHECK(probe->of(MousePhase::release).empty());
+    CHECK(probe->of(MousePhase::drag).size() == 1);
+    editor.button(1, false);
+    CHECK(probe->of(MousePhase::release).size() == 1);
+}
+
+FRAMEWORK_TEST(x11_clicks_land_under_a_design_viewport) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display, 200, 150);  // drawn at twice its size
+    auto* probe = editor.add<Probe>({100, 75, 100, 75});
+    editor.click(150, 100);
+    CHECK(probe->of(MousePhase::press).empty());
+    editor.click(300, 200);
+    const auto presses = probe->of(MousePhase::press);
+    CHECK(presses.size() == 1);
+    for (const auto& press : presses) CHECK(press.position.x == 50 && press.position.y == 25);
+}
+
+// The picture the X server shows at the pointer.
+struct CursorPicture {
+    int width = 0, height = 0, hot_x = 0, hot_y = 0;
+    std::vector<unsigned long> pixels;
+    bool operator==(const CursorPicture&) const = default;
+
+    bool blank() const {
+        for (const unsigned long pixel : pixels)
+            if ((pixel >> 24 & 0xff) != 0) return false;
+        return !pixels.empty();
+    }
+};
+
+CursorPicture shown_cursor(Display* display) {
+    CursorPicture picture;
+    if (XFixesCursorImage* image = XFixesGetCursorImage(display)) {
+        picture = {image->width, image->height, image->xhot, image->yhot,
+                   {image->pixels, image->pixels + image->width * image->height}};
+        XFree(image);
+    }
+    return picture;
+}
+
+// What `shape` looks like: the DAW shows it beside the editor.
+CursorPicture font_cursor(Editor& editor, unsigned shape) {
+    const Cursor cursor = XCreateFontCursor(editor.display(), shape);
+    XDefineCursor(editor.display(), editor.daw, cursor);
+    editor.move(-20, -20);
+    const auto picture = shown_cursor(editor.display());
+    XUndefineCursor(editor.display(), editor.daw);
+    XFreeCursor(editor.display(), cursor);
+    return picture;
+}
+
+// Null after marking the case skipped.
+Display* open_cursor_display() {
+    Display* display = open_input_display();
+    int event = 0, error = 0, major = 2, minor = 0;
+    if (!display || (XFixesQueryExtension(display, &event, &error) &&
+                     XFixesQueryVersion(display, &major, &minor)))
+        return display;
+    framework_test::skip_case("the X server has no XFixes extension");
+    XCloseDisplay(display);
+    return nullptr;
+}
+
+FRAMEWORK_TEST(x11_each_view_shows_its_own_cursor) {
+    using Style = vellum::view::View::CursorStyle;
+    Display* display = open_cursor_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* view = editor.add<Probe>({100, 100, 100, 100});
+    const std::pair<Style, unsigned> shapes[] = {
+        {Style::pointer, XC_hand2},
+        {Style::crosshair, XC_crosshair},
+        {Style::text, XC_xterm},
+        {Style::grab, XC_fleur},
+        {Style::not_allowed, XC_X_cursor},
+        {Style::horizontal_resize, XC_sb_h_double_arrow},
+        {Style::vertical_resize, XC_sb_v_double_arrow},
+        {Style::top_left_resize, XC_bottom_right_corner},
+        {Style::top_right_resize, XC_bottom_left_corner},
+    };
+    const auto arrow = font_cursor(editor, XC_left_ptr);
+    CHECK(!arrow.pixels.empty() && !arrow.blank());
+    for (const auto& [style, shape] : shapes) {
+        const auto expected = font_cursor(editor, shape);
+        CHECK(expected != arrow);
+        view->set_cursor(style);
+        editor.move(150, 150);
+        CHECK(shown_cursor(display) == expected);
+        editor.move(50, 50);  // the editor beside the view
+        CHECK(shown_cursor(display) == arrow);
+    }
+    view->set_cursor(Style::invisible);
+    editor.move(150, 150);
+    CHECK(shown_cursor(display).blank());
+}
+
+FRAMEWORK_TEST(x11_the_cursor_follows_a_change_under_a_still_pointer) {
+    using Style = vellum::view::View::CursorStyle;
+    Display* display = open_cursor_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* view = editor.add<Probe>({100, 100, 100, 100});
+    const auto hand = font_cursor(editor, XC_hand2);
+    const auto beam = font_cursor(editor, XC_xterm);
+    view->set_cursor(Style::pointer);
+    editor.move(150, 150);
+    CHECK(shown_cursor(display) == hand);
+    view->set_cursor(Style::text);
+    editor.settle();
+    CHECK(shown_cursor(display) == beam);
+}
+
+FRAMEWORK_TEST(x11_the_cursor_outside_the_editor_is_the_daws) {
+    using Style = vellum::view::View::CursorStyle;
+    Display* display = open_cursor_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* view = editor.add<Probe>({0, 0, 400, 300});
+    view->set_cursor(Style::text);
+    const auto beam = font_cursor(editor, XC_xterm);
+    const auto cross = font_cursor(editor, XC_crosshair);
+    const auto arrow = font_cursor(editor, XC_left_ptr);
+    const Cursor daw_cursor = XCreateFontCursor(display, XC_crosshair);
+    XDefineCursor(display, editor.daw, daw_cursor);
+
+    editor.move(380, 150);
+    editor.button(1, true);
+    editor.move(450, 150);
+    CHECK(shown_cursor(display) == arrow);  // the drag is still the editor's
+    editor.button(1, false);
+    CHECK(shown_cursor(display) == cross);
+    editor.move(380, 150);
+    CHECK(shown_cursor(display) == beam);
+    XFreeCursor(display, daw_cursor);
+}
+
+// Counts what the editor asks of the frame loop. Paints are only seen with a GPU.
+struct Painted : vellum::view::View {
+    int paints = 0;
+    void paint(vellum::canvas::Canvas&) override { ++paints; }
+};
+
+FRAMEWORK_TEST(x11_the_plugin_timer_drives_the_clock_and_the_idle_work) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* view = editor.add<Painted>({0, 0, 400, 300});
+    CHECK(editor.root.frame_clock() != nullptr);
+    if (editor.root.frame_clock() == nullptr) return;
+    auto& clock = *editor.root.frame_clock();
+    const bool gpu = editor.host->is_gpu_backed();
+
+    std::vector<float> steps;
+    int left = 3;
+    clock.subscribe([&](float dt) {
+        steps.push_back(dt);
+        // The attach may have painted already, before this view was there. A
+        // request before the first tick would come back as a later Expose.
+        if (steps.size() == 1) view->request_repaint();
+        return --left > 0;
+    });
+    editor.host->advance_frame(10.0);
+    const int first_paints = view->paints;
+    editor.host->advance_frame(10.1);
+    editor.host->advance_frame(10.12);
+    editor.host->advance_frame(10.14);  // the subscriber has left
+    CHECK(steps.size() == 3);
+    if (steps.size() == 3) {
+        CHECK(steps[0] > 0.016f && steps[0] < 0.017f);  // the first frame is nominal
+        CHECK(steps[1] > 0.099f && steps[1] < 0.101f);  // then the timer's own time
+        CHECK(steps[2] > 0.019f && steps[2] < 0.021f);
+    }
+    if (gpu) CHECK(first_paints > 0);
+    CHECK(view->paints == first_paints);  // a silent subscriber costs no frame
+
+    // The idle work runs once a tick, and what it changes shows in that tick.
+    int idles = 0;
+    editor.host->set_idle_callback([&] { ++idles; view->request_repaint(); });
+    editor.host->advance_frame(10.16);
+    CHECK(idles == 1);
+    if (gpu) CHECK(view->paints == first_paints + 1);
+    editor.host->advance_frame(10.18);
+    CHECK(idles == 2);
+    if (gpu) CHECK(view->paints == first_paints + 2);
+
+    // A timer still queued when the editor closes does nothing.
+    editor.host->detach();
+    editor.host->advance_frame(10.2);
+    CHECK(idles == 2);
+}
+
+FRAMEWORK_TEST(x11_idle_work_may_destroy_the_editor) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    int idles = 0;
+    editor.host->set_idle_callback([&] {
+        ++idles;
+        const auto closing = std::move(editor.host);
+    });
+    PluginViewHost* host = editor.host.get();
+    host->advance_frame(1.0);
+    CHECK(idles == 1);
+    CHECK(editor.host == nullptr);
+    CHECK(editor.root.frame_clock() == nullptr);
+}
+
+FRAMEWORK_TEST(x11_a_handler_may_destroy_the_editor) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* probe = editor.add<Probe>({0, 0, 400, 300});
+    std::vector<std::unique_ptr<PluginViewHost>> closed;
+    probe->on_click = [&] { closed.push_back(std::move(editor.host)); closed.clear(); };
+    editor.move(100, 100);
+    XTestFakeButtonEvent(display, 1, True, CurrentTime);
+    XTestFakeButtonEvent(display, 1, False, CurrentTime);
+    XTestFakeMotionEvent(display, DefaultScreen(display), 200, 200, CurrentTime);
+    XSync(display, False);
+    for (int i = 0; i < 20 && editor.host; ++i) {
+        editor.host->pump_x_events();
+        usleep(4000);
+    }
+    CHECK(editor.host == nullptr);
+    CHECK(probe->of(MousePhase::release).size() == 1);
+}
+
+FRAMEWORK_TEST(x11_a_press_a_drag_a_release_or_a_key_may_destroy_the_editor) {
+    for (const MousePhase phase : {MousePhase::press, MousePhase::drag, MousePhase::release}) {
+        Display* display = open_input_display();
+        if (!display) return;
+        Editor editor(display);
+        auto* pad = editor.add<vellum::view::View>({0, 0, 400, 300});
+        int calls = 0;
+        pad->on_pointer_event = [&](const vellum::view::MouseEvent& event) {
+            if (event.phase != phase) return;
+            ++calls;
+            editor.host.reset();
+        };
+        // Queued together, so the host still has events to read when it closes.
+        XTestFakeMotionEvent(display, DefaultScreen(display), 190, 160, CurrentTime);
+        XTestFakeButtonEvent(display, 1, True, CurrentTime);
+        XTestFakeMotionEvent(display, DefaultScreen(display), 200, 170, CurrentTime);
+        XTestFakeButtonEvent(display, 1, False, CurrentTime);
+        editor.settle();
+        CHECK(calls == 1);
+        CHECK(editor.host == nullptr);
+    }
+
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* combo = editor.add<vellum::view::ComboBox>({20, 20, 200, 30});
+    combo->set_items({"Sine", "Saw", "Square"});
+    combo->on_change = [&](int) { editor.host.reset(); };
+    editor.click(100, 35);
+    CHECK(combo->is_open());
+    editor.tap(XK_Down);
+    editor.tap(XK_Return);
+    CHECK(editor.host == nullptr);
+}
+
+FRAMEWORK_TEST(x11_a_resize_callback_may_destroy_the_editor) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto held = std::make_shared<int>(0);
+    std::weak_ptr<int> capture = held;
+    bool alive_after_closing = false;
+    editor.host->set_resize_callback([&, held](uint32_t, uint32_t) {
+        // A callback the host destroyed with itself may not read its captures.
+        auto& alive = alive_after_closing;
+        auto& watched = capture;
+        auto closing = std::move(editor.host);
+        closing.reset();
+        alive = !watched.expired();
+    });
+    held.reset();
+    XResizeWindow(display,
+                  static_cast<Window>(reinterpret_cast<uintptr_t>(editor.host->native_handle())),
+                  410, 290);
+    editor.settle();
+    CHECK(editor.host == nullptr);
+    CHECK(alive_after_closing);
+}
+
+int foreign_errors = 0;
+
+// An X error the host does not expect ends this whole process, as it would a DAW.
+FRAMEWORK_TEST(x11_the_daw_may_destroy_its_window_first) {
+    for (const bool pumped : {false, true}) {
+        Display* display = open_input_display();
+        if (!display) return;
+        Editor editor(display);
+        auto* combo = editor.add<vellum::view::ComboBox>({20, 20, 200, 30});
+        combo->set_items({"Sine", "Saw"});
+        editor.click(100, 35);
+        CHECK(combo->is_open());
+        XDestroyWindow(editor.display(), editor.daw);
+        editor.daw = None;
+        XSync(editor.display(), False);
+        if (pumped) {
+            editor.settle();
+            CHECK(!editor.host->is_attached());
+            CHECK(editor.host->native_handle() == nullptr);
+            CHECK(!combo->is_open());
+        }
+        editor.host->set_size(320, 200);
+        editor.host->repaint();
+        editor.host->present_first_frame();
+        editor.host->detach();
+        editor.settle();
+        // The window is gone for good, whichever of the two learnt it first.
+        CHECK(!editor.host->try_attach_to_parent(
+            reinterpret_cast<void*>(static_cast<uintptr_t>(DefaultRootWindow(editor.display())))));
+    }
+}
+
+FRAMEWORK_TEST(x11_a_parent_that_is_gone_is_a_failed_attach) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    editor.host->detach();
+    CHECK(!editor.host->try_attach_to_parent(reinterpret_cast<void*>(std::uintptr_t{1})));
+    CHECK(!editor.host->try_attach_to_parent(nullptr));
+    CHECK(editor.host->try_attach_to_parent(
+        reinterpret_cast<void*>(static_cast<uintptr_t>(editor.daw))));
+}
+
+FRAMEWORK_TEST(x11_errors_on_the_daws_connection_stay_its_own) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* probe = editor.add<Probe>({0, 0, 400, 300});
+    foreign_errors = 0;
+    const auto previous = XSetErrorHandler([](Display*, XErrorEvent*) { return ++foreign_errors; });
+    probe->on_click = [&] {
+        XMapWindow(display, 1);  // no such window
+        XSync(display, False);
+    };
+    editor.click(100, 100);
+    CHECK(foreign_errors == 1);
+    XSetErrorHandler(previous);
+}
+
+// What another plug-in's copy of the host installs between two of this one's.
+XErrorHandler replaced_by_other_copy = nullptr;
+int other_copy(Display* display, XErrorEvent* error) {
+    static int depth = 0;
+    if (depth > 100) return 0;  // this test's stand-in for the stack's end
+    ++depth;
+    const int result = replaced_by_other_copy(display, error);
+    --depth;
+    return result;
+}
+
+FRAMEWORK_TEST(x11_errors_pass_through_two_plugins_nested_guards) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* probe = editor.add<Probe>({0, 0, 400, 300});
+    foreign_errors = 0;
+    int clicks = 0;
+    const auto previous = XSetErrorHandler([](Display*, XErrorEvent*) { return ++foreign_errors; });
+    probe->on_click = [&] {
+        if (++clicks == 1) {
+            // This copy's pump, the other copy's guard, this copy's pump again.
+            replaced_by_other_copy = XSetErrorHandler(&other_copy);
+            editor.click(100, 100);
+            XSetErrorHandler(replaced_by_other_copy);
+        } else {
+            XMapWindow(display, 1);  // no such window
+            XSync(display, False);
+        }
+    };
+    editor.click(100, 100);
+    CHECK(clicks == 2);
+    CHECK(foreign_errors == 1);
+    XSetErrorHandler(previous);
+}
+
 }  // namespace
 
-int main() {
-    return framework_test::run_all();
+// `--cases a` runs one case alone: an X error nobody handles ends the process,
+// which hides the result of every case after it.
+int main(int argc, char** argv) {
+    return framework_test::run_all(argc, argv);
 }
