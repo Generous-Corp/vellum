@@ -282,3 +282,21 @@ jobs:
           }
           & .github\pulp-sdk-gaps\smoke\tools\ci\published_sdk_smoke.ps1
           exit $LASTEXITCODE
+  installer:
+    if: "contains(github.event.head_commit.message, '[inst]')"
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy: { fail-fast: false, matrix: { c: [released, fixed] } }
+    name: installer ${{ matrix.c }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $PSVersionTable.PSVersion.ToString()
+          $s = if ('${{ matrix.c }}' -eq 'released') { irm https://www.generouscorp.com/pulp/install.ps1 } else { Get-Content -Raw .github\pulp-sdk-gaps\smoke\tools\install\install.ps1 }
+          try { $s | iex; 'the installer finished' } catch { "THE INSTALLER STOPPED: $_" }
+          "user PATH has pulp: $([Environment]::GetEnvironmentVariable('PATH', 'User') -like '*\.pulp\bin*')"
+          "pulp found in this window: $([bool](Get-Command pulp -ErrorAction SilentlyContinue))"
+          exit 0

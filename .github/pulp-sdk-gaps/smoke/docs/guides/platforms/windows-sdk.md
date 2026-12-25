@@ -27,7 +27,7 @@ Open a new PowerShell window afterwards, so that it finds the new programs.
 ## 2. Install Pulp
 
 ```powershell
-irm https://www.generouscorp.com/pulp/install.ps1 | iex
+Get-Content -Raw "$env:GITHUB_WORKSPACE\.github\pulp-sdk-gaps\smoke\tools\install\install.ps1" | iex
 ```
 
 This puts `pulp` in `%USERPROFILE%\.pulp\bin` and adds that folder to your
