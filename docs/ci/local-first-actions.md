@@ -345,7 +345,8 @@ still runs the full GPU proof and the sterile-consumer journey on the merged
 tree.
 
 The list is closed: a path that is not on it takes the Mac. It holds files
-whose own tests run in required Linux checks and which no Mac-only test names.
+whose own tests run in required Linux checks and which no Mac-only test of the
+cheap lane names; tests that only the merge group runs may read them.
 `scripts/test_classify_gpu_proof.py` compares it with the CMake files,
 `scripts/ci_lanes.json` and what the Mac-only test scripts import and name. It
 does not follow indirect reads, so a failure can still appear first in the

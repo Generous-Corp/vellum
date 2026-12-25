@@ -239,7 +239,7 @@ class NoMacListTests(unittest.TestCase):
 
     def test_only_a_change_wholly_on_the_list_needs_no_mac(self) -> None:
         free = ["docs/a.md", "authoring/chromium/lower.js", "packages/vellum-design-ir/src/jsx-lock.js",
-                "scripts/test_gates.py", ".github/workflows/linux.yml", EVENT]
+                "scripts/test_gates.py", "decisions/0001-a.md", EVENT]
         self.assertEqual(classifier.pr_needs_mac(free)[0], False)
         for path in (SDK, "CMakeLists.txt", "CMakePresets.json", "docs.cpp", "new-directory/a.md",
                      "apps/app-host/main.mm", "tools/mirror/framework_ports.py", "NOTICE.md",
@@ -254,7 +254,12 @@ class NoMacListTests(unittest.TestCase):
                      "provenance/pulp-observatory/provenance.lock", ".github/actions/x/action.yml",
                      ".github/workflows/gpu-macos.yml", ".github/workflows/gpu-proof-guard.yml",
                      ".github/workflows/sdk-release.yml", ".shipyard/config.toml",
-                     ".github/workflows/ios.yml", ".github/workflows/windows.yml",
+                     ".github/workflows/ios.yml", ".github/workflows/windows.yml", ".github/workflows/linux.yml",
+                     ".github/workflows/release-publish-rehearsal.yml", "scripts/gates.sh",
+                     "docs/example/dawn_host.cpp", "docs/a.md.hpp", "docs/tool.py", "decisions/a.h", "decisions/a/b.md",
+                     "provenance/pulp-observatory/events/a.cpp", "provenance/pulp-observatory/reports/a.mm",
+                     "authoring/chromium/a.cc", "tools/visual/a.h",
+                     "cli/vellum_browser.py", "cli/vellum_interaction.py", "cli/vellum_web_backend.py",
                      "scripts/sdk_release_matrix.py", "scripts/test_ci_runner_policy.py",
                      "tools/provenance/verify_extraction.py",
                      "packages/vellum-design-ir/src/fig-file/fig_decode.mjs",
@@ -286,20 +291,62 @@ class NoMacListTests(unittest.TestCase):
         cmake = "\n".join(re.sub(r"(?m)#.*$", "", (ROOT / path).read_text(encoding="utf-8"))
                           for path in tracked if re.search(r"(?:CMakeLists\.txt|\.cmake(?:\.in)?)$", path))
         self.assertIn("packages/vellum-design-ir/test/generate-cpp.test.js", cmake)  # control
+        # Every script a CMake file registers, by its path in the checkout or
+        # beside that file (through CMAKE_CURRENT_SOURCE_DIR).
+        classes = json.loads((ROOT / "scripts/ctest_classes.json").read_text(encoding="utf-8"))["classes"]
+        queue_only = {*classes["gpu"], *classes["slow"]}
+        registered, in_tests = set(), {}
+
+        def scripts_in(text: str, directory: str) -> set[str]:
+            names = re.findall(r"(?:\$\{\w+\}/)?([\w./-]+\.(?:py|m?js))(?![\w-])", text)
+            return {os.path.normpath(os.path.join(base, name)) for name in names for base in ("", directory)} & known
+
+        known = set(tracked)
+        for path in tracked:
+            if re.search(r"(?:CMakeLists\.txt|\.cmake(?:\.in)?)$", path):
+                text = re.sub(r"(?m)#.*$", "", (ROOT / path).read_text(encoding="utf-8"))
+                registered |= scripts_in(text, os.path.dirname(path))
+                for test, body in re.findall(r'add_test\s*\(\s*NAME\s+"?([^\s"]+)"?((?:[^()]|\([^()]*\))*)\)', text):
+                    for script in scripts_in(body, os.path.dirname(path)):
+                        in_tests.setdefault(script, set()).add(test)
+        # Scripts whose every test is classed gpu or slow run only in the merge group.
+        # A name with a CMake variable stands for every classed name it can be.
+        classed = [name for names in classes.values() for name in names]
+
+        def in_queue_only(test: str) -> bool:
+            parts = re.split(r"\$\{\w+\}", test)
+            rule = re.compile(r"[\w.-]+".join(map(re.escape, parts)))
+            names = [name for name in classed if rule.fullmatch(name)]
+            return bool(names) and set(names) <= queue_only
+
+        queue_scripts = {script for script, tests in in_tests.items() if all(map(in_queue_only, tests))}
+        self.assertFalse(in_queue_only("vellum.${name}"))  # controls
+        self.assertFalse(in_queue_only("vellum.no-such-test"))
+        self.assertIn("web/tests/run_superconvolver_view_browser.py", queue_scripts)
+        self.assertIn("apps/app-host/test_agent_workflow.py", queue_scripts)
+        self.assertNotIn("graphics/tests/test_dawn_bootstrap_source.py", queue_scripts)
+        self.assertIn("graphics/tests/test_dawn_bootstrap_source.py", registered)  # controls
+        self.assertIn("gpu-runtime/tools/test_check_device_api_closure.py", registered)
         for path in free:
+            self.assertFalse(path.endswith((".yml", ".sh")), f"{path}: a Mac runs it with bash 3.2")
+            self.assertNotIn(Path(path).suffix, {".c", ".cc", ".cpp", ".cxx", ".mm", ".m", ".h", ".hpp"})
+            self.assertNotEqual(os.path.dirname(path), "cli", f"{path}: native tests run the CLI")
             self.assertFalse(runs(mac_only, path), f"{path}: only the Mac's release-source lane runs it")
-            if re.search(r"(?<![\w./-])" + re.escape(path) + r"(?![\w-])", cmake) or f"}}/{path}" in cmake:
+            if path in registered or re.search(r"(?<![\w./-])" + re.escape(path) + r"(?![\w-])", cmake) \
+                    or f"}}/{path}" in cmake:
                 self.assertTrue(runs(linux, path),
                                 f"{path}: a CMake file names it and no required Linux check runs it")
         # What a Mac-only test script imports, or names as a file or a whole
         # directory. The CMake tests of native tools skip on Linux, where no
         # tool is built, so they count as Mac-only although a Linux lane lists them.
-        native = [path for path in tracked if re.search(r"(?:^|/)test_[^/]+\.py$", path)
-                  and (path in cmake or path[:-3].replace("/", ".") in cmake)
+        native = [path for path in tracked if path.endswith(".py") and path not in queue_scripts
+                  and (path in registered or re.search(r"(?:^|/)test_[^/]+\.py$", path))
+                  and (path in registered or path in cmake or path[:-3].replace("/", ".") in cmake)
                   and (not runs(linux, path) or "skipUnless(TOOL" in (ROOT / path).read_text(encoding="utf-8")
                        or "skipUnless(PREFIX or TOOL" in (ROOT / path).read_text(encoding="utf-8"))]
         self.assertIn("cli/tests/test_design_emit.py", native)  # control
         scripts = sorted({path for path in tracked if path.endswith(".py") and runs(mac_only, path)} | set(native))
+        self.assertEqual(set(), set(free) & set(scripts))
         named: dict[str, str] = {}
         for script in scripts:
             text = (ROOT / script).read_text(encoding="utf-8")
@@ -307,6 +354,8 @@ class NoMacListTests(unittest.TestCase):
             for variable in re.findall(r"sys\.path\.insert\(0, str\((\w+)\)\)", text):
                 text = re.sub(rf"(?m)^\s*{variable} = .*$", "", text)
             text = re.sub(r"(?m)^.*\bsys\.path\b.*$", "", text)
+            # A key such as value["scripts"] is no path.
+            text = re.sub(r"""(?<=[\w\])])\[["'][\w-]+["']\]""", "[0]", text)
             for literal in re.findall(r"""["']([^"'\n]+)["']""", re.sub(r"""["'] / ["']""", "/", text)):
                 named.setdefault(literal, script)
             for module in re.findall(r"(?m)^\s*(?:from|import) ([\w.]+)", text):
