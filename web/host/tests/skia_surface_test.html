@@ -99,6 +99,20 @@ try {
   const again = make('#first', 8, 8, 1);
   check(again !== 0 && draw(again, 120) === PRESENTED && same(shown(first, 3, 3), [120, 0]),
         'a canvas can be used again');
+
+  const gl = first.getContext('webgl2');
+  const draws = (count) => {
+    let calls = 0;
+    const counted = ['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced'];
+    for (const name of counted) gl[name] = (...args) => { ++calls; WebGL2RenderingContext.prototype[name].apply(gl, args); };
+    const outcome = call('surface_dots', 'number', again, count);
+    for (const name of counted) delete gl[name];
+    return outcome === PRESENTED ? calls : `outcome ${outcome}`;
+  };
+  call('surface_resize', null, again, 1200, 700, 1);
+  const one = draws(1), many = draws(1000);
+  check(one > 0 && many === one, `1000 dots take as many GPU draws as one: ${many}, ${one}`);
+
   // Destroyed while lost, it must not make GL calls or hear the restore.
   loss.loseContext();
   await event(first, 'webglcontextlost');
