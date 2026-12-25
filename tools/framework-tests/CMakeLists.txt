@@ -415,6 +415,9 @@ vellum_add_framework_test(host-pointer-session
 vellum_add_framework_test(pointer-input
     SOURCES pointer_input_test.cpp
     UNITS Vellum::MirrorView_core)
+vellum_add_framework_test(wheel-scroll
+    SOURCES wheel_scroll_test.cpp
+    UNITS Vellum::MirrorView_core)
 
 vellum_add_framework_test(widget-bridge
     SOURCES widget_bridge_test.cpp
@@ -1401,6 +1404,10 @@ endif()
 # <windows.h>, so these run on every platform rather than only on Windows.
 vellum_add_framework_test(win-plugin-input-router
     SOURCES win_plugin_input_router_test.cpp
+    UNITS Vellum::MirrorView_core)
+
+vellum_add_framework_test(host-window-input
+    SOURCES host_window_input_test.cpp
     UNITS Vellum::MirrorView_core)
 
 vellum_add_framework_test(win-pointer-input
