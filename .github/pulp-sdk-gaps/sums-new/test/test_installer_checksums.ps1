@@ -88,4 +88,5 @@ try {
     Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
 }
 Write-Host "PowerShell $($PSVersionTable.PSVersion): $script:failures failed"
-if ($script:failures) { exit 1 }
+# Without this the last refused install would be this script's exit code.
+exit [int]($script:failures -gt 0)
