@@ -2,7 +2,7 @@
 # All Windows fixes together: the released SDK with the patched libraries, CMake
 # files and headers, a release build of both CLIs, then the clean-machine test.
 set -euo pipefail
-R=https://github.com/Generous-Corp/pulp/releases/download/v1.309.0; mkdir -p a cli sdk; curl -fsSL $R/SHA256SUMS -o S
+R=https://github.com/Generous-Corp/pulp/releases/download/v1.310.0; mkdir -p a cli sdk; curl -fsSL $R/SHA256SUMS -o S
 curl -fsSL $R/pulp-windows-x64.zip -o pulp-windows-x64.zip; curl -fsSL $R/pulp-sdk-windows-x64.tar.gz -o pulp-sdk-windows-x64.tar.gz
 grep -E ' (pulp-windows-x64.zip|pulp-sdk-windows-x64.tar.gz)$' S | sha256sum -c -
 T=/c/Windows/System32/tar.exe; $T -xf pulp-windows-x64.zip -C cli; $T -xzf pulp-sdk-windows-x64.tar.gz -C sdk
