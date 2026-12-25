@@ -93,6 +93,7 @@ EXPECTED_RUNNERS = {
     "version-at-land.yml": ("__hosted__", "ubuntu-latest"),
     "windows.yml": ("__hosted__", "windows-2022"),
     "workflow-lint.yml": ("__hosted__", "ubuntu-latest"),
+    "web-view-linux.yml": ("__hosted__", "ubuntu-24.04"),
 }
 
 HOSTED_LABELS = (
@@ -4852,7 +4853,7 @@ class NonInteractiveGitTests(unittest.TestCase):
     """A git call that is refused credentials fails at once, and a hung build step
     fails within its own timeout rather than the job's."""
 
-    BUILD_WORKFLOWS = ("gpu-macos.yml", "rmlui.yml", "linux.yml", "windows.yml", "android.yml")
+    BUILD_WORKFLOWS = ("gpu-macos.yml", "rmlui.yml", "linux.yml", "windows.yml", "android.yml", "web-view-linux.yml")
     GIT_ENV = (
         '  GIT_TERMINAL_PROMPT: "0"\n',
         "  GIT_ASKPASS: /usr/bin/false\n",
@@ -7006,10 +7007,36 @@ class WebEmsdkPinTests(unittest.TestCase):
         lock = json.loads((ROOT / "gpu-runtime" / "renderer-lock.json").read_text(encoding="utf-8"))
         for row in ("wasm32", "wasm32-simd"):
             self.assertEqual(lock["platforms"][row]["release"], self.RELEASE)
-        text = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
-        installed = re.findall(r'emsdk" (?:install|activate) (\S+)', text)
-        self.assertTrue(installed)
-        self.assertEqual(set(installed), {self.VERSION})
+        for name in ("gpu-macos.yml", "web-view-linux.yml"):
+            with self.subTest(name):
+                text = (WORKFLOWS / name).read_text(encoding="utf-8")
+                self.assertEqual(re.findall(r'emsdk" (?:install|activate) (\S+)', text), [self.VERSION] * 2)
+                self.assertIn("1693ce7359fc9694f198694f902a2cc061239b86", text)
+
+
+class WebViewLinuxTests(unittest.TestCase):
+    """The advisory check runs for every file the browser View library is built from."""
+
+    @staticmethod
+    def covered(path: str, patterns: list[str]) -> bool:
+        # GitHub's own rules: ** crosses folders and * does not.
+        return any(re.fullmatch(re.escape(p).replace(r"\*\*", ".*").replace(r"\*", "[^/]*"), path) for p in patterns)
+
+    def test_it_runs_when_an_input_of_the_library_changes(self) -> None:
+        text = (WORKFLOWS / "web-view-linux.yml").read_text(encoding="utf-8")
+        patterns = re.findall(r"(?m)^      - '([^']+)'$", text.split("\n    paths:\n", 1)[1].split("\n  workflow_dispatch:", 1)[0])
+        recipe = (ROOT / "web/host/CMakeLists.txt").read_text(encoding="utf-8")
+        listed = recipe.split("set(_vellum_web_view_sources\n", 1)[1].split("\n)", 1)[0].split()
+        self.assertGreater(len(listed), 100)
+        units = recipe.split("foreach(_unit IN ITEMS ", 1)[1].split(")", 1)[0].split()
+        inputs = [f"framework/core/{source}" for source in listed]
+        inputs += [f"framework/core/{unit}/include/vellum/{unit}/a.hpp" for unit in units]
+        inputs += ["framework/external/fonts/Inter-Regular.ttf", "framework/tools/cmake/PulpEmbedData.cmake",
+                   "gpu-runtime/renderer-lock.json", "web/host/CMakeLists.txt"]
+        self.assertEqual([path for path in inputs if not self.covered(path, patterns)], [])
+        for path in ("framework/core/view/platform/mac/view.mm", "docs/web/browser-wasm-proof.md", "web/hosted.cpp"):
+            with self.subTest(path):
+                self.assertFalse(self.covered(path, patterns))
 
 
 if __name__ == "__main__":
