@@ -609,6 +609,44 @@ FRAMEWORK_TEST(x11_what_a_callback_closes_lives_until_the_call_returns) {
     }
 }
 
+// PluginViewHost::close() keeps the host until its own call returns. The input
+// that was queued behind the press must not reach the views of that editor.
+FRAMEWORK_TEST(x11_a_closed_editor_gets_no_queued_input) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* pad = editor.add<vellum::view::View>({0, 0, 400, 300});
+    // Held by the host alone, so it says when the host is gone.
+    auto token = std::make_shared<int>(0);
+    const std::weak_ptr<int> host_token = token;
+    editor.host->set_resize_callback([held = std::move(token)](uint32_t, uint32_t) {});
+    bool closed = false;
+    int late = 0;
+    pad->on_pointer_event = [&](const vellum::view::MouseEvent& event) {
+        if (closed) ++late;
+        if (closed || !event.is_down) return;
+        vellum::view::PluginViewHost::close(std::move(editor.host));
+        closed = true;
+        CHECK(!host_token.expired());
+    };
+    auto* host = editor.host.get();
+    const int screen = DefaultScreen(display);
+    XTestFakeMotionEvent(display, screen, 190, 160, CurrentTime);
+    XTestFakeButtonEvent(display, 1, True, CurrentTime);
+    XTestFakeButtonEvent(display, 1, False, CurrentTime);
+    XTestFakeMotionEvent(display, screen, 200, 170, CurrentTime);
+    XTestFakeButtonEvent(display, 3, True, CurrentTime);
+    XTestFakeButtonEvent(display, 3, False, CurrentTime);
+    XSync(display, False);
+    for (int i = 0; i < 20 && !closed; ++i) {
+        host->pump_x_events();
+        usleep(4000);
+    }
+    CHECK(closed);
+    CHECK(late == 0);
+    CHECK(host_token.expired());
+}
+
 FRAMEWORK_TEST(x11_a_resize_callback_may_destroy_the_editor) {
     Display* display = open_input_display();
     if (!display) return;

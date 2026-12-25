@@ -358,7 +358,8 @@ private:
                 }
             } else if (event.type == DestroyNotify) {
                 window_destroyed();
-            } else {
+            } else if (attached_) {
+                // A closed editor can still be alive here, with input queued.
                 handle_input(event);
             }
             if (!*alive) return false;
@@ -376,22 +377,24 @@ private:
         return window_to_root_point({static_cast<float>(x), static_cast<float>(y)});
     }
 
-    // Any delivery below may destroy this host, so what follows one checks.
+    // Any delivery below may close or destroy this host, so what follows one checks.
     void handle_input(XEvent& event) {
         const auto alive = pointer_.alive_token();
+        const auto still_open = [&] { return *alive && attached_; };
         switch (event.type) {
             case ButtonPress:
                 button_down(event.xbutton);
-                if (*alive) sync_keyboard(event.xbutton.time);
+                if (still_open()) sync_keyboard(event.xbutton.time);
                 break;
             case ButtonRelease:
                 pointer_.release(root_point(event.xbutton.x, event.xbutton.y),
                                  button_from(event.xbutton.button),
                                  modifiers_from(event.xbutton.state));
                 // A drag that ends outside the window gets no leave event.
-                if (*alive && !pointer_.any_held() && !inside(event.xbutton.x, event.xbutton.y))
+                if (still_open() && !pointer_.any_held() &&
+                    !inside(event.xbutton.x, event.xbutton.y))
                     pointer_left();
-                if (*alive) sync_keyboard(event.xbutton.time);
+                if (still_open()) sync_keyboard(event.xbutton.time);
                 break;
             case MotionNotify:
                 pointer_.motion(root_point(event.xmotion.x, event.xmotion.y),
