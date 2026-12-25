@@ -112,7 +112,7 @@ class RmlUiSdkArtifactTest(unittest.TestCase):
     def test_universal_verification_requires_both_library_slices(self) -> None:
         archive = self.archive(target="darwin-universal", metadata_edit=lambda m: m.update(target="darwin-universal"))
         for arches in ("arm64 x86_64", "arm64", "x86_64"):
-            with self.subTest(arches=arches), mock.patch.object(builder.subprocess, "run",
+            with self.subTest(arches=arches), mock.patch.object(subprocess, "run",
                     return_value=subprocess.CompletedProcess([], 0, arches, "")):
                 if arches == "arm64 x86_64":
                     verifier.verify(archive, check_architectures=True)
@@ -224,7 +224,13 @@ class RmlUiSdkArtifactTest(unittest.TestCase):
         published.write_bytes(archive.read_bytes())
         (temp / "gpu/darwin-arm64" / archive.name).hardlink_to(published)
         repo = Path(__file__).resolve().parents[1]
-        env = dict(os.environ, RUNNER_TEMP=str(temp), SOURCE_COMMIT="0" * 40,
+        tools = self.root / "bin"
+        tools.mkdir()
+        lipo = tools / "lipo"
+        lipo.write_text('#!/bin/sh\nprintf "%s\\n" "${FAKE_ARCHES:-arm64}"\n')
+        lipo.chmod(0o755)
+        env = dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}",
+                   RUNNER_TEMP=str(temp), SOURCE_COMMIT="0" * 40,
                    RELEASE_PLATFORM="darwin-arm64",
                    RELEASE_VERSION=VERSION, RELEASE_MATRIX=release_matrix("darwin-arm64"),
                    RELEASE_ARCHIVE=f"vellum-sdk-{VERSION}-darwin-arm64.tar.gz")
@@ -233,6 +239,7 @@ class RmlUiSdkArtifactTest(unittest.TestCase):
             return subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=repo,
                                   env={**env, **extra}, capture_output=True, text=True, check=False)
 
+        self.assertNotEqual(run(hold, FAKE_ARCHES="x86_64").returncode, 0)
         done = run(hold)
         self.assertEqual(done.returncode, 0, done.stderr[-2000:])
         record = temp / "trusted-rmlui-sdk-verification.json"

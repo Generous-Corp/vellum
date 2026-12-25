@@ -569,7 +569,11 @@ jobs:
             --x64-dir "$RUNNER_TEMP/gpu/darwin-x64/universal-leg" \
             --output-dir "$RUNNER_TEMP/gpu/darwin-universal" \
             --version "$RELEASE_VERSION" --release-root "$RUNNER_TEMP" --source-commit "$SOURCE_COMMIT" --json
-          cp "$RUNNER_TEMP/gpu/darwin-x64/universal-companions/"* "$RUNNER_TEMP/gpu/darwin-universal/"
+          for kind in gpu-runtime rmlui-sdk; do
+            for name in "vellum-$kind-$RELEASE_VERSION-darwin-universal.tar.gz" "$kind-verification.json" "vellum-$kind.sha256"; do
+              cp "$RUNNER_TEMP/gpu/darwin-x64/universal-companions/$name" "$RUNNER_TEMP/gpu/darwin-universal/$name"
+            done
+          done
           source_root="$RUNNER_TEMP/release-source"
           git worktree add --detach "$source_root" "$SOURCE_COMMIT"
           trusted="$RUNNER_TEMP/trusted/vellum-trusted-sdk-validation-darwin-universal"

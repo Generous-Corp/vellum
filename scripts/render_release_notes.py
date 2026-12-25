@@ -231,7 +231,8 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
         sections.append("\n".join(f"- **{label}**: {use}" for prefix, label, use in PACKAGES
                                   if prefix in available_packages))
     if len(available_packages) > 1:
-        sections.append("Use the same version of all three.")
+        sections.append("Use matching versions when combining packages." if contents_required else
+                        "Use the same version of all three.")
     if not contents_required and any(f"vellum-sdk-{tag[1:]}-darwin-arm64.{ext}" in assets for ext in ARCHIVE_EXTENSIONS):
         sections.append(
             f"The Apple silicon SDK libraries target macOS {MACOS_SDK_MINIMUM} or later. "
