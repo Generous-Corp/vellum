@@ -20,6 +20,10 @@
         "isolated": true
       },
       {
+        "script": "scripts/test_desktop_sdk_release.py",
+        "isolated": true
+      },
+      {
         "script": "scripts/test_linux_arm64_sdk_workflow.py",
         "isolated": true
       },
@@ -639,6 +643,9 @@
         "script": "scripts/test_fetch_pinned_renderer.py"
       },
       {
+        "script": "scripts/test_download_limits.py"
+      },
+      {
         "script": "scripts/readme_exec.py",
         "args": [
           "--lint"
@@ -783,6 +790,10 @@
       },
       {
         "script": "scripts/test_provider_exports.py",
+        "isolated": true
+      },
+      {
+        "script": "scripts/test_check_release_hooks.py",
         "isolated": true
       },
       {

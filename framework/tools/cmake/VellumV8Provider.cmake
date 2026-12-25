@@ -180,6 +180,7 @@ function(vellum_v8_resolve_provider)
             file(DOWNLOAD "${_url}" "${_archive}.part"
                 EXPECTED_HASH "SHA256=${_sha256}"
                 TLS_VERIFY ON
+                INACTIVITY_TIMEOUT 60
                 STATUS _status)
             list(GET _status 0 _code)
             if(NOT _code EQUAL 0)
