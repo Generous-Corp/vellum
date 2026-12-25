@@ -651,10 +651,10 @@ index f76e6ee94ef76b8aaa52998bdaa838f24a927d34..96f69b8822043a160a7afd2381f06329
 +}
 diff --git a/test/test_ship_package_inputs.cpp b/test/test_ship_package_inputs.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..90b9b044ccbaeafcf628d2bbee41aa60a2a302fb
+index 0000000000000000000000000000000000000000..cd87a1f16a142e034cbc8cf830a9ce162eac36e3
 --- /dev/null
 +++ b/test/test_ship_package_inputs.cpp
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,153 @@
 +// Unit tests for tools/cli/ship_package_inputs.hpp: the publisher, standalone
 +// apps and extra files `pulp ship package` reads from a build tree.
 +
@@ -726,19 +726,32 @@ index 0000000000000000000000000000000000000000..90b9b044ccbaeafcf628d2bbee41aa60
 +TEST_CASE("an app that would not start, or would overwrite another, is refused",
 +          "[ship][package-inputs]") {
 +    TempTree tree;
-+    tree.write("Release/Gain.exe");
-+    tree.write("Release/Gain.pulp-build-info.json",
-+               record("Gain", "Standalone", "Acme", "icudtl.dat"));
++    tree.write("one/Gain.exe");
++    tree.write("one/Gain.pulp-build-info.json", record("Gain", "Standalone", "Acme", "icudtl.dat"));
 +    std::vector<pulp::ship::StandaloneApp> apps;
 +    std::string error;
 +    CHECK_FALSE(find_ship_standalones(read_ship_build_records(tree.path), "", ".exe", apps, error));
 +    CHECK_THAT(error, ContainsSubstring("icudtl.dat"));
 +
-+    tree.write("Release/icudtl.dat");
-+    tree.write("Debug/Gain.exe");
-+    tree.write("Debug/Gain.pulp-build-info.json", record("Gain", "Standalone", "Acme"));
++    tree.write("one/icudtl.dat");
++    tree.write("two/Gain.exe");
++    tree.write("two/Gain.pulp-build-info.json", record("Gain", "Standalone", "Acme"));
 +    CHECK_FALSE(find_ship_standalones(read_ship_build_records(tree.path), "", ".exe", apps, error));
 +    CHECK_THAT(error, ContainsSubstring("two standalone apps"));
++}
++
++TEST_CASE("a Release build is packaged over an older configuration beside it",
++          "[ship][package-inputs]") {
++    TempTree tree;
++    for (const std::string config : {"Debug", "Release"}) {
++        tree.write(config + "/Gain.exe");
++        tree.write(config + "/Gain.pulp-build-info.json", record("Gain", "Standalone", "Acme"));
++    }
++    std::vector<pulp::ship::StandaloneApp> apps;
++    std::string error;
++    REQUIRE(find_ship_standalones(read_ship_build_records(tree.path), "", ".exe", apps, error));
++    REQUIRE(apps.size() == 1);
++    CHECK(fs::path(apps[0].executable).parent_path().filename() == "Release");
 +}
 +
 +TEST_CASE("the publisher is the build's manufacturer and never a guess", "[ship][package-inputs]") {
@@ -1027,10 +1040,10 @@ index b43143fd91d7c366d70e4bd222356b9cca927969..40723ee55a80a8c3de0e3663a902c333
              }
 diff --git a/tools/cli/ship_package_inputs.hpp b/tools/cli/ship_package_inputs.hpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..6e9f1e9a77b500e39084d028b18bc8a9b8466ee7
+index 0000000000000000000000000000000000000000..dea7097057c34b4c5922927216482b188264b8db
 --- /dev/null
 +++ b/tools/cli/ship_package_inputs.hpp
-@@ -0,0 +1,248 @@
+@@ -0,0 +1,256 @@
 +#pragma once
 +
 +// What `pulp ship package` puts in a Windows or Linux package besides the
@@ -1147,6 +1160,14 @@ index 0000000000000000000000000000000000000000..6e9f1e9a77b500e39084d028b18bc8a9
 +        if (!fs::is_regular_file(executable, ec))
 +            continue;
 +        if (!product_filter.empty() && record.name != product_filter && stem != product_filter)
++            continue;
++        // A multi-configuration build keeps one folder per configuration. An
++        // older build of another one beside Release is not a second app.
++        const auto config = directory.filename().string();
++        const auto release = directory.parent_path() / "Release";
++        if ((config == "Debug" || config == "RelWithDebInfo" || config == "MinSizeRel") &&
++            fs::is_regular_file(release / executable.filename(), ec) &&
++            fs::is_regular_file(release / file, ec))
 +            continue;
 +        pulp::ship::StandaloneApp app;
 +        app.name = record.name.empty() ? stem : record.name;

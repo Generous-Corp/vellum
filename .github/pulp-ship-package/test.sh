@@ -7,7 +7,7 @@ windows=; case "$(uname -s)" in MINGW*|MSYS*) windows=1;; esac
 sed -i 's/MANUFACTURER    "Pulp"/MANUFACTURER    "Proof Audio Co"/' examples/pulp-gain/CMakeLists.txt
 grep -q 'Proof Audio Co' examples/pulp-gain/CMakeLists.txt
 cc=(); [ -z "$windows" ] || cc=(-DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl)
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPULP_BUILD_TESTS=ON -DPULP_BUILD_EXAMPLES=ON -DPULP_ENABLE_GPU=ON \
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPULP_DEV_BUILD=OFF -DPULP_BUILD_TESTS=ON -DPULP_BUILD_EXAMPLES=ON -DPULP_ENABLE_GPU=ON \
   -DFETCHCONTENT_BASE_DIR="$PWD/fc" "${cc[@]}" > ../configure.log 2>&1 || { tail -60 ../configure.log; exit 1; }
 cmake --build build --parallel 4 --target pulp-cli PulpGain_VST3 PulpGain_CLAP PulpGain_Standalone \
   pulp-test-nsis-installer pulp-test-cli-ship-shellout -- -k 0 > ../build.log 2>&1 || { grep -nE "error|FAILED|unresolved|undefined|ninja:" ../build.log | cut -c1-400 | head -40; exit 1; }
