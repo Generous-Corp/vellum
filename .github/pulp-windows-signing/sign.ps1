@@ -4,6 +4,12 @@ $ErrorActionPreference = 'Stop'
 $cli = Get-ChildItem build -Recurse -File -Include pulp.exe, pulp-cpp.exe | Select-Object -First 1
 if (-not $cli) { throw 'no CLI was built' }
 "CLI: $($cli.Name)"
+# The file to sign is the small fixture program: this test build's CLI is itself
+# refused by the release scan.
+$plain = Get-ChildItem build -Recurse -File -Filter *fake*signtool*.exe | Select-Object -First 1
+if (-not $plain) { $plain = Get-ChildItem build -Recurse -File -Filter signtool.exe | Select-Object -First 1 }
+if (-not $plain) { throw 'no fixture program to sign' }
+"signing copies of $($plain.Name)"
 $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Pulp throwaway signing' -CertStoreLocation Cert:\CurrentUser\My
 Export-Certificate -Cert $cert -FilePath throwaway.cer | Out-Null
 Import-Certificate -FilePath throwaway.cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
@@ -11,7 +17,7 @@ New-Item -ItemType Directory -Force signed | Out-Null
 
 function Sign($name, [string[]]$extra) {
   $file = "signed\$name.exe"
-  Copy-Item $cli.FullName $file
+  Copy-Item $plain.FullName $file
   & $cli.FullName ship sign --path $file @extra
   if ($LASTEXITCODE -ne 0) { throw "$name`: pulp ship sign exited $LASTEXITCODE" }
   $sig = Get-AuthenticodeSignature $file
@@ -26,7 +32,7 @@ Sign 'signtool-args' @('--signtool-arg', '/sha1', '--signtool-arg', $cert.Thumbp
 Sign 'sign-command' @('--sign-command', "signtool sign /sha1 $($cert.Thumbprint) /fd sha256 /tr http://timestamp.digicert.com /td sha256 {file}")
 
 # Nothing to sign with must fail and leave the file unsigned.
-Copy-Item $cli.FullName signed\nothing.exe
+Copy-Item $plain.FullName signed\nothing.exe
 & $cli.FullName ship sign --path signed\nothing.exe
 if ($LASTEXITCODE -eq 0) { throw 'signing with no identity succeeded' }
 "no identity: refused"
