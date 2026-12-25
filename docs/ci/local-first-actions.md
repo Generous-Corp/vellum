@@ -127,8 +127,8 @@ first cancel, and any error cancels nothing and warns.
 ### Deciding reporting runs before a Mac is leased
 
 A `gpu-macos-arm64` run that only reports needs no Mac. Besides a pull
-request that needs no Mac test (below), that covers three cases: a change the base's classifier says the proof does not cover, a
-merge-queue run that reuses its pull request's identical-tree proof, and the
+request that needs no Mac test (below), that covers three cases: a change the
+base's classifier says the proof does not cover, a merge-queue run that reuses its pull request's identical-tree proof, and the
 push to `main` that reuses its merge-queue proof. On the fleet such a run
 waited 20 to 40 minutes for a lease to print a notice.
 
