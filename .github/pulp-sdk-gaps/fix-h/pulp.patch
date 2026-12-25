@@ -1,8 +1,8 @@
 diff --git a/.agents/skills/ci/SKILL.md b/.agents/skills/ci/SKILL.md
-index c945ec8b72f667ac2b06a25f7f5329878942266e..cfdec90dd5bdeb6e996ba9b60327f10d3fc81dd1 100644
+index 67bc10f8429fbf4965b2c6239c37b3c8ba373c63..163355041c63555ea326e595bba21feafcc5a245 100644
 --- a/.agents/skills/ci/SKILL.md
 +++ b/.agents/skills/ci/SKILL.md
-@@ -6020,6 +6020,13 @@ explicit: up to ~24 h of latency on a Windows regression, bought with merge-queu
+@@ -6024,6 +6024,13 @@ explicit: up to ~24 h of latency on a Windows regression, bought with merge-queu
  capacity. Revisit only if Windows parity becomes an active workstream rather than a
  background one.
  
@@ -16,7 +16,7 @@ index c945ec8b72f667ac2b06a25f7f5329878942266e..cfdec90dd5bdeb6e996ba9b60327f10d
  **The one PR-time exception: `Windows CLI compile (MSVC)`.** The 24 h latency is
  not harmless for the CLI, because `release-cli.yml` compiles it with MSVC on every
  tag: an MSVC-only error under `#ifdef _WIN32` (a helper defined twice in
-@@ -6827,6 +6834,13 @@ bisectable.
+@@ -6831,6 +6838,13 @@ bisectable.
    Windows release gate). If you add a new release/packaging workflow,
    configure through the profile (or with a populated `SKIA_DIR`), or the
    design-tool Skia gate will block it.
@@ -30,7 +30,7 @@ index c945ec8b72f667ac2b06a25f7f5329878942266e..cfdec90dd5bdeb6e996ba9b60327f10d
  - **One packaging step, three callers.** `release-cli.yml` (Package CLI
    (Unix)), `release-dry-run.yml` and `release-path-pr-gate.yml` all run
    `tools/ci/release_package_cli.sh`, and all three isolate dependencies with
-@@ -11648,6 +11662,15 @@ required context is evidence of capacity pressure, not a disposable run; only
+@@ -11652,6 +11666,15 @@ required context is evidence of capacity pressure, not a disposable run; only
  cancel exact-current advisory work after proving it cannot contribute to a
  required context or another agent's live PR.
  
@@ -109,7 +109,7 @@ index 02214e53f966e1001ae062e3e94c57f7a1cd7bd4..2326cdb20ffe3e05bd9da13a7ca462e6
  Keep this behavioral test aligned with the workflow whenever release action pins or finalizer inputs change. It must continue to execute the tag guard against a fake `gh` and reject malformed dispatch versions.
  
 diff --git a/.agents/skills/ship/SKILL.md b/.agents/skills/ship/SKILL.md
-index 6cda090fefe0fd97fd906ca9c4533accad842a4b..d7da388791a7303bfc21c5a0ec23e163e6529e48 100644
+index d3a91e4a9c63d5b62a007e0aa5eb79150b273b46..d7da388791a7303bfc21c5a0ec23e163e6529e48 100644
 --- a/.agents/skills/ship/SKILL.md
 +++ b/.agents/skills/ship/SKILL.md
 @@ -53,6 +53,7 @@ window — that one is already immutable by the time the issue opens.
@@ -176,13 +176,7 @@ index 6cda090fefe0fd97fd906ca9c4533accad842a4b..d7da388791a7303bfc21c5a0ec23e163
  "Created 0 .pkg and 0 .dmg" empty-artifact summary on Linux; report missing
  plugins and return a non-zero exit instead. The regression guard is
  `test_cli_ship_shellout.cpp`'s "pulp ship package on Linux with no plugin
-@@ -1255,11 +1272,15 @@ on the Windows lane (a real round-trip needs a cert).
- 
- **NSIS installer (W7).** `generate_nsis_script()` is a pure function — assert
- its output in `test_nsis_installer.cpp` (cross-platform, real verification, no
--NSIS/Windows needed). It places VST3/CLAP under `$COMMONFILES\{VST3,CLAP}`
-+NSIS/Windows needed). It places VST3/CLAP under `$COMMONFILES64\{VST3,CLAP}`
-+(without the `64`, NSIS means `Program Files (x86)`)
+@@ -1260,7 +1277,10 @@ NSIS/Windows needed). It places VST3/CLAP under `$COMMONFILES64\{VST3,CLAP}`
  (or `$LOCALAPPDATA\Programs\Common\...` for `--per-user`), and **standalone
  apps get a Start-menu shortcut** under `$SMPROGRAMS\<publisher>` (removed on
  uninstall); plugins get none. When you touch the generator, add/extend the
@@ -194,7 +188,7 @@ index 6cda090fefe0fd97fd906ca9c4533accad842a4b..d7da388791a7303bfc21c5a0ec23e163
  
  **Windows file-versus-bundle uninstall.** A plugin source may be either a
  single file (for example, a `.clap` DLL) or a directory bundle (for example,
-@@ -1270,6 +1291,13 @@ uninstall simpler; the generated `VST3/<name>.vst3/Contents/<arch>-win/`
+@@ -1271,6 +1291,13 @@ uninstall simpler; the generated `VST3/<name>.vst3/Contents/<arch>-win/`
  bundle is the installed consumer path, and discovering both forms creates
  duplicate NSIS entries and file/directory collisions.
  
@@ -303,6 +297,32 @@ index 0000000000000000000000000000000000000000..0b9e30b7e956cdd29d024a25eb8d0f5c
 +  "disposition": "watch-only-no-authority",
 +  "authority_effect": "none"
 +}
+diff --git a/.github/vellum-expansion-watch-events/20261225-pulp-windows-first-create-watch.json b/.github/vellum-expansion-watch-events/20261225-pulp-windows-first-create-watch.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..77933167147ca27d6585c67daffe672e6d714c47
+--- /dev/null
++++ b/.github/vellum-expansion-watch-events/20261225-pulp-windows-first-create-watch.json
+@@ -0,0 +1,20 @@
++{
++  "schema_version": 1,
++  "kind": "authority-expansion-watch-change",
++  "event_id": "20261225-pulp-windows-first-create-watch",
++  "created_at": "2026-12-25T10:26:23Z",
++  "acceptance_id": "full-design-import-render-v1-pulp-watch",
++  "acceptance_sha256": "1535d76e34dfc80eda55247c1b0d47b9f47b3e58a08b6f1ab4b749692e6056fd",
++  "capability_families": [
++    "design-source-ingest"
++  ],
++  "rationale": "The C++ command line downloads without the PowerShell progress bar and moves an unpacked SDK into its cache folder instead of copying it, and a project without a Vellum-enabled SDK gets a clearer message. No design import, Chromium, rendering or Vellum packaging authority moves.",
++  "tests": [
++    "ctest --test-dir build -R pulp-test-cli-create-shellout",
++    "ctest --test-dir build -R pulp-test-cli-fetchcontent-cache",
++    "python3 tools/scripts/vellum_expansion_watch_check.py --base <merge-base origin/main HEAD> --head <HEAD>",
++    "vellum-expansion-watch"
++  ],
++  "disposition": "watch-only-no-authority",
++  "authority_effect": "none"
++}
 diff --git a/.github/vellum-export-events/20261225-pulp-own-dev-switches.json b/.github/vellum-export-events/20261225-pulp-own-dev-switches.json
 new file mode 100644
 index 0000000000000000000000000000000000000000..58923c944ba7927b7efac979a480117aba281cd5
@@ -327,7 +347,7 @@ index 0000000000000000000000000000000000000000..58923c944ba7927b7efac979a480117a
 +}
 diff --git a/.github/workflows/published-sdk-smoke.yml b/.github/workflows/published-sdk-smoke.yml
 new file mode 100644
-index 0000000000000000000000000000000000000000..1167154b996cea682fc288e23f99aafdcc5298e7
+index 0000000000000000000000000000000000000000..a2f66921218f5021b6153bad78998af887275004
 --- /dev/null
 +++ b/.github/workflows/published-sdk-smoke.yml
 @@ -0,0 +1,128 @@
@@ -343,8 +363,8 @@ index 0000000000000000000000000000000000000000..1167154b996cea682fc288e23f99aafd
 +# it. Never a required check.
 +#
 +# No workflow_dispatch: the reporter holds `issues: write`, and a dispatch can
-+# run any ref's copy of this file. To try a change, run the two scripts named
-+# below by hand; each says how at its top.
++# run any ref's copy of this file. The macOS and Windows scripts run only on a
++# hosted runner; the Linux one also runs in a container, as it says at its top.
 +
 +on:
 +  schedule:
@@ -831,7 +851,7 @@ index 44d93bac3f917ad706e85ccc555d1b323fffb4d0..1c08255c619c87db68761a695644086e
      `gh release verify-asset`.
  
 diff --git a/docs/guides/local-ci.md b/docs/guides/local-ci.md
-index e993c20bbaff1746bbaaf64dec7789c0ef828926..996a35042c9f4f11dfed02c0364096ef1e36bd24 100644
+index 7ce10fbca39a2dd2d702c48c99a817628834729f..f87c60829fcfab8be5eaf51976e1b1419a20b4c5 100644
 --- a/docs/guides/local-ci.md
 +++ b/docs/guides/local-ci.md
 @@ -8171,7 +8171,7 @@ Current expected native outputs from that proof are:
@@ -873,7 +893,7 @@ index e02ea140b2b29587c992a1b42c88a01848e41e77..c098a06b7de853d33eddef1986f2fc70
  When enabled, the host does three things per frame:
 diff --git a/docs/guides/platforms/windows-sdk.md b/docs/guides/platforms/windows-sdk.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..ddfe8588d5ecd09fd2f0be1cddb55edcbfcf9aee
+index 0000000000000000000000000000000000000000..e881771f3ccae8f2ff84e1a09d18e82cfe45f1f0
 --- /dev/null
 +++ b/docs/guides/platforms/windows-sdk.md
 @@ -0,0 +1,56 @@
@@ -888,8 +908,8 @@ index 0000000000000000000000000000000000000000..ddfe8588d5ecd09fd2f0be1cddb55edc
 +## 1. Install the tools
 +
 +- Windows 10 version 1903 or later, x64
-+- [Visual Studio 2022](https://visualstudio.microsoft.com/downloads/) or its
-+  Build Tools, with the **Desktop development with C++** workload
++- [Visual Studio 2022 or later](https://visualstudio.microsoft.com/downloads/),
++  or its Build Tools, with the **Desktop development with C++** workload
 +- Git, CMake 3.24 or later, and NSIS if you want to make an installer:
 +
 +```text
@@ -934,7 +954,7 @@ index 0000000000000000000000000000000000000000..ddfe8588d5ecd09fd2f0be1cddb55edc
 +The installer is in `artifacts`. It is not signed. To sign it, see
 +[Code signing](windows.md#code-signing-authenticode).
 diff --git a/docs/guides/platforms/windows.md b/docs/guides/platforms/windows.md
-index 814896d54b38e8bbdc23a6ebab5924b926419bc0..5224379600d384c8ac724e60fbf413d45d410236 100644
+index b37150a630f418dee65672805ad9b32ad234edea..5224379600d384c8ac724e60fbf413d45d410236 100644
 --- a/docs/guides/platforms/windows.md
 +++ b/docs/guides/platforms/windows.md
 @@ -2,6 +2,10 @@
@@ -948,27 +968,15 @@ index 814896d54b38e8bbdc23a6ebab5924b926419bc0..5224379600d384c8ac724e60fbf413d4
  ## Requirements
  
  - Windows 10 version 1903+ (x64 or ARM64)
-@@ -184,8 +188,9 @@ pulp ship package --version 1.0.0
- ```
+@@ -185,7 +189,7 @@ pulp ship package --version 1.0.0
  
  The installer:
--- Installs VST3 to `%COMMONFILES%\VST3\`
--- Installs CLAP to `%COMMONFILES%\CLAP\`
-+- Installs VST3 to `%COMMONPROGRAMW6432%\VST3\` (`C:\Program Files\Common Files\VST3`)
+ - Installs VST3 to `%COMMONPROGRAMW6432%\VST3\` (`C:\Program Files\Common Files\VST3`)
+-- Installs CLAP to `%COMMONPROGRAMW6432%\CLAP\`
 +- Installs CLAP to `%COMMONPROGRAMW6432%\CLAP\`, in a folder of its own when the plug-in needs runtime files beside it, such as `icudtl.dat` for the editor's text
-+- Removes a copy that an older Pulp installer put under `C:\Program Files (x86)`
+ - Removes a copy that an older Pulp installer put under `C:\Program Files (x86)`
  - Creates an uninstaller; plugin-only installers do not create Start Menu shortcuts
  - Registers with Windows Add/Remove Programs
- 
-@@ -197,7 +202,7 @@ For installs that don't require administrator privileges:
- pulp ship package --version 1.0.0 --per-user
- ```
- 
--This installs to `%LOCALAPPDATA%\Programs\Common\` instead of `%COMMONFILES%\`.
-+This installs to `%LOCALAPPDATA%\Programs\Common\` instead of `%COMMONPROGRAMW6432%\`.
- 
- ## CI/CD (GitHub Actions)
- 
 diff --git a/docs/guides/release-pipeline.md b/docs/guides/release-pipeline.md
 index b1d73246c22f9805986d16942002c7554bd36a75..331c982060f3884b913a93cf535608c5abf01907 100644
 --- a/docs/guides/release-pipeline.md
@@ -1384,18 +1392,22 @@ index 35ac318ed2e590780a0766e1749e452a4aeea1f5..da87726c8ce08f39d61719b30702057f
          // Snapshot validity before moving the owning pointers.  `ok()` checks
          // both surfaces; after the moves the temporary is necessarily empty,
 diff --git a/integrations/legacy-platform-hosts/win/src/plugin_view_host_win.cpp b/integrations/legacy-platform-hosts/win/src/plugin_view_host_win.cpp
-index a8757ce90b127bce03f822082e88a498a0f40156..9ffcb5b1225dce9ab63ab6f16da68b23b82726ea 100644
+index a8757ce90b127bce03f822082e88a498a0f40156..ff017f590ec91f53cd9b4bab43349058990749c9 100644
 --- a/integrations/legacy-platform-hosts/win/src/plugin_view_host_win.cpp
 +++ b/integrations/legacy-platform-hosts/win/src/plugin_view_host_win.cpp
-@@ -788,8 +788,13 @@ class WinPluginViewHost : public PluginViewHost, private win_input::InputRouterH
+@@ -788,8 +788,17 @@ class WinPluginViewHost : public PluginViewHost, private win_input::InputRouterH
          // This opt-in seam makes the attach rollback test deterministic without
          // changing the production timer API or exhausting the process timer
          // quota. It is inert unless a test sets the variable.
 -        const char* force_failure = std::getenv("PULP_TEST_FORCE_WIN_FRAME_TIMER_FAILURE");
 -        if ((force_failure && std::strcmp(force_failure, "1") == 0) || !hwnd_ ||
 +#if PULP_DEV_BUILD
-+        const char* env = std::getenv("PULP_TEST_FORCE_WIN_FRAME_TIMER_FAILURE");
-+        const bool force_failure = env && std::strcmp(env, "1") == 0;
++        // Not getenv: the C runtime does not see a variable that the test sets
++        // with SetEnvironmentVariable.
++        char value[2]{};
++        const bool force_failure =
++            GetEnvironmentVariableA("PULP_TEST_FORCE_WIN_FRAME_TIMER_FAILURE", value, 2) == 1 &&
++            value[0] == '1';
 +#else
 +        constexpr bool force_failure = false;
 +#endif
@@ -1403,7 +1415,7 @@ index a8757ce90b127bce03f822082e88a498a0f40156..9ffcb5b1225dce9ab63ab6f16da68b23
              SetTimer(hwnd_, kFrameTimerId, kFrameTimerPeriodMs, nullptr) == 0) {
              runtime::log_warn("WinPluginViewHost: SetTimer frame pump failed");
              frame_pump_.suspend();
-@@ -981,10 +986,15 @@ class WinPluginViewHost : public PluginViewHost, private win_input::InputRouterH
+@@ -981,10 +990,15 @@ class WinPluginViewHost : public PluginViewHost, private win_input::InputRouterH
          geometry.width = width; // the caller may be mid-resize
          geometry.height = height;
          // FU-2 partial repaint, default OFF.
@@ -1626,10 +1638,10 @@ index 81f3b02485f953cc2d33a18970998efbefcf58d4..e80a99e55db46a07c99baa670e082501
  }
  
 diff --git a/ship/platform/win/installer_win.cpp b/ship/platform/win/installer_win.cpp
-index 5fe373773fa1140d1f6ccec1ecc242bb6f75d5da..5d14f01ed9724ea1166d2ace7b27bd1b7a9dad0d 100644
+index 3632d0a1d83bbb5871a538bdf3c4c1c16a6623ff..5d14f01ed9724ea1166d2ace7b27bd1b7a9dad0d 100644
 --- a/ship/platform/win/installer_win.cpp
 +++ b/ship/platform/win/installer_win.cpp
-@@ -1,35 +1,106 @@
+@@ -1,8 +1,11 @@
  #include <pulp/ship/installer.hpp>
  #include <pulp/platform/child_process.hpp>
  
@@ -1639,29 +1651,12 @@ index 5fe373773fa1140d1f6ccec1ecc242bb6f75d5da..5d14f01ed9724ea1166d2ace7b27bd1b
  #include <sstream>
 +#include <string_view>
  #include <filesystem>
-+#include <utility>
-+#include <vector>
+ #include <utility>
+ #include <vector>
+@@ -27,6 +30,40 @@ std::vector<InstallerConfig::PluginBundle> named_plugins(const InstallerConfig&
+     return plugins;
+ }
  
- namespace pulp::ship {
- 
-+namespace {
-+
-+// The plug-ins with a trailing separator dropped from each path, and without
-+// any that has no file name. An empty name in a delete command would name the
-+// whole shared plug-in folder.
-+std::vector<InstallerConfig::PluginBundle> named_plugins(const InstallerConfig& config) {
-+    std::vector<InstallerConfig::PluginBundle> plugins;
-+    for (auto plugin : config.plugins) {
-+        const std::filesystem::path path(plugin.source_path);
-+        if (!path.has_filename())
-+            plugin.source_path = path.parent_path().string();
-+        const auto name = std::filesystem::path(plugin.source_path).filename();
-+        if (!name.empty() && name != "." && name != "..")
-+            plugins.push_back(std::move(plugin));
-+    }
-+    return plugins;
-+}
-+
 +// Text inside a double-quoted NSIS string, taken literally.
 +std::string nsis_text(const std::string& text) {
 +    std::string out;
@@ -1696,29 +1691,13 @@ index 5fe373773fa1140d1f6ccec1ecc242bb6f75d5da..5d14f01ed9724ea1166d2ace7b27bd1b
 +    return clap_dir + "\\" + std::filesystem::path(plugin.source_path).stem().string();
 +}
 +
-+} // namespace
-+
- std::string generate_nsis_script(const InstallerConfig& config) {
-+    const auto plugins = named_plugins(config);
-     std::ostringstream nsi;
+ } // namespace
  
--    // Determine install directories
--    std::string install_root = config.per_user_install
--        ? "$LOCALAPPDATA" : "$PROGRAMFILES";
--    std::string vst3_dir = config.per_user_install
--        ? "$LOCALAPPDATA\\Programs\\Common\\VST3"
--        : "$COMMONFILES\\VST3";
--    std::string clap_dir = config.per_user_install
--        ? "$LOCALAPPDATA\\Programs\\Common\\CLAP"
--        : "$COMMONFILES\\CLAP";
-+    // Pulp builds 64-bit plug-ins only. NSIS makes 32-bit installers, in which
-+    // the plain $PROGRAMFILES and $COMMONFILES are the "Program Files (x86)"
-+    // folders, where 64-bit hosts do not look; the 64 variants are the native ones.
-+    std::string install_root = config.per_user_install ? "$LOCALAPPDATA" : "$PROGRAMFILES64";
-+    std::string vst3_dir =
-+        config.per_user_install ? "$LOCALAPPDATA\\Programs\\Common\\VST3" : "$COMMONFILES64\\VST3";
-+    std::string clap_dir =
-+        config.per_user_install ? "$LOCALAPPDATA\\Programs\\Common\\CLAP" : "$COMMONFILES64\\CLAP";
+ std::string generate_nsis_script(const InstallerConfig& config) {
+@@ -41,6 +78,15 @@ std::string generate_nsis_script(const InstallerConfig& config) {
+         config.per_user_install ? "$LOCALAPPDATA\\Programs\\Common\\VST3" : "$COMMONFILES64\\VST3";
+     std::string clap_dir =
+         config.per_user_install ? "$LOCALAPPDATA\\Programs\\Common\\CLAP" : "$COMMONFILES64\\CLAP";
 +    // AAX has one folder per machine and no per-user one.
 +    const std::string aax_dir = "$COMMONFILES64\\Avid\\Audio\\Plug-Ins";
 +
@@ -1728,12 +1707,10 @@ index 5fe373773fa1140d1f6ccec1ecc242bb6f75d5da..5d14f01ed9724ea1166d2ace7b27bd1b
 +    // $R7 holds %PROGRAMDATA% in the sections that use it.
 +    const std::string data_dir = (config.per_user_install ? "$LOCALAPPDATA" : "$R7") +
 +                                 std::string("\\") + publisher_dir + "\\" + config.product_name;
-+
-+    const std::string uninstall_key =
-+        "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" + config.product_name;
  
-     nsi << "!include \"MUI2.nsh\"\n\n";
- 
+     const std::string uninstall_key =
+         "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" + config.product_name;
+@@ -50,11 +96,11 @@ std::string generate_nsis_script(const InstallerConfig& config) {
      // Metadata
      nsi << "Name \"" << config.product_name << "\"\n";
      nsi << "OutFile \"" << config.output_path << "\"\n";
@@ -1749,7 +1726,7 @@ index 5fe373773fa1140d1f6ccec1ecc242bb6f75d5da..5d14f01ed9724ea1166d2ace7b27bd1b
  
      if (config.per_user_install) {
          nsi << "RequestExecutionLevel user\n";
-@@ -42,7 +113,7 @@ std::string generate_nsis_script(const InstallerConfig& config) {
+@@ -67,7 +113,7 @@ std::string generate_nsis_script(const InstallerConfig& config) {
      // Version info
      nsi << "!define PRODUCT_NAME \"" << config.product_name << "\"\n";
      nsi << "!define PRODUCT_VERSION \"" << config.version << "\"\n";
@@ -1758,60 +1735,24 @@ index 5fe373773fa1140d1f6ccec1ecc242bb6f75d5da..5d14f01ed9724ea1166d2ace7b27bd1b
      if (!config.url.empty()) {
          nsi << "!define PRODUCT_WEB_SITE \"" << config.url << "\"\n";
      }
-@@ -70,15 +141,66 @@ std::string generate_nsis_script(const InstallerConfig& config) {
-     // Language
-     nsi << "!insertmacro MUI_LANGUAGE \"English\"\n\n";
- 
-+    if (!config.per_user_install) {
-+        // HKLM\Software has a separate 32-bit view, which a 32-bit installer
-+        // gets by default.
-+        nsi << "Function .onInit\n  SetRegView 64\nFunctionEnd\n\n";
-+        nsi << "Function un.onInit\n  SetRegView 64\nFunctionEnd\n\n";
-+
-+        // Earlier versions of this generator installed to the 32-bit folders and
-+        // registered in the 32-bit view, and wrote no uninstaller for a package
-+        // without a standalone app. Remove such an install first, or the old
-+        // copy and its Add/Remove Programs entry stay behind. Those
-+        // versions always registered <folder>\\uninstall.exe, so any other
-+        // command is another installer's and is left alone. The publisher check
+@@ -107,13 +153,14 @@ std::string generate_nsis_script(const InstallerConfig& config) {
+         // copy and its Add/Remove Programs entry stay behind. Those
+         // versions always registered <folder>\\uninstall.exe, so any other
+         // command is another installer's and is left alone. The publisher check
+-        // is weaker: `pulp ship package` writes "Pulp" for every vendor.
 +        // is weaker: those versions' `pulp ship package` wrote "Pulp" for every
 +        // vendor.
-+        nsi << "Section \"-Remove32BitInstall\"\n"
-+            << "  SetRegView 32\n"
-+            << "  ReadRegStr $R0 HKLM \"" << uninstall_key << "\" \"UninstallString\"\n"
-+            << "  ReadRegStr $R1 HKLM \"" << uninstall_key << "\" \"Publisher\"\n"
-+            << "  StrCmp $R0 \"\" old_done\n"
+         nsi << "Section \"-Remove32BitInstall\"\n"
+             << "  SetRegView 32\n"
+             << "  ReadRegStr $R0 HKLM \"" << uninstall_key << "\" \"UninstallString\"\n"
+             << "  ReadRegStr $R1 HKLM \"" << uninstall_key << "\" \"Publisher\"\n"
+             << "  StrCmp $R0 \"\" old_done\n"
+-            << "  StrCmp $R1 \"" << config.publisher << "\" old_remove\n"
 +            << "  StrCmp $R1 \"" << publisher << "\" old_remove\n"
-+            << "  StrCmp $R1 \"Pulp\" old_remove old_done\n"
-+            << "old_remove:\n"
-+            << "  StrCpy $R2 $R0 \"\" -14\n"
-+            << "  StrCmp $R2 \"\\uninstall.exe\" 0 old_done\n"
-+            << "  IfFileExists \"$R0\" 0 old_files\n"
-+            << "  StrCpy $R2 $R0 -14\n"
-+            // `_?=` runs the uninstaller in place, so ExecWait waits for it. It
-+            // cannot delete itself then.
-+            << "  ExecWait '\"$R0\" /S _?=$R2'\n"
-+            << "  Delete \"$R0\"\n"
-+            << "  RMDir \"$R2\"\n"
-+            << "old_files:\n";
-+        for (const auto& plugin : plugins) {
-+            if (plugin.format != "vst3" && plugin.format != "clap")
-+                continue;
-+            const auto old = std::string("$COMMONFILES32\\") +
-+                             (plugin.format == "vst3" ? "VST3" : "CLAP") + "\\" +
-+                             std::filesystem::path(plugin.source_path).filename().string();
-+            // A bundle is a directory and a plain plug-in a file; the other
-+            // command does nothing.
-+            nsi << "  RMDir /r \"" << old << "\"\n"
-+                << "  Delete \"" << old << "\"\n";
-+        }
-+        nsi << "  DeleteRegKey HKLM \"" << uninstall_key << "\"\n"
-+            << "old_done:\n"
-+            << "  SetRegView 64\n"
-+            << "SectionEnd\n\n";
-+    }
-+
-     // Start-menu shortcuts live under $SMPROGRAMS\<publisher>. Created for
+             << "  StrCmp $R1 \"Pulp\" old_remove old_done\n"
+             << "old_remove:\n"
+             << "  StrCpy $R2 $R0 \"\" -14\n"
+@@ -147,7 +194,9 @@ std::string generate_nsis_script(const InstallerConfig& config) {
      // standalone apps so users get a launchable entry; plugins (VST3/CLAP) are
      // loaded by a DAW and get none. Tracked so the uninstaller can remove the
      // folder when at least one standalone shortcut was written.
@@ -1822,12 +1763,7 @@ index 5fe373773fa1140d1f6ccec1ecc242bb6f75d5da..5d14f01ed9724ea1166d2ace7b27bd1b
      bool has_start_menu = false;
  
      // Sections for each plugin format
--    for (const auto& plugin : config.plugins) {
-+    for (const auto& plugin : plugins) {
-         std::string section_name;
-         std::string out_dir;
-         const bool is_standalone = (plugin.format == "standalone");
-@@ -88,7 +210,12 @@ std::string generate_nsis_script(const InstallerConfig& config) {
+@@ -161,7 +210,12 @@ std::string generate_nsis_script(const InstallerConfig& config) {
              out_dir = vst3_dir;
          } else if (plugin.format == "clap") {
              section_name = config.product_name + " (CLAP)";
@@ -1841,7 +1777,7 @@ index 5fe373773fa1140d1f6ccec1ecc242bb6f75d5da..5d14f01ed9724ea1166d2ace7b27bd1b
          } else if (is_standalone) {
              section_name = config.product_name + " (Standalone)";
              out_dir = "$INSTDIR";
-@@ -108,11 +235,22 @@ std::string generate_nsis_script(const InstallerConfig& config) {
+@@ -181,11 +235,22 @@ std::string generate_nsis_script(const InstallerConfig& config) {
              nsi << "  File \"" << plugin.source_path << "\"\n";
          }
  
@@ -1865,7 +1801,7 @@ index 5fe373773fa1140d1f6ccec1ecc242bb6f75d5da..5d14f01ed9724ea1166d2ace7b27bd1b
                  << ".lnk\" \"$INSTDIR\\" << exe << "\"\n";
              has_start_menu = true;
          }
-@@ -120,14 +258,55 @@ std::string generate_nsis_script(const InstallerConfig& config) {
+@@ -193,14 +258,55 @@ std::string generate_nsis_script(const InstallerConfig& config) {
          nsi << "SectionEnd\n\n";
      }
  
@@ -1900,7 +1836,6 @@ index 5fe373773fa1140d1f6ccec1ecc242bb6f75d5da..5d14f01ed9724ea1166d2ace7b27bd1b
 +
      // Uninstaller section
      nsi << "Section \"Uninstall\"\n";
--    for (const auto& plugin : config.plugins) {
 +    if (!config.extra_files.empty()) {
 +        if (!config.per_user_install)
 +            nsi << "  ReadEnvStr $R7 PROGRAMDATA\n";
@@ -1909,7 +1844,7 @@ index 5fe373773fa1140d1f6ccec1ecc242bb6f75d5da..5d14f01ed9724ea1166d2ace7b27bd1b
 +        for (auto it = extra_folders.rbegin(); it != extra_folders.rend(); ++it)
 +            nsi << "  RMDir \"" << *it << "\"\n";
 +    }
-+    for (const auto& plugin : plugins) {
+     for (const auto& plugin : plugins) {
          std::string out_dir;
          if (plugin.format == "vst3") {
              out_dir = vst3_dir;
@@ -1923,7 +1858,7 @@ index 5fe373773fa1140d1f6ccec1ecc242bb6f75d5da..5d14f01ed9724ea1166d2ace7b27bd1b
          } else {
              out_dir = "$INSTDIR";
          }
-@@ -139,21 +318,34 @@ std::string generate_nsis_script(const InstallerConfig& config) {
+@@ -212,15 +318,26 @@ std::string generate_nsis_script(const InstallerConfig& config) {
          } else {
              nsi << "  Delete \"" << out_dir << "\\" << filename << "\"\n";
          }
@@ -1953,15 +1888,7 @@ index 5fe373773fa1140d1f6ccec1ecc242bb6f75d5da..5d14f01ed9724ea1166d2ace7b27bd1b
      nsi << "  DeleteRegKey " << reg_hive << " \"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\"
          << config.product_name << "\"\n";
      nsi << "SectionEnd\n\n";
- 
-     // Write uninstaller during install
-     nsi << "Section \"-Post\"\n";
-+    // Creates $INSTDIR, which no section of a plug-in-only installer does.
-+    nsi << "  SetOutPath \"$INSTDIR\"\n";
-     nsi << "  WriteUninstaller \"$INSTDIR\\uninstall.exe\"\n";
-     nsi << "  WriteRegStr " << reg_hive << " \"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\"
-         << config.product_name << "\" \"DisplayName\" \"" << config.product_name << "\"\n";
-@@ -161,8 +353,9 @@ std::string generate_nsis_script(const InstallerConfig& config) {
+@@ -236,8 +353,9 @@ std::string generate_nsis_script(const InstallerConfig& config) {
          << config.product_name << "\" \"UninstallString\" \"$INSTDIR\\uninstall.exe\"\n";
      nsi << "  WriteRegStr " << reg_hive << " \"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\"
          << config.product_name << "\" \"DisplayVersion\" \"" << config.version << "\"\n";
@@ -1974,10 +1901,10 @@ index 5fe373773fa1140d1f6ccec1ecc242bb6f75d5da..5d14f01ed9724ea1166d2ace7b27bd1b
  
      return nsi.str();
 diff --git a/test/cmake/cmake_smoke_tests.cmake b/test/cmake/cmake_smoke_tests.cmake
-index 44fa39dac85f269141cc1d204a01544b83d6ddc6..3c096836f8ed81cf7084fa2ab3bc77adf4dffa7e 100644
+index 44fa39dac85f269141cc1d204a01544b83d6ddc6..5677f5e4d525a31dba34617c215d8b3d1f8469f0 100644
 --- a/test/cmake/cmake_smoke_tests.cmake
 +++ b/test/cmake/cmake_smoke_tests.cmake
-@@ -1264,6 +1264,10 @@ if(UNIX)
+@@ -1264,6 +1264,13 @@ if(UNIX)
      # It cannot mask a hang: every subprocess the script spawns is a bounded
      # shell, awk, or sed invocation, with no network, sleep, or polling.
      set_tests_properties(pulp-installer-mcp-contract PROPERTIES TIMEOUT 120)
@@ -1985,6 +1912,9 @@ index 44fa39dac85f269141cc1d204a01544b83d6ddc6..3c096836f8ed81cf7084fa2ab3bc77ad
 +        COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/test_installer_checksums.sh)
 +    set_tests_properties(pulp-installer-checksums PROPERTIES
 +        LABELS "tooling;installer" TIMEOUT 120)
++    add_test(NAME published-sdk-smoke-guard
++        COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/test_published_sdk_smoke_guard.sh)
++    set_tests_properties(published-sdk-smoke-guard PROPERTIES LABELS "tooling;installer" TIMEOUT 30)
      add_test(NAME install-control-broker-activation
          COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/test_install_control_broker_activation.sh)
      set_tests_properties(install-control-broker-activation PROPERTIES
@@ -2170,6 +2100,23 @@ index 34917f050e1742a22c161af51cd149ce1c7a9c11..23f90b7d815520c49c7b4975fa356c04
  _binary_contains("${_dev_bin}" "${_script_marker}" _dev_has_script)
  _binary_contains("${_dev_bin}" "${_script_abs}" _dev_has_path)
  _binary_contains("${_dev_bin}" "${_assets_abs}" _dev_has_roots)
+diff --git a/test/ctest_script_inputs/tests/published-sdk-smoke-guard.json b/test/ctest_script_inputs/tests/published-sdk-smoke-guard.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..12500f8d93e04901f2b61b3ac218504052d19b0f
+--- /dev/null
++++ b/test/ctest_script_inputs/tests/published-sdk-smoke-guard.json
+@@ -0,0 +1,11 @@
++{
++ "name": "published-sdk-smoke-guard",
++ "record": {
++  "entry": "test/test_published_sdk_smoke_guard.sh",
++  "inputs": [
++   "test/test_published_sdk_smoke_guard.sh",
++   "tools/ci/published_sdk_smoke.sh"
++  ],
++  "kind": "shell"
++ }
++}
 diff --git a/test/ctest_script_inputs/tests/pulp-installer-checksums.json b/test/ctest_script_inputs/tests/pulp-installer-checksums.json
 new file mode 100644
 index 0000000000000000000000000000000000000000..5f3a6783a5eda692dcc6936846f3c882143fb54e
@@ -2591,123 +2538,11 @@ index 0000000000000000000000000000000000000000..5ab40d2de061bf50ca12b8b67672dce0
 +echo "$failures failed"
 +[ "$failures" = 0 ]
 diff --git a/test/test_nsis_installer.cpp b/test/test_nsis_installer.cpp
-index 2d6c7eebfb076ef89b76f7932bd72c7d8f28cd83..97c231df227e42b8ccb2d5ced960e45699ae8eaf 100644
+index f76e6ee94ef76b8aaa52998bdaa838f24a927d34..97c231df227e42b8ccb2d5ced960e45699ae8eaf 100644
 --- a/test/test_nsis_installer.cpp
 +++ b/test/test_nsis_installer.cpp
-@@ -112,17 +112,75 @@ TEST_CASE("NSIS script per-user install uses LOCALAPPDATA", "[ship][installer]")
-     REQUIRE_THAT(script, ContainsSubstring("RequestExecutionLevel user"));
- }
- 
--TEST_CASE("NSIS script admin install uses PROGRAMFILES and HKLM", "[ship][installer]") {
-+TEST_CASE("NSIS script admin install uses the 64-bit program folder and HKLM",
-+          "[ship][installer]") {
-     auto config = make_test_config();
-     config.per_user_install = false;
-     auto script = generate_nsis_script(config);
- 
--    REQUIRE_THAT(script, ContainsSubstring("$PROGRAMFILES"));
-+    REQUIRE_THAT(script, ContainsSubstring("InstallDir \"$PROGRAMFILES64\\"));
-     REQUIRE_THAT(script, ContainsSubstring("RequestExecutionLevel admin"));
-     REQUIRE_THAT(script, ContainsSubstring("InstallDirRegKey HKLM"));
-     REQUIRE_THAT(script, ContainsSubstring("WriteRegStr HKLM"));
- }
- 
-+TEST_CASE("NSIS script never names the 32-bit folders or registry view as a destination",
-+          "[ship][installer]") {
-+    auto config = make_test_config();
-+    config.plugins.push_back({"/path/to/TestPlugin.exe", "", "standalone"});
-+    const auto script = generate_nsis_script(config);
-+
-+    // In a 32-bit NSIS installer the names without a suffix are the x86 folders.
-+    for (const std::string folder : {"$PROGRAMFILES", "$COMMONFILES"}) {
-+        REQUIRE_THAT(script, ContainsSubstring(folder + "64\\"));
-+        REQUIRE_THAT(script, !ContainsSubstring(folder + "\\"));
-+        REQUIRE_THAT(script, !ContainsSubstring("SetOutPath \"" + folder + "32"));
-+    }
-+    REQUIRE_THAT(script, ContainsSubstring("Function .onInit\n  SetRegView 64"));
-+    REQUIRE_THAT(script, ContainsSubstring("Function un.onInit\n  SetRegView 64"));
-+}
-+
-+TEST_CASE("NSIS script creates the install folder before it writes the uninstaller",
-+          "[ship][installer]") {
-+    // A VST3- or CLAP-only installer has no section that installs to $INSTDIR.
-+    const auto script = generate_nsis_script(make_test_config());
-+    REQUIRE_THAT(script, ContainsSubstring("SetOutPath \"$INSTDIR\"\n"
-+                                           "  WriteUninstaller \"$INSTDIR\\uninstall.exe\""));
-+}
-+
-+TEST_CASE("NSIS admin script removes an earlier 32-bit install before it writes files",
-+          "[ship][installer]") {
-+    auto config = make_test_config();
-+    const auto script = generate_nsis_script(config);
-+
-+    const auto removal = script.find("Section \"-Remove32BitInstall\"");
-+    REQUIRE(removal != std::string::npos);
-+    REQUIRE(removal < script.find("Section \"TestPlugin (VST3)\""));
-+    REQUIRE_THAT(script, ContainsSubstring("ExecWait '\"$R0\" /S _?=$R2'"));
-+    REQUIRE_THAT(script, ContainsSubstring("Delete \"$COMMONFILES32\\VST3\\TestPlugin.vst3\""));
-+    REQUIRE_THAT(script, ContainsSubstring("Delete \"$COMMONFILES32\\CLAP\\TestPlugin.clap\""));
-+    // Only this publisher's install, or one from the versions that wrote "Pulp".
-+    REQUIRE_THAT(script, ContainsSubstring("StrCmp $R1 \"TestCorp\" old_remove"));
-+    REQUIRE_THAT(script, ContainsSubstring("StrCmp $R1 \"Pulp\" old_remove old_done"));
-+    // Any other uninstall command belongs to another installer.
-+    REQUIRE_THAT(script, ContainsSubstring("StrCmp $R2 \"\\uninstall.exe\" 0 old_done"));
-+
-+    config.per_user_install = true;
-+    const auto user_script = generate_nsis_script(config);
-+    REQUIRE(user_script.find("Remove32BitInstall") == std::string::npos);
-+    REQUIRE(user_script.find("SetRegView") == std::string::npos);
-+}
-+
-+TEST_CASE("NSIS script never names a whole plug-in folder in a delete", "[ship][installer]") {
-+    auto config = make_test_config();
-+    config.plugins = {{"build/VST3/Slash.vst3/", "", "vst3"}, {"", "", "vst3"}, {"/", "", "clap"}};
-+    const auto script = generate_nsis_script(config);
-+    REQUIRE_THAT(script, ContainsSubstring("RMDir /r \"$COMMONFILES32\\VST3\\Slash.vst3\""));
-+    REQUIRE_THAT(script, !ContainsSubstring("\\VST3\\\""));
-+    REQUIRE_THAT(script, !ContainsSubstring("\\CLAP\\\""));
-+    REQUIRE_THAT(script, !ContainsSubstring("File \"\""));
-+}
-+
- TEST_CASE("NSIS script per-user install uses HKCU registry", "[ship][installer]") {
-     auto config = make_test_config();
-     config.per_user_install = true;
-@@ -198,7 +256,7 @@ TEST_CASE("NSIS script recurses into directory bundles", "[ship][installer]") {
-     auto script = generate_nsis_script(config);
- 
-     REQUIRE_THAT(script, ContainsSubstring("File /r \"" + bundle.string() + "\""));
--    REQUIRE_THAT(script, ContainsSubstring("RMDir /r \"$COMMONFILES\\VST3\\TestPlugin.vst3\""));
-+    REQUIRE_THAT(script, ContainsSubstring("RMDir /r \"$COMMONFILES64\\VST3\\TestPlugin.vst3\""));
- }
- 
- TEST_CASE("NSIS script maps standalone and unknown formats to INSTDIR", "[ship][installer]") {
-@@ -237,7 +295,8 @@ TEST_CASE("NSIS script honors configured output path and install root",
-     auto script = generate_nsis_script(config);
- 
-     REQUIRE_THAT(script, ContainsSubstring("OutFile \"dist/TestPlugin Setup.exe\""));
--    REQUIRE_THAT(script, ContainsSubstring("InstallDir \"$PROGRAMFILES\\Acme Audio\\TestPlugin\""));
-+    REQUIRE_THAT(script,
-+                 ContainsSubstring("InstallDir \"$PROGRAMFILES64\\Acme Audio\\TestPlugin\""));
-     REQUIRE_THAT(script, ContainsSubstring("InstallDirRegKey HKLM \"Software\\Acme Audio\\TestPlugin\""));
- }
- 
-@@ -253,7 +312,7 @@ TEST_CASE("NSIS script installs file plugins without recursive flag",
- 
-     REQUIRE_THAT(script, ContainsSubstring("File \"" + plugin.string() + "\""));
-     REQUIRE(script.find("File /r \"" + plugin.string() + "\"") == std::string::npos);
--    REQUIRE_THAT(script, ContainsSubstring("Delete \"$COMMONFILES\\CLAP\\TestPlugin.clap\""));
-+    REQUIRE_THAT(script, ContainsSubstring("Delete \"$COMMONFILES64\\CLAP\\TestPlugin.clap\""));
- }
- 
- TEST_CASE("NSIS script uses per-user plugin common directories",
-@@ -279,7 +338,78 @@ TEST_CASE("NSIS script keeps install_dir field non-authoritative for format dest
-     };
-     auto script = generate_nsis_script(config);
- 
--    REQUIRE_THAT(script, ContainsSubstring("SetOutPath \"$COMMONFILES\\VST3\""));
--    REQUIRE_THAT(script, ContainsSubstring("SetOutPath \"$COMMONFILES\\CLAP\""));
-+    REQUIRE_THAT(script, ContainsSubstring("SetOutPath \"$COMMONFILES64\\VST3\""));
-+    REQUIRE_THAT(script, ContainsSubstring("SetOutPath \"$COMMONFILES64\\CLAP\""));
+@@ -342,3 +342,74 @@ TEST_CASE("NSIS script keeps install_dir field non-authoritative for format dest
+     REQUIRE_THAT(script, ContainsSubstring("SetOutPath \"$COMMONFILES64\\CLAP\""));
      REQUIRE(script.find("C:/Ignored") == std::string::npos);
  }
 +
@@ -2782,9 +2617,18 @@ index 2d6c7eebfb076ef89b76f7932bd72c7d8f28cd83..97c231df227e42b8ccb2d5ced960e456
 +                                !ContainsSubstring("CLAP\\icudtl.dat"));
 +}
 diff --git a/test/test_plugin_view_host_factory.cpp b/test/test_plugin_view_host_factory.cpp
-index a1f1ca57b490fd840c03f8eef412c963bcd17c42..461e863f750e2629b799392fe64e6e4bf82a5c66 100644
+index a1f1ca57b490fd840c03f8eef412c963bcd17c42..47b9144bfbfc2002d72579a2b88fc8c4e016c794 100644
 --- a/test/test_plugin_view_host_factory.cpp
 +++ b/test/test_plugin_view_host_factory.cpp
+@@ -1171,7 +1171,7 @@ TEST_CASE("Windows attached editor requires detach before changing parent",
+         REQUIRE(original_surface.state == PluginViewHost::GpuSurfaceState::ready);
+         REQUIRE(original_surface.surface != nullptr);
+     } else {
+-        SKIP("Dawn GPU unavailable: repeated-attachment GPU lifetime checks unavailable");
++        WARN("Dawn GPU unavailable: only the window and timer checks run");
+     }
+     int surface_notifications = 0;
+     auto subscription = host->observe_gpu_surface(
 @@ -1196,7 +1196,9 @@ TEST_CASE("Windows attached editor requires detach before changing parent",
          CHECK(host->gpu_surface_status().surface == original_surface.surface);
          CHECK(surface_notifications == 1);
@@ -2818,6 +2662,45 @@ index a1f1ca57b490fd840c03f8eef412c963bcd17c42..461e863f750e2629b799392fe64e6e4b
      REQUIRE(SetEnvironmentVariableW(L"PULP_TEST_FORCE_WIN_FRAME_TIMER_FAILURE", nullptr));
      REQUIRE(host->try_attach_to_parent(second_parent.hwnd));
      CHECK(GetParent(child) == second_parent.hwnd);
+diff --git a/test/test_published_sdk_smoke_guard.sh b/test/test_published_sdk_smoke_guard.sh
+new file mode 100755
+index 0000000000000000000000000000000000000000..5c2349394d8a6416ac66b17fc6c5201780947eca
+--- /dev/null
++++ b/test/test_published_sdk_smoke_guard.sh
+@@ -0,0 +1,33 @@
++#!/usr/bin/env bash
++# published_sdk_smoke.sh installs software, so it must refuse to run on a
++# developer's machine. Should the guard be missing, nothing happens here either:
++# HOME is a scratch folder, and every program the script would use next is a stub
++# that only records its call and fails.
++set -uo pipefail
++root=$(cd "$(dirname "$0")/.." && pwd)
++work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
++mkdir "$work/bin" "$work/home"
++for name in apt-get dnf pacman curl sh git tar pulp codesign open xdg-open; do
++    printf '#!/bin/bash\necho "%s $*" >> "%s"\nexit 1\n' "$name" "$work/calls" > "$work/bin/$name"
++    chmod +x "$work/bin/$name"
++done
++failures=0
++# In a container the Linux cases are allowed, so they are not tested there.
++cases=macos; [ -e /.dockerenv ] || cases="macos ubuntu fedora arch"
++for distro in $cases; do
++    for runner in "" self-hosted; do
++        rm -f "$work/calls"
++        said=$(env HOME="$work/home" PATH="$work/bin:$PATH" RUNNER_ENVIRONMENT="$runner" \
++            bash "$root/tools/ci/published_sdk_smoke.sh" "$distro" 2>&1)
++        code=$?
++        if [ "$code" = 1 ] && [[ $said == *"runs only on a GitHub-hosted runner"* ]] &&
++            [ ! -e "$work/calls" ] && [ -z "$(ls -A "$work/home")" ]; then
++            echo "  PASS  $distro refuses on '${runner:-a developer machine}'"
++        else
++            echo "  FAIL  $distro on '${runner:-a developer machine}': exit $code"; echo "$said"
++            cat "$work/calls" 2>/dev/null; failures=$((failures + 1))
++        fi
++    done
++done
++echo "$failures failed"
++[ "$failures" = 0 ]
 diff --git a/test/test_pulp_installer_mcp_contract.sh b/test/test_pulp_installer_mcp_contract.sh
 index 523db9224e1682bef8e5c61d51b04665ae2536fd..3a09af731674a059d4fba38d364704c6205e22ba 100644
 --- a/test/test_pulp_installer_mcp_contract.sh
@@ -3087,10 +2970,10 @@ index a86b618af578829cc37a03345667901115b1115c..b5d71729e99fc06d8976efde793c83fb
  }
 diff --git a/tools/ci/published_sdk_smoke.ps1 b/tools/ci/published_sdk_smoke.ps1
 new file mode 100644
-index 0000000000000000000000000000000000000000..04d791cdf7f104906467a60fc1959aed54be4928
+index 0000000000000000000000000000000000000000..b69271ad307b3a3c6084a2108ab0ee54acdbf86c
 --- /dev/null
 +++ b/tools/ci/published_sdk_smoke.ps1
-@@ -0,0 +1,133 @@
+@@ -0,0 +1,143 @@
 +# published_sdk_smoke.ps1
 +#
 +# Runs every ```powershell block of docs/guides/platforms/windows-sdk.md in
@@ -3105,6 +2988,11 @@ index 0000000000000000000000000000000000000000..04d791cdf7f104906467a60fc1959aed
 +# release that is not published yet. The page's install line then runs this
 +# checkout's install.ps1 on that CLI, once in Windows PowerShell 5.1 and once in
 +# PowerShell 7, instead of downloading the published one.
++#
++# It installs Pulp and the plug-ins, so it runs only on a GitHub-hosted runner.
++if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or -not $env:RUNNER_TEMP) {
++    Write-Host 'error: this test installs software; it runs only on a GitHub-hosted runner'; exit 1
++}
 +$ErrorActionPreference = 'Continue'
 +$root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 +$page = Join-Path $root 'docs\guides\platforms\windows-sdk.md'
@@ -3124,6 +3012,8 @@ index 0000000000000000000000000000000000000000..04d791cdf7f104906467a60fc1959aed
 +foreach ($hidden in 'python', 'ninja', 'cl', 'makensis') {
 +    if (Get-Command $hidden -ErrorAction SilentlyContinue) { Write-Error "$hidden is still on PATH"; exit 1 }
 +}
++& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property displayName
++$env:GIT_CONFIG_GLOBAL = Join-Path $env:RUNNER_TEMP 'published-sdk-gitconfig'
 +git config --global user.name 'Pulp smoke'
 +git config --global user.email 'smoke@example.invalid'
 +
@@ -3193,9 +3083,10 @@ index 0000000000000000000000000000000000000000..04d791cdf7f104906467a60fc1959aed
 +$plugins = Get-ChildItem build\VST3, build\CLAP -Recurse -Include *.vst3, *.clap -ErrorAction SilentlyContinue
 +if (-not $plugins) { Write-Error 'no plug-in in build\VST3 or build\CLAP'; exit 1 }
 +$plugins | ForEach-Object { $_.FullName }
-+# CMake's own compiler checks make Debug folders below CMakeFiles.
-+$debug = Get-ChildItem build-ship -Recurse -Directory -Filter Debug -ErrorAction SilentlyContinue |
-+    Where-Object { $_.FullName -notmatch '\\CMakeFiles\\' }
++# Visual Studio makes an empty Debug folder for every target, so only a plug-in in
++# one counts.
++$debug = Get-ChildItem build-ship -Recurse -File -Include *.dll, *.vst3, *.clap |
++    Where-Object { $_.DirectoryName -match '\\Debug(\\|$)' }
 +if ($debug) {
 +    Write-Error "pulp ship built a Debug plug-in: $($debug.FullName -join ', ')"; exit 1
 +}
@@ -3212,7 +3103,9 @@ index 0000000000000000000000000000000000000000..04d791cdf7f104906467a60fc1959aed
 +    }
 +}
 +# A .clap has no bundle for its runtime files, and stops its host without them.
-+foreach ($record in Get-ChildItem build-ship\CLAP -Filter *.pulp-build-info.json) {
++$records = Get-ChildItem build-ship\CLAP -Filter *.pulp-build-info.json -ErrorAction SilentlyContinue
++if (-not $records) { Write-Error 'no build record in build-ship\CLAP'; exit 1 }
++foreach ($record in $records) {
 +    $clap = $record.Name -replace '\.pulp-build-info\.json$', '.clap'
 +    $installed = Get-ChildItem "$env:CommonProgramFiles\CLAP" -Recurse -Filter $clap | Select-Object -First 1
 +    if (-not $installed) { Write-Error "the installer left out $clap"; exit 1 }
@@ -3226,10 +3119,10 @@ index 0000000000000000000000000000000000000000..04d791cdf7f104906467a60fc1959aed
 +exit 0
 diff --git a/tools/ci/published_sdk_smoke.sh b/tools/ci/published_sdk_smoke.sh
 new file mode 100755
-index 0000000000000000000000000000000000000000..194b56f89eb3e2ebdd9f1d365cb87d39cf2ee2ef
+index 0000000000000000000000000000000000000000..eeb9a36d3330af90e833377abc093ed219d13937
 --- /dev/null
 +++ b/tools/ci/published_sdk_smoke.sh
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,124 @@
 +#!/usr/bin/env bash
 +# published_sdk_smoke.sh ubuntu|fedora|arch|macos
 +#
@@ -3241,7 +3134,8 @@ index 0000000000000000000000000000000000000000..194b56f89eb3e2ebdd9f1d365cb87d39
 +#   docker run --rm -v "$PWD:/pulp:ro" ubuntu:24.04 \
 +#       bash /pulp/tools/ci/published_sdk_smoke.sh ubuntu
 +#
-+# On macOS run it on a hosted runner: it installs into $HOME.
++# The macOS case runs only on a GitHub-hosted runner, because it installs into
++# $HOME. The Linux cases also run in a container, as above.
 +#
 +# PULP_VERSION picks a version; the default is the latest published release.
 +# PULP_SMOKE_CLI and PULP_SMOKE_SDK, the paths of two release archives, test a
@@ -3251,6 +3145,12 @@ index 0000000000000000000000000000000000000000..194b56f89eb3e2ebdd9f1d365cb87d39
 +distro=${1:?usage: published_sdk_smoke.sh ubuntu|fedora|arch|macos}
 +root=$(cd "$(dirname "$0")/../.." && pwd)
 +guide=$root/docs/guides/platforms/linux.md
++
++if [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] &&
++    { [ "$distro" = macos ] || [ ! -e /.dockerenv ]; }; then
++    echo "error: this test installs software; it runs only on a GitHub-hosted runner, and for Linux also in a Docker container" >&2
++    exit 1
++fi
 +
 +# The container has no curl; the installer needs it, the guide's reader has it.
 +case $distro in
@@ -3304,6 +3204,7 @@ index 0000000000000000000000000000000000000000..194b56f89eb3e2ebdd9f1d365cb87d39
 +fi
 +export PATH="$HOME/.pulp/bin:$PATH"
 +pulp version
++GIT_CONFIG_GLOBAL=$(mktemp); export GIT_CONFIG_GLOBAL
 +git config --global user.name "Pulp smoke"
 +git config --global user.email smoke@example.invalid
 +

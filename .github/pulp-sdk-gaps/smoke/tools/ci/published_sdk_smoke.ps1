@@ -71,9 +71,10 @@ foreach ($block in $blocks) {
 $plugins = Get-ChildItem build\VST3, build\CLAP -Recurse -Include *.vst3, *.clap -ErrorAction SilentlyContinue
 if (-not $plugins) { Write-Error 'no plug-in in build\VST3 or build\CLAP'; exit 1 }
 $plugins | ForEach-Object { $_.FullName }
-# CMake's own compiler checks make Debug folders below CMakeFiles.
-$debug = Get-ChildItem build-ship -Recurse -Directory -Filter Debug -ErrorAction SilentlyContinue |
-    Where-Object { $_.FullName -notmatch '\\CMakeFiles\\' }
+# Visual Studio makes an empty Debug folder for every target, so only a plug-in in
+# one counts.
+$debug = Get-ChildItem build-ship -Recurse -File -Include *.dll, *.vst3, *.clap |
+    Where-Object { $_.DirectoryName -match '\\Debug(\\|$)' }
 if ($debug) {
     Write-Error "pulp ship built a Debug plug-in: $($debug.FullName -join ', ')"; exit 1
 }
