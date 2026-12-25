@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-c4f76c43e2f7a267a05d37d23c81db37e4753dcb",
+  "kind": "resolution",
+  "created_at": "2026-12-24T22:00:00Z",
+  "resolves": "vellum-c4f76c43e2f7a267a05d37d23c81db37e4753dcb",
+  "disposition": "framework-only",
+  "rationale": "Installs the existing adapter probe in Vellum's own Linux SDK and makes the SDK checks require and run it. The mapped path changes only through its install rule and run path. Nothing here is copied from Pulp or owed to it. Pulp already uses the shipped program through its own integrations/pulp-vellum/cmake/PulpVellumAdapterProbe.cmake, added by Pulp 2243f272d997d67c4ef02c23e383917d8b4f814b. A queued Pulp change, 5277a0591235b760da361ca897da7ac9d7c51e8c, adds the Windows file name to that lookup. In Pulp 3df0cf142fb1f366e3adc23ab977127243994f69, git grep finds 0 files for each of LINUX_GPU_MIRROR_CHECKS, PROBE_FILE, validate_diagnose_gpu, test_a_linux_sdk_without_the_gpu_adapter_probe_is_refused, test_only_a_linux_tree_needs_the_gpu_adapter_probe and test_the_installed_probe_must_run_and_answer; the control GpuSurface finds 184 files.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "c4f76c43e2f7a267a05d37d23c81db37e4753dcb"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}
