@@ -507,6 +507,7 @@
       "vellum.web.editor-session",
       "vellum.web.editor-session-negative-control",
       "vellum.web.phase3-exact-browser",
+      "vellum.web.skia-surface",
       "vellum.web.superconvolver-view",
       "vellum.web.superconvolver-view-move-control",
       "vellum.web.superconvolver-view-swap-control",
@@ -1238,6 +1239,12 @@
     ],
     "vellum.web.phase3-exact-browser": [
       "web/tests/run_text_semantics_browser.py"
+    ],
+    "vellum.web.skia-surface": [
+      "web/host/src/skia_surface_web.cpp",
+      "web/host/tests/run_browser_test.py",
+      "web/host/tests/skia_surface_test.cpp",
+      "web/host/tests/skia_surface_test.html"
     ],
     "vellum.web.superconvolver-view": [
       "web/tests/run_superconvolver_view_browser.py"
