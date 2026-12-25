@@ -1310,28 +1310,54 @@ class WindowsInertnessTest(unittest.TestCase):
                 r"unresolved ordinals:.*ordinal 414 in comctl32\.dll.*ordinal 999 in oleaut32\.dll.*ordinal 1000 in oleaut32\.dll"):
             self.run_verify()
 
-    def test_sdk_import_libraries_define_every_system_ordinal(self):
-        paths = {library: Path(f"/sdk/{library.decode()}.lib")
-                 for library in vi.pe_symbols.SYSTEM_ORDINALS}
-        output = " ".join(f"__imp_#{ordinal}" for ordinals in vi.pe_symbols.SYSTEM_ORDINALS.values()
-                           for ordinal in ordinals)
-        completed = subprocess.CompletedProcess([], 0, output, "")
-        with mock.patch.object(vi.pe_symbols.subprocess, "run", return_value=completed) as run:
-            vi.pe_symbols.validate_system_ordinals("dumpbin", paths)
-        self.assertEqual(len(paths), run.call_count)
-        self.assertTrue(all("/LINKERMEMBER:2" in call.args[0] for call in run.call_args_list))
-        named = " ".join(name.decode() for ordinals in vi.pe_symbols.SYSTEM_ORDINALS.values()
-                          for name in ordinals.values())
-        with mock.patch.object(vi.pe_symbols.subprocess, "run",
-                               return_value=subprocess.CompletedProcess([], 0, named, "")):
-            vi.pe_symbols.validate_system_ordinals("dumpbin", paths)
-        with mock.patch.object(
-                vi.pe_symbols.subprocess, "run",
-                return_value=subprocess.CompletedProcess([], 0, "NotSetWindowSubclass", "")):
+    def write_sdk_ordinal_fixture(self, extra=(), named_hint=False):
+        library = b"comctl32.dll"
+        expected = {library: {410: b"SetWindowSubclass", 411: b"GetWindowSubclass"}}
+        path = self.build / "ComCtl32.Lib"
+
+        def member(machine, ordinal, name, dll, flags=0, export_name=b""):
+            payload = name + b"\0" + dll + b"\0" + export_name
+            record = struct.pack("<HHHHIIHH", 0, 0xffff, 0, machine, 0, len(payload), ordinal, flags)
+            record += payload
+            header = f"{'COMCTL32.dll/':16}{0:<12}{0:<6}{0:<6}{0:<8}{len(record):<10}`\n"
+            return header.encode("ascii") + record + b"\n" * (len(record) % 2)
+
+        data = b"!<arch>\n"
+        data += member(0xa641, 410, b"#SetWindowSubclass", b"COMCTL32.dll",
+                       export_name=b"SetWindowSubclass\0")
+        data += member(0xaa64, 411, b"GetWindowSubclass", b"COMCTL32.dll")
+        data += member(0xaa64, 410, b"SetWindowSubclass", b"COMCTL32.dll", flags=4 if named_hint else 0)
+        data += b"".join(member(*args) for args in extra)
+        path.write_bytes(data)
+        return path, expected
+
+    def test_sdk_import_libraries_reject_swapped_ordinal_names(self):
+        path, expected = self.write_sdk_ordinal_fixture()
+        library = b"comctl32.dll"
+        with mock.patch.object(vi.pe_symbols, "SYSTEM_ORDINALS", expected):
+            vi.pe_symbols.validate_system_ordinals({library: path}, "windows-arm64")
+            table = expected[library]
+            table[410], table[411] = table[411], table[410]
             with self.assertRaisesRegex(
                     vi.pe_symbols.WindowsSymbolError,
-                    r"comctl32\.dll ordinal 410 \(SetWindowSubclass\)"):
-                vi.pe_symbols.validate_system_ordinals("dumpbin", paths)
+                    r"comctl32\.dll ordinal 410 \(GetWindowSubclass\).*ordinal 411 \(SetWindowSubclass\)"):
+                vi.pe_symbols.validate_system_ordinals({library: path}, "windows-arm64")
+
+    def test_sdk_named_hint_does_not_prove_an_ordinal(self):
+        path, expected = self.write_sdk_ordinal_fixture(named_hint=True)
+        with mock.patch.object(vi.pe_symbols, "SYSTEM_ORDINALS", expected):
+            with self.assertRaisesRegex(
+                    vi.pe_symbols.WindowsSymbolError, r"ordinal 410 \(SetWindowSubclass\)"):
+                vi.pe_symbols.validate_system_ordinals({b"comctl32.dll": path}, "windows-arm64")
+
+    def test_sdk_ordinal_with_conflicting_names_is_ambiguous(self):
+        path, expected = self.write_sdk_ordinal_fixture(extra=(
+            (0xaa64, 410, b"OtherSetWindowSubclass", b"COMCTL32.dll"),
+        ))
+        with mock.patch.object(vi.pe_symbols, "SYSTEM_ORDINALS", expected):
+            with self.assertRaisesRegex(
+                    vi.pe_symbols.WindowsSymbolError, r"ordinal 410 \(SetWindowSubclass\)"):
+                vi.pe_symbols.validate_system_ordinals({b"comctl32.dll": path}, "windows-arm64")
 
     def test_malformed_pe_is_unusable(self):
         self.canvas.write_bytes(self.canvas.read_bytes()[:0x220])
