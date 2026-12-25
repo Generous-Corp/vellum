@@ -27,5 +27,25 @@ if [ -n "$windows" ]; then
   for f in artifacts/*-setup.exe; do 7z l "$f" | tail -30; done
 else
   for f in artifacts/*.deb; do dpkg-deb -I "$f"; dpkg-deb -c "$f"; done
+  echo "##### install, move the build folder away, run"
+  pkg=$(dpkg-deb -f artifacts/*.deb Package)
+  sudo apt-get install -y -qq "./$(ls artifacts/*.deb | head -1)" > /dev/null || bad=1
+  tree=$PWD; mv build ../build-moved
+  app=$(dpkg -L "$pkg" | grep "^/usr/lib/$pkg/" | head -1)
+  echo "program: $app"; file "$app" | cut -c1-200
+  readelf -d "$app" | grep -E 'NEEDED|PATH' || true
+  ldd "$app" > ../ldd.txt; cat ../ldd.txt
+  if grep -E "not found|$tree" ../ldd.txt; then echo "NOT: the installed program depends on the build folder"; bad=1; fi
+  cmd=$(dpkg -L "$pkg" | grep '^/usr/bin/' | head -1); echo "command: $cmd"
+  timeout 10 "$cmd" > ../run.txt 2>&1; echo "exit $?"; head -20 ../run.txt
+  grep -q 'PulpGain Standalone' ../run.txt || bad=1
+  sudo apt-get remove -y -qq "$pkg" > /dev/null; test ! -e "$app" || { echo "NOT: left behind $app"; bad=1; }
+  mv ../build-moved build
+fi
+if [ -n "$windows" ]; then
+  powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$GITHUB_WORKSPACE/.github/pulp-ship-package/install.ps1")" -Publisher "Proof Audio Co" || bad=1
+  rm -f artifacts/*-setup.exe
+  "$cli" ship package --product PulpGain --manufacturer 'Proof "Quoted" / Co' --add-file "../preset.txt=data/presets/" || bad=1
+  powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$GITHUB_WORKSPACE/.github/pulp-ship-package/install.ps1")" -Publisher 'quoted' || bad=1
 fi
 exit $bad

@@ -651,10 +651,10 @@ index f76e6ee94ef76b8aaa52998bdaa838f24a927d34..96f69b8822043a160a7afd2381f06329
 +}
 diff --git a/test/test_ship_package_inputs.cpp b/test/test_ship_package_inputs.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..999f0350186d8267b62c8efe80a367fbf7726967
+index 0000000000000000000000000000000000000000..90b9b044ccbaeafcf628d2bbee41aa60a2a302fb
 --- /dev/null
 +++ b/test/test_ship_package_inputs.cpp
-@@ -0,0 +1,108 @@
+@@ -0,0 +1,140 @@
 +// Unit tests for tools/cli/ship_package_inputs.hpp: the publisher, standalone
 +// apps and extra files `pulp ship package` reads from a build tree.
 +
@@ -707,16 +707,38 @@ index 0000000000000000000000000000000000000000..999f0350186d8267b62c8efe80a367fb
 +    tree.write("_deps/x/X.pulp-build-info.json", record("X", "Standalone", "Third"));
 +
 +    const auto records = read_ship_build_records(tree.path);
-+    const auto apps = find_ship_standalones(records, "", ".exe");
++    std::vector<pulp::ship::StandaloneApp> apps;
++    std::string error;
++    REQUIRE(find_ship_standalones(records, "", ".exe", apps, error));
 +    REQUIRE(apps.size() == 1);
 +    CHECK(apps[0].name == "Gain");
 +    CHECK(fs::path(apps[0].executable).filename() == "Gain_Standalone.exe");
 +    REQUIRE(apps[0].sidecars.size() == 1);
-+    CHECK(find_ship_standalones(records, "Verb", ".exe").empty());
++    std::vector<pulp::ship::StandaloneApp> none;
++    REQUIRE(find_ship_standalones(records, "Verb", ".exe", none, error));
++    CHECK(none.empty());
 +
 +    std::string manufacturer, message;
 +    REQUIRE(resolve_ship_manufacturer("", records, {"Gain"}, manufacturer, message));
 +    CHECK(manufacturer == "Acme Audio");
++}
++
++TEST_CASE("an app that would not start, or would overwrite another, is refused",
++          "[ship][package-inputs]") {
++    TempTree tree;
++    tree.write("Release/Gain.exe");
++    tree.write("Release/Gain.pulp-build-info.json",
++               record("Gain", "Standalone", "Acme", "icudtl.dat"));
++    std::vector<pulp::ship::StandaloneApp> apps;
++    std::string error;
++    CHECK_FALSE(find_ship_standalones(read_ship_build_records(tree.path), "", ".exe", apps, error));
++    CHECK_THAT(error, ContainsSubstring("icudtl.dat"));
++
++    tree.write("Release/icudtl.dat");
++    tree.write("Debug/Gain.exe");
++    tree.write("Debug/Gain.pulp-build-info.json", record("Gain", "Standalone", "Acme"));
++    CHECK_FALSE(find_ship_standalones(read_ship_build_records(tree.path), "", ".exe", apps, error));
++    CHECK_THAT(error, ContainsSubstring("two standalone apps"));
 +}
 +
 +TEST_CASE("the publisher is the build's manufacturer and never a guess", "[ship][package-inputs]") {
@@ -757,14 +779,24 @@ index 0000000000000000000000000000000000000000..999f0350186d8267b62c8efe80a367fb
 +                                  files, error));
 +    CHECK(files[1].destination == "G.vst3/Contents/Resources/Presets/deep.json");
 +
-+    for (const std::string bad :
-+         {"=app/x", "nothing", "a=etc/x", "a=app/../x", "a=app//etc/x", "a=data/c:/x"})
-+        CHECK_FALSE(parse_ship_extra_file(bad, files, error));
++    // The source exists, so each of these is refused for its own reason.
++    const auto refused = [&](const std::string& argument, const char* why) {
++        INFO(argument);
++        CHECK_FALSE(parse_ship_extra_file(argument, files, error));
++        CHECK_THAT(error, ContainsSubstring(why));
++    };
++    refused("=app/x", "needs <source>");
++    refused("nothing", "needs <source>");
++    refused(preset.string() + "=etc/x", "destinations start with");
++    for (const char* target : {"=app/../x", "=app//etc/x", "=data/c:/x"})
++        refused(preset.string() + target, "stay under its root");
++    fs::create_directories(tree.path / "empty");
++    refused((tree.path / "empty").string() + "=app", "holds no files");
 +    CHECK_FALSE(parse_ship_extra_file((tree.path / "missing").string() + "=app/x", files, error));
 +    CHECK_THAT(error, ContainsSubstring("not found"));
 +}
 diff --git a/tools/cli/cmd_ship.cpp b/tools/cli/cmd_ship.cpp
-index b43143fd91d7c366d70e4bd222356b9cca927969..409a2cea0f99da59ec6ca01b2a58eb5c8c432019 100644
+index b43143fd91d7c366d70e4bd222356b9cca927969..40723ee55a80a8c3de0e3663a902c333d0db18d2 100644
 --- a/tools/cli/cmd_ship.cpp
 +++ b/tools/cli/cmd_ship.cpp
 @@ -6,6 +6,7 @@
@@ -834,7 +866,7 @@ index b43143fd91d7c366d70e4bd222356b9cca927969..409a2cea0f99da59ec6ca01b2a58eb5c
              auto dir = build_dir / dir_name;
              if (!fs::exists(dir)) continue;
              std::string format_lower = dir_name;
-@@ -1694,23 +1723,53 @@ static int ship_package_impl(const std::vector<std::string>& args,
+@@ -1694,23 +1723,59 @@ static int ship_package_impl(const std::vector<std::string>& args,
  
              for (auto& entry : fs::directory_iterator(dir)) {
                  auto ext = entry.path().extension().string();
@@ -861,7 +893,13 @@ index b43143fd91d7c366d70e4bd222356b9cca927969..409a2cea0f99da59ec6ca01b2a58eb5c
          }
  
 +        const auto records = pulp::cli::read_ship_build_records(build_dir);
-+        for (const auto& app : pulp::cli::find_ship_standalones(records, product_filter, ".exe")) {
++        std::vector<pulp::ship::StandaloneApp> apps;
++        std::string apps_error;
++        if (!pulp::cli::find_ship_standalones(records, product_filter, ".exe", apps, apps_error)) {
++            std::cerr << "Error: " << apps_error << ".\n";
++            return 1;
++        }
++        for (const auto& app : apps) {
 +            if (product_name.empty())
 +                product_name = app.name;
 +            products.insert(app.name);
@@ -895,7 +933,7 @@ index b43143fd91d7c366d70e4bd222356b9cca927969..409a2cea0f99da59ec6ca01b2a58eb5c
          config.output_path = (artifacts / (product_name + "-" + version + "-setup.exe")).string();
  
          auto license = root / "LICENSE.md";
-@@ -1743,6 +1802,10 @@ static int ship_package_impl(const std::vector<std::string>& args,
+@@ -1743,6 +1808,10 @@ static int ship_package_impl(const std::vector<std::string>& args,
              // built binary with `--binary` (the plugin-centric build_dir has no
              // standardized standalone location to auto-discover).
              if (format == "appimage") {
@@ -906,14 +944,20 @@ index b43143fd91d7c366d70e4bd222356b9cca927969..409a2cea0f99da59ec6ca01b2a58eb5c
                  if (binary_path.empty() || !fs::exists(binary_path)) {
                      std::cerr << "Error: --format appimage needs --binary <path-to-standalone-executable>"
                                << (binary_path.empty() ? "" : " (not found: " + binary_path + ")") << "\n";
-@@ -1765,18 +1828,38 @@ static int ship_package_impl(const std::vector<std::string>& args,
+@@ -1765,18 +1834,46 @@ static int ship_package_impl(const std::vector<std::string>& args,
              // scanned bytes are exactly the packaged bytes.
              const auto selected_linux_artifacts =
                  pulp::cli::linux_package_bundles(build_dir, product_filter);
 -            if (selected_linux_artifacts.empty()) {
 -                std::cerr << "Error: no VST3/CLAP/LV2 plugins found in "
 +            const auto records = pulp::cli::read_ship_build_records(build_dir);
-+            const auto standalones = pulp::cli::find_ship_standalones(records, product_filter, "");
++            std::vector<pulp::ship::StandaloneApp> standalones;
++            std::string standalones_error;
++            if (!pulp::cli::find_ship_standalones(records, product_filter, "", standalones,
++                                                  standalones_error)) {
++                std::cerr << "Error: " << standalones_error << ".\n";
++                return 1;
++            }
 +            if (selected_linux_artifacts.empty() && standalones.empty()) {
 +                std::cerr << "Error: no VST3/CLAP/LV2 plugins found, and no standalone app, in "
                            << build_dir.string() << "\n";
@@ -936,6 +980,8 @@ index b43143fd91d7c366d70e4bd222356b9cca927969..409a2cea0f99da59ec6ca01b2a58eb5c
 +                scanned.emplace_back(app.executable);
 +                scanned.insert(scanned.end(), app.sidecars.begin(), app.sidecars.end());
 +            }
++            for (const auto& file : extra_files)
++                scanned.emplace_back(file.source);
 +            std::string manufacturer, manufacturer_message;
 +            if (!pulp::cli::resolve_ship_manufacturer(manufacturer_flag, records, products,
 +                                                      manufacturer, manufacturer_message)) {
@@ -951,7 +997,7 @@ index b43143fd91d7c366d70e4bd222356b9cca927969..409a2cea0f99da59ec6ca01b2a58eb5c
                  rc != 0)
                  return rc;
  
-@@ -1784,18 +1867,23 @@ static int ship_package_impl(const std::vector<std::string>& args,
+@@ -1784,18 +1881,23 @@ static int ship_package_impl(const std::vector<std::string>& args,
              std::cout << "Packaging " << product_name << " (Linux → .deb)...\n";
              std::string deb_message;
              if (pulp::ship::create_deb(product_name, version, build_dir.string(), deb_path.string(),
@@ -981,10 +1027,10 @@ index b43143fd91d7c366d70e4bd222356b9cca927969..409a2cea0f99da59ec6ca01b2a58eb5c
              }
 diff --git a/tools/cli/ship_package_inputs.hpp b/tools/cli/ship_package_inputs.hpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..04176280fafe532fcf2d4a71eadbba51085c17d1
+index 0000000000000000000000000000000000000000..6e9f1e9a77b500e39084d028b18bc8a9b8466ee7
 --- /dev/null
 +++ b/tools/cli/ship_package_inputs.hpp
-@@ -0,0 +1,209 @@
+@@ -0,0 +1,248 @@
 +#pragma once
 +
 +// What `pulp ship package` puts in a Windows or Linux package besides the
@@ -1058,14 +1104,38 @@ index 0000000000000000000000000000000000000000..04176280fafe532fcf2d4a71eadbba51
 +    return records;
 +}
 +
++// The runtime libraries of `record` that exist beside it. The names of those
++// that do not go to `missing`.
++inline std::vector<std::string> ship_runtime_files(const ShipBuildRecord& record,
++                                                   std::vector<std::string>* missing = nullptr) {
++    namespace fs = std::filesystem;
++    std::vector<std::string> files;
++    for (const auto& library : record.runtime_libraries) {
++        // Only a plain file name beside the binary.
++        if (library.empty() || fs::path(library).filename().string() != library)
++            continue;
++        const auto path = record.path.parent_path() / library;
++        std::error_code ec;
++        if (fs::is_regular_file(path, ec))
++            files.push_back(path.string());
++        else if (missing)
++            missing->push_back(library);
++    }
++    return files;
++}
++
 +// The standalone apps the records describe whose executables exist, narrowed by
-+// `product_filter` when it is non-empty.
-+inline std::vector<pulp::ship::StandaloneApp>
-+find_ship_standalones(const std::vector<ShipBuildRecord>& records, std::string_view product_filter,
-+                      std::string_view executable_suffix) {
++// `product_filter` when it is non-empty. Returns false with `error` set when an
++// app lacks a runtime library the build recorded, or two apps share a name: the
++// package would hold one that does not start, or only one of them.
++inline bool find_ship_standalones(const std::vector<ShipBuildRecord>& records,
++                                  std::string_view product_filter,
++                                  std::string_view executable_suffix,
++                                  std::vector<pulp::ship::StandaloneApp>& apps,
++                                  std::string& error) {
 +    namespace fs = std::filesystem;
 +    constexpr std::string_view record_suffix = ".pulp-build-info.json";
-+    std::vector<pulp::ship::StandaloneApp> apps;
++    apps.clear();
 +    for (const auto& record : records) {
 +        const auto file = record.path.filename().string();
 +        if (record.format != "Standalone" || file.size() <= record_suffix.size())
@@ -1081,16 +1151,26 @@ index 0000000000000000000000000000000000000000..04176280fafe532fcf2d4a71eadbba51
 +        pulp::ship::StandaloneApp app;
 +        app.name = record.name.empty() ? stem : record.name;
 +        app.executable = executable.string();
-+        for (const auto& library : record.runtime_libraries) {
-+            // Only a plain file name beside the executable.
-+            if (library.empty() || fs::path(library).filename().string() != library)
-+                continue;
-+            if (fs::is_regular_file(directory / library, ec))
-+                app.sidecars.push_back((directory / library).string());
++        std::vector<std::string> missing;
++        app.sidecars = ship_runtime_files(record, &missing);
++        if (!missing.empty()) {
++            error = app.name + " needs";
++            for (const auto& name : missing)
++                error += (name == missing.front() ? " " : ", ") + name;
++            error += ", which the build put in " + directory.string() +
++                     " and which is no longer there. Delete " + executable.filename().string() +
++                     " and build again";
++            return false;
 +        }
++        for (const auto& other : apps)
++            if (other.name == app.name) {
++                error = "two standalone apps are named " + app.name + ": " + other.executable +
++                        " and " + app.executable + ". Delete the one you do not ship";
++                return false;
++            }
 +        apps.push_back(std::move(app));
 +    }
-+    return apps;
++    return true;
 +}
 +
 +// The publisher of the packaged products. `requested` (--manufacturer) wins.
@@ -1157,8 +1237,9 @@ index 0000000000000000000000000000000000000000..04176280fafe532fcf2d4a71eadbba51
 +    }
 +    // Stay under the root on every system, and keep names a package can carry.
 +    const fs::path relative(rest);
++    // A leading slash is a root without being absolute on Windows.
 +    bool safe =
-+        !relative.is_absolute() && rest.find_first_of("\\:*?\"<>|\n\r") == std::string::npos;
++        !relative.has_root_path() && rest.find_first_of("\\:*?\"<>|\n\r") == std::string::npos;
 +    for (const auto& part : relative)
 +        safe = safe && part != "..";
 +    if (!safe) {
@@ -1183,6 +1264,10 @@ index 0000000000000000000000000000000000000000..04176280fafe532fcf2d4a71eadbba51
 +    for (const auto& entry : fs::recursive_directory_iterator(source, ec))
 +        if (entry.is_regular_file(ec))
 +            found.push_back(entry.path());
++    if (found.empty()) {
++        error = "--add-file folder holds no files: " + source.string();
++        return false;
++    }
 +    std::sort(found.begin(), found.end());
 +    for (const auto& path : found) {
 +        file.source = path.string();
