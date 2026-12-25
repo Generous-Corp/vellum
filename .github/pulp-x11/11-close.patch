@@ -1,0 +1,1305 @@
+diff --git a/.agents/skills/view-bridge/SKILL.md b/.agents/skills/view-bridge/SKILL.md
+index ba2f3ad8fc..e4ba74fab7 100644
+--- a/.agents/skills/view-bridge/SKILL.md
++++ b/.agents/skills/view-bridge/SKILL.md
+@@ -2694,6 +2694,12 @@ is `docs/guides/editor-host-contract.md`. Things that are easy to get wrong:
+ - **`detach()` and `invalidate()` differ.** `detach()` runs while the parent is
+   valid; `invalidate()` means the host already destroyed (or is destroying) the
+   window, so the editor must not touch it or call the host again.
++- **A host may destroy an editor from inside one of its calls.** In
++  `pulp::vellum::Editor`, open an `EditorCallScope` first in every function that
++  runs the root's code, and after that code returns check a copy of `alive_`
++  before using `this`. `~Editor()` cuts the model, the feed and the session off
++  and hands the tree over; the case is `[close-in-call]` in
++  `integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp`.
+ - **`Editor` and `EditorContext` are implemented across a binary boundary.**
+   Appending a virtual later is not free for a prebuilt editor or host. A new
+   host capability goes through `EditorContext::query_extension(id)` (a stable,
+diff --git a/.agents/skills/vst3/SKILL.md b/.agents/skills/vst3/SKILL.md
+index d385696904..c6db47f768 100644
+--- a/.agents/skills/vst3/SKILL.md
++++ b/.agents/skills/vst3/SKILL.md
+@@ -1052,6 +1052,24 @@ how the echo got through. Do not "fix" it to Main.
+ 
+ Coverage: `pulp-test-host-parameter-edit`.
+ 
++### A host may close the editor, or drop the plug-in, inside `performEdit()`
++
++`beginEdit`, `performEdit` and `endEdit` run host code, and the host may close
++the editor or release its last reference to the plug-in there. After such a call
++returns, do not use `this`, the store or the editor unless something you hold
++proves they are still there:
++
++- The value callback in `PulpVst3Processor::initialize` holds a reference to the
++  plug-in for as long as it runs.
++- `HostParameterEditBridge` checks `lifetime_` between its own callbacks, and
++  `StateStoreParamPort` checks `Link::connected()` between its store calls.
++- Code that calls a `StateStore` and may reach the host keeps
++  `StateStore::lifetime()` and checks it before the next use of the store.
++
++A new callback into the host needs the same. The cases are in
++`test/test_editor_host.cpp` (`[editor-host]`); run them under a memory checker,
++because a plain pass alone is not conclusive.
++
+ ### A plug-in that mirrors host automation back is not an edit
+ 
+ Host automation arrives on the audio thread and the plug-in may later
+diff --git a/core/format/include/pulp/format/editor_host.hpp b/core/format/include/pulp/format/editor_host.hpp
+index 7db77d9f5c..1a832c74e5 100644
+--- a/core/format/include/pulp/format/editor_host.hpp
++++ b/core/format/include/pulp/format/editor_host.hpp
+@@ -216,7 +216,8 @@ class StateStoreParamPort final : public ParamPort {
+     /// let go of the store, which may be destroyed once this returns. Waits
+     /// for a store call already in progress on another thread to finish; the
+     /// port never calls the store while holding its own lock. Any thread;
+-    /// idempotent; never from inside one of this port's own store callbacks.
++    /// idempotent. From inside a callback of this port's own store call it does
++    /// not wait for that call, which then leaves the store alone.
+     ///
+     /// Residual risk, accepted: that wait hangs a host that disconnects (for
+     /// example by disposing of the plug-in) off the main thread while holding
+diff --git a/core/format/src/contract_editor_session.cpp b/core/format/src/contract_editor_session.cpp
+index d35b932b07..f4ee233cf4 100644
+--- a/core/format/src/contract_editor_session.cpp
++++ b/core/format/src/contract_editor_session.cpp
+@@ -399,9 +399,13 @@ void ContractEditorSession::detach() {
+         context_->cancel_resize_request();
+     stop_idle();
+     cancel_snap_request();
+-    // Closing the window mid-drag must still balance every begin.
++    // Closing the window mid-drag must still balance every begin. The host may
++    // destroy the plug-in in the callback of such an end.
++    const std::weak_ptr<const bool> alive = alive_;
+     if (port_)
+         port_->release_all();
++    if (alive.expired())
++        return;
+     if (editor_ && attached_)
+         editor_->detach();
+     visible_ = true;
+@@ -411,13 +415,22 @@ void ContractEditorSession::detach() {
+ void ContractEditorSession::close_for_owner() {
+     // detach() stops the tick, releases every gesture and detaches the editor
+     // from the window the host still owns.
++    const std::weak_ptr<const bool> alive = alive_;
+     detach();
++    if (alive.expired())
++        return;
+     destroy_editor();
+ }
+ 
+ void ContractEditorSession::invalidate() {
+     stop_idle();
+     cancel_snap_request();
++    // As in detach(): every gesture ends first, while the session is whole.
++    const std::weak_ptr<const bool> alive = alive_;
++    if (port_)
++        port_->release_all();
++    if (alive.expired())
++        return;
+     if (editor_)
+         editor_->invalidate();
+     visible_ = true;
+diff --git a/core/format/src/editor_host.cpp b/core/format/src/editor_host.cpp
+index 706035c7a6..ea3474f246 100644
+--- a/core/format/src/editor_host.cpp
++++ b/core/format/src/editor_host.cpp
+@@ -15,6 +15,7 @@
+ #include <condition_variable>
+ #include <cstdint>
+ #include <mutex>
++#include <optional>
+ #include <utility>
+ #include <vector>
+ #include <unordered_map>
+@@ -103,6 +104,8 @@ struct StateStoreParamPort::Link {
+     mutable std::condition_variable_any idle;
+     state::StateStore* store = nullptr;
+     mutable int users = 0;
++    // The port is gone. Its store may live on.
++    bool closed = false;
+     std::unordered_map<state::ParamID, int> held;
+     std::vector<std::shared_ptr<Registration>> tokens;
+     // The parameter list as it was when the port was made, so the pointers
+@@ -127,8 +130,10 @@ struct StateStoreParamPort::Link {
+             use(*current);
+         }
+         std::lock_guard lock(mutex);
+-        if (--users == 0)
+-            idle.notify_all();
++        // Every time, not only at zero: a disconnect() that runs inside calls of
++        // its own thread waits for the others only.
++        --users;
++        idle.notify_all();
+         return true;
+     }
+ 
+@@ -139,6 +144,19 @@ struct StateStoreParamPort::Link {
+         return store != nullptr;
+     }
+ 
++    // Take one gesture lease off the ledger. Nothing once disconnected: then
++    // disconnect() ends them.
++    std::optional<state::ParamID> take_held() {
++        std::lock_guard lock(mutex);
++        if (store == nullptr || held.empty())
++            return std::nullopt;
++        const auto first = held.begin();
++        const state::ParamID id = first->first;
++        if (--first->second == 0)
++            held.erase(first);
++        return id;
++    }
++
+     bool known(state::ParamID id) const {
+         return std::any_of(infos.begin(), infos.end(),
+                            [id](const state::ParamInfo& p) { return p.id == id; });
+@@ -155,6 +173,10 @@ StateStoreParamPort::StateStoreParamPort(state::StateStore& store)
+ }
+ 
+ StateStoreParamPort::~StateStoreParamPort() {
++    {
++        std::lock_guard lock(link_->mutex);
++        link_->closed = true;
++    }
+     release_all();
+ }
+ 
+@@ -192,10 +214,15 @@ void StateStoreParamPort::begin(state::ParamID id) {
+         // The store counts leases across every port and binding on this
+         // store, so the host sees one begin for overlapping gestures; this
+         // port counts its own share so it can close exactly what it opened.
+-        // Counted before the call: a host that closes the editor in the
+-        // begin callback then finds the gesture and ends it.
++        // An end that is still queued goes to the host first. If the host
++        // closes the editor there, nothing may begin any more. The gesture is
++        // counted before its own begin: a host that closes the editor in that
++        // callback then finds the gesture and ends it.
++        store.flush_deferred_gesture_release(id);
+         {
+             std::lock_guard lock(link->mutex);
++            if (link->closed || link->store == nullptr)
++                return;
+             ++link->held[id];
+         }
+         store.acquire_gesture(id);
+@@ -218,6 +245,8 @@ void StateStoreParamPort::set(state::ParamID id, float plain_value) {
+         if (store.gesture_open(id)) {
+             // Another editor's gesture is open; the write is its value.
+             store.acquire_gesture(id);
++            if (!link->connected())
++                return;
+             store.set_value(id, plain_value);
+             if (link->connected())
+                 store.release_gesture(id);
+@@ -292,19 +321,11 @@ ParamSubscription StateStoreParamPort::add_listener(Listener listener) {
+ 
+ void StateStoreParamPort::release_all() {
+     const auto link = link_;
+-    std::unordered_map<state::ParamID, int> ledger;
+-    {
+-        // Detach the ledger under the lock; call the store after it.
+-        std::lock_guard lock(link->mutex);
+-        ledger = std::move(link->held);
+-        link->held.clear();
+-    }
+-    if (ledger.empty())
+-        return;
+     link->with_store([&](state::StateStore& store) {
+-        for (const auto& [id, count] : ledger)
+-            for (int i = 0; i < count && link->connected(); ++i)
+-                store.release_gesture(id);
++        // One at a time: if the host disconnects the port in an end callback,
++        // disconnect() finds the rest here and ends them.
++        while (const auto id = link->take_held())
++            store.release_gesture(*id);
+     });
+ }
+ 
+@@ -343,8 +364,11 @@ void StateStoreParamPort::disconnect() {
+     }
+     if (store == nullptr)
+         return;
++    // The host may destroy the plug-in, and with it the store, in an end
++    // callback.
++    const auto alive = store->lifetime();
+     for (const auto& [id, count] : ledger)
+-        for (int i = 0; i < count; ++i)
++        for (int i = 0; i < count && !alive.expired(); ++i)
+             store->release_gesture(id);
+     for (auto& registration : tokens)
+         registration->reset_once();
+diff --git a/core/state/include/pulp/state/store.hpp b/core/state/include/pulp/state/store.hpp
+index 6c7da28452..c15f9334f0 100644
+--- a/core/state/include/pulp/state/store.hpp
++++ b/core/state/include/pulp/state/store.hpp
+@@ -170,6 +170,12 @@ class StateStore {
+     StateStore();
+     ~StateStore();
+ 
++    /// Expires when this store is destroyed. A listener or a host callback may
++    /// destroy the store that called it; check this before using it again.
++    std::weak_ptr<const void> lifetime() const noexcept {
++        return lifetime_;
++    }
++
+     StateStore(const StateStore&) = delete;
+     StateStore& operator=(const StateStore&) = delete;
+ 
+@@ -508,6 +514,10 @@ class StateStore {
+     /// host end callback is queued for flush_deferred_gesture_releases().
+     void defer_gesture_release(ParamID id);
+     void flush_deferred_gesture_releases() noexcept;
++    /// Send only the queued host end for @p id, if there is one.
++    /// acquire_gesture() does this first; a caller that must know what the
++    /// host did in that callback can do it beforehand.
++    void flush_deferred_gesture_release(ParamID id) noexcept;
+ 
+     /// Close every gesture still open and report each end to the host.
+     ///
+@@ -767,6 +777,7 @@ class StateStore {
+     // thread. Empty for the overwhelmingly common no-trigger store.
+     std::vector<std::size_t> trigger_indices_;
+     std::shared_ptr<detail::ListenerRegistry> registry_;
++    std::shared_ptr<const void> lifetime_ = std::make_shared<const char>('\0');
+ 
+   public:
+     struct ModulationWatchers {
+@@ -843,9 +854,6 @@ class StateStore {
+     std::unordered_map<ParamID, std::size_t> gesture_leases_;
+     std::vector<ParamID> deferred_gesture_releases_;
+ 
+-    // Close a retired owner's pending host bracket before a replacement owner
+-    // is allowed to begin the same parameter again.
+-    void flush_deferred_gesture_release(ParamID id) noexcept;
+     std::uint64_t advance_state_generation() noexcept;
+ 
+     // Off-main-thread gesture-misuse counter. Bumped (relaxed) by
+diff --git a/core/state/src/store.cpp b/core/state/src/store.cpp
+index f8b27a4774..ad04f40162 100644
+--- a/core/state/src/store.cpp
++++ b/core/state/src/store.cpp
+@@ -39,6 +39,10 @@ struct ListenerRegistry : std::enable_shared_from_this<ListenerRegistry> {
+     // bogus default.
+     std::function<std::optional<float>(ParamID)> value_getter;
+ 
++    // Expires with the owning store. A callback may destroy the store, while
++    // the loop that called it still holds this registry.
++    std::weak_ptr<const void> store;
++
+     struct EntryList {
+         EntryList() = default;
+         explicit EntryList(std::vector<Entry> values)
+@@ -178,6 +182,16 @@ struct ListenerRegistry : std::enable_shared_from_this<ListenerRegistry> {
+         return false;
+     }
+ 
++    // Whether a listener from @p snap is still registered. An earlier callback
++    // of the same loop may have removed it, for example by closing the editor
++    // it belongs to.
++    bool still_registered(const EntryList& snap, std::uint64_t id) const {
++        if (rt_entries.load(std::memory_order_acquire) == &snap)
++            return true;
++        const auto now = load_snapshot();
++        return now && now->find(id) != nullptr;
++    }
++
+     void notify(ParamID param_id, float value) {
+         auto snap = load_snapshot();
+         if (!snap || snap->empty()) return;
+@@ -186,13 +200,10 @@ struct ListenerRegistry : std::enable_shared_from_this<ListenerRegistry> {
+         auto* loop = main_loop.load(std::memory_order_acquire);
+         for (const auto& entry : *snap) {
+             if (!entry.callback) continue;
+-            // An earlier callback of this write may have removed this listener,
+-            // for example by closing the editor it belongs to.
+-            if (rt_entries.load(std::memory_order_acquire) != snap.get()) {
+-                const auto now = load_snapshot();
+-                if (!now || now->find(entry.id) == nullptr)
+-                    continue;
+-            }
++            if (store.expired())
++                return;
++            if (!still_registered(*snap, entry.id))
++                continue;
+             if (entry.thread == ListenerThread::Audio || loop == nullptr) {
+                 entry.callback(param_id, value);
+             } else {
+@@ -303,7 +314,10 @@ struct ListenerRegistry : std::enable_shared_from_this<ListenerRegistry> {
+ 
+         auto snap = load_snapshot();
+         if (!snap || snap->empty()) return drained;
++        const auto self = shared_from_this();
+         for (const ParamID id : changed) {
++            if (store.expired())
++                return drained;
+             // Read the live value once per changed param. If the param is
+             // absent (not / no longer registered), skip it rather than
+             // delivering a bogus value.
+@@ -311,9 +325,12 @@ struct ListenerRegistry : std::enable_shared_from_this<ListenerRegistry> {
+                 value_getter ? value_getter(id) : std::nullopt;
+             if (!current) continue;
+             for (const auto& entry : *snap) {
+-                if (entry.callback && entry.thread == ListenerThread::Main) {
++                if (!entry.callback || entry.thread != ListenerThread::Main)
++                    continue;
++                if (store.expired())
++                    return drained;
++                if (still_registered(*snap, entry.id))
+                     entry.callback(id, *current);
+-                }
+             }
+         }
+         return drained;
+@@ -331,14 +348,25 @@ struct ListenerRegistry : std::enable_shared_from_this<ListenerRegistry> {
+                 listener_ids.push_back(entry.id);
+         }
+ 
++        // The list belongs to the store, which a listener may destroy.
++        std::vector<ParamID> ids;
++        ids.reserve(params.size());
++        for (const auto& param : params)
++            ids.push_back(param.id);
++
++        const auto self = shared_from_this();
+         std::size_t invoked = 0;
+-        for (const auto& param : params) {
+-            const auto current =
+-                value_getter ? value_getter(param.id) : std::nullopt;
++        for (const ParamID id : ids) {
++            if (store.expired())
++                return invoked;
++            const auto current = value_getter ? value_getter(id) : std::nullopt;
+             if (!current) continue;
+-            for (const auto listener_id : listener_ids)
+-                if (invoke_if_present(listener_id, param.id, *current))
++            for (const auto listener_id : listener_ids) {
++                if (store.expired())
++                    return invoked;
++                if (invoke_if_present(listener_id, id, *current))
+                     ++invoked;
++            }
+         }
+         return invoked;
+     }
+@@ -387,6 +415,7 @@ StateStore::StateStore()
+     // drain skips changes for absent parameters. `this` outlives registry_
+     // (member declaration order in store.hpp puts the parameter storage
+     // before registry_, so registry_ is destroyed first).
++    registry_->store = lifetime_;
+     registry_->value_getter =
+         [this](ParamID id) -> std::optional<float> {
+             auto it = id_to_index_.find(id);
+@@ -396,6 +425,7 @@ StateStore::StateStore()
+ }
+ 
+ StateStore::~StateStore() {
++    lifetime_.reset();
+     // Drop permanent tokens BEFORE the registry shared_ptr goes away so
+     // their reset() can lock the weak_ptr cleanly. (Member destruction
+     // order would handle this anyway, but being explicit makes the
+@@ -640,8 +670,10 @@ StateStore::set_value_rt_if_baseline(const ParameterFeedbackBaseline& baseline,
+ }
+ 
+ std::size_t StateStore::pump_listeners() {
++    const auto alive = lifetime();
+     const std::size_t drained = registry_ ? registry_->drain_main_listeners() : 0;
+-    service_modulation_watchers();
++    if (!alive.expired())
++        service_modulation_watchers();
+     return drained;
+ }
+ 
+@@ -691,9 +723,11 @@ StateStore::watch_modulation(ParamID id, std::function<void(std::optional<float>
+ 
+ void StateStore::service_modulation_watchers() {
+     // Iterate by index over a snapshot of ids: a callback may unwatch (drop
+-    // its own token) or watch something new.
+-    auto& entries = modulation_watchers_->entries;
+-    for (std::size_t i = 0; i < entries.size(); ++i) {
++    // its own token), watch something new, or destroy this store.
++    const auto alive = lifetime();
++    const auto watchers = modulation_watchers_;
++    auto& entries = watchers->entries;
++    for (std::size_t i = 0; i < entries.size() && !alive.expired(); ++i) {
+         const auto now = displayed_modulation(entries[i].param);
+         const auto& last = entries[i].last;
+         const bool same = (!now && !last) || (now && last && std::abs(*now - *last) < 1.0e-5f);
+@@ -979,8 +1013,11 @@ void StateStore::end_gesture(ParamID id) {
+ 
+ void StateStore::acquire_gesture(ParamID id) {
+     // See begin_gesture(): replacement leases must not overtake a queued end
+-    // for the same host parameter.
++    // for the same host parameter. The host may destroy this store there.
++    const auto alive = lifetime();
+     flush_deferred_gesture_release(id);
++    if (alive.expired())
++        return;
+     auto& leases = gesture_leases_[id];
+     if (leases++ != 0) return;
+     const bool opened = open_gestures_.insert(id).second;
+diff --git a/docs/guides/editor-host-contract.md b/docs/guides/editor-host-contract.md
+index 0eb998b23f..c4960f1104 100644
+--- a/docs/guides/editor-host-contract.md
++++ b/docs/guides/editor-host-contract.md
+@@ -428,6 +428,14 @@ removes what it added. `invalidate()` is the host-driven path: the window is
+ already gone or about to be destroyed by the host, so the editor drops every
+ reference without touching it and makes no further host calls.
+ 
++The host may destroy the editor from inside one of the editor's own calls, for
++example in the callback of a parameter the editor is setting. A Vellum editor
++(`pulp::vellum::Editor`) then leaves the window and lets go of the parameters at
++once, and destroys its views when the call has returned. The processor, the
++ports and the context may be gone by then, so a view's destructor must not use
++them. A host must not unload the plug-in's binary before its own call into the
++editor has returned.
++
+ ## Native parents
+ 
+ `NativeParent` carries a `kind` and a handle: `cocoa_view` (`NSView*`),
+diff --git a/integrations/pulp-vellum/include/pulp/vellum/editor.hpp b/integrations/pulp-vellum/include/pulp/vellum/editor.hpp
+index 34bb709c8d..ac50f77778 100644
+--- a/integrations/pulp-vellum/include/pulp/vellum/editor.hpp
++++ b/integrations/pulp-vellum/include/pulp/vellum/editor.hpp
+@@ -46,6 +46,7 @@
+ #endif
+ #include <vellum/graphics/dawn_native_bootstrap.hpp>
+ #include <vellum/view/view.hpp>
++#include <vellum/view/view_lifecycle.hpp>
+ 
+ #include <chrono>
+ #include <concepts>
+@@ -194,7 +195,7 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+     template <typename MakeRoot>
+     Editor(format::EditorContext& context, std::string_view bundle_id, MakeRoot make_root,
+            std::optional<std::uint32_t> background = std::nullopt)
+-        : model_(context.params()), env_{context, model_, nullptr},
++        : held_(std::make_unique<Held>(context)),
+           keys_after_native_pass_(
+               context.query_extension(format::editor_keys_after_native_pass_extension_id) !=
+               nullptr) {
+@@ -274,14 +275,31 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+     }
+ 
+   public:
+-    // The root is destroyed after the host (member order), and its teardown
+-    // can still repaint: a ScriptedUiSession quarantines its realm and
+-    // requests a frame. A host is not required to clear the root's pointer to
+-    // it, so clear it here before the host goes away.
++    // A host may close the editor from inside one of the editor's own calls, for
++    // example in the callback of a parameter its script just set. The window, the
++    // parameters and the script are cut off now. The native host and the tree are
++    // handed over, so they are destroyed once the outermost such call has
++    // returned, or here when there is none. After this the context, the ports,
++    // the processor and the host's window may all go away: a root's destructor
++    // must not use them.
++    //
++    // The root goes after the host, and its teardown can still repaint: a
++    // ScriptedUiSession quarantines its realm and requests a frame. A host is
++    // not required to clear the root's pointer to it, so invalidate() does.
+     ~Editor() override {
+         *alive_ = false;
+         detach();
+         invalidate();
++        if constexpr (offers_session) {
++            if (root_ != nullptr)
++                if (::vellum::view::ScriptedEditorSession* session =
++                        root_->editor_first_frame_session())
++                    session->release_root();
++        }
++        held_->model.cut_off();
++        if (visual_feed_ != nullptr)
++            visual_feed_->cut_off();
++        ::vellum::view::EditorCallScope::release(std::move(held_));
+     }
+ 
+     /// True when the root reports, through an optional
+@@ -318,6 +336,10 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+         if (host_ == nullptr || handle == nullptr || !supports_parent(parent.kind) || attached_ ||
+             closing_)
+             return false;
++        // The open runs the root's own code, and the host may close this editor
++        // from inside it.
++        const ::vellum::view::EditorCallScope call;
++        const std::shared_ptr<bool> alive = alive_;
+         // The start of an editor open, for a trace that compares editor stacks;
+         // Vellum's host marks the other end with `editor_first_present`.
+         PULP_TRACE_INSTANT("render", "editor_attach_begin");
+@@ -337,6 +359,8 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+         bool attach_skipped_present = false;
+         if constexpr (requires(ViewType& view) { view.editor_opened(); }) {
+             root_->editor_opened();
++            if (!*alive || !attached_ || host_ == nullptr)
++                return false;
+             // Present the opened tree before attach returns. A host that
+             // takes caller_presents_first_frame painted nothing when it
+             // parented the view, so this is the open's only frame; an older
+@@ -376,7 +400,7 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+         close_attachment();
+         if (host_ != nullptr && root_->plugin_view_host() == host_.get())
+             root_->set_plugin_view_host(nullptr);
+-        host_.reset();
++        ::vellum::view::PluginViewHost::close(std::move(host_));
+     }
+ 
+     format::EditorSize size() const override {
+@@ -389,7 +413,11 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+         size_ = size;
+         if (view_size_)
+             format::detail::clamp_to_hints(*view_size_, size_.width, size_.height);
++        const ::vellum::view::EditorCallScope call;
++        const std::shared_ptr<bool> alive = alive_;
+         layout_root();
++        if (!*alive)
++            return false;
+         if (host_ != nullptr)
+             host_->set_size(size_.width, size_.height);
+         return true;
+@@ -409,10 +437,14 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+     void idle() override {
+         if (!env_.lifetime_)
+             return;
++        const ::vellum::view::EditorCallScope call;
+         // ContractEditorSession pumps ParamPort listeners before this call.
+         if constexpr (requires(ViewType& view) { view.editor_idle(); }) {
++            const std::shared_ptr<bool> alive = alive_;
+             if (root_ != nullptr)
+                 root_->editor_idle();
++            if (!*alive)
++                return;
+         }
+         if (host_ == nullptr)
+             return;
+@@ -448,6 +480,7 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+     format::KeyDisposition offer_key(const format::EditorKeyEvent& event) override {
+         if (invalidated_ || root_ == nullptr)
+             return format::KeyDisposition::forward;
++        const ::vellum::view::EditorCallScope call;
+         return offer_editor_key(*root_, event, !keys_after_native_pass_);
+     }
+ 
+@@ -499,6 +532,7 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+             if (editor_.root_ == nullptr || editor_.invalidated_)
+                 return format::AutomationResult::failure(format::AutomationStatus::no_editor,
+                                                          "the editor is closed");
++            const ::vellum::view::EditorCallScope call;
+             return detail::inject_view_input(*editor_.root_, request_json);
+         }
+ 
+@@ -571,6 +605,7 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+                               view.editor_first_frame_session()
+                           } -> std::convertible_to<::vellum::view::ScriptedEditorSession*>;
+                       }) {
++            const ::vellum::view::EditorCallScope call;
+             const std::shared_ptr<bool> alive = alive_;
+             const std::uint64_t generation = attach_generation_;
+             // Still the attachment this task was queued for: not destroyed,
+@@ -681,11 +716,28 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+         root_->layout_children_if_needed();
+     }
+ 
+-    ParamPortModel model_;
+-    std::unique_ptr<VisualPortFeed> visual_feed_;
++    // The tree and what it refers to, in one piece so that it can outlive this
++    // editor (see ~Editor()). Destroyed in reverse order, the root first.
++    struct Held {
++        explicit Held(format::EditorContext& context)
++            : model(context.params()), env(context, model) {}
++        ParamPortModel model;
++        std::unique_ptr<VisualPortFeed> visual_feed;
++        EditorEnv env;
++        std::unique_ptr<ViewType> root;
++    };
++    // Whether the root offers its session (see first_frame_settle_wanted()).
++    static constexpr bool offers_session = requires(ViewType& view) {
++        {
++            view.editor_first_frame_session()
++        } -> std::convertible_to<::vellum::view::ScriptedEditorSession*>;
++    };
++
++    std::unique_ptr<Held> held_;
++    EditorEnv& env_ = held_->env;
++    std::unique_ptr<ViewType>& root_ = held_->root;
++    std::unique_ptr<VisualPortFeed>& visual_feed_ = held_->visual_feed;
+     std::vector<std::uint32_t> visual_publish_counts_;
+-    EditorEnv env_;
+-    std::unique_ptr<ViewType> root_;
+     std::unique_ptr<::vellum::view::PluginViewHost> host_;
+     Automation automation_{*this};
+     std::optional<format::ViewSize> view_size_;
+diff --git a/integrations/pulp-vellum/include/pulp/vellum/param_port_model.hpp b/integrations/pulp-vellum/include/pulp/vellum/param_port_model.hpp
+index eaeb43745a..daf534370c 100644
+--- a/integrations/pulp-vellum/include/pulp/vellum/param_port_model.hpp
++++ b/integrations/pulp-vellum/include/pulp/vellum/param_port_model.hpp
+@@ -25,8 +25,8 @@
+ ///   `StateStore::displayed_modulation`; without it nothing is modulated.
+ ///
+ /// Threading: main (UI) thread only, like the port it wraps. The model must
+-/// not outlive the port, or must be destroyed after the port is disconnected;
+-/// a disconnected port refuses every call and the model then does nothing.
++/// not outlive the port unless `cut_off()` was called first. A disconnected port
++/// refuses every call and the model then does nothing.
+ 
+ #include <pulp/format/editor_host.hpp>
+ #include <pulp/state/parameter.hpp>
+@@ -60,7 +60,7 @@ class ParamPortModel final : public ::vellum::value::ParamModel {
+         ModulationReader modulation;
+     };
+ 
+-    /// The port must outlive the model.
++    /// The port must outlive the model, or the call to `cut_off()`.
+     explicit ParamPortModel(format::ParamPort& port, Options options = {});
+     ~ParamPortModel() override;
+ 
+@@ -85,6 +85,12 @@ class ParamPortModel final : public ::vellum::value::ParamModel {
+     [[nodiscard]] std::optional<double>
+     modulated_normalized(::vellum::value::ParamHandle param) override;
+ 
++    /// End every gesture this model holds and let go of the port, which may be
++    /// destroyed once this returns. Every call on the model then does nothing.
++    /// For an editor that is closed from inside one of its own calls, whose
++    /// views still hold the model until that call has returned.
++    void cut_off();
++
+     /// The Pulp parameter behind a handle this model issued, for glue code.
+     [[nodiscard]] std::optional<state::ParamID>
+     param_id(::vellum::value::ParamHandle param) const noexcept;
+@@ -100,7 +106,7 @@ class ParamPortModel final : public ::vellum::value::ParamModel {
+     [[nodiscard]] const Entry* find(::vellum::value::ParamHandle param) const noexcept;
+     void on_port_change(state::ParamID id, float plain_value);
+ 
+-    format::ParamPort& port_;
++    format::ParamPort* port_; // null once cut off
+     Options options_;
+     std::vector<Entry> entries_;
+     std::unordered_map<state::ParamID, std::uint32_t> index_by_id_;
+diff --git a/integrations/pulp-vellum/include/pulp/vellum/visual_port_feed.hpp b/integrations/pulp-vellum/include/pulp/vellum/visual_port_feed.hpp
+index 355d00a848..6234ca4e70 100644
+--- a/integrations/pulp-vellum/include/pulp/vellum/visual_port_feed.hpp
++++ b/integrations/pulp-vellum/include/pulp/vellum/visual_port_feed.hpp
+@@ -30,8 +30,13 @@ class VisualPortFeed final : public ::vellum::value::ValueFeed {
+     /// bound of Pulp's events channels (`dataplane::EventFrame::kMaxEvents`).
+     static constexpr std::size_t kMaxEventsPerRead = 1024;
+ 
+-    /// The port must outlive the feed.
+-    explicit VisualPortFeed(format::VisualPort& port) noexcept : port_(port) {}
++    /// The port must outlive the feed, or the call to `cut_off()`.
++    explicit VisualPortFeed(format::VisualPort& port) noexcept : port_(&port) {}
++
++    /// Let go of the port. The feed then has no channels.
++    void cut_off() noexcept {
++        port_ = nullptr;
++    }
+ 
+     [[nodiscard]] std::size_t channel_count() const noexcept override;
+     [[nodiscard]] ::vellum::value::ChannelInfo channel(std::size_t index) const noexcept override;
+@@ -44,7 +49,7 @@ class VisualPortFeed final : public ::vellum::value::ValueFeed {
+     [[nodiscard]] std::uint32_t publish_count(std::size_t index) const noexcept override;
+ 
+   private:
+-    format::VisualPort& port_;
++    format::VisualPort* port_; // null once cut off
+ };
+ 
+ } // namespace pulp::vellum
+diff --git a/integrations/pulp-vellum/src/param_port_model.cpp b/integrations/pulp-vellum/src/param_port_model.cpp
+index 0dc52859e6..66a69244e0 100644
+--- a/integrations/pulp-vellum/src/param_port_model.cpp
++++ b/integrations/pulp-vellum/src/param_port_model.cpp
+@@ -3,6 +3,8 @@
+ #include <pulp/vellum/mapping.hpp>
+ #include <pulp/runtime/log.hpp>
+ 
++#include <vellum/view/view_lifecycle.hpp>
++
+ #include <algorithm>
+ #include <cmath>
+ #include <utility>
+@@ -28,8 +30,8 @@ struct ParamPortModel::ListenerSet {
+ };
+ 
+ ParamPortModel::ParamPortModel(format::ParamPort& port, Options options)
+-    : port_(port), options_(std::move(options)), listeners_(std::make_shared<ListenerSet>()) {
+-    const auto params = port_.params();
++    : port_(&port), options_(std::move(options)), listeners_(std::make_shared<ListenerSet>()) {
++    const auto params = port_->params();
+     entries_.reserve(params.size());
+     for (const auto& info : params) {
+         const auto index = static_cast<std::uint32_t>(entries_.size());
+@@ -58,28 +60,39 @@ ParamPortModel::ParamPortModel(format::ParamPort& port, Options options)
+         }
+     }
+     port_subscription_ =
+-        port_.add_listener([this](state::ParamID id, float value) { on_port_change(id, value); });
++        port_->add_listener([this](state::ParamID id, float value) { on_port_change(id, value); });
+ }
+ 
+ ParamPortModel::~ParamPortModel() {
++    cut_off();
++}
++
++void ParamPortModel::cut_off() {
++    // Taken first: an end can reach the host, which may call back in here.
++    auto* const port = std::exchange(port_, nullptr);
++    if (port == nullptr)
++        return;
+     // Close what this model opened, so a destroyed editor never leaves the host
+     // with an open gesture. A disconnected port ignores the call.
+     for (auto& entry : entries_) {
+-        if (entry.gesture_depth > 0) {
+-            entry.gesture_depth = 0;
+-            port_.end(entry.info->id);
+-        }
++        if (std::exchange(entry.gesture_depth, 0) > 0)
++            port->end(entry.info->id);
+     }
++    port_subscription_ = {};
+ }
+ 
+ ParamPortModel::Entry* ParamPortModel::find(ParamHandle param) noexcept {
+-    return param.valid() && param.owner == this && param.id < entries_.size() ? &entries_[param.id]
+-                                                                              : nullptr;
++    // The entries point into the port's parameter list.
++    return port_ != nullptr && param.valid() && param.owner == this && param.id < entries_.size()
++               ? &entries_[param.id]
++               : nullptr;
+ }
+ 
+ const ParamPortModel::Entry* ParamPortModel::find(ParamHandle param) const noexcept {
+-    return param.valid() && param.owner == this && param.id < entries_.size() ? &entries_[param.id]
+-                                                                              : nullptr;
++    // The entries point into the port's parameter list.
++    return port_ != nullptr && param.valid() && param.owner == this && param.id < entries_.size()
++               ? &entries_[param.id]
++               : nullptr;
+ }
+ 
+ ParamHandle ParamPortModel::resolve(std::string_view key) {
+@@ -108,7 +121,7 @@ std::optional<state::ParamID> ParamPortModel::param_id(ParamHandle param) const
+ 
+ double ParamPortModel::normalized(ParamHandle param) {
+     const Entry* e = find(param);
+-    return e ? to_normalized(*e->info, port_.get(e->info->id)) : 0.0;
++    return e ? to_normalized(*e->info, port_->get(e->info->id)) : 0.0;
+ }
+ 
+ void ParamPortModel::set_normalized(ParamHandle param, double normalized) {
+@@ -118,9 +131,9 @@ void ParamPortModel::set_normalized(ParamHandle param, double normalized) {
+     const float plain = to_plain(*e->info, normalized);
+     // The subscriber being told about a host change set the value it was
+     // handed; writing it back would record the host's value as an editor edit.
+-    if (delivering_ == param.id && plain == port_.get(e->info->id))
++    if (delivering_ == param.id && plain == port_->get(e->info->id))
+         return;
+-    port_.set(e->info->id, plain);
++    port_->set(e->info->id, plain);
+ }
+ 
+ void ParamPortModel::begin(ParamHandle param) {
+@@ -128,7 +141,7 @@ void ParamPortModel::begin(ParamHandle param) {
+     if (!e)
+         return;
+     if (e->gesture_depth++ == 0)
+-        port_.begin(e->info->id);
++        port_->begin(e->info->id);
+ }
+ 
+ void ParamPortModel::end(ParamHandle param) {
+@@ -136,7 +149,7 @@ void ParamPortModel::end(ParamHandle param) {
+     if (!e || e->gesture_depth == 0)
+         return;
+     if (--e->gesture_depth == 0)
+-        port_.end(e->info->id);
++        port_->end(e->info->id);
+ }
+ 
+ std::string ParamPortModel::display_text(ParamHandle param, double normalized) {
+@@ -144,7 +157,7 @@ std::string ParamPortModel::display_text(ParamHandle param, double normalized) {
+     if (!e)
+         return {};
+     const float plain =
+-        std::isnan(normalized) ? port_.get(e->info->id) : to_plain(*e->info, normalized);
++        std::isnan(normalized) ? port_->get(e->info->id) : to_plain(*e->info, normalized);
+     return format_plain(*e->info, plain);
+ }
+ 
+@@ -198,6 +211,9 @@ void ParamPortModel::on_port_change(state::ParamID id, float plain_value) {
+         return;
+     const std::uint32_t index = it->second;
+     const double value = to_normalized(*entries_[index].info, plain_value);
++    // A subscriber can write a parameter, and the host may close the editor in
++    // that callback. This model then lives until the delivery has returned.
++    const ::vellum::view::EditorCallScope call;
+ 
+     // Deliver to a snapshot so a listener may subscribe or unsubscribe during
+     // delivery; one removed mid-delivery is not called afterwards.
+@@ -205,6 +221,8 @@ void ParamPortModel::on_port_change(state::ParamID id, float plain_value) {
+     const std::vector<ListenerSet::Entry> snapshot = keep_alive->entries;
+     const auto previous = std::exchange(delivering_, index);
+     for (const auto& entry : snapshot) {
++        if (port_ == nullptr)
++            break;
+         if (keep_alive->contains(entry.id))
+             (*entry.listener)(ParamHandle{index, this}, value);
+     }
+diff --git a/integrations/pulp-vellum/src/view_editor.cpp b/integrations/pulp-vellum/src/view_editor.cpp
+index 2d2ba51fdc..7a413c93cd 100644
+--- a/integrations/pulp-vellum/src/view_editor.cpp
++++ b/integrations/pulp-vellum/src/view_editor.cpp
+@@ -24,12 +24,13 @@ ViewEditorRequest*& pending_request() noexcept {
+     return request;
+ }
+ 
+-// Every EditorIdleTarget at or below `view`, depth first.
+-void tick_idle_targets(::vellum::view::View& view) {
++// Every EditorIdleTarget at or below `view`, depth first, while `open` holds: a
++// target can write a parameter, and the host may close the editor there.
++void tick_idle_targets(::vellum::view::View& view, const bool& open) {
+     if (auto* target = dynamic_cast<EditorIdleTarget*>(&view))
+         target->editor_idle();
+-    for (std::size_t i = 0; i < view.child_count(); ++i)
+-        tick_idle_targets(*view.child_at(i));
++    for (std::size_t i = 0; open && i < view.child_count(); ++i)
++        tick_idle_targets(*view.child_at(i), open);
+ }
+ 
+ // The root Editor<> hosts: holds the built view as its only child, fills it to
+@@ -73,7 +74,7 @@ class ViewEditorRoot final : public ::vellum::view::View {
+ 
+     void editor_idle() {
+         if (open_ && child_ != nullptr)
+-            tick_idle_targets(*child_);
++            tick_idle_targets(*child_, open_);
+     }
+ 
+     void on_resized() override {
+diff --git a/integrations/pulp-vellum/src/visual_port_feed.cpp b/integrations/pulp-vellum/src/visual_port_feed.cpp
+index 3d5e0dfe97..3a77705b1f 100644
+--- a/integrations/pulp-vellum/src/visual_port_feed.cpp
++++ b/integrations/pulp-vellum/src/visual_port_feed.cpp
+@@ -34,43 +34,44 @@ static_assert(VisualPortFeed::kMaxEventsPerRead ==
+ } // namespace
+ 
+ std::size_t VisualPortFeed::channel_count() const noexcept {
+-    return port_.channel_count();
++    return port_ != nullptr ? port_->channel_count() : 0;
+ }
+ 
+ ::vellum::value::ChannelInfo VisualPortFeed::channel(std::size_t index) const noexcept {
+-    if (index >= port_.channel_count())
++    if (index >= channel_count())
+         return {};
+-    const auto c = port_.channel(index);
++    const auto c = port_->channel(index);
+     return {c.name, c.unit, shape_of(c.shape), c.neutral};
+ }
+ 
+ bool VisualPortFeed::read_scalar(std::size_t index, float& value) noexcept {
+-    return index < port_.channel_count() && port_.read_scalar(index, value);
++    return index < channel_count() && port_->read_scalar(index, value);
+ }
+ 
+ std::size_t VisualPortFeed::read_meter(std::size_t index, std::span<float> rms,
+                                        std::span<float> peak) noexcept {
+-    return index < port_.channel_count() ? port_.read_meter(index, rms, peak) : 0;
++    return index < channel_count() ? port_->read_meter(index, rms, peak) : 0;
+ }
+ 
+ std::size_t VisualPortFeed::read_vector(std::size_t index, std::span<float> samples) noexcept {
+-    return index < port_.channel_count() ? port_.read_vector(index, samples) : 0;
++    return index < channel_count() ? port_->read_vector(index, samples) : 0;
+ }
+ 
+ std::size_t VisualPortFeed::read_events(std::size_t index,
+                                         std::span<::vellum::value::ChannelEvent> events) noexcept {
+-    if (index >= port_.channel_count())
++    if (index >= channel_count())
+         return 0;
+     std::array<format::VisualEvent, VisualPortFeed::kMaxEventsPerRead> block;
+     const std::size_t want = std::min(events.size(), block.size());
+-    const std::size_t got = std::min(port_.read_events(index, std::span(block.data(), want)), want);
++    const std::size_t got =
++        std::min(port_->read_events(index, std::span(block.data(), want)), want);
+     for (std::size_t i = 0; i < got; ++i)
+         events[i] = {block[i].frame_index, block[i].value};
+     return got;
+ }
+ 
+ std::uint32_t VisualPortFeed::publish_count(std::size_t index) const noexcept {
+-    return index < port_.channel_count() ? port_.publish_count(index) : 0;
++    return index < channel_count() ? port_->publish_count(index) : 0;
+ }
+ 
+ } // namespace pulp::vellum
+diff --git a/integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp b/integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp
+index 9b8fef44cc..eb53eeafe0 100644
+--- a/integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp
++++ b/integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp
+@@ -1,6 +1,7 @@
+ #include "../src/scripted_editor_root.hpp"
+ 
+ #include <catch2/catch_test_macros.hpp>
++#include <catch2/generators/catch_generators.hpp>
+ #include <functional>
+ #include <vellum/view/scripted_editor_session.hpp>
+ #include <pulp/events/main_thread_dispatcher.hpp>
+@@ -220,6 +221,121 @@ TEST_CASE("Scripted root forwards surface replacement and unsubscribes on close"
+     REQUIRE(RecordingSession::attachments.size() == 6);
+ }
+ 
++namespace {
++
++constexpr pulp::state::ParamID kGain = 1;
++constexpr pulp::state::ParamID kMix = 2;
++
++// Writes Mix from each of the calls an editor gets, and goes on using what it
++// was given after the write has returned.
++class WritingRoot final : public ::vellum::view::View {
++  public:
++    explicit WritingRoot(pulp::vellum::EditorEnv& env)
++        : env_(env), gain_(env.params.resolve("Gain")), mix_(env.params.resolve("Mix")) {
++        ++live;
++        changes_ = env.params.subscribe([this](auto param, double) {
++            if (param == gain_)
++                write('p');
++        });
++    }
++    ~WritingRoot() override {
++        // The model is still there, and finds nothing once it is cut off.
++        env_.params.begin(mix_);
++        env_.params.end(mix_);
++        --live;
++    }
++    void editor_opened() {
++        write('o');
++    }
++    void editor_idle() {
++        write('i');
++    }
++
++    static inline int live = 0;
++    static inline char write_in = 0;
++
++  private:
++    void write(char call) {
++        if (call != write_in)
++            return;
++        env_.params.set_normalized(mix_, 1.0);
++        env_.params.set_normalized(mix_, 0.5);
++        (void)env_.params.normalized(mix_);
++        (void)env_.request_resize({200, 100, 1.0});
++        request_repaint();
++    }
++
++    pulp::vellum::EditorEnv& env_;
++    ::vellum::value::ParamHandle gain_;
++    ::vellum::value::ParamHandle mix_;
++    ::vellum::value::Subscription changes_;
++};
++
++} // namespace
++
++TEST_CASE("A host may destroy the editor in the callback of an edit the editor makes",
++          "[pulp-vellum][scripted-wiring][close-in-call]") {
++    const char call = GENERATE('i', 'o', 'p');
++    const bool with_plugin = GENERATE(false, true);
++    CAPTURE(call, with_plugin);
++    FactoryReset reset;
++    auto store = std::make_unique<pulp::state::StateStore>();
++    for (const auto& [id, name] : {std::pair{kGain, "Gain"}, std::pair{kMix, "Mix"}}) {
++        pulp::state::ParamInfo info;
++        info.id = id;
++        info.name = name;
++        info.range = {0.0f, 1.0f, 0.0f};
++        store->add_parameter(info);
++    }
++    auto port = std::make_unique<pulp::format::StateStoreParamPort>(*store);
++    auto context = std::make_unique<Context>(*port);
++    Processor processor;
++    RecordingHost* host = nullptr;
++    ::vellum::view::PluginViewHost::set_factory(
++        [&](::vellum::view::View&, const ::vellum::view::PluginViewHost::Options&) {
++            auto result = std::make_unique<RecordingHost>();
++            host = result.get();
++            return result;
++        });
++    using Editor = pulp::vellum::Editor<WritingRoot>;
++    REQUIRE(WritingRoot::live == 0);
++    WritingRoot::write_in = call;
++    auto editor = std::make_unique<Editor>(*context, processor);
++    REQUIRE(host);
++
++    int begins = 0;
++    int live_when_closed = -1;
++    store->set_gesture_callbacks(
++        [&](pulp::state::ParamID) {
++            if (++begins > 1)
++                return;
++            editor.reset();
++            live_when_closed = WritingRoot::live;
++            context.reset();
++            port.reset();
++            if (with_plugin)
++                store.reset();
++        },
++        {});
++    const pulp::format::NativeParent parent{.kind = pulp::format::NativeParentKind::cocoa_view,
++                                            .handle = host};
++    auto* const raw = editor.get();
++    const bool attached = raw->attach(parent);
++    CHECK(attached == (call != 'o'));
++    if (call == 'i') {
++        raw->idle();
++    } else if (call == 'p') {
++        auto* const raw_store = store.get();
++        store->set_value_rt(kGain, 1.0f);
++        raw_store->pump_listeners();
++    }
++    CHECK(editor == nullptr);
++    // One write reached the host. The tree outlived it, and only it.
++    CHECK(begins == 1);
++    CHECK(live_when_closed == 1);
++    CHECK(WritingRoot::live == 0);
++}
++
+ TEST_CASE("Scripted root logs its mode when it opens", "[pulp-vellum][scripted-wiring][log]") {
+     FactoryReset reset;
+     pulp::runtime::CaptureLogSink capture;
+diff --git a/test/test_editor_host.cpp b/test/test_editor_host.cpp
+index ba9176b5b4..785f80c56b 100644
+--- a/test/test_editor_host.cpp
++++ b/test/test_editor_host.cpp
+@@ -23,9 +23,12 @@
+ #include <pulp/state/store.hpp>
+ 
+ #include <algorithm>
++#include <atomic>
++#include <chrono>
+ #include <cstdint>
+ #include <limits>
+ #include <memory>
++#include <optional>
+ #include <stdexcept>
+ #include <thread>
+ #include <string>
+@@ -285,7 +288,7 @@ TEST_CASE("a disconnected ParamPort releases its gestures and refuses every late
+ 
+ // A host may close the editor, or destroy the plug-in, in the callback of an
+ // edit the editor is making. Run these under a memory checker when changing the
+-// port: without one, a read of freed memory can pass.
++// port: a plain pass alone is not conclusive.
+ TEST_CASE("a host may destroy a ParamPort from inside any of its edit callbacks",
+           "[editor-host][param-port]") {
+     const char at = GENERATE('B', 'V', 'E');
+@@ -1042,6 +1045,211 @@ TEST_CASE("a contract session whose owner is gone draws no more frames", "[edito
+     session->close_for_owner();
+ }
+ 
++TEST_CASE("disconnecting a ParamPort from inside its own call waits only for other threads",
++          "[editor-host][param-port]") {
++    StateStore store;
++    add_unit_param(store, kGain, "Gain");
++    add_unit_param(store, kMix, "Mix");
++    StateStoreParamPort port(store);
++    std::atomic<bool> inside{false};
++    std::atomic<bool> disconnecting{false};
++    std::atomic<bool> left{false};
++    const auto token = store.add_listener(
++        [&](ParamID id, float) {
++            if (id == kMix) {
++                inside = true;
++                while (!disconnecting)
++                    std::this_thread::yield();
++                // Longer than the first, bounded part of the wait.
++                std::this_thread::sleep_for(std::chrono::milliseconds(1500));
++                left = true;
++                return;
++            }
++            disconnecting = true;
++            port.disconnect();
++            // The other call had left the store when disconnect() returned.
++            CHECK(left);
++        },
++        pulp::state::ListenerThread::Audio);
++    std::thread other([&] { port.set(kMix, 1.0f); });
++    while (!inside)
++        std::this_thread::yield();
++    port.set(kGain, 1.0f);
++    other.join();
++    CHECK(left);
++    CHECK_FALSE(port.connected());
++}
++
++TEST_CASE("a queued listener may close the editor or destroy the store",
++          "[editor-host][param-port]") {
++    const bool destroy = GENERATE(false, true);
++    const bool restore = GENERATE(false, true);
++    CAPTURE(destroy, restore);
++    auto store = std::make_unique<StateStore>();
++    add_unit_param(*store, kGain, "Gain");
++    add_unit_param(*store, kMix, "Mix");
++    auto port = std::make_unique<StateStoreParamPort>(*store);
++    int first = 0;
++    int second = 0;
++    int plugin = 0;
++    int watched = 0;
++    // The plug-in's own listener, which outlives the editor but not the store.
++    pulp::state::ListenerToken own;
++    const auto closes = port->add_listener([&](ParamID, float) {
++        ++first;
++        port->disconnect();
++        port.reset();
++        if (destroy) {
++            own.reset();
++            store.reset();
++        }
++    });
++    const auto later = port->add_listener([&](ParamID, float) { ++second; });
++    own = store->add_listener([&](ParamID, float) { ++plugin; }, pulp::state::ListenerThread::Main,
++                              pulp::state::ListenerRestoreBehavior::Reconcile);
++    const auto watch = store->watch_modulation(kGain, [&](std::optional<float>) { ++watched; });
++
++    StateStore* const raw = store.get();
++    if (restore) {
++        REQUIRE(store->deserialize(store->serialize()));
++        raw->reconcile_restore_listeners();
++    } else {
++        store->set_display_modulation(kGain, 0.25f);
++        store->set_value_rt(kGain, 0.9f);
++        store->set_value_rt(kMix, 0.8f);
++        raw->pump_listeners();
++    }
++    CHECK(first == 1);
++    CHECK(second == 0);
++    CHECK(plugin == (destroy ? 0 : 2));
++    CHECK(watched == (destroy || restore ? 0 : 1));
++}
++
++TEST_CASE("an end callback may disconnect the ParamPort that is ending its gestures",
++          "[editor-host][param-port]") {
++    // The first end arrives from release_all() or from disconnect(), and the
++    // host then disconnects the port or destroys the plug-in.
++    const bool destroy = GENERATE(false, true);
++    const bool from_disconnect = GENERATE(false, true);
++    CAPTURE(destroy, from_disconnect);
++    auto store = std::make_unique<StateStore>();
++    add_unit_param(*store, kGain, "Gain");
++    add_unit_param(*store, kMix, "Mix");
++    StateStoreParamPort port(*store);
++    int ends = 0;
++    store->set_gesture_callbacks({}, [&](ParamID) {
++        if (++ends > 1)
++            return;
++        port.disconnect();
++        if (destroy)
++            store.reset();
++    });
++    port.begin(kGain);
++    port.begin(kMix);
++    if (from_disconnect)
++        port.disconnect();
++    else
++        port.release_all();
++    CHECK_FALSE(port.connected());
++    if (!destroy) {
++        CHECK(ends == 2);
++        CHECK(store->open_gesture_count() == 0);
++    } else {
++        // The plug-in went away with a gesture open, unless the nested
++        // disconnect ended it first.
++        CHECK(ends == (from_disconnect ? 1 : 2));
++    }
++}
++
++TEST_CASE("the queued end before a new gesture may close the editor", "[editor-host][param-port]") {
++    const bool destroy = GENERATE(false, true);
++    const bool one_shot = GENERATE(false, true);
++    CAPTURE(destroy, one_shot);
++    auto store = std::make_unique<StateStore>();
++    add_unit_param(*store, kGain, "Gain");
++    auto port = std::make_unique<StateStoreParamPort>(*store);
++    int begins = 0;
++    int ends = 0;
++    store->set_gesture_callbacks([&](ParamID) { ++begins; },
++                                 [&](ParamID) {
++                                     if (++ends > 1)
++                                         return;
++                                     if (destroy)
++                                         port->disconnect();
++                                     port.reset();
++                                     if (destroy)
++                                         store.reset();
++                                 });
++    // An editor that went away leaves its end to the next pump.
++    store->acquire_gesture(kGain);
++    store->defer_gesture_release(kGain);
++    REQUIRE(begins == 1);
++    REQUIRE(ends == 0);
++
++    if (one_shot)
++        port->set(kGain, 0.75f);
++    else
++        port->begin(kGain);
++    CHECK(port == nullptr);
++    CHECK(begins == ends);
++    if (destroy || !one_shot)
++        CHECK(begins == 1);
++    if (!destroy)
++        CHECK(store->open_gesture_count() == 0);
++}
++
++namespace {
++
++/// Hands out ticking editors and remembers the port of the last one.
++class PortFactory final : public EditorFactory {
++  public:
++    bool supports(EditorRole) const override {
++        return true;
++    }
++    std::unique_ptr<Editor> create(Processor&, EditorContext& context, EditorRole) override {
++        port = &context.params();
++        return std::make_unique<TickingEditor>(idles);
++    }
++    ParamPort* port = nullptr;
++    int idles = 0;
++};
++
++} // namespace
++
++TEST_CASE("the end of a gesture may destroy the session that is closing", "[editor-host]") {
++    const char how = GENERATE('d', 'c', 'i');
++    CAPTURE(how);
++    auto store = std::make_unique<StateStore>();
++    add_unit_param(*store, kGain, "Gain");
++    add_unit_param(*store, kMix, "Mix");
++    GainProcessor processor;
++    PortFactory factory;
++    auto session = ContractEditorSession::create(processor, *store, factory, {},
++                                                 ContractEditorSession::IdleSource::host_driven);
++    REQUIRE(session);
++    int parent = 0;
++    REQUIRE(session->attach({NativeParentKind::cocoa_view, &parent, 0}));
++    int ends = 0;
++    store->set_gesture_callbacks({}, [&](ParamID) {
++        if (++ends > 1)
++            return;
++        session->disconnect_owner();
++        session.reset();
++        store.reset();
++    });
++    factory.port->begin(kGain);
++    factory.port->begin(kMix);
++    auto* const raw = session.get();
++    if (how == 'd')
++        raw->detach();
++    else if (how == 'c')
++        raw->close_for_owner();
++    else
++        raw->invalidate();
++    CHECK(session == nullptr);
++    CHECK(ends == 2);
++}
++
+ TEST_CASE("a parameter listener may close the contract session whose tick delivers it",
+           "[editor-host]") {
+     const bool destroy = GENERATE(false, true);

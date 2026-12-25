@@ -1,0 +1,33 @@
+From 3de687fab7017e0361c75dba4d124adfa333776c Mon Sep 17 00:00:00 2001
+From: daniel raffel <daniel.raffel@gmail.com>
+Date: Thu, 24 Dec 2026 13:18:57 -0800
+Subject: [PATCH] test(vellum): link the X11 editor test without Pulp's VST3
+ view
+
+The VST3 adapter refers to make_plug_view(), which the core library leaves to
+the plug-in.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ integrations/pulp-vellum/tests/CMakeLists.txt | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/integrations/pulp-vellum/tests/CMakeLists.txt b/integrations/pulp-vellum/tests/CMakeLists.txt
+index a80d153997..4b6eb6f46a 100644
+--- a/integrations/pulp-vellum/tests/CMakeLists.txt
++++ b/integrations/pulp-vellum/tests/CMakeLists.txt
+@@ -219,8 +219,10 @@ if(PULP_BUILD_TESTS AND TARGET Catch2::Catch2WithMain)
+             if(NOT PULP_X11_XTEST_LIBRARY OR NOT PULP_X11_XTEST_INCLUDE_DIR)
+                 message(FATAL_ERROR "The X11 editor test needs the X test extension (libxtst-dev)")
+             endif()
++            # The VST3 adapter also names Pulp's own view; this mode answers with none.
+             add_executable(pulp-test-editor-formats-x11
+-                "${PULP_ROOT_DIR}/test/test_editor_formats_x11.cpp")
++                "${PULP_ROOT_DIR}/test/test_editor_formats_x11.cpp"
++                "${PULP_ROOT_DIR}/core/format/src/vst3_no_editor.cpp")
+             target_include_directories(pulp-test-editor-formats-x11 PRIVATE
+                 "${PULP_ROOT_DIR}/test" "${PULP_X11_XTEST_INCLUDE_DIR}")
+             target_link_libraries(pulp-test-editor-formats-x11 PRIVATE
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,0 +1,294 @@
+diff --git a/test/test_editor_formats_x11.cpp b/test/test_editor_formats_x11.cpp
+index decdb60076..f9402ed114 100644
+--- a/test/test_editor_formats_x11.cpp
++++ b/test/test_editor_formats_x11.cpp
+@@ -1,4 +1,4 @@
+-// One scripted editor per plug-in format, opened through the real CLAP and VST3
++// Scripted editors in both plug-in formats, opened through the real CLAP and VST3
+ // code in a real X11 window, and followed from open to close.
+ //
+ // The test is the host. It turns only the timers and descriptors the plug-in
+@@ -48,6 +48,7 @@
+ #include <X11/Xlib.h>
+ #include <X11/Xutil.h>
+ #include <X11/extensions/XTest.h>
++#include <X11/keysym.h>
+ 
+ using namespace pulp;
+ 
+@@ -74,6 +75,22 @@ setTimeout(function () { green = 255; show(); }, 150);
+ show();
+ )JS";
+ 
++// A field across the middle of the page. Green turns on while the field holds
++// "0.5 ", and Return sets Gain to the number in it.
++constexpr const char kTypingScript[] = R"JS(
++createCol('page', '');
++setFlex('page', 'flex_grow', 1);
++setFlex('page', 'padding', 40);
++createTextEditor('field', 'page');
++setFlex('field', 'height', 60);
++function show(text) { setBackground('page', text === '0.5 ' ? '#00ff28' : '#000028'); layout(); }
++on('field', 'change', show);
++on('field', 'return', function (text) { setParam('Gain', Number(text)); });
++show('');
++)JS";
++constexpr int kFieldX = 240, kFieldY = 70;
++constexpr int kPageX = 240, kPageY = 250;
++
+ class ScriptedProcessor final : public format::Processor {
+   public:
+     format::PluginDescriptor descriptor() const override {
+@@ -292,18 +309,51 @@ class HostWindow {
+         return size;
+     }
+ 
+-    // A real press and release in the middle of the window.
++    // A real press and release, in the middle of the window by default.
+     void click() const {
++        click(width_ / 2, height_ / 2);
++    }
++    void click(int at_x, int at_y) const {
+         Window child = 0;
+         int x = 0, y = 0;
+-        XTranslateCoordinates(display_, window_, DefaultRootWindow(display_), width_ / 2,
+-                              height_ / 2, &x, &y, &child);
++        XTranslateCoordinates(display_, window_, DefaultRootWindow(display_), at_x, at_y, &x, &y,
++                              &child);
+         XTestFakeMotionEvent(display_, -1, x, y, CurrentTime);
+         XTestFakeButtonEvent(display_, 1, True, CurrentTime);
+         XTestFakeButtonEvent(display_, 1, False, CurrentTime);
+         XSync(display_, False);
+     }
+ 
++    // Makes this the active window, as a host does when the user clicks it.
++    void take_keyboard() {
++        XSelectInput(display_, window_, StructureNotifyMask | KeyPressMask | KeyReleaseMask);
++        XSetInputFocus(display_, window_, RevertToParent, CurrentTime);
++        XSync(display_, False);
++    }
++    bool has_keyboard() const {
++        Window focused = 0;
++        int revert = 0;
++        XGetInputFocus(display_, &focused, &revert);
++        return focused == window_;
++    }
++    // A real press and release of the key, wherever the keyboard is.
++    void tap(KeySym symbol) const {
++        const auto code = XKeysymToKeycode(display_, symbol);
++        XTestFakeKeyEvent(display_, code, True, CurrentTime);
++        XTestFakeKeyEvent(display_, code, False, CurrentTime);
++        XSync(display_, False);
++    }
++    // The key presses that reached the host's window since the last call.
++    std::vector<KeySym> keys() const {
++        std::vector<KeySym> pressed;
++        XSync(display_, False);
++        for (XEvent event;
++             XCheckWindowEvent(display_, window_, KeyPressMask | KeyReleaseMask, &event) != 0;)
++            if (event.type == KeyPress)
++                pressed.push_back(XLookupKeysym(&event.xkey, 0));
++        return pressed;
++    }
++
+   private:
+     Display* display_ = nullptr;
+     Window window_ = 0;
+@@ -329,6 +379,7 @@ struct HostSide {
+     /// Close the editor from inside the host's next parameter callback.
+     std::function<void()> close_on_next_edit;
+     std::function<bool()> closed;
++    std::function<void()> close;
+ };
+ 
+ void run_session(const HostSide& side) {
+@@ -392,14 +443,91 @@ void run_session(const HostSide& side) {
+     CHECK(g_x_errors == 0);
+ }
+ 
++// The keyboard is the host's: its space bar plays and stops. The editor has it
++// only while the user types into a field.
++void run_typing(const HostSide& side) {
++    INFO("format: " << side.format);
++    auto& window = *side.window;
++    const auto soon = [&](const std::function<bool()>& holds) {
++        const auto deadline = Clock::now() + std::chrono::seconds(10);
++        while (!holds() && Clock::now() < deadline)
++            side.loop->run_for(std::chrono::milliseconds(20));
++        return holds();
++    };
++    const auto page_is_green = [&](int green) {
++        return soon([&] {
++            const auto picture = window.picture();
++            return is_colour(picture.first, 0, green) && is_colour(picture.last, 0, green);
++        });
++    };
++    // One tap reaches the host, once: nothing else arrives in the next frames.
++    const auto host_hears = [&](KeySym symbol) {
++        window.tap(symbol);
++        std::vector<KeySym> heard;
++        const auto collect = [&] {
++            for (const auto key : window.keys())
++                heard.push_back(key);
++        };
++        soon([&] {
++            collect();
++            return !heard.empty();
++        });
++        side.loop->run_for(std::chrono::milliseconds(100));
++        collect();
++        return heard == std::vector<KeySym>{symbol};
++    };
++
++    REQUIRE(page_is_green(0));
++    window.take_keyboard();
++    window.click(kPageX, kPageY);
++    side.loop->run_for(std::chrono::milliseconds(100));
++    CHECK(window.has_keyboard());
++    CHECK(host_hears(XK_space));
++
++    window.click(kFieldX, kFieldY);
++    REQUIRE(soon([&] { return !window.has_keyboard(); }));
++    for (const KeySym symbol : {XK_0, XK_period, XK_7, XK_BackSpace, XK_5, XK_space})
++        window.tap(symbol);
++    CHECK(page_is_green(255));
++    window.tap(XK_Return);
++    CHECK(soon([&] { return side.heard() >= 0.0; }));
++    CHECK(side.heard() == 0.5);
++    CHECK(window.keys().empty());
++    CHECK(host_hears(XK_F5)); // no use to the field
++
++    // The host takes the keyboard back, and the field neither types nor
++    // takes it again.
++    window.take_keyboard();
++    side.loop->run_for(std::chrono::milliseconds(100));
++    CHECK(window.has_keyboard());
++    CHECK(host_hears(XK_space));
++    CHECK(page_is_green(255));
++
++    window.click(kFieldX, kFieldY);
++    CHECK(soon([&] { return !window.has_keyboard(); }));
++    window.click(kPageX, kPageY);
++    CHECK(soon([&] { return window.has_keyboard(); }));
++    CHECK(host_hears(XK_space));
++    CHECK(page_is_green(255));
++
++    window.click(kFieldX, kFieldY);
++    CHECK(soon([&] { return !window.has_keyboard(); }));
++    side.close();
++    side.loop->run_for(std::chrono::milliseconds(100));
++    CHECK(window.editor_size() == std::pair{0, 0});
++    CHECK(window.has_keyboard());
++    CHECK(host_hears(XK_space));
++    CHECK(g_x_errors == 0);
++}
++
+ struct Fixture {
+-    Fixture() {
++    explicit Fixture(const char* script) {
+         format::register_plugin(create_scripted);
+         format::install_plugin_editor_factory_hook(&pulp::vellum::scripted_editor_factory);
+         format::EditorAssets assets;
+         assets.script_name = "main.js";
+-        assets.script = reinterpret_cast<const unsigned char*>(kScript);
+-        assets.script_size = sizeof(kScript) - 1;
++        assets.script = reinterpret_cast<const unsigned char*>(script);
++        assets.script_size = std::strlen(script);
+         format::register_editor_assets(assets);
+     }
+     ~Fixture() {
+@@ -508,13 +636,16 @@ struct ClapBytes {
+     std::size_t at = 0;
+ };
+ 
++using Session = void (*)(const HostSide&);
++
+ } // namespace
+ 
+ PULP_CLAP_PLUGIN(create_scripted)
+ 
+-TEST_CASE("a scripted CLAP editor follows its host in an X11 window",
+-          "[editor-formats][clap][x11]") {
+-    Fixture fixture;
++namespace {
++
++void with_clap_editor(const char* script, Session session) {
++    Fixture fixture(script);
+     ClapHost host(fixture.loop);
+     REQUIRE(clap_entry.init("pulp-test-editor-formats"));
+     auto* factory =
+@@ -609,7 +740,11 @@ TEST_CASE("a scripted CLAP editor follows its host in an X11 window",
+         };
+     };
+     side.closed = [&] { return closed; };
+-    run_session(side);
++    side.close = [&] {
++        gui->destroy(plugin);
++        closed = true;
++    };
++    session(side);
+ 
+     if (!closed)
+         gui->destroy(plugin);
+@@ -618,6 +753,18 @@ TEST_CASE("a scripted CLAP editor follows its host in an X11 window",
+     clap_entry.deinit();
+ }
+ 
++} // namespace
++
++TEST_CASE("a scripted CLAP editor follows its host in an X11 window",
++          "[editor-formats][clap][x11]") {
++    with_clap_editor(kScript, run_session);
++}
++
++TEST_CASE("a CLAP editor has the X11 keyboard only while the user types",
++          "[editor-formats][clap][x11][typing]") {
++    with_clap_editor(kTypingScript, run_typing);
++}
++
+ // ── VST3 ─────────────────────────────────────────────────────────────────
+ 
+ namespace {
+@@ -779,11 +926,8 @@ class Vst3Bytes final : public Steinberg::IBStream {
+     }
+ };
+ 
+-} // namespace
+-
+-TEST_CASE("a scripted VST3 editor follows its host in an X11 window",
+-          "[editor-formats][vst3][x11]") {
+-    Fixture fixture;
++void with_vst3_editor(const char* script, Session session) {
++    Fixture fixture(script);
+     Vst3Host host;
+     Vst3Frame frame(fixture.loop);
+     format::vst3::PulpVst3Processor vst3(create_scripted);
+@@ -828,7 +972,11 @@ TEST_CASE("a scripted VST3 editor follows its host in an X11 window",
+         };
+     };
+     side.closed = [&] { return closed; };
+-    run_session(side);
++    side.close = [&] {
++        CHECK(view->removed() == Steinberg::kResultOk);
++        closed = true;
++    };
++    session(side);
+ 
+     if (!closed)
+         view->removed();
+@@ -837,3 +985,15 @@ TEST_CASE("a scripted VST3 editor follows its host in an X11 window",
+     view->release();
+     vst3.terminate();
+ }
++
++} // namespace
++
++TEST_CASE("a scripted VST3 editor follows its host in an X11 window",
++          "[editor-formats][vst3][x11]") {
++    with_vst3_editor(kScript, run_session);
++}
++
++TEST_CASE("a VST3 editor has the X11 keyboard only while the user types",
++          "[editor-formats][vst3][x11][typing]") {
++    with_vst3_editor(kTypingScript, run_typing);
++}
