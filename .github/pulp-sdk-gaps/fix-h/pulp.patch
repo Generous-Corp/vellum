@@ -2963,13 +2963,14 @@ index d84e596ac83b32708c9a7b3a526afa08e2be7855..9ba8b1ea909bda8ccac53c78fc746269
      const auto argv =
 diff --git a/test/test_ship_package_inputs.cpp b/test/test_ship_package_inputs.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..ea4671fe719e0e6b3a2dd75f933dbde0e9cd24ab
+index 0000000000000000000000000000000000000000..29cb34ef049dd401c51887cd376dacdb1c3db0e1
 --- /dev/null
 +++ b/test/test_ship_package_inputs.cpp
-@@ -0,0 +1,169 @@
+@@ -0,0 +1,197 @@
 +// Unit tests for tools/cli/ship_package_inputs.hpp: the publisher, standalone
 +// apps and extra files `pulp ship package` reads from a build tree.
 +
++#include "tools/cli/configure_defaults.hpp"
 +#include "tools/cli/ship_package_inputs.hpp"
 +
 +#include <catch2/catch_test_macros.hpp>
@@ -3021,13 +3022,13 @@ index 0000000000000000000000000000000000000000..ea4671fe719e0e6b3a2dd75f933dbde0
 +    const auto records = read_ship_build_records(tree.path);
 +    std::vector<pulp::ship::StandaloneApp> apps;
 +    std::string error;
-+    REQUIRE(find_ship_standalones(records, "", ".exe", apps, error));
++    REQUIRE(find_ship_standalones(records, "", ".exe", "", apps, error));
 +    REQUIRE(apps.size() == 1);
 +    CHECK(apps[0].name == "Gain");
 +    CHECK(fs::path(apps[0].executable).filename() == "Gain_Standalone.exe");
 +    REQUIRE(apps[0].sidecars.size() == 1);
 +    std::vector<pulp::ship::StandaloneApp> none;
-+    REQUIRE(find_ship_standalones(records, "Verb", ".exe", none, error));
++    REQUIRE(find_ship_standalones(records, "Verb", ".exe", "", none, error));
 +    CHECK(none.empty());
 +
 +    std::string manufacturer, message;
@@ -3067,19 +3068,46 @@ index 0000000000000000000000000000000000000000..ea4671fe719e0e6b3a2dd75f933dbde0
 +TEST_CASE("an app that would not start, or would overwrite another, is refused",
 +          "[ship][package-inputs]") {
 +    TempTree tree;
-+    tree.write("Release/Gain.exe");
-+    tree.write("Release/Gain.pulp-build-info.json",
-+               record("Gain", "Standalone", "Acme", "icudtl.dat"));
++    tree.write("one/Gain.exe");
++    tree.write("one/Gain.pulp-build-info.json", record("Gain", "Standalone", "Acme", "icudtl.dat"));
 +    std::vector<pulp::ship::StandaloneApp> apps;
 +    std::string error;
-+    CHECK_FALSE(find_ship_standalones(read_ship_build_records(tree.path), "", ".exe", apps, error));
++    CHECK_FALSE(
++        find_ship_standalones(read_ship_build_records(tree.path), "", ".exe", "", apps, error));
 +    CHECK_THAT(error, ContainsSubstring("icudtl.dat"));
 +
-+    tree.write("Release/icudtl.dat");
-+    tree.write("Debug/Gain.exe");
-+    tree.write("Debug/Gain.pulp-build-info.json", record("Gain", "Standalone", "Acme"));
-+    CHECK_FALSE(find_ship_standalones(read_ship_build_records(tree.path), "", ".exe", apps, error));
++    tree.write("one/icudtl.dat");
++    tree.write("two/Gain.exe");
++    tree.write("two/Gain.pulp-build-info.json", record("Gain", "Standalone", "Acme"));
++    CHECK_FALSE(
++        find_ship_standalones(read_ship_build_records(tree.path), "", ".exe", "", apps, error));
 +    CHECK_THAT(error, ContainsSubstring("two standalone apps"));
++}
++
++TEST_CASE("only the configuration pulp ship built is packaged", "[ship][package-inputs]") {
++    TempTree tree;
++    for (const std::string config : {"Debug", "Release", "RelWithDebInfo"}) {
++        tree.write(config + "/Gain.exe");
++        tree.write(config + "/Gain.pulp-build-info.json", record("Gain", "Standalone", "Acme"));
++    }
++    const auto packaged = [&](const std::string& configuration) {
++        std::vector<pulp::ship::StandaloneApp> apps;
++        std::string error;
++        REQUIRE(find_ship_standalones(read_ship_build_records(tree.path), "", ".exe", configuration,
++                                      apps, error));
++        REQUIRE(apps.size() == 1);
++        return fs::path(apps[0].executable).parent_path().filename().string();
++    };
++    const std::string vs = "CMAKE_GENERATOR:INTERNAL=Visual Studio 17 2022\n";
++    tree.write("CMakeCache.txt", vs);
++    CHECK(packaged(pulp::cli::configured_build_config(tree.path)) == "Release");
++    // An older Release build does not win over what was built.
++    tree.write("CMakeCache.txt", vs + "CMAKE_BUILD_TYPE:STRING=RelWithDebInfo\n");
++    CHECK(packaged(pulp::cli::configured_build_config(tree.path)) == "RelWithDebInfo");
++
++    // A build dir with one configuration has no such folders to choose from.
++    tree.write("CMakeCache.txt", "CMAKE_GENERATOR:INTERNAL=Ninja\n");
++    CHECK(pulp::cli::configured_build_config(tree.path).empty());
 +}
 +
 +TEST_CASE("the publisher is the build's manufacturer and never a guess", "[ship][package-inputs]") {
@@ -3672,7 +3700,7 @@ index 165d1bb4b1a509ae08e5c962251d8ccd85cae6ec..a26ce91227743b0f7f8a2360a3c8fb3a
          download_cmd = "curl -fSL -o " + sdk_cache.string() + " " + url;
  #endif
 diff --git a/tools/cli/cmd_ship.cpp b/tools/cli/cmd_ship.cpp
-index b43143fd91d7c366d70e4bd222356b9cca927969..4ff6b4ad08e9ee610aa4aaa993c6cfc6dcf48044 100644
+index b43143fd91d7c366d70e4bd222356b9cca927969..5f282a93b6590c3fb9aea81716d8e91178385b48 100644
 --- a/tools/cli/cmd_ship.cpp
 +++ b/tools/cli/cmd_ship.cpp
 @@ -6,6 +6,7 @@
@@ -3813,7 +3841,7 @@ index b43143fd91d7c366d70e4bd222356b9cca927969..4ff6b4ad08e9ee610aa4aaa993c6cfc6
              auto dir = build_dir / dir_name;
              if (!fs::exists(dir)) continue;
              std::string format_lower = dir_name;
-@@ -1694,23 +1729,78 @@ static int ship_package_impl(const std::vector<std::string>& args,
+@@ -1694,23 +1729,80 @@ static int ship_package_impl(const std::vector<std::string>& args,
  
              for (auto& entry : fs::directory_iterator(dir)) {
                  auto ext = entry.path().extension().string();
@@ -3851,7 +3879,9 @@ index b43143fd91d7c366d70e4bd222356b9cca927969..4ff6b4ad08e9ee610aa4aaa993c6cfc6
 +        }
 +        std::vector<pulp::ship::StandaloneApp> apps;
 +        std::string apps_error;
-+        if (!pulp::cli::find_ship_standalones(records, product_filter, ".exe", apps, apps_error)) {
++        if (!pulp::cli::find_ship_standalones(records, product_filter, ".exe",
++                                              pulp::cli::configured_build_config(build_dir), apps,
++                                              apps_error)) {
 +            std::cerr << "Error: " << apps_error << ".\n";
 +            return 1;
 +        }
@@ -3899,7 +3929,7 @@ index b43143fd91d7c366d70e4bd222356b9cca927969..4ff6b4ad08e9ee610aa4aaa993c6cfc6
          config.output_path = (artifacts / (product_name + "-" + version + "-setup.exe")).string();
  
          auto license = root / "LICENSE.md";
-@@ -1743,6 +1833,10 @@ static int ship_package_impl(const std::vector<std::string>& args,
+@@ -1743,6 +1835,10 @@ static int ship_package_impl(const std::vector<std::string>& args,
              // built binary with `--binary` (the plugin-centric build_dir has no
              // standardized standalone location to auto-discover).
              if (format == "appimage") {
@@ -3910,7 +3940,7 @@ index b43143fd91d7c366d70e4bd222356b9cca927969..4ff6b4ad08e9ee610aa4aaa993c6cfc6
                  if (binary_path.empty() || !fs::exists(binary_path)) {
                      std::cerr << "Error: --format appimage needs --binary <path-to-standalone-executable>"
                                << (binary_path.empty() ? "" : " (not found: " + binary_path + ")") << "\n";
-@@ -1765,18 +1859,46 @@ static int ship_package_impl(const std::vector<std::string>& args,
+@@ -1765,18 +1861,47 @@ static int ship_package_impl(const std::vector<std::string>& args,
              // scanned bytes are exactly the packaged bytes.
              const auto selected_linux_artifacts =
                  pulp::cli::linux_package_bundles(build_dir, product_filter);
@@ -3919,8 +3949,9 @@ index b43143fd91d7c366d70e4bd222356b9cca927969..4ff6b4ad08e9ee610aa4aaa993c6cfc6
 +            const auto records = pulp::cli::read_ship_build_records(build_dir);
 +            std::vector<pulp::ship::StandaloneApp> standalones;
 +            std::string standalones_error;
-+            if (!pulp::cli::find_ship_standalones(records, product_filter, "", standalones,
-+                                                  standalones_error)) {
++            if (!pulp::cli::find_ship_standalones(records, product_filter, "",
++                                                  pulp::cli::configured_build_config(build_dir),
++                                                  standalones, standalones_error)) {
 +                std::cerr << "Error: " << standalones_error << ".\n";
 +                return 1;
 +            }
@@ -3963,7 +3994,7 @@ index b43143fd91d7c366d70e4bd222356b9cca927969..4ff6b4ad08e9ee610aa4aaa993c6cfc6
                  rc != 0)
                  return rc;
  
-@@ -1784,18 +1906,23 @@ static int ship_package_impl(const std::vector<std::string>& args,
+@@ -1784,18 +1909,23 @@ static int ship_package_impl(const std::vector<std::string>& args,
              std::cout << "Packaging " << product_name << " (Linux → .deb)...\n";
              std::string deb_message;
              if (pulp::ship::create_deb(product_name, version, build_dir.string(), deb_path.string(),
@@ -4029,10 +4060,10 @@ index 49620949da9ae728113c4412bb03bf2e766be1ef..8e43b6dff951a291f29453c705b0c0c5
                      if (rc == 0) {
                          std::cout << "PASSED\n";
 diff --git a/tools/cli/configure_defaults.hpp b/tools/cli/configure_defaults.hpp
-index 2e101d90caf246115ffd09989e73be445f2934ab..1ae319d1f50f63edefcea1f8e905bff813a09397 100644
+index 2e101d90caf246115ffd09989e73be445f2934ab..f93da9d93006a9d0a421dde4bec076702f6c1175 100644
 --- a/tools/cli/configure_defaults.hpp
 +++ b/tools/cli/configure_defaults.hpp
-@@ -213,6 +213,90 @@ inline bool equals_ignore_case(std::string_view a, std::string_view b) {
+@@ -213,6 +213,97 @@ inline bool equals_ignore_case(std::string_view a, std::string_view b) {
      return true;
  }
  
@@ -4093,6 +4124,13 @@ index 2e101d90caf246115ffd09989e73be445f2934ab..1ae319d1f50f63edefcea1f8e905bff8
 +    return {"-C", picked_build_config(build_args).value_or(config.back())};
 +}
 +
++// The configuration a multi-config build dir is configured for, which is the
++// one `pulp ship` builds. Empty for a single-config dir.
++inline std::string configured_build_config(const std::filesystem::path& build_dir) {
++    const auto args = build_config_args(read_cmake_cache(build_dir), std::nullopt, {});
++    return args.empty() ? std::string() : args.back();
++}
++
 +inline std::optional<std::string> build_type_from_env() {
 +    const char* type = std::getenv("PULP_BUILD_TYPE");
 +    return type ? std::optional<std::string>(type) : std::nullopt;
@@ -4123,7 +4161,7 @@ index 2e101d90caf246115ffd09989e73be445f2934ab..1ae319d1f50f63edefcea1f8e905bff8
  // Why an existing build dir is slower than the configuration a fresh `pulp
  // build` pins, as short labels ("Unix Makefiles", "Debug", "examples ON").
  // Empty when the dir already matches, or when the cache is not a real
-@@ -233,10 +317,7 @@ inline std::vector<std::string> stale_build_config_reasons(const ConfigureDefaul
+@@ -233,10 +324,7 @@ inline std::vector<std::string> stale_build_config_reasons(const ConfigureDefaul
      if (in.ninja_available && generator->find("Makefiles") != std::string::npos) {
          reasons.push_back(*generator);
      }
@@ -4304,10 +4342,10 @@ index 8435d156aa5388f41177ffb22af29db493683a42..fb31d00b233022e92a9f1696426cc5d5
  
 diff --git a/tools/cli/ship_package_inputs.hpp b/tools/cli/ship_package_inputs.hpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..f64b85f07e7fb7484c2ebad8ab3ac0bf8d3f2d3f
+index 0000000000000000000000000000000000000000..62f53378653a427102a1a950a5849eb35e1b55a8
 --- /dev/null
 +++ b/tools/cli/ship_package_inputs.hpp
-@@ -0,0 +1,277 @@
+@@ -0,0 +1,288 @@
 +#pragma once
 +
 +// What `pulp ship package` puts in a Windows or Linux package besides the
@@ -4431,14 +4469,15 @@ index 0000000000000000000000000000000000000000..f64b85f07e7fb7484c2ebad8ab3ac0bf
 +}
 +
 +// The standalone apps the records describe whose executables exist, narrowed by
-+// `product_filter` when it is non-empty. Returns false with `error` set when an
++// `product_filter` when it is non-empty. `configuration` is the one the build
++// dir builds, empty when it holds only one: an older build of another
++// configuration beside it is left out. Returns false with `error` set when an
 +// app lacks a runtime library the build recorded, or two apps share a name: the
 +// package would hold one that does not start, or only one of them.
-+inline bool find_ship_standalones(const std::vector<ShipBuildRecord>& records,
-+                                  std::string_view product_filter,
-+                                  std::string_view executable_suffix,
-+                                  std::vector<pulp::ship::StandaloneApp>& apps,
-+                                  std::string& error) {
++inline bool
++find_ship_standalones(const std::vector<ShipBuildRecord>& records, std::string_view product_filter,
++                      std::string_view executable_suffix, std::string_view configuration,
++                      std::vector<pulp::ship::StandaloneApp>& apps, std::string& error) {
 +    namespace fs = std::filesystem;
 +    constexpr std::string_view record_suffix = ".pulp-build-info.json";
 +    apps.clear();
@@ -4453,6 +4492,16 @@ index 0000000000000000000000000000000000000000..f64b85f07e7fb7484c2ebad8ab3ac0bf
 +        if (!fs::is_regular_file(executable, ec))
 +            continue;
 +        if (!product_filter.empty() && record.name != product_filter && stem != product_filter)
++            continue;
++        // A multi-config build dir keeps one folder per configuration.
++        // Any other folder with an app of the same name is a second app.
++        const auto folder = directory.filename().string();
++        const auto built = directory.parent_path() / std::string(configuration);
++        if (!configuration.empty() && folder != configuration &&
++            (folder == "Debug" || folder == "Release" || folder == "RelWithDebInfo" ||
++             folder == "MinSizeRel") &&
++            fs::is_regular_file(built / executable.filename(), ec) &&
++            fs::is_regular_file(built / file, ec))
 +            continue;
 +        pulp::ship::StandaloneApp app;
 +        app.name = record.name.empty() ? stem : record.name;
