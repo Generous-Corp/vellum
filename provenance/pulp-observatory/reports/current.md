@@ -1201,6 +1201,10 @@
 | `vellum-d8dc2dbd8c4224567ef21967e0b97d8a8a27218c` | framework-to-Pulp | correctness | framework-only | 2026-12-29T08:19:46Z |
 | `vellum-574bb6f94818395c97725d692f0219394c0242e1` | framework-to-Pulp | rendering | not-applicable | 2026-12-29T09:09:22Z |
 | `vellum-afa6637ba2abb8f9aa63ab0627cdef0689a2b234` | framework-to-Pulp | schema | pending | 2026-12-29T15:05:11Z |
+| `vellum-1a016a1b435bf6ba5409046b72752974ed911b1d` | framework-to-Pulp | rendering | framework-only | 2026-12-29T17:00:00Z |
+| `vellum-acd5344576aae37bf898512feca29542165e60ce` | framework-to-Pulp | rendering | framework-only | 2026-12-29T17:00:00Z |
+| `vellum-d6c66dd69a9ea34ac59e4b4d517f0c919cd8a1ae` | framework-to-Pulp | rendering | framework-only | 2026-12-29T17:00:00Z |
+| `vellum-f5bdc3f7ae0587d100de2a2787f0a284224f06b6` | framework-to-Pulp | rendering | framework-only | 2026-12-29T17:00:00Z |
 
 ## Release blockers
 
