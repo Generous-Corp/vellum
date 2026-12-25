@@ -18,6 +18,10 @@ const delayMs = Number(query.get("delay"));
 const warmup = Number(query.get("warmup"));
 const measured = Number(query.get("frames"));
 
+// Frames read back in a row on each side of the measured ones. Four also catch a
+// scene that paints only every second frame.
+const PROBE_FRAMES = 4;
+
 const spin = (until) => { while (now() < until) { /* keep the core busy */ } };
 
 // A readback of one flat colour means the scene painted a background at most.
@@ -73,6 +77,27 @@ async function run() {
     if (isBlank(firstPixels)) return post("/result", { refused: "the scene draws nothing", adapter });
 
     const interval = await frameInterval();
+    let drawn = 0;
+    const draw = () => scene.draw(++drawn * interval);
+    // A scene that stopped painting would read as very fast. Every frame has to
+    // show something (a skipped one may read back cleared) and differ from the
+    // one before (or keep its old picture).
+    const paintsEveryFrame = async () => {
+        let previous = null;
+        for (let i = 0; i < PROBE_FRAMES; i++) {
+            const stamp = await frame();
+            draw();
+            // Copied: a scene may hand back the same buffer every time.
+            const pixels = (await scene.readPixels()).slice();
+            if (isBlank(pixels)) return false;
+            if (previous && previous.every((value, at) => value === pixels[at])) return false;
+            previous = pixels;
+            if (mode === "steady") spin(stamp + 0.9 * interval);
+        }
+        return true;
+    };
+    const frozen = (when) => post("/result",
+        { refused: `the scene did not paint a new picture on every frame ${when} measuring`, adapter });
     // Queries cost time of their own, so they stay out of the steady timing pass.
     const gl = mode === "paced" ? canvas.getContext("webgl2") : null;
     const timer = gl && gl.getExtension("EXT_disjoint_timer_query_webgl2");
@@ -81,7 +106,10 @@ async function run() {
     let collected = 0;
 
     for (let i = 0; i < warmup + measured; i++) {
-        if (i === warmup) await post("/mark", { at: "start" });
+        if (i === warmup) {
+            if (!await paintsEveryFrame()) return frozen("before");
+            await post("/mark", { at: "start" });
+        }
         const stamp = await frame();
         const record = i >= warmup;
         let gpu = null;
@@ -91,7 +119,7 @@ async function run() {
         }
         const heap = performance.memory ? performance.memory.usedJSHeapSize : null;
         const start = now();
-        scene.draw((i + 1) * interval);
+        draw();
         if (delayMs) spin(now() + delayMs);
         const end = now();
         const heapAfter = performance.memory ? performance.memory.usedJSHeapSize : null;
@@ -121,10 +149,9 @@ async function run() {
         }
     }
 
-    scene.draw((warmup + measured + 1) * interval);
-    const blankAtEnd = isBlank(await scene.readPixels());
+    const stillPainting = await paintsEveryFrame();
     scene.dispose();
-    if (blankAtEnd) return post("/result", { refused: "the scene stopped drawing", adapter });
+    if (!stillPainting) return frozen("after");
 
     let dropped = 0;
     for (let i = 1; i < stamps.length; i++) {

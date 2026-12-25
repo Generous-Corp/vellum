@@ -2,7 +2,8 @@
 """Run drawing scenes in headless Chrome and write one JSON results file.
 
 Exit status: 0 measured, 1 the run failed or its control was not seen,
-2 refused (software adapter, blank scene or a busy machine).
+2 refused (software adapter, a scene that does not paint every frame or a busy
+machine).
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import mimetypes
 import os
 from pathlib import Path
 import platform
+import signal
 from statistics import median
 import subprocess
 import sys
@@ -33,6 +35,10 @@ from verdict import control_is_valid, spread, verdict  # noqa: E402
 
 MODES = ("steady", "paced")
 CONTROL_DELAY_MS = 2.0
+MIN_ROUNDS = 5
+# The page is silent while it warms up and while it measures, and a launch is
+# given up after 90 s of silence. This many frames take 30 s at 60 Hz.
+MAX_FRAMES = 1800
 BROWSER_FLAGS = [
     "--use-angle=metal", "--window-size=1400,900", "--force-device-scale-factor=1",
     "--enable-precise-memory-info", "--no-first-run", "--no-default-browser-check",
@@ -125,7 +131,9 @@ def launch(chrome: str, variant: dict, mode: str, args: argparse.Namespace) -> d
                 return self.reply(404)
             data = path.read_bytes()
             if prefix != "bench" or name.startswith("scenes/"):
-                served[f"{prefix}/{name}"] = hashlib.sha256(data).hexdigest()
+                key, digest = f"{prefix}/{name}", hashlib.sha256(data).hexdigest()
+                if served.setdefault(key, digest) != digest:
+                    served[key] = "changed during a launch"
             kind = {".mjs": "text/javascript", ".js": "text/javascript",
                     ".wasm": "application/wasm"}.get(path.suffix)
             self.reply(200, data, kind or mimetypes.guess_type(name)[0] or "application/octet-stream")
@@ -212,9 +220,9 @@ def summarize_cell(launches: list[dict]) -> dict:
 def judge(trials: dict, names: list[str], control: str) -> tuple[dict, bool]:
     medians = {cell: [one["drawMs"]["median"] for one in launches]
                for cell, launches in trials.items()}
-    verdicts = {f"{name} {mode}": verdict(medians[names[0], mode], medians[name, mode])
-                for name in names[1:] for mode in MODES}
-    # Only steady mode holds the processor clock still enough to size a delay.
+    # Only steady mode holds the processor clock still enough to judge draw time.
+    verdicts = {f"{name} steady": verdict(medians[names[0], "steady"], medians[name, "steady"])
+                for name in names[1:]}
     valid = control_is_valid(medians[names[0], "steady"], medians[control, "steady"],
                              CONTROL_DELAY_MS)
     return verdicts, valid
@@ -226,6 +234,10 @@ def command_output(*command: str) -> str:
 
 
 def measure(args: argparse.Namespace) -> int:
+    # An older results file must not pass for this run's, however the run ends.
+    if not args.out.parent.is_dir():
+        raise SystemExit(f"--out: no such folder: {args.out.parent}")
+    args.out.unlink(missing_ok=True)
     load_before = check_load(args.max_load)
     chrome = select_chrome()
     variants = {}
@@ -243,10 +255,15 @@ def measure(args: argparse.Namespace) -> int:
         raw = launch(chrome, variants[name], mode, args)
         trial = summarize_launch(raw)
         trials.setdefault((name, mode), []).append(trial)
-        files.setdefault(name, {}).update(raw["files"])
+        recorded = files.setdefault(name, {})
+        for path, digest in raw["files"].items():
+            if recorded.setdefault(path, digest) != digest:
+                raise SystemExit(f"variant {name}: {path} changed during the run")
         print(f"{number}/{len(order)} round {index + 1} {name} {mode}: "
               f"draw {trial['drawMs']['median']:.3f} ms, load {load:.1f}", flush=True)
 
+    # The last launch ran under this load too.
+    load_after = check_load(args.max_load)
     names = [name for name in variants if name != "control"] + ["control"]
     verdicts, valid = judge(trials, names, "control")
     results = {
@@ -264,7 +281,7 @@ def measure(args: argparse.Namespace) -> int:
         "machine": {"model": command_output("sysctl", "-n", "hw.model"),
                     "chip": command_output("sysctl", "-n", "machdep.cpu.brand_string"),
                     "cores": os.cpu_count(), "system": platform.platform()},
-        "load": {"before": load_before, "after": os.getloadavg()[0]},
+        "load": {"before": load_before, "after": load_after},
         "sha256": files,
     }
     args.out.write_text(json.dumps(results, indent=1) + "\n")
@@ -289,14 +306,21 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--max-load", type=float, default=28.0)
     parser.add_argument("--chrome-arg", action="append", default=[])
     args = parser.parse_args(argv)
-    if args.rounds < 2 or args.frames < 1 or args.warmup < 0:
-        parser.error("needs at least 2 rounds, 1 measured frame and no negative warm-up")
-    if {"base", "control"} & {name for name, _, _ in args.variant}:
+    if args.rounds < MIN_ROUNDS or args.frames < 1 or args.warmup < 0:
+        parser.error(f"needs at least {MIN_ROUNDS} rounds, 1 measured frame and no negative warm-up")
+    if max(args.frames, args.warmup) > MAX_FRAMES:
+        parser.error(f"--frames and --warmup are limited to {MAX_FRAMES}")
+    names = [name for name, _, _ in args.variant]
+    if {"base", "control"} & set(names):
         parser.error("the variant names base and control are taken")
+    if len(names) != len(set(names)):
+        parser.error("two variants have the same name")
     return args
 
 
 def main() -> int:
+    # Unwinding on SIGTERM runs the cleanup that stops the browser.
+    signal.signal(signal.SIGTERM, lambda number, _: sys.exit(128 + number))
     try:
         return measure(parse())
     except Refused as refusal:
