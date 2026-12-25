@@ -49,8 +49,24 @@ target_link_libraries(vellum-partial-present-test PRIVATE
 set_target_properties(vellum-partial-present-test PROPERTIES
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
     BUILD_RPATH "$<TARGET_FILE_DIR:vellum-gpu>")
-add_test(NAME vellum.gpu.partial-present
-    COMMAND vellum-partial-present-test)
+# One test may take 300 seconds; all parts of this one together take longer.
+add_test(NAME vellum.gpu.partial-present-frames
+    COMMAND vellum-partial-present-test --part frames)
+add_test(NAME vellum.gpu.partial-present-shadows
+    COMMAND vellum-partial-present-test --part shadows)
+add_test(NAME vellum.gpu.partial-present-groups
+    COMMAND vellum-partial-present-test --part groups)
+add_test(NAME vellum.gpu.partial-present-first-blends
+    COMMAND vellum-partial-present-test --part first-blends)
+add_test(NAME vellum.gpu.partial-present-other-blends
+    COMMAND vellum-partial-present-test --part other-blends)
+# The program fails if one of its parts is not registered above.
+get_property(_vellum_partial_present_parts DIRECTORY PROPERTY TESTS)
+list(FILTER _vellum_partial_present_parts INCLUDE REGEX "^vellum[.]gpu[.]partial-present-")
+list(TRANSFORM _vellum_partial_present_parts REPLACE "^vellum[.]gpu[.]partial-present-" "")
+list(JOIN _vellum_partial_present_parts " " _vellum_partial_present_parts)
+target_compile_definitions(vellum-partial-present-test PRIVATE
+    "VELLUM_PARTIAL_PRESENT_PARTS=\"${_vellum_partial_present_parts}\"")
 # The rectangle-batch parity, eligibility and fallback checks run only
 # under --rectangle-batches; without this registration CI never runs them.
 add_test(NAME vellum.gpu.rectangle-batches

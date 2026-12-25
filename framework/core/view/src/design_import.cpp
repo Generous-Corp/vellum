@@ -1334,11 +1334,14 @@ void close_root(DesignDirectory& root) {
 // No descriptor-relative open on this platform: the walk's verdict stands for
 // the read, which still happens once.
 ContainedAssetStatus read_named_file(const fs::path& resolved, std::uint64_t max_bytes,
-                                     std::vector<std::uint8_t>& bytes, std::uint64_t&) {
+                                     std::vector<std::uint8_t>& bytes,
+                                     std::uint64_t& link_count) {
     std::error_code ec;
     if (!fs::is_regular_file(resolved, ec)) return ContainedAssetStatus::missing;
     std::ifstream in(resolved, std::ios::binary);
     if (!in) return ContainedAssetStatus::missing;
+    const auto links = fs::hard_link_count(resolved, ec);
+    link_count = ec ? 0 : static_cast<std::uint64_t>(links);
     bytes.clear();
     char buffer[64 * 1024];
     while (in.read(buffer, sizeof buffer) || in.gcount() > 0) {
