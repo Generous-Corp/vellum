@@ -946,6 +946,7 @@
     ],
     "vellum.gpu.effects-filter-sweeps": [
       "graphics/tests/effect_gpu_test.cpp",
+      "graphics/tests/support/damage_edges.hpp",
       "graphics/tests/support/scene_capture_harness.hpp",
       "graphics/tests/support/software_adapter.hpp"
     ],
