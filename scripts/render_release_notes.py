@@ -54,8 +54,9 @@ MACOS_LIMITS = {
         "development hook in Pulp's own code. That needs a newer Pulp release.",
         "Two plug-ins that both use older, different Vellum versions still have the problem described above until they "
         "are rebuilt.",
-        "Different Vellum versions in one host were not tested in a DAW, on an Intel Mac or with editors built with "
-        "RmlUi. Intel plug-ins were tested only under Rosetta and only beside v0.2.12.",
+        "Different Vellum versions in one host were tested with small test plug-ins and with AU plug-ins, not with VST3 "
+        "or CLAP. They were not tested in a DAW, on an Intel Mac or with editors built with RmlUi. Intel plug-ins were "
+        "tested only under Rosetta and only beside v0.2.12.",
         "If the GPU hangs while an editor closes, the host can freeze until the system resets the GPU "
         "([issue 1585](https://github.com/Generous-Corp/vellum/issues/1585)).",
         "Do not close an editor or a window from inside one of its own callbacks: the program can crash. Close it "

@@ -447,7 +447,8 @@ class ReleaseNotesTest(unittest.TestCase):
             return release_notes.render(self.REPOSITORY, tag, {name.replace("0.2.8", tag[1:]) for name in names})
 
         shipped = notes("v0.2.13", self.DARWIN_ASSETS)
-        for text in (*headings, "built with this release no longer do this", "tested only under Rosetta", "issues/1585"):
+        for text in (*headings, "built with this release no longer do this", "not with VST3 or CLAP",
+                     "tested only under Rosetta", "issues/1585"):
             self.assertEqual(shipped.count(text), 1, text)
         # A published release's notes must render again without a change, and a
         # later release must state its own limits.
