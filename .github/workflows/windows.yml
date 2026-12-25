@@ -153,6 +153,11 @@ jobs:
 
       - name: Build
         shell: bash
+        env:
+          # --parallel only runs projects side by side; this compiles the files
+          # of each project in parallel too. Each project uses all cores, so keep
+          # it to hosted machines. Git Bash would rewrite /MP as a path.
+          CL: ${{ matrix.arch == 'x64' && '-MP' || '' }}
         run: cmake --build build-windows --config Release --parallel 4
 
       - name: Test the C++
