@@ -206,17 +206,21 @@ public:
     bool is_attached() const noexcept override { return attached_; }
 
     void detach() override {
+        const EditorCallScope call;
 #if SK_MILESTONE >= 160
         retry_.cancel();
 #endif
         if (!display_ || !window_ || !attached_) return;
         const IgnoreXErrors ignore(display_);
-        if (!abandon_input()) return;
+        // A callback may have detached or destroyed this host already.
+        if (!abandon_input() || !attached_) return;
         return_keyboard();
         XUnmapWindow(display_, window_);
         XReparentWindow(display_, window_, DefaultRootWindow(display_), 0, 0);
         XFlush(display_);
         attached_ = false;
+        // The leave event of the unmapped window reaches no view.
+        hover_ended_ = true;
         // The time until the next attach is not animation time.
         frame_pump_.suspend();
         ticked_ = false;
@@ -338,6 +342,10 @@ private:
     bool drain_x_events() {
         const IgnoreXErrors ignore(display_);
         const auto alive = pointer_.alive_token();
+        if (attached_ && std::exchange(hover_ended_, false)) {
+            pointer_left();
+            if (!*alive) return false;
+        }
         while (XPending(display_)) {
             XEvent event{};
             XNextEvent(display_, &event);
@@ -569,7 +577,7 @@ private:
                                modifiers_from(event.state), down, false};
             taken = route_plugin_key(root_, {key, /*is_function_key=*/true}) !=
                     PluginKeyDisposition::forward_to_host;
-            if (!*alive) return;
+            if (!*alive || !attached_) return;
         }
         taken_keys_[code] = down && (taken || press_taken);
         if (press_taken || (down && taken)) {
@@ -776,6 +784,7 @@ private:
     HostPointerSession pointer_{root_};
     ClickCounter clicks_;
     bool keyboard_borrowed_ = false;
+    bool hover_ended_ = false;  // by a detach, not yet told to the views
     std::bitset<256> taken_keys_;  // held keys whose press an overlay took
     Window previous_focus_ = None;
     int previous_revert_ = RevertToNone;
