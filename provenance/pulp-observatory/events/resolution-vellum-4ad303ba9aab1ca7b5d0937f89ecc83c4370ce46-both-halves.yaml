@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-4ad303ba9aab1ca7b5d0937f89ecc83c4370ce46-both-halves",
+  "kind": "resolution",
+  "created_at": "2026-12-24T22:34:08Z",
+  "resolves": "vellum-4ad303ba9aab1ca7b5d0937f89ecc83c4370ce46",
+  "disposition": "port-required",
+  "rationale": "This widens the resolution of 2026-12-24T21:55:24Z, which said that Pulp owes only the rejected-work half. Pulp owes both halves: work that Dawn refuses, and a submit that Graphite reports as failed. Both are tracked in Generous-Corp/pulp#14082. At Pulp main d93a0d8888ceb9fec3ac36016f1da44a4a20bf34, core/render/src/skia_surface.cpp ignores what submit returns (lines 412 and 525). The comment at lines 379-383 says that submit returns false when there was nothing to send, but Skia's QueueManager::submitToGpu at chrome/m150, m160 and m161 returns true then. So Pulp should probably also treat a false result as a failed frame; that must be tested in Pulp first. This is from reading the code; nothing was run in Pulp. Ruled by the Vellum lead under the owner's 2026-12-18 delegation (\"can you let yourself handle both of those and not require me\"); any later resolution overrides it.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "4ad303ba9aab1ca7b5d0937f89ecc83c4370ce46"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/pulp#14082"
+  ],
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 10
+}

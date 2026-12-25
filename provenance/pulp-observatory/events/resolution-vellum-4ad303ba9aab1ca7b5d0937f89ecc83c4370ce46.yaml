@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-4ad303ba9aab1ca7b5d0937f89ecc83c4370ce46",
+  "kind": "resolution",
+  "created_at": "2026-12-24T21:55:24Z",
+  "resolves": "vellum-4ad303ba9aab1ca7b5d0937f89ecc83c4370ce46",
+  "disposition": "port-required",
+  "rationale": "A frame whose command buffer the GPU rejects now fails and is drawn again; before, it was only logged and counted as drawn. Pulp has the same gap, so it owes the port, tracked in Generous-Corp/pulp#14082. At Pulp main d93a0d8888ceb9fec3ac36016f1da44a4a20bf34, core/render/src/skia_surface.cpp judges a frame by insertRecording's status alone and ignores what submit returns (lines 412 and 525). Only the rejected-work half is owed: the comment at lines 379-383 gives Pulp's reason for not reading submit's result. The changed file itself is Vellum's own: at the same commit `git grep -lF SkiaDawnSurface -- core` finds 0 files, and the control `git grep -lF GpuSurface -- core` finds 51. This is from reading the code; nothing was run in Pulp. Ruled by the Vellum lead, who first ruled on this change at its earlier commit 9cc0bfa15, under the owner's 2026-12-18 delegation (\"can you let yourself handle both of those and not require me\"); any later resolution overrides it.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "4ad303ba9aab1ca7b5d0937f89ecc83c4370ce46"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/pulp#14082"
+  ],
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 10
+}
