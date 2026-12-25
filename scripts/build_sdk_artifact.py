@@ -1309,7 +1309,8 @@ def build(args: argparse.Namespace) -> dict[str, object]:
                 )) if path.is_file() and not path.is_symlink())
                 run([strip_tool, "-S", str(provider_binary)])
                 normalize_darwin_binaries(install_tree, commit, target, profile)
-                if problems := provider_exports.release_problems(provider_binary):
+                if problems := [problem for library in sorted(install_tree.rglob("*.dylib")) if not library.is_symlink()
+                                for problem in provider_exports.release_problems(library)]:
                     raise ArtifactError("SDK is not fit for release: " + "; ".join(problems))
             if profile:
                 check_profile_install(install_tree, profile, target)

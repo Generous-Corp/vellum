@@ -284,9 +284,9 @@ struct Backend::Runtime final : detail::LogTarget {
           context_name("vellum-rmlui-" + std::to_string(next_context_id.fetch_add(1))),
           scope_prefix(context_name + "/"), render(assets, renderer, scope_prefix) {}
 
-    void record_log(LogLevel level, std::string_view text) override {
-        owner.record_log(level, text);
-    }
+    // Out of line, so the vtable has one strong definition. macOS would share a
+    // weak one with a plug-in built on another Vellum version.
+    void record_log(LogLevel level, std::string_view text) override;
 
     Backend& owner;
 
@@ -302,6 +302,10 @@ struct Backend::Runtime final : detail::LogTarget {
     std::unordered_map<std::string, ModelBinding> models;
     bool holds_runtime = false;
 };
+
+void Backend::Runtime::record_log(LogLevel level, std::string_view text) {
+    owner.record_log(level, text);
+}
 
 Backend::Backend(AssetProvider& assets, RenderInterface& renderer, LuaInterface& lua,
                  ActionSink* actions, ExtensionHost* extensions)

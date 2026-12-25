@@ -1734,7 +1734,7 @@ class TargetProfiles(unittest.TestCase):
         self.assertIn("normalize_darwin_binaries(install_tree, commit, target, profile)", source)
         # The packaged file is judged, so after the last step that rewrites it.
         self.assertLess(source.index("normalize_darwin_binaries("),
-                        source.index("provider_exports.release_problems(provider_binary)"))
+                        source.index("provider_exports.release_problems(library)"))
 
     def test_a_gpu_mirror_darwin_sdk_normalizes_dylibs_and_the_installed_probe(self):
         with tempfile.TemporaryDirectory() as text, \
