@@ -56,6 +56,7 @@ jobs:
         run: bash "$GITHUB_WORKSPACE/.github/pulp-standalone/run.sh" commits
 
   consumer:
+    if: inputs.only != 'released'
     strategy:
       fail-fast: false
       matrix:
@@ -141,3 +142,32 @@ jobs:
         shell: bash
         working-directory: ${{ runner.temp }}
         run: bash "$GITHUB_WORKSPACE/.github/pulp-standalone/run.sh" consumer ${{ matrix.mode }}
+
+  # What the released Pulp shows, before any of this work.
+  released:
+    if: inputs.only == 'released'
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      # Only for the script that puts Ninja and cl on the path.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Generous-Corp/pulp
+          ref: d8441b6eaf0ef29e77f034f41aaeb2f1ca03c9b9
+          path: pulp-tools
+          persist-credentials: false
+          sparse-checkout: tools/ci
+      - name: Ninja and cl
+        shell: powershell
+        working-directory: pulp-tools
+        run: tools/ci/windows_build_env.ps1
+      - name: released
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: bash "$GITHUB_WORKSPACE/.github/pulp-standalone/released/run.sh"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: ${{ !cancelled() }}
+        with: {name: "released-windows-2022", path: "${{ runner.temp }}/released/shots", retention-days: 14}

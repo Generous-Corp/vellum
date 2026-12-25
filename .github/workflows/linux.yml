@@ -65,7 +65,7 @@ jobs:
         run: bash "$GITHUB_WORKSPACE/.github/pulp-standalone/run.sh" commits
 
   consumer:
-    if: inputs.only != 'drive'
+    if: inputs.only != 'drive' && inputs.only != 'released'
     strategy:
       fail-fast: false
       matrix:
@@ -154,3 +154,29 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: ${{ !cancelled() }}
         with: {name: standalone-shots, path: "${{ runner.temp }}/out/shots", retention-days: 3}
+
+  # What the released Pulp shows, before any of this work.
+  released:
+    if: inputs.only == 'released'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ninja-build xvfb xauth \
+            libasound2-dev libdbus-1-dev libdrm-dev libegl1-mesa-dev libfontconfig1-dev libgbm-dev \
+            libgl1-mesa-dev libjack-jackd2-dev libwayland-dev libx11-dev libxext-dev libxfixes-dev \
+            libxi-dev libxinerama-dev libxkbcommon-dev libxrandr-dev libxrender-dev libxss-dev \
+            libxtst-dev libxcursor-dev libvulkan-dev libvulkan1 mesa-vulkan-drivers \
+            libfreetype-dev libpng-dev libglib2.0-dev dbus-x11 openbox wmctrl xdotool imagemagick x11-utils
+      - name: released
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: bash "$GITHUB_WORKSPACE/.github/pulp-standalone/released/run.sh"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: ${{ !cancelled() }}
+        with: {name: "released-ubuntu-24.04", path: "${{ runner.temp }}/released/shots", retention-days: 14}
