@@ -1,6 +1,7 @@
 #include "input_router.hpp"
 
 #include <vellum/view/overlay_dismissal.hpp>
+#include <vellum/view/text_editor.hpp>
 #include <vellum/view/ui_components.hpp>
 
 #include <array>
@@ -364,6 +365,56 @@ bool WebInputRouter::text(const std::string& text) {
     const bool delivered = deliver_text_input(*focused, {text});
     finish(life);
     return delivered;
+}
+
+WebInputRouter::TextTarget WebInputRouter::text_target() {
+    TextTarget target;
+    target.view = focused_input_under_root(root_);
+    if (target.view && !target.view->accepts_text_input())
+        target.view = nullptr;
+    if (composing_) {
+        View* view = composing_view_.live_in(root_);
+        if (!view || view != target.view) {
+            composing_ = false;
+            target.composition_ended = true;
+            if (auto* editor = dynamic_cast<TextEditor*>(view))
+                editor->unmark_text();
+        }
+    }
+    return target;
+}
+
+void WebInputRouter::compose_begin() {
+    View* view = text_target().view;
+    composing_ = view != nullptr;
+    composing_view_.set(view);
+}
+
+void WebInputRouter::compose(const std::string& marked) {
+    text_target();
+    if (!composing_)
+        return;
+    const auto life = life_;
+    // A view that is not an editor gets the finished text only.
+    if (auto* editor = dynamic_cast<TextEditor*>(composing_view_.live_in(root_)))
+        editor->set_marked_text(marked, static_cast<int>(marked.size()), 0);
+    finish(life);
+}
+
+void WebInputRouter::compose_end(const std::string& result) {
+    text_target();
+    if (!composing_)
+        return;
+    composing_ = false;
+    const auto life = life_;
+    text(result);
+    if (gone(life))
+        return;
+    // Dropped, or refused by the editor's own rules: nothing of it stays.
+    auto* editor = dynamic_cast<TextEditor*>(composing_view_.live_in(root_));
+    if (editor && editor->has_marked_text())
+        editor->set_marked_text("", 0, 0);
+    finish(life);
 }
 
 void WebInputRouter::blur() {

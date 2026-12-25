@@ -66,8 +66,22 @@ public:
     /// then arrives through `text`.
     PluginKeyDisposition key(std::string_view name, bool is_down, bool is_repeat,
                              uint16_t modifiers);
-    /// Typed or pasted text. False when nothing takes text.
+    /// Typed, pasted or composed text. False when nothing takes text.
     bool text(const std::string& text);
+
+    // An input method composing text, as the page's composition events report.
+    void compose_begin();
+    void compose(const std::string& marked);
+    /// `text` is what to keep, or empty when the composition was dropped.
+    void compose_end(const std::string& text);
+
+    struct TextTarget {
+        View* view = nullptr;           ///< Takes text now, or null.
+        bool composition_ended = false; ///< The input method must be stopped.
+    };
+    /// Where text goes. A composition whose view lost focus is ended here, and
+    /// what it had written stays.
+    TextTarget text_target();
 
     /// The page took the keyboard or the window: no release may ever arrive.
     void blur();
@@ -109,6 +123,9 @@ private:
     MouseButton last_button_ = MouseButton::none;
     PointerType last_type_ = PointerType::mouse;
     int clicks_ = 0;
+
+    bool composing_ = false;
+    ViewCapture composing_view_;
 };
 
 } // namespace vellum::view::web
