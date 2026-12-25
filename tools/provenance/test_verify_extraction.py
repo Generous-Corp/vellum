@@ -13,6 +13,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import tracemalloc
 import unittest
 import zipfile
 from pathlib import Path
@@ -1771,7 +1772,7 @@ class VerifyExtractionTests(unittest.TestCase):
                 raise subprocess.CalledProcessError(1, ["gh", "api", path])
             return served[path]
 
-        def download(path: str) -> bytes:
+        def download(path: str, limit: int) -> bytes:
             if path != "repos/Generous-Corp/pulp/actions/artifacts/4242/zip":
                 raise subprocess.CalledProcessError(1, ["gh", "api", path])
             return archive
@@ -2131,10 +2132,47 @@ class VerifyExtractionTests(unittest.TestCase):
                                          ("MAX_TOTAL_MEMBER_BYTES", 16, "members exceed the size limit")):
                 with self.subTest(limit=name), self.write_platform_export(root, sha, blob):
                     record = json.loads(record_path.read_text(encoding="utf-8"))
-                    archive = verify_extraction.gh_download("repos/Generous-Corp/pulp/actions/artifacts/4242/zip")
+                    archive = verify_extraction.gh_download(
+                        "repos/Generous-Corp/pulp/actions/artifacts/4242/zip", limit)
                     with mock.patch.object(records, name, value), \
                             self.assertRaisesRegex(records.RecordError, message):
                         records.verify_export_artifact(root, "linux-x64", record, archive)
+
+    def test_the_artifact_download_stops_at_the_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            gh = Path(temporary) / "gh"
+            gh.write_text('#!/bin/sh\nif [ "$4" = endless ]; then exec yes; fi\n'
+                          'if [ "$4" = broken ]; then exit 4; fi\nprintf 12345678\n')
+            gh.chmod(0o755)
+            with mock.patch.dict(os.environ, {"PATH": temporary + os.pathsep + os.environ["PATH"]}):
+                self.assertEqual(verify_extraction.gh_download("fits", 8), b"12345678")
+                with self.assertRaisesRegex(OSError, "exceeds 7 bytes"):
+                    verify_extraction.gh_download("fits", 7)
+                with self.assertRaisesRegex(OSError, "exceeds 1000 bytes"):
+                    verify_extraction.gh_download("endless", 1000)
+                with self.assertRaises(subprocess.CalledProcessError):
+                    verify_extraction.gh_download("broken", 8)
+
+    def test_a_member_that_understates_its_size_is_not_inflated_in_full(self) -> None:
+        records = verify_extraction.load_platform_closures()
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as bundle:
+            bundle.writestr("export.json", bytes(48 * 1024 * 1024))
+            bundle.writestr("foundation.json", b"{}")
+        archive = bytearray(buffer.getvalue())
+        # Rewrite export.json's uncompressed size in its local and central headers.
+        for signature, offset in ((b"PK\x03\x04", 22), (b"PK\x01\x02", 24)):
+            at = archive.index(signature) + offset
+            archive[at:at + 4] = (10).to_bytes(4, "little")
+        archive = bytes(archive)
+        record = {"export": {"artifact_sha256": hashlib.sha256(archive).hexdigest()},
+                  "units": [{"name": "foundation"}]}
+        tracemalloc.start()
+        self.addCleanup(tracemalloc.stop)
+        with mock.patch.object(records, "MAX_MEMBER_BYTES", 1024 * 1024), \
+                self.assertRaisesRegex(records.RecordError, "export.json is unreadable"):
+            records.verify_export_artifact(Path("."), "linux-x64", record, archive)
+        self.assertLess(tracemalloc.get_traced_memory()[1], 8 * 1024 * 1024)
 
     def write_respell(self, root: Path, entries: list[dict]) -> None:
         path = root / verify_extraction.FRAMEWORK_RESPELL
