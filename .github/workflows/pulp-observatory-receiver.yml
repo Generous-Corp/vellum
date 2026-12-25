@@ -220,6 +220,7 @@ jobs:
             --pending-event-scope non-increasing
 
       - name: Prepare the evidence-only coalescing PR
+        id: evidence
         if: steps.plan.outputs.status == 'reconcile'
         env:
           GH_TOKEN: ${{ steps.evidence-token.outputs.token }}
@@ -271,18 +272,29 @@ jobs:
           remote_sha="$(
             git ls-remote origin "refs/heads/$EVIDENCE_BRANCH" | awk '{print $1}'
           )"
+          lease=()
           if test -n "$remote_sha"; then
-            git push \
-              --atomic \
-              --force-with-lease="refs/heads/$EVIDENCE_BRANCH:$remote_sha" \
-              origin \
-              "$vellum_main:refs/heads/main" \
-              "HEAD:refs/heads/$EVIDENCE_BRANCH"
-          else
-            git push --atomic origin \
-              "$vellum_main:refs/heads/main" \
-              "HEAD:refs/heads/$EVIDENCE_BRANCH"
+            lease=(--force-with-lease="refs/heads/$EVIDENCE_BRANCH:$remote_sha")
           fi
+          push_log="$RUNNER_TEMP/evidence-push.log"
+          if ! git push --atomic ${lease[@]+"${lease[@]}"} origin \
+              "$vellum_main:refs/heads/main" \
+              "HEAD:refs/heads/$EVIDENCE_BRANCH" 2> "$push_log"; then
+            cat "$push_log" >&2
+            # GitHub refuses a push to a branch whose pull request is in the
+            # merge queue. That evidence is about to land, and its landing on
+            # main runs this receiver again, so nothing is lost by waiting.
+            # Only that refusal of that branch counts; any other one fails.
+            # The watchdog still reports a cursor that lags beyond its limit.
+            if grep -F '[remote rejected]' "$push_log" | grep -qF -- "-> $EVIDENCE_BRANCH (" &&
+                grep -qF 'pull request for this branch has been added to a merge queue' "$push_log"; then
+              echo "::notice::the evidence PR is in the merge queue; its landing runs this receiver again"
+              echo "waiting=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            exit 1
+          fi
+          cat "$push_log" >&2
           open_prs="$(
             gh api --method GET --paginate \
               "repos/$GITHUB_REPOSITORY/pulls" \
@@ -360,6 +372,7 @@ jobs:
           SUMMARY_STATUS: ${{ steps.plan.outputs.status }}
           SUMMARY_LIVE: ${{ steps.coordinates.outputs.live }}
           SUMMARY_REASON: ${{ steps.plan.outputs.reason }}
+          SUMMARY_WAITING: ${{ steps.evidence.outputs.waiting }}
         run: |
           {
             echo '### Pulp observatory receiver'
@@ -369,4 +382,7 @@ jobs:
             echo "- coalesced target: ${SUMMARY_TARGET:-unresolved}"
             echo "- live control: ${SUMMARY_LIVE:-false}"
             echo "- coalesce decision: ${SUMMARY_REASON:-not applicable}"
+            if test "$SUMMARY_WAITING" = true; then
+              echo "- evidence not pushed: the evidence PR is in the merge queue"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
