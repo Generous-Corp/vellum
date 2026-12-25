@@ -1,0 +1,13 @@
+diff --git a/integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp b/integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp
+index acc7fce4c0..3ae4c22e3e 100644
+--- a/integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp
++++ b/integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp
+@@ -308,6 +308,8 @@ TEST_CASE("A host may destroy the editor in the callback of an edit the editor m
+             editor.reset();
+             live_when_closed = WritingRoot::live;
+             context.reset();
++            // The order a session uses: the port lets go of the store first.
++            port->disconnect();
+             port.reset();
+             if (with_plugin)
+                 store.reset();
