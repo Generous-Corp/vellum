@@ -7032,7 +7032,8 @@ class WebViewLinuxTests(unittest.TestCase):
         inputs = [f"framework/core/{source}" for source in listed]
         inputs += [f"framework/core/{unit}/include/vellum/{unit}/a.hpp" for unit in units]
         inputs += ["framework/external/fonts/Inter-Regular.ttf", "framework/tools/cmake/PulpEmbedData.cmake",
-                   "gpu-runtime/renderer-lock.json", "web/host/CMakeLists.txt"]
+                   "gpu-runtime/renderer-lock.json", "web/host/CMakeLists.txt", "web/CMakeLists.txt",
+                   "cmake/VellumTestClasses.cmake", "scripts/ctest_classes.json"]
         self.assertEqual([path for path in inputs if not self.covered(path, patterns)], [])
         for path in ("framework/core/view/platform/mac/view.mm", "docs/web/browser-wasm-proof.md", "web/hosted.cpp"):
             with self.subTest(path):
