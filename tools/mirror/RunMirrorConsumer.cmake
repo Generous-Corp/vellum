@@ -549,6 +549,7 @@ set_target_properties(vellum-mirror-direct-consumer PROPERTIES
     BUILD_RPATH "${VELLUM_MIRROR_PREFIX}/mirror/lib;${VELLUM_MIRROR_PREFIX}/${VELLUM_INSTALL_LIBDIR}")
 ]=])
 file(COPY "${VELLUM_SOURCE_DIR}/tools/mirror/consumer/direct_main.cpp"
+    "${VELLUM_SOURCE_DIR}/tools/mirror/consumer/loaded_images.hpp"
     DESTINATION "${_work}/direct")
 file(COPY "${VELLUM_SOURCE_DIR}/tools/mirror/consumer/local_provider_log_probe.cpp"
     DESTINATION "${_work}/direct")
@@ -645,6 +646,7 @@ set_target_properties(vellum-runtime-image-census PROPERTIES
     BUILD_RPATH "${VELLUM_MIRROR_PREFIX}/lib;${VELLUM_MIRROR_PREFIX}/mirror/lib")
 ]=])
 file(COPY "${VELLUM_SOURCE_DIR}/tools/mirror/consumer/runtime_image_census_main.cpp"
+    "${VELLUM_SOURCE_DIR}/tools/mirror/consumer/loaded_images.hpp"
     DESTINATION "${_work}/runtime-census")
 _run("runtime image census configure" "${CMAKE_COMMAND}"
     -S "${_work}/runtime-census" -B "${_work}/runtime-census-build"
@@ -697,6 +699,7 @@ if(NOT _duplicate_id_result EQUAL 0)
 endif()
 set(_cross_source "${_cross_image_dir}/main.cpp")
 file(COPY "${VELLUM_SOURCE_DIR}/tools/mirror/consumer/cross_image_main.cpp"
+    "${VELLUM_SOURCE_DIR}/tools/mirror/consumer/loaded_images.hpp"
     DESTINATION "${_cross_image_dir}")
 file(RENAME
     "${_cross_image_dir}/cross_image_main.cpp"
