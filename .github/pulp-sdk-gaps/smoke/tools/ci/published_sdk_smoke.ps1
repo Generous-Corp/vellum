@@ -5,7 +5,8 @@
 # a step it leaves out fails here.
 #
 # A hosted runner has far more installed than a new user's machine, so PATH is
-# cut down to Windows itself and the tools the page names.
+# cut down to Windows itself and the tools the page names. Git for Windows brings
+# git-lfs with it, so this cannot show that Pulp works without git-lfs.
 #
 # PULP_SMOKE_CLI and PULP_SMOKE_SDK, the paths of two release archives, test a
 # release that is not published yet: they replace the page's install line.
@@ -25,7 +26,7 @@ foreach ($id in $tools.Keys) {
 }
 $env:Path = @("$env:SystemRoot\System32", $env:SystemRoot, "$env:SystemRoot\System32\WindowsPowerShell\v1.0",
               "$env:ProgramFiles\Git\cmd", "$env:ProgramFiles\CMake\bin") -join ';'
-foreach ($hidden in 'python', 'ninja', 'cl', 'makensis', 'git-lfs') {
+foreach ($hidden in 'python', 'ninja', 'cl', 'makensis') {
     if (Get-Command $hidden -ErrorAction SilentlyContinue) { Write-Error "$hidden is still on PATH"; exit 1 }
 }
 git config --global user.name 'Pulp smoke'

@@ -51,7 +51,7 @@ fi
 echo "== install Pulp"
 sh "$root/tools/install/install.sh"
 export PATH="$HOME/.pulp/bin:$PATH"
-pulp --version
+pulp version
 git config --global user.name "Pulp smoke"
 git config --global user.email smoke@example.invalid
 
