@@ -8,6 +8,8 @@
 #include <vellum/view/view.hpp>
 
 #include <X11/Xlib.h>
+#include <X11/cursorfont.h>
+#include <X11/extensions/Xfixes.h>
 #include <X11/extensions/XTest.h>
 #include <X11/keysym.h>
 #include <unistd.h>
@@ -684,6 +686,125 @@ FRAMEWORK_TEST(x11_clicks_land_under_a_design_viewport) {
     const auto presses = probe->of(MousePhase::press);
     CHECK(presses.size() == 1);
     for (const auto& press : presses) CHECK(press.position.x == 50 && press.position.y == 25);
+}
+
+// The picture the X server shows at the pointer.
+struct CursorPicture {
+    int width = 0, height = 0, hot_x = 0, hot_y = 0;
+    std::vector<unsigned long> pixels;
+    bool operator==(const CursorPicture&) const = default;
+
+    bool blank() const {
+        for (const unsigned long pixel : pixels)
+            if ((pixel >> 24 & 0xff) != 0) return false;
+        return !pixels.empty();
+    }
+};
+
+CursorPicture shown_cursor(Display* display) {
+    CursorPicture picture;
+    if (XFixesCursorImage* image = XFixesGetCursorImage(display)) {
+        picture = {image->width, image->height, image->xhot, image->yhot,
+                   {image->pixels, image->pixels + image->width * image->height}};
+        XFree(image);
+    }
+    return picture;
+}
+
+// What `shape` looks like: the DAW shows it beside the editor.
+CursorPicture font_cursor(Editor& editor, unsigned shape) {
+    const Cursor cursor = XCreateFontCursor(editor.display(), shape);
+    XDefineCursor(editor.display(), editor.daw, cursor);
+    editor.move(-20, -20);
+    const auto picture = shown_cursor(editor.display());
+    XUndefineCursor(editor.display(), editor.daw);
+    XFreeCursor(editor.display(), cursor);
+    return picture;
+}
+
+// Null after marking the case skipped.
+Display* open_cursor_display() {
+    Display* display = open_input_display();
+    int event = 0, error = 0, major = 2, minor = 0;
+    if (!display || (XFixesQueryExtension(display, &event, &error) &&
+                     XFixesQueryVersion(display, &major, &minor)))
+        return display;
+    framework_test::skip_case("the X server has no XFixes extension");
+    XCloseDisplay(display);
+    return nullptr;
+}
+
+FRAMEWORK_TEST(x11_each_view_shows_its_own_cursor) {
+    using Style = vellum::view::View::CursorStyle;
+    Display* display = open_cursor_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* view = editor.add<Probe>({100, 100, 100, 100});
+    const std::pair<Style, unsigned> shapes[] = {
+        {Style::pointer, XC_hand2},
+        {Style::crosshair, XC_crosshair},
+        {Style::text, XC_xterm},
+        {Style::grab, XC_fleur},
+        {Style::not_allowed, XC_X_cursor},
+        {Style::horizontal_resize, XC_sb_h_double_arrow},
+        {Style::vertical_resize, XC_sb_v_double_arrow},
+        {Style::top_left_resize, XC_bottom_right_corner},
+        {Style::top_right_resize, XC_bottom_left_corner},
+    };
+    const auto arrow = font_cursor(editor, XC_left_ptr);
+    CHECK(!arrow.pixels.empty() && !arrow.blank());
+    for (const auto& [style, shape] : shapes) {
+        const auto expected = font_cursor(editor, shape);
+        CHECK(expected != arrow);
+        view->set_cursor(style);
+        editor.move(150, 150);
+        CHECK(shown_cursor(display) == expected);
+        editor.move(50, 50);  // the editor beside the view
+        CHECK(shown_cursor(display) == arrow);
+    }
+    view->set_cursor(Style::invisible);
+    editor.move(150, 150);
+    CHECK(shown_cursor(display).blank());
+}
+
+FRAMEWORK_TEST(x11_the_cursor_follows_a_change_under_a_still_pointer) {
+    using Style = vellum::view::View::CursorStyle;
+    Display* display = open_cursor_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* view = editor.add<Probe>({100, 100, 100, 100});
+    const auto hand = font_cursor(editor, XC_hand2);
+    const auto beam = font_cursor(editor, XC_xterm);
+    view->set_cursor(Style::pointer);
+    editor.move(150, 150);
+    CHECK(shown_cursor(display) == hand);
+    view->set_cursor(Style::text);
+    editor.settle();
+    CHECK(shown_cursor(display) == beam);
+}
+
+FRAMEWORK_TEST(x11_the_cursor_outside_the_editor_is_the_daws) {
+    using Style = vellum::view::View::CursorStyle;
+    Display* display = open_cursor_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* view = editor.add<Probe>({0, 0, 400, 300});
+    view->set_cursor(Style::text);
+    const auto beam = font_cursor(editor, XC_xterm);
+    const auto cross = font_cursor(editor, XC_crosshair);
+    const auto arrow = font_cursor(editor, XC_left_ptr);
+    const Cursor daw_cursor = XCreateFontCursor(display, XC_crosshair);
+    XDefineCursor(display, editor.daw, daw_cursor);
+
+    editor.move(380, 150);
+    editor.button(1, true);
+    editor.move(450, 150);
+    CHECK(shown_cursor(display) == arrow);  // the drag is still the editor's
+    editor.button(1, false);
+    CHECK(shown_cursor(display) == cross);
+    editor.move(380, 150);
+    CHECK(shown_cursor(display) == beam);
+    XFreeCursor(display, daw_cursor);
 }
 
 // Counts what the editor asks of the frame loop. Paints are only seen with a GPU.
