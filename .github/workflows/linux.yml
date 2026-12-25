@@ -39,11 +39,15 @@ concurrency:
 
 jobs:
   proof:
-    name: Linux proof (${{ matrix.arch }})
+    name: Standalone (${{ matrix.want }}, ${{ matrix.arch }})
     strategy:
       fail-fast: false
       matrix:
-        arch: [x64, arm64]
+        include:
+          - {want: baseline, arch: x64}
+          - {want: lost, arch: x64}
+          - {want: kept, arch: x64}
+          - {want: kept, arch: arm64}
     runs-on: ${{ matrix.arch == 'x64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
     timeout-minutes: 240
     env:
@@ -65,10 +69,12 @@ jobs:
             libgbm-dev libgl1-mesa-dev libglib2.0-dev libvulkan-dev libvulkan1 libwayland-dev \
             libx11-dev libxcursor-dev libxext-dev libxfixes-dev libxi-dev libxinerama-dev \
             libxkbcommon-dev libxrandr-dev libxrender-dev libxss-dev libxtst-dev \
+            at-spi2-core gir1.2-atspi-2.0 python3-gi x11-utils libjack-jackd2-dev ccache \
             mesa-vulkan-drivers ninja-build wayland-protocols xauth xvfb
           sudo locale-gen de_DE.UTF-8
 
       - name: Download and verify the locked Skia and Dawn archive
+        if: matrix.want != 'baseline'
         shell: bash
         run: |
           set -euo pipefail
@@ -101,6 +107,7 @@ jobs:
           printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$archive" >> "$GITHUB_ENV"
 
       - name: Fetch and verify the pinned Pulp view-audio archive
+        if: matrix.want != 'baseline'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -117,180 +124,46 @@ jobs:
           printf 'VELLUM_VIEW_AUDIO_ARCHIVE=%s\n' \
             "$RUNNER_TEMP/pulp-view-audio/libpulp-view-audio.a" >> "$GITHUB_ENV"
 
-      - name: SDK, built, verified and validated as installed
+      - name: Control, the X11 host of text entry 6ea885d62, without cursor and accessibility
+        if: matrix.want == 'lost'
+        run: |
+          set -euo pipefail
+          git checkout -q 9f62bfbe73d6eade469c76b7fd0725be76b9e1ec -- framework/core/view/platform/linux/gpu_plugin_editor_host_x11.cpp
+          if grep -nE 'x11_cursor|x11_screen_reader' framework/core/view/platform/linux/gpu_plugin_editor_host_x11.cpp; then exit 1; fi
+          git -c user.name=proof -c user.email=proof@invalid commit -q -m "without cursor and accessibility"
+          git show --stat HEAD
+
+      - name: SDK, built
+        if: matrix.want != 'baseline'
         shell: bash
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/sdk"; mkdir "$RUNNER_TEMP/consumer"
           python3 scripts/build_sdk_artifact.py --repo "$GITHUB_WORKSPACE" --output-dir "$out" \
-            --source-commit "$GITHUB_SHA" --target "linux-$ARCH" \
+            --source-commit "$(git rev-parse HEAD)" --target "linux-$ARCH" \
             --skia-archive "$VELLUM_SKIA_ARCHIVE" --graphics on > "$RUNNER_TEMP/sdk.log" 2>&1 \
             || { grep -nE "error|Error|FAILED|refus" "$RUNNER_TEMP/sdk.log" | head -30; tail -60 "$RUNNER_TEMP/sdk.log"; exit 1; }
           archive=("$out"/vellum-sdk-*-linux-"$ARCH".tar.gz)
           test "${#archive[@]}" -eq 1 && ls -l "${archive[0]}"
-          python3 scripts/verify_sdk_artifact.py --archive "${archive[0]}" \
-            --checksums "$out/SHA256SUMS" --json > "$RUNNER_TEMP/verification.json"
-          cut -c1-1500 "$RUNNER_TEMP/verification.json"
-          cat > "$RUNNER_TEMP/validate.py" <<'PY'
-          import json, platform, sys
-          from pathlib import Path
-          sys.path.insert(0, str(Path("scripts").resolve()))
-          import sdk_installed_consumer
-          archive, record, work, repo, audio = map(Path, sys.argv[1:6])
-          verification = json.loads(record.read_text())
-          print("SDK", verification["target"], "on", platform.machine(), flush=True)
-          assert verification["target"] == "linux-" + {"x86_64": "x64", "aarch64": "arm64"}[platform.machine()]
-          assert verification["claims"]["gpu_renderer"] is True
-          sdk_installed_consumer.validate_gpu_mirror_sdk(
-              verification, archive, work, view_audio_archive=audio,
-              forbid_path=repo, require_release_claims=False)
-          print("installed SDK validated")
-          PY
-          xvfb-run -a python3 "$RUNNER_TEMP/validate.py" "${archive[0]}" "$RUNNER_TEMP/verification.json" \
-            "$RUNNER_TEMP/consumer" "$GITHUB_WORKSPACE" "$VELLUM_VIEW_AUDIO_ARCHIVE"
-          mkdir "$RUNNER_TEMP/bare" && tar -xzf "${archive[0]}" -C "$RUNNER_TEMP/bare"
-          probe=$(find "$RUNNER_TEMP/bare" -name vellum-gpu-adapter-probe); readelf -d "$probe" | grep -E "RUNPATH|RPATH|NEEDED"
-          for a in "" --simulate-empty-adapter; do env -i PATH=/usr/bin:/bin "$probe" $a && rc=0 || rc=$?; echo "probe $a: exit $rc"; done
           mkdir "$RUNNER_TEMP/prefix" && tar -xzf "${archive[0]}" -C "$RUNNER_TEMP/prefix"
           config=$(find "$RUNNER_TEMP/prefix" -name VellumConfig.cmake | head -1); test -n "$config"
           echo "VELLUM_DIR=$(dirname "$config")" | tee -a "$GITHUB_ENV"
 
-      - name: Pulp at its base with the three patches
+      - name: Pulp installed, and the app built against it
         shell: bash
-        run: |
-          set -euo pipefail
-          sudo apt-get install -y --no-install-recommends libjack-jackd2-dev ccache gdb valgrind
-          cd "$RUNNER_TEMP" && git clone -q --filter=blob:none https://github.com/Generous-Corp/pulp pulp && cd pulp
-          git checkout -q d8441b6eaf0ef29e77f034f41aaeb2f1ca03c9b9
-          at() { got=$(git write-tree); echo "tree $got: $1"; test "$got" = "$2"; }
-          p="$GITHUB_WORKSPACE/.github/pulp-x11"
-          git apply --index "$p/1-parent.patch"; at "parent commits up to 3d410c953" 088762d8d2da11470c317449327f051ab4b4b411
-          git apply --index "$p/2-idle.patch"; at "idle tick a641462a5" ee167b65f25598c01d37605fdbdbc655220c5e6c
-          for n in 3-test 4-hide-show 7-link 8-vst3-hide; do git apply --index "$p/$n.patch"; done; at "test a6cdf0dc1" dfafc5eb2e4761bf3f99ddf7fb8acfd6a043b171
-          for n in 5-retired 6-hide-frees; do git apply --index "$p/$n.patch"; done; at "with 9aefc80a2 and 784bcca49" d898f39df5f2c6822d0fd2a09486f0b1c11bb89a
-          git apply --index "$p/9-callback.patch"; at "test 19e0fd344" bc4c373dd943f84139cb2b4f8e7154b893446070
-          git apply --index "$p/10-port.patch"; at "port 93758aa07" ac47930e4f8961444fa2ca260c5412f1fc8492ac
-          git apply --index "$p/11-close.patch"; at "editor closed inside its own call, e2824f05c" c17a2c911ecd6f86892e9282c00ea53756f9a528
-          git apply --index "$p/12-wiring.patch"; at "repaired test, b5af563eb" 6d87efc6f753f3468daeeed6c3c56805f80487bd
-          git apply --index "$p/13-typing.patch"; at "typing test, f76da7450" 2949af2faf9bfc12d00f40bb071727007882a3da
-          git diff --cached --stat
-          ./setup.sh --ci --deps-only > "$RUNNER_TEMP/setup.log" 2>&1 || { tail -60 "$RUNNER_TEMP/setup.log"; exit 1; }
+        run: bash "$GITHUB_WORKSPACE/.github/standalone-proof/proof.sh" "${{ matrix.want }}"
 
-      - name: Build the test in Vellum mode
-        id: pulp
+      - name: The app's cursors and its slider in a screen reader, twice
         shell: bash
-        run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP/pulp"
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=-g1 -DPULP_BUILD_TESTS=ON -DPULP_BUILD_EXAMPLES=OFF \
-            -DPULP_ENABLE_GPU=ON -DPULP_ENABLE_PULP_VELLUM=ON -DPULP_ENABLE_PULP_VELLUM_AUDIO=ON \
-            -DPULP_ENABLE_PULP_VELLUM_SCRIPTED=ON -DPULP_ENABLE_PULP_VELLUM_GRAPH=ON \
-            -DPULP_ENABLE_PULP_VELLUM_COMPONENTS=ON -DPULP_UI_FROM_VELLUM_IN_TREE=ON \
-            -DVellum_DIR="$VELLUM_DIR" > "$RUNNER_TEMP/configure.log" 2>&1 || { tail -80 "$RUNNER_TEMP/configure.log"; exit 1; }
-          grep -E "^(Vellum_DIR|PULP_UI_FROM_VELLUM_IN_TREE):" build/CMakeCache.txt
-          cat > "$RUNNER_TEMP/b.sh" <<'SH'
-          cmake --build build --parallel 4 --target pulp-test-editor-formats-x11 > "$RUNNER_TEMP/$1.log" 2>&1 || {
-            grep -nE "error:|FAILED|undefined|ninja:" "$RUNNER_TEMP/$1.log" | cut -c1-400 | head -40; tail -40 "$RUNNER_TEMP/$1.log" | cut -c1-400; exit 1; }
-          SH
-          bash "$RUNNER_TEMP/b.sh" fixed
+        run: bash "$GITHUB_WORKSPACE/.github/standalone-proof/run.sh" "${{ matrix.want }}"
 
-      - name: The editor in a real X11 window, through CLAP and VST3
-        shell: bash
-        run: |
-          set -o pipefail
-          cd "$RUNNER_TEMP/pulp"
-          ctest --test-dir build -R "X11 (window|keyboard)" --no-tests=error -V 2>&1 | cut -c1-400 | tee "$RUNNER_TEMP/x.log" || exit 1
-          grep -q "100% tests passed, 0 tests failed out of 4" "$RUNNER_TEMP/x.log" || exit 1
-          for i in 1 2 3; do ctest --test-dir build -R "X11 keyboard" --no-tests=error 2>&1 | tail -6 || exit 1; done
-
-      - name: The same with freed memory overwritten
-        if: ${{ !cancelled() && steps.pulp.outcome == 'success' }}
-        shell: bash
-        run: |
-          set -o pipefail
-          cd "$RUNNER_TEMP/pulp"
-          rc=0
-          for _ in 1 2 3; do
-            MALLOC_PERTURB_=165 ctest --test-dir build -R "X11 (window|keyboard)" --no-tests=error -V 2>&1 | cut -c1-400 || rc=1
-          done
-          exit "$rc"
-
-      - name: The real close under valgrind
-        if: ${{ !cancelled() && steps.pulp.outcome == 'success' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          cat > "$RUNNER_TEMP/vg.sh" <<'SH'
-          # vg.sh NAME: the CLAP and the VST3 case under valgrind; reads and writes of freed memory only.
-          cd "$RUNNER_TEMP/pulp/build/integrations/pulp-vellum-tests"
-          for f in CLAP VST3 CLAP-typing VST3-typing; do
-            log="$RUNNER_TEMP/vg-$1-$f.log"; rc=0; name="a scripted $f editor follows its host in an X11 window"
-            case "$f" in *-typing) name="a ${f%-typing} editor has the X11 keyboard only while the user types";; esac
-            LP_NUM_THREADS=1 timeout 1500 xvfb-run -a valgrind --smc-check=all --num-callers=40 --undef-value-errors=no --error-limit=no \
-              ./pulp-test-editor-formats-x11 "$name" > "$log" 2>&1 || rc=$?
-            n=$(grep -acE "Invalid (read|write|free)|Process terminating" "$log" || true)
-            echo "== $1 $f: exit $rc, $n invalid accesses"; grep -aE "ERROR SUMMARY|assertions|All tests passed|FAILED:" "$log" | cut -c1-200 | head -12
-            grep -aE -A45 "Invalid (read|write|free)|Process terminating" "$log" | cut -c1-260 | head -150
-            grep -aq "ERROR SUMMARY" "$log" || { echo "valgrind did not finish"; tail -20 "$log" | cut -c1-300; }
-          done
-          SH
-          bash "$RUNNER_TEMP/vg.sh" fixed
-          for f in CLAP VST3 CLAP-typing VST3-typing; do
-            grep -aq "ERROR SUMMARY" "$RUNNER_TEMP/vg-fixed-$f.log"
-            if grep -aqE "Invalid (read|write|free)|Process terminating" "$RUNNER_TEMP/vg-fixed-$f.log"; then echo "$f touches freed memory"; exit 1; fi
-          done
-
-      - name: Pulp's own test of a close inside a call
-        if: ${{ !cancelled() && steps.pulp.outcome == 'success' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP/pulp"
-          cmake --build build --parallel 4 --target pulp-test-vellum-scripted-wiring > "$RUNNER_TEMP/wiring.log" 2>&1 || {
-            grep -nE "error:|FAILED|undefined" "$RUNNER_TEMP/wiring.log" | cut -c1-400 | head -30; exit 1; }
-          exe=$(find build -name pulp-test-vellum-scripted-wiring -type f -perm -u+x | head -1); test -n "$exe"
-          export CI=0 PULP_HEADLESS=0 PULP_TEST_MODE=0 PULP_DISABLE_PLUGIN_EDITOR=0 PULP_EDITOR_PREWARM=1 DISPLAY=:0
-          "$exe" "[close-in-call]" 2>&1 | tee "$RUNNER_TEMP/w.txt" | tail -30; grep -q "All tests passed" "$RUNNER_TEMP/w.txt"
-          valgrind --smc-check=all --num-callers=40 --undef-value-errors=no --error-exitcode=99 --show-mismatched-frees=no "$exe" "[close-in-call]" 2>&1 | cut -c1-260 | tail -80
-
-      - name: Where it crashes
-        env:
-          MALLOC_PERTURB_: "165"
-        if: ${{ failure() && steps.pulp.outcome == 'success' }}
-        shell: bash
-        run: |
-          cd "$RUNNER_TEMP/pulp/build/integrations/pulp-vellum-tests"
-          for f in CLAP VST3; do
-            xvfb-run -a gdb -batch -ex "handle SIGPIPE nostop" -ex run -ex "info symbol \$pc" -ex "bt 70" -ex "x/6i \$pc" -ex "info registers" \
-              --args ./pulp-test-editor-formats-x11 "a scripted $f editor follows its host in an X11 window" > "$RUNNER_TEMP/gdb-$f.txt" 2>&1 || true
-            grep -vE "^\[(New|Thread)" "$RUNNER_TEMP/gdb-$f.txt" | cut -c1-600
-          done
-
-      - name: Control 1, without the idle tick a641462a5
-        if: ${{ !cancelled() && steps.pulp.outcome == 'success' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP/pulp"; p="$GITHUB_WORKSPACE/.github/pulp-x11"
-          git apply --index -R "$p/6-hide-frees.patch"; git apply --index -R "$p/2-idle.patch"
-          git apply --index "$p/control/6-hide-frees-without-idle.patch"
-          test "$(git write-tree)" = ea8584a251700acf2776705d4ff3fe9dcdd41760
-          bash "$RUNNER_TEMP/b.sh" idle
-          ctest --test-dir build -R "X11 (window|keyboard)" --no-tests=error -V 2>&1 | cut -c1-400 | tee "$RUNNER_TEMP/c1.log" && rc=0 || rc=$?
-          git apply --index -R "$p/control/6-hide-frees-without-idle.patch"
-          git apply --index "$p/2-idle.patch"; git apply --index "$p/6-hide-frees.patch"
-          test "$(git write-tree)" = 2949af2faf9bfc12d00f40bb071727007882a3da
-          test "$rc" -ne 0 && grep -q "tests failed out of" "$RUNNER_TEMP/c1.log"
-
-      - name: Control 2, without the X11 parent commits
-        if: ${{ !cancelled() && steps.pulp.outcome == 'success' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP/pulp"
-          test "$(git write-tree)" = 2949af2faf9bfc12d00f40bb071727007882a3da
-          for n in 12-wiring 11-close 1-parent; do git apply --index -R "$GITHUB_WORKSPACE/.github/pulp-x11/$n.patch"; done
-          test "$(git write-tree)" = d594b7a7e5c3324a442a6f10c7d00a9320e02dbf
-          bash "$RUNNER_TEMP/b.sh" parent
-          ctest --test-dir build -R "X11 (window|keyboard)" --no-tests=error -V 2>&1 | cut -c1-400 | tee "$RUNNER_TEMP/c2.log" && rc=0 || rc=$?
-          test "$rc" -ne 0 && grep -q "tests failed out of" "$RUNNER_TEMP/c2.log"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: ${{ !cancelled() }}
+        with:
+          name: standalone-${{ matrix.want }}-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/app/Cursor App*
+            ${{ runner.temp }}/sdk/*.tar.gz
+            ${{ runner.temp }}/app.log
+          retention-days: 3
+          if-no-files-found: ignore

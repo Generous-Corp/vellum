@@ -1,0 +1,144 @@
+diff --git a/integrations/pulp-vellum/cmake/PulpVellumSdkInstallArchive.cmake b/integrations/pulp-vellum/cmake/PulpVellumSdkInstallArchive.cmake
+index a1d71a6d40..c29ee95a9d 100644
+--- a/integrations/pulp-vellum/cmake/PulpVellumSdkInstallArchive.cmake
++++ b/integrations/pulp-vellum/cmake/PulpVellumSdkInstallArchive.cmake
+@@ -8,6 +8,9 @@
+ # file against that manifest. A Vellum that was not staged (a local Vellum_DIR)
+ # carries only sdk/.
+ #   PULP_VELLUM_SDK_ROOT, PULP_VELLUM_SDK_DEST
++# A generated cmake_install.cmake sets no policies, and CMake 3 then has no
++# IN_LIST and drops empty list elements.
++cmake_policy(VERSION 3.24)
+ get_filename_component(_pulp_vellum_staging "${PULP_VELLUM_SDK_ROOT}/.." ABSOLUTE)
+ set(_pulp_vellum_manifest "${_pulp_vellum_staging}/pulp-sdk-manifest.txt")
+ if(NOT EXISTS "${_pulp_vellum_staging}/pulp-sdk-digest.txt" OR NOT EXISTS "${_pulp_vellum_manifest}")
+diff --git a/integrations/pulp-vellum/cmake/PulpVellumSdkProvenance.cmake b/integrations/pulp-vellum/cmake/PulpVellumSdkProvenance.cmake
+index e1514ceb21..7c584fba54 100644
+--- a/integrations/pulp-vellum/cmake/PulpVellumSdkProvenance.cmake
++++ b/integrations/pulp-vellum/cmake/PulpVellumSdkProvenance.cmake
+@@ -28,6 +28,9 @@
+ #       pinned archive whose manifest does not match the lock is recorded as
+ #       local. Anything else is recorded as local, unverified, with the reason.
+ include_guard(GLOBAL)
++# A generated cmake_install.cmake sets no policies, and CMake 3 then has no
++# IN_LIST and drops empty list elements.
++cmake_policy(VERSION 3.24)
+ 
+ function(pulp_vellum_sdk_dedicated_root root out)
+     set(${out} "" PARENT_SCOPE)
+diff --git a/test/cmake/test_vellum_ui_in_tree.cmake b/test/cmake/test_vellum_ui_in_tree.cmake
+index 3cc3ebab8d..9b70a7db8d 100644
+--- a/test/cmake/test_vellum_ui_in_tree.cmake
++++ b/test/cmake/test_vellum_ui_in_tree.cmake
+@@ -1194,6 +1194,33 @@ elseif(SCENARIO STREQUAL "sdk-provenance")
+     if(NOT _recorded_manifest STREQUAL _manifest_digest)
+         message(FATAL_ERROR "sdk-provenance: the record names manifest ${_recorded_manifest}, not the anchored ${_manifest_digest}")
+     endif()
++    # The same steps as an install runs them: from a script that sets no
++    # policies, as a generated cmake_install.cmake does. This file sets them, so
++    # the calls above cannot see a step that needs one on CMake 3.
++    set(_plain "${_root}/installs/plain/0.9.1")
++    file(REMOVE_RECURSE "${_plain}")
++    file(COPY "${_staged}/" DESTINATION "${_plain}/sdk")
++    set(_steps "${PULP_SOURCE_DIR}/integrations/pulp-vellum/cmake/PulpVellumSdkInstall")
++    file(WRITE "${_root}/plain-install.cmake"
++        "set(PULP_VELLUM_SDK_ROOT \"${_staged}\")\n"
++        "set(PULP_VELLUM_SDK_VERSION 0.9.1)\n"
++        "set(PULP_VELLUM_SDK_DEST \"${_plain}\")\n"
++        "set(PULP_VELLUM_LOCK_PLATFORM darwin-arm64)\n"
++        "set(PULP_VELLUM_LOCK_FILE \"${_root}/pulp.lock\")\n"
++        "include(\"${_steps}Check.cmake\")\n"
++        "include(\"${_steps}Archive.cmake\")\n"
++        "include(\"${_steps}Record.cmake\")\n")
++    execute_process(COMMAND "${CMAKE_COMMAND}" -P "${_root}/plain-install.cmake"
++        RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
++    if(NOT _rc EQUAL 0)
++        message(FATAL_ERROR "sdk-provenance: the install steps failed without policies set:\n${_out}${_err}")
++    endif()
++    file(READ "${_plain}/pulp-vellum-provenance.json" _json)
++    string(JSON _got GET "${_json}" source)
++    if(NOT _got STREQUAL "pinned-release")
++        message(FATAL_ERROR "sdk-provenance: the install steps recorded ${_got}:\n${_json}")
++    endif()
++    message(STATUS "sdk-provenance: the install steps run without policies set")
+     _provenance_expect("a lock without the manifest anchor" "${_staged}" "${_copy}" "${_root}/unanchored.lock" local OFF "no vellum.sdk_manifest_digest")
+     # The forgery the anchor closes: a staging whose file and manifest line were
+     # changed together, so the copy matches the manifest beside it exactly.
+diff --git a/tools/scripts/build_migration_index.py b/tools/scripts/build_migration_index.py
+index 003d384181..8eebf5eb56 100755
+--- a/tools/scripts/build_migration_index.py
++++ b/tools/scripts/build_migration_index.py
+@@ -452,6 +452,27 @@ def _cpp_escape(s: str) -> str:
+     return "".join(out)
+ 
+ 
++# MSVC refuses one string literal over 16380 bytes (C2026), so a long text is
++# written as adjacent literals, which the compiler joins.
++_MAX_LITERAL_BYTES = 8000
++
++
++def _cpp_literal(s: str, separator: str = "\n        ") -> str:
++    pieces: list[str] = []
++    piece: list[str] = []
++    size = 0
++    for c in s:
++        escaped = _cpp_escape(c)
++        length = len(escaped.encode("utf-8"))
++        if size + length > _MAX_LITERAL_BYTES:
++            pieces.append("".join(piece))
++            piece, size = [], 0
++        piece.append(escaped)
++        size += length
++    pieces.append("".join(piece))
++    return separator.join(f'"{p}"' for p in pieces)
++
++
+ HEADER = """// migration_index.cpp — GENERATED at CMake configure time.
+ //
+ // Source: tools/scripts/build_migration_index.py
+@@ -511,7 +532,7 @@ def emit_cpp(entries: list[Entry]) -> str:
+         buf.append(f'        {"true" if e.breaking else "false"},\n')
+         buf.append(f'        "{_cpp_escape(e.applies_if)}",\n')
+         buf.append(f'        "{_cpp_escape(e.summary)}",\n')
+-        buf.append(f'        "{_cpp_escape(e.body)}",\n')
++        buf.append(f'        {_cpp_literal(e.body)},\n')
+         buf.append("    },\n")
+     buf.append("};\n\n")
+     buf.append(FOOTER)
+diff --git a/tools/scripts/test_build_migration_index_extra.py b/tools/scripts/test_build_migration_index_extra.py
+index 0ef9289bd9..35c6b6f485 100644
+--- a/tools/scripts/test_build_migration_index_extra.py
++++ b/tools/scripts/test_build_migration_index_extra.py
+@@ -137,6 +137,32 @@ class CodegenAndMainExtra(unittest.TestCase):
+             'slash\\\\quote\\"\\n\\r\\t\\x01done',
+         )
+ 
++    def test_long_body_is_split_into_literals_msvc_accepts(self):
++        body = "".join(f"line {i} \\ \"quoted\" \u2026\n" for i in range(3000))
++        entry = _bmi.Entry(
++            version="0.41.0",
++            breaking=False,
++            applies_if="",
++            summary="long",
++            body=body,
++            source_path=pathlib.Path("docs/migrations/v0.41.0.md"),
++        )
++        lines = [
++            line.strip().rstrip(",")
++            for line in _bmi.emit_cpp([entry]).splitlines()
++            if line.startswith('        "line') or "quoted" in line
++        ]
++        self.assertGreater(len(lines), 1)
++        for line in lines:
++            self.assertTrue(line.startswith('"') and line.endswith('"'), line[:40])
++            self.assertLessEqual(len(line.encode("utf-8")), 16380)
++        self.assertEqual("".join(line[1:-1] for line in lines), _bmi._cpp_escape(body))
++
++    def test_checked_in_notes_fit_msvc_literals(self):
++        for path in sorted((REPO_ROOT / "docs" / "migrations").glob("v*.md")):
++            for line in _bmi.emit_cpp([_bmi.load_entry(path)]).splitlines():
++                self.assertLessEqual(len(line.encode("utf-8")), 16380, path.name)
++
+     def test_emit_cpp_empty_entries_uses_null_index(self):
+         generated = _bmi.emit_cpp([])
+         self.assertIn("// No migration docs found under docs/migrations/.", generated)
