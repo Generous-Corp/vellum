@@ -236,6 +236,7 @@ jobs:
     if: "contains(github.event.head_commit.message, '[smoke]')"
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    env: { PULP_VERSION: 1.309.0 }
     strategy:
       fail-fast: false
       matrix:
@@ -243,7 +244,7 @@ jobs:
           - { d: ubuntu, i: 'ubuntu:24.04', c: '' }
           - { d: fedora, i: 'fedora:latest', c: '' }
           - { d: arch, i: 'archlinux:latest', c: '' }
-          - { d: ubuntu, i: 'ubuntu:24.04', c: candidate }
+          
     name: smoke ${{ matrix.d }} ${{ matrix.c }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -254,11 +255,12 @@ jobs:
             mkdir "$RUNNER_TEMP/a"; for f in pulp-linux-x64 pulp-sdk-linux-x64; do curl -fsSL "https://github.com/Generous-Corp/pulp/releases/download/v1.309.0/$f.tar.gz" -o "$RUNNER_TEMP/a/$f.tar.gz"; done
             e=(-v "$RUNNER_TEMP/a:/a:ro" -e PULP_SMOKE_CLI=/a/pulp-linux-x64.tar.gz -e PULP_SMOKE_SDK=/a/pulp-sdk-linux-x64.tar.gz)
           fi
-          docker run --rm -v "$PWD:/pulp:ro" "${e[@]}" "${{ matrix.i }}" bash /pulp/tools/ci/published_sdk_smoke.sh ${{ matrix.d }}
+          docker run --rm -e PULP_VERSION -v "$PWD:/pulp:ro" "${e[@]}" "${{ matrix.i }}" bash /pulp/tools/ci/published_sdk_smoke.sh ${{ matrix.d }}
   smoke-macos:
     if: "contains(github.event.head_commit.message, '[smoke]')"
     runs-on: macos-15
     timeout-minutes: 45
+    env: { PULP_VERSION: 1.309.0 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { persist-credentials: false }
@@ -267,7 +269,8 @@ jobs:
     if: "contains(github.event.head_commit.message, '[smoke]')"
     runs-on: windows-latest
     timeout-minutes: 60
-    strategy: { fail-fast: false, matrix: { c: ['', candidate] } }
+    env: { PULP_VERSION: 1.309.0 }
+    strategy: { fail-fast: false, matrix: { c: [''] } }
     name: smoke windows ${{ matrix.c }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

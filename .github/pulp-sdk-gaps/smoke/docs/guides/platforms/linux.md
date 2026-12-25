@@ -20,7 +20,7 @@ unknown. ARM64 packaging must measure the final binary; do not apply the x64
 ### Ubuntu / Debian
 
 ```bash
-sudo apt-get install build-essential cmake git libasound2-dev libx11-dev libfontconfig-dev git-lfs
+sudo apt-get install build-essential cmake git libasound2-dev libx11-dev libfontconfig-dev
 ```
 
 X11 and fontconfig are for plug-ins with an editor. JACK is optional: Pulp loads
@@ -41,13 +41,13 @@ list `libfontconfig` and no `undefined symbol` lines.
 ### Fedora / RHEL
 
 ```bash
-sudo dnf install gcc-c++ cmake git alsa-lib-devel libX11-devel fontconfig-devel git-lfs
+sudo dnf install gcc-c++ cmake git alsa-lib-devel libX11-devel fontconfig-devel
 ```
 
 ### Arch
 
 ```bash
-sudo pacman -S base-devel cmake git alsa-lib libx11 fontconfig git-lfs
+sudo pacman -S base-devel cmake git alsa-lib libx11 fontconfig
 ```
 
 ## External SDKs
@@ -158,7 +158,7 @@ Dawn (Pulp's WebGPU implementation) supports Vulkan natively on Linux. When GPU 
 
 ```bash
 # Ubuntu
-sudo apt-get install libvulkan-dev vulkan-tools mesa-vulkan-drivers git-lfs
+sudo apt-get install libvulkan-dev vulkan-tools mesa-vulkan-drivers
 
 # Verify
 vulkaninfo --summary
@@ -258,7 +258,7 @@ speaker-test -t sine -f 440   # Test audio output
 
 If using PipeWire, ensure the ALSA compatibility layer is installed:
 ```bash
-sudo apt-get install pipewire-alsa git-lfs
+sudo apt-get install pipewire-alsa
 ```
 
 ### No MIDI devices
@@ -273,8 +273,8 @@ aconnect -l   # List MIDI connections
 
 Install the ALSA development package:
 ```bash
-sudo apt-get install libasound2-dev   # Ubuntu/Debian git-lfs
-sudo dnf install alsa-lib-devel       # Fedora git-lfs
+sudo apt-get install libasound2-dev   # Ubuntu/Debian
+sudo dnf install alsa-lib-devel       # Fedora
 ```
 
 ### Vulkan not available in VM
