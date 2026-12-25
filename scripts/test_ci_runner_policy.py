@@ -3172,6 +3172,13 @@ class RunnerPolicyTests(unittest.TestCase):
                     if re.match(r"\s+(?:python3|tar|shasum|test -x)\b", line)
                     and "sterile_proof_vm.py\" exec" not in line]
         self.assertEqual(commands, [], "a journey command bypasses sterile_proof_vm.py exec")
+        # The browser's control socket lies in the journey's TMPDIR, and macOS
+        # allows 103 bytes for its path. The seal creates that directory with
+        # a short name outside RUNNER_TEMP, and the journey uses exactly it.
+        (template,) = re.findall(r'(?m)^          mktemp -d (\S+) > "\$stage/tmpdir"$', by_name[sealed[0]])
+        self.assertRegex(template, r"\A/tmp/[a-z]+\.X{6}\Z")
+        self.assertIn('journey_tmp="$(cat "$stage/tmpdir")"\n', journey)
+        self.assertEqual(re.findall(r'--tmpdir (\S+)', journey), ['"$journey_tmp"'])
         # The baseline holds runner tokens; nothing may upload it.
         self.assertNotIn("baseline.env", by_name["Retain the in-VM journey evidence"])
         # sterile-consumer's Mac journey steps all stand down only for a
