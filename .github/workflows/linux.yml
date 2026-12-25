@@ -194,24 +194,25 @@ jobs:
           SH
           bash "$RUNNER_TEMP/b.sh" fixed
 
-      - name: Which instruction stops the typing cases under valgrind
+      - name: All four cases under valgrind, with a CPU description without SVE
         shell: bash
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/pulp/build/integrations/pulp-vellum-tests"; bad=0
           exe=./pulp-test-editor-formats-x11
-          grep -m1 -i features /proc/cpuinfo; valgrind --version
-          for f in CLAP VST3; do
-            name="a $f editor has the X11 keyboard only while the user types"
-            xvfb-run -a "$exe" "$name" > "$RUNNER_TEMP/plain-$f.txt" 2>&1 && rc=0 || rc=$?
-            echo "== $f plain: exit $rc"; tail -3 "$RUNNER_TEMP/plain-$f.txt"
-            for signals in handled raw; do
-              log="$RUNNER_TEMP/vg-$f-$signals.log"
-              if [ "$signals" = raw ]; then set -- --vex-guest-max-insns=1; else set --; fi
-              LP_NUM_THREADS=1 timeout 2400 xvfb-run -a valgrind "$@" --smc-check=all --num-callers=40 --undef-value-errors=no --error-limit=no "$exe" "$name" > "$log" 2>&1 && rc=0 || rc=$?
-              echo "== $f valgrind $signals: exit $rc"
-              grep -anE "disInstr|unhandled instruction|Unrecognised|SIGILL|Illegal|FAILED:|All tests passed|ERROR SUMMARY|Invalid (read|write|free)" "$log" > "$RUNNER_TEMP/k.txt" || true; cut -c1-240 "$RUNNER_TEMP/k.txt" | sed -n 1,30p
-              n=$(grep -anE -m1 "disInstr|unhandled instruction|Unrecognised" "$log" | cut -d: -f1 || true)
-              if [ -n "$n" ]; then echo "-- log from line $n"; sed -n "$n,$((n+60))p" "$log" | cut -c1-300; fi
-            done
+          # LLVM inside the software Vulkan driver reads /proc/cpuinfo and then
+          # emits SVE, which valgrind 3.22 cannot run. Name a Cortex-A76, which has none.
+          sed -E '/^Features/s/ (sve[a-z0-9]*|sme[a-z0-9]*)//g; s/^(CPU implementer[[:space:]]*:).*/\1 0x41/; s/^(CPU part[[:space:]]*:).*/\1 0xd0b/' /proc/cpuinfo > "$RUNNER_TEMP/cpuinfo"
+          sudo mount --bind "$RUNNER_TEMP/cpuinfo" /proc/cpuinfo
+          grep -m3 -E "^(Features|CPU implementer|CPU part)" /proc/cpuinfo; if grep -q sve /proc/cpuinfo; then exit 1; fi
+          for f in CLAP VST3 CLAP-typing VST3-typing; do
+            name="a scripted $f editor follows its host in an X11 window"
+            case "$f" in *-typing) name="a ${f%-typing} editor has the X11 keyboard only while the user types";; esac
+            log="$RUNNER_TEMP/vg-$f.log"
+            LP_NUM_THREADS=1 timeout 2400 xvfb-run -a valgrind --smc-check=all --num-callers=40 --undef-value-errors=no --error-limit=no "$exe" "$name" > "$log" 2>&1 && rc=0 || rc=$?
+            n=$(grep -acE "Invalid (read|write|free)|Process terminating" "$log" || true)
+            echo "== $f valgrind: exit $rc, $n invalid accesses"
+            grep -aE "All tests passed|FAILED:|ERROR SUMMARY|disInstr" "$log" > "$RUNNER_TEMP/k.txt" || true; sed -n 1,12p "$RUNNER_TEMP/k.txt" | cut -c1-240
+            if [ "$rc" != 0 ] || [ "$n" != 0 ] || ! grep -aq "All tests passed" "$log"; then bad=1; grep -anE -A40 "Invalid (read|write|free)|disInstr" "$log" > "$RUNNER_TEMP/k2.txt" || true; sed -n 1,90p "$RUNNER_TEMP/k2.txt" | cut -c1-260; fi
           done
+          exit "$bad"
