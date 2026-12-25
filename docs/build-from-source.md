@@ -125,6 +125,23 @@ serializes `ParagraphBuilder` creation and layout while SkParagraph uses the
 shared packaged-font collection. The macOS proof runs a randomized concurrency
 fixture for 100 Release rounds and 20 AddressSanitizer rounds.
 
+A program that carries its own copy of the renderer library must carry the
+SDK's `share/vellum/fonts` folder too, with every file in it. The library looks
+for the folder from its own location:
+
+| System | Library copied to | Folder copied to |
+| --- | --- | --- |
+| Linux, macOS | `<app>/lib/` | `<app>/share/vellum/fonts/` |
+| macOS app bundle | `Contents/Frameworks/` | `Contents/Resources/vellum/fonts/` |
+| Windows | beside the program | `share\vellum\fonts\` beside the program |
+
+On Windows, `vellum_copy_windows_runtime(<target>)` copies the DLLs, the ICU
+data and the fonts. The package has no such helper for Linux and macOS, because
+a program there normally loads the library from the installed SDK. Without the
+folder, measuring or drawing text fails with `Vellum packaged font directory is
+unavailable`. A program can also name the folder itself: `font_directory` in the
+surface's options and in `measure_text`.
+
 GPU surface creation requires a host-owned, versioned `DawnBootstrap`. Register
 it with `register_dawn_bootstrap` before calling `SkiaDawnSurface::create`. Link
 `Vellum::DawnHeaders` when the host supplies that callback: it exports the
