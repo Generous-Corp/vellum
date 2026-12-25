@@ -1419,7 +1419,7 @@ if(WIN32)
         SOURCES windows_editor_drop_test.cpp
         UNITS Vellum::MirrorView_core)
     set_tests_properties(vellum.framework.windows-editor-drop
-        PROPERTIES RESOURCE_LOCK windows-desktop SKIP_RETURN_CODE 77)
+        PROPERTIES RESOURCE_LOCK windows-desktop SKIP_RETURN_CODE 77 TIMEOUT 120)
     target_link_libraries(vellum-framework-windows-editor-drop-test PRIVATE ole32 shell32)
     vellum_add_framework_test(windows-editor-stop-input
         SOURCES windows_editor_stop_input_test.cpp
