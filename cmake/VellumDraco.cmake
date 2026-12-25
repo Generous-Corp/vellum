@@ -50,12 +50,22 @@ set(VELLUM_DRACO_SHA256
     CACHE STRING "SHA-256 of the pinned Draco source archive")
 
 include(FetchContent)
+# The archive lies beside the mirror's pinned sources (tools/mirror/
+# VellumMirror.cmake sets the same default later). Builds that share that
+# directory, as the GPU proof's do, download it once: CMake skips the download
+# when the file there has the pinned SHA-256, and replaces it when not.
+set(_vellum_draco_archives "${VELLUM_MIRROR_DEPS_DIR}")
+if(NOT _vellum_draco_archives)
+    set(_vellum_draco_archives "${CMAKE_BINARY_DIR}/_deps/vellum-mirror")
+endif()
 FetchContent_Declare(vellum_draco
     URL "https://github.com/google/draco/archive/refs/tags/${VELLUM_DRACO_VERSION}.tar.gz"
     URL_HASH "SHA256=${VELLUM_DRACO_SHA256}"
     # Without it a connection that goes silent hangs the configure, and
     # CMake's own retries never start (scripts/test_download_limits.py).
     INACTIVITY_TIMEOUT 60
+    DOWNLOAD_DIR "${_vellum_draco_archives}/archives"
+    DOWNLOAD_NAME "draco-${VELLUM_DRACO_VERSION}.tar.gz"
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     EXCLUDE_FROM_ALL)
 

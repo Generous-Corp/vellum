@@ -139,10 +139,11 @@ class Handler(BaseHTTPRequestHandler):
 class SilentServerTests(unittest.TestCase):
     """Vellum's own Draco declaration, against a server that goes silent."""
 
-    def configure(self, server: Server, limit: bool, seconds: int) -> subprocess.CompletedProcess[str] | None:
+    def configure(self, server: Server, limit: bool, seconds: int,
+                  shared: Path | None = None) -> subprocess.CompletedProcess[str] | None:
         """The configure's result, or None when it still hangs ``seconds`` after its first request."""
         text = (ROOT / "cmake/VellumDraco.cmake").read_text(encoding="utf-8")
-        declaration = re.search(r"FetchContent_Declare\(vellum_draco.*?EXCLUDE_FROM_ALL\)", text, re.DOTALL)[0]
+        declaration = re.search(r"set\(_vellum_draco_archives .*?EXCLUDE_FROM_ALL\)", text, re.DOTALL)[0]
         for old, new in ((r'URL "https://[^"]*"', f'URL "http://127.0.0.1:{server.server_port}/a.tar.gz"'),
                          ("INACTIVITY_TIMEOUT 60", "INACTIVITY_TIMEOUT 1" if limit else "")):
             declaration, count = re.subn(old, new, declaration)
@@ -154,7 +155,10 @@ class SilentServerTests(unittest.TestCase):
                 f'set(VELLUM_DRACO_SHA256 "{hashlib.sha256(server.archive).hexdigest()}")\n'
                 f"{declaration}\nFetchContent_MakeAvailable(vellum_draco)\n"
                 'file(WRITE "${CMAKE_BINARY_DIR}/done" "")\n', encoding="utf-8")
-            command = [str(CMAKE), "-S", directory, "-B", f"{directory}/build"]
+            command = [str(CMAKE), "-S", directory, "-B", f"{directory}/build", "-DVELLUM_DRACO_VERSION=1"]
+            if shared is not None:
+                command.append(f"-DVELLUM_MIRROR_DEPS_DIR={shared}")
+                server.asked.set()  # a build that finds the archive asks for nothing
             process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             server.asked.wait(120)
             try:
@@ -165,6 +169,7 @@ class SilentServerTests(unittest.TestCase):
                 return None
             if process.returncode == 0:
                 self.assertTrue((source / "build/done").is_file())
+                self.assertTrue((source / "build/_deps/vellum_draco-src/hello").is_file())
             return subprocess.CompletedProcess(command, process.returncode, output)
 
     def test_a_silent_server_is_retried(self) -> None:
@@ -176,6 +181,23 @@ class SilentServerTests(unittest.TestCase):
                 self.assertIsNotNone(result, "the configure hung")
                 self.assertEqual(result.returncode, 0, result.stdout)
                 self.assertGreaterEqual(server.requests, 2)
+
+    def test_builds_that_share_a_directory_download_once(self) -> None:
+        server = Server(silent=0)
+        self.addCleanup(server.close)
+        with tempfile.TemporaryDirectory() as directory:
+            shared = Path(directory)
+            for expected in (1, 1):
+                result = self.configure(server, limit=True, seconds=180, shared=shared)
+                self.assertEqual(result.returncode if result else None, 0, result and result.stdout)
+                self.assertEqual(server.requests, expected)
+            # An archive that is not the pinned one is replaced, never used.
+            archive = shared / "archives/draco-1.tar.gz"
+            archive.write_bytes(archive.read_bytes()[:-1])
+            result = self.configure(server, limit=True, seconds=180, shared=shared)
+            self.assertEqual(result.returncode if result else None, 0, result and result.stdout)
+            self.assertEqual(server.requests, 2)
+            self.assertEqual(archive.read_bytes(), server.archive)
 
     def test_without_the_limit_the_configure_hangs(self) -> None:
         # Control: the server above does hang a download that has no limit.
