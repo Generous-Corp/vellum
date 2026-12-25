@@ -936,6 +936,11 @@ if(VELLUM_BUILD_TESTS)
             set(_vellum_gpu_runtime_prefix_arg
                 "-DVELLUM_GPU_RUNTIME_PREFIX=${VELLUM_GPU_RUNTIME_PREFIX}")
         endif()
+        # Linux and Windows have their own proof; this one reads Mach-O images.
+        set(_vellum_mirror_consumer_script RunMirrorConsumer.cmake)
+        if(CMAKE_SYSTEM_NAME MATCHES "^(Linux|Windows)$")
+            set(_vellum_mirror_consumer_script RunPortableMirrorConsumer.cmake)
+        endif()
         add_test(NAME vellum.mirror-install-consumer
             COMMAND "${CMAKE_COMMAND}"
                 "-DVELLUM_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
@@ -945,6 +950,10 @@ if(VELLUM_BUILD_TESTS)
                 "-DVELLUM_INSTALL_LIBDIR=${CMAKE_INSTALL_LIBDIR}"
                 "-DPython3_EXECUTABLE=${Python3_EXECUTABLE}"
                 "-DVELLUM_TARGET_SYSTEM_NAME=${CMAKE_SYSTEM_NAME}"
+                "-DVELLUM_GENERATOR=${CMAKE_GENERATOR}"
+                "-DVELLUM_GENERATOR_PLATFORM=${CMAKE_GENERATOR_PLATFORM}"
+                "-DVELLUM_GENERATOR_INSTANCE=${CMAKE_GENERATOR_INSTANCE}"
+                "-DVELLUM_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
                 "-DVELLUM_PROVIDER_LINK_MAPS=${VELLUM_PROVIDER_LINK_MAPS}"
                 "-DVELLUM_ENABLE_V8=${VELLUM_MIRROR_HAS_V8}"
                 "-DVELLUM_V8_VERSION=${VELLUM_V8_VERSION}"
@@ -952,7 +961,9 @@ if(VELLUM_BUILD_TESTS)
                 "-DVELLUM_PULP_CENSUS_LIBRARIES=${VELLUM_PULP_CENSUS_LIBRARIES}"
                 ${_vellum_gpu_runtime_prefix_arg}
                 ${_vellum_view_audio_archive_arg}
-                -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/mirror/RunMirrorConsumer.cmake")
+                "-DVELLUM_INSTALL_BINDIR=${CMAKE_INSTALL_BINDIR}"
+                "-DTEST_CONFIG=$<CONFIG>"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/mirror/${_vellum_mirror_consumer_script}")
         set_property(TEST vellum.mirror-install-consumer APPEND PROPERTY LABELS gui)
         # An installed consumer reaches Vellum's value model through the view
         # unit alone.
