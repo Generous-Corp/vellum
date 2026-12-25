@@ -1580,23 +1580,54 @@ class RunAllowlist(unittest.TestCase):
                     if case in ("other-base", "fork-same-sha"):
                         self.assertIn("number=\n", output.read_text())
 
+    def run_prepared_push(self, *, identity: dict, fail: str = "") -> tuple[int, list[str]]:
+        """Run the prepared push step with stand-ins: its exit status and the writes it attempted."""
+        import shlex
+        push = policy.RUN_ALLOWLIST[(policy.VERSION_WORKFLOW, "push")][-1]
+        body = next(step["run"] for step in push if "chore(release): bump version" in step.get("run", ""))
+        start = body.index('title="chore(release)')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "identity").write_text(json.dumps(identity))
+            clean = (
+                "clean() {\n"
+                '  case " $* " in\n'
+                '    *" pr view "*) cat identity; return 0 ;;\n'
+                '    *" PATCH "*) write=edit ;;\n'
+                '    *" push "*) write=push ;;\n'
+                '    *" pr create "*) write=create ;;\n'
+                "    *) return 90 ;;\n"
+                "  esac\n"
+                '  echo "$write" >> writes\n'
+                f'  [ "$write" != {shlex.quote(fail or "none")} ]\n'
+                "}\n")
+            script = ("set -euo pipefail\nNUMBER=17; VERSION=1.2.3; BUMP_BRANCH=bump; lease=abc; auth=x; remote=x\n"
+                      "GITHUB_REPOSITORY=Generous-Corp/vellum; RUNNER_TEMP=.; GITHUB_STEP_SUMMARY=summary\n"
+                      + clean + body[start:])
+            result = subprocess.run(["bash", "-c", script], cwd=root, capture_output=True)
+            writes = root / "writes"
+            return result.returncode, writes.read_text().split() if writes.exists() else []
+
+    STANDING = {"number": 17, "state": "OPEN", "baseRefName": "main", "headRefName": "bump", "headRefOid": "abc",
+                "headRepository": {"nameWithOwner": "Generous-Corp/vellum"}}
+
     def test_metadata_update_revalidates_identity(self) -> None:
-        for variant in policy.RUN_ALLOWLIST[(policy.VERSION_WORKFLOW, "push")][1:]:
-            body = next(step["run"] for step in variant if 'chore(release): bump version' in step.get("run", ""))
-            check = body[body.index('  identity='):body.index('  clean /usr/bin/gh api --method PATCH')]
-            for field, value in (("number", 18), ("state", "CLOSED"), ("baseRefName", "other"),
-                                 ("headRefName", "other"), ("headRefOid", "wrong"),
-                                 ("headRepository", {"nameWithOwner": "Generous-Corp/vellum-fork"}), (None, None)):
-                identity = dict(number=17, state="OPEN", baseRefName="main", headRefName="bump", headRefOid="abc",
-                                headRepository={"nameWithOwner": "Generous-Corp/vellum"})
-                if field:
-                    identity[field] = value
-                script = "set -euo pipefail\nNUMBER=17; BUMP_BRANCH=bump; GITHUB_REPOSITORY=Generous-Corp/vellum\n"
-                import shlex
-                script += "clean() { printf '%s' " + shlex.quote(json.dumps(identity)) + "; }\n"
-                script += "git() { echo abc; }\n" + check
-                result = subprocess.run(["bash", "-c", script], capture_output=True)
-                self.assertEqual(result.returncode == 0, field is None)
+        for field, value in (("number", 18), ("state", "CLOSED"), ("baseRefName", "other"),
+                             ("headRefName", "other"), ("headRefOid", "wrong"),
+                             ("headRepository", {"nameWithOwner": "Generous-Corp/vellum-fork"})):
+            with self.subTest(field=field):
+                status, writes = self.run_prepared_push(identity={**self.STANDING, field: value})
+                self.assertNotEqual(status, 0)
+                self.assertEqual(writes, [])
+
+    def test_the_standing_pull_request_is_edited_before_the_push(self) -> None:
+        self.assertEqual(self.run_prepared_push(identity=self.STANDING), (0, ["edit", "push"]))
+        status, writes = self.run_prepared_push(identity=self.STANDING, fail="edit")
+        self.assertNotEqual(status, 0)
+        self.assertEqual(writes, ["edit"])
+        status, writes = self.run_prepared_push(identity=self.STANDING, fail="push")
+        self.assertNotEqual(status, 0)
+        self.assertEqual(writes, ["edit", "push"])
 
     def test_a_job_runs_one_of_its_listed_variants(self) -> None:
         # A step changes in two pull requests: the first lists the new sequence
