@@ -36,7 +36,9 @@ hosts, so both generate those files with the CMake `gpu-runtime/cmake-lock.json`
 pins (`scripts/pinned_cmake.py` fetches it and checks its SHA-256), not the one
 installed on the runner. To move to another CMake, change the version and
 digest in that lock; the next GPU run builds with it and the finalizer
-regenerates with it.
+regenerates with it. `scripts/build_sdk_artifact.py` builds both macOS SDKs with
+the same CMake: they come from different hosts, and the universal SDK needs
+their exported targets files to match.
 
 Only the bot's pull request can release: `release-tag.yml` re-derives the bump
 from main's history and tags nothing when the landed version differs from it in
@@ -62,7 +64,11 @@ pin keeps its original workflow and can still read moving `main`.
 
 A fresh SDK release run selects the default-branch commit at its own event.
 Rerunning the tagged GPU proof retains its source commit and can trigger a
-fresh SDK release run. An older payload whose sterile tar stream differs from
+fresh SDK release run. When a partial rerun leaves a leg out, the finalizer
+accepts that leg's renderer binding from the attempt that ran it. GitHub's job
+listing for every later attempt must show the same successful job, with its
+original times and runner. A leg that ran again needs a binding from its newest
+attempt. An older payload whose sterile tar stream differs from
 the newly pinned controls stops before the installed journey. Retrying that
 incompatible SDK run keeps the same mismatch.
 

@@ -32,7 +32,9 @@ VELLUM_MACOS_RUNS_ON_JSON=["macos-15"]
 When Shipyard enables a proven lane, it updates only the corresponding
 repository-scoped variable and records the lease, capacity, selector, and
 rollback value. If health expires or capacity disappears, Shipyard restores
-the hosted value rather than leaving jobs queued indefinitely.
+the hosted value rather than leaving jobs queued indefinitely. The macOS
+proof classes below follow `VELLUM_LOCAL_MACOS_RUNS_ON_JSON`: they are used
+only while it names `vellum-build-macos`, so that one variable moves them all.
 
 ## Actions-cost controls
 
@@ -165,8 +167,8 @@ To roll back, delete `VELLUM_GPU_PREDECIDE` or set it to anything but `on`.
 `decide` is then skipped and `gpu-macos-arm64` starts at once on the fleet
 selector, as before.
 `VELLUM_LOCAL_MACOS_STERILE_RUNS_ON_JSON` is optional and applies to
-`sterile-consumer` only, and only while `VELLUM_LOCAL_MACOS_RUNS_ON_JSON` is
-set. When the proof was built (not reused, uncovered or the cheap lane), the
+`sterile-consumer` only, and only while `VELLUM_LOCAL_MACOS_RUNS_ON_JSON`
+names `vellum-build-macos`. When the proof was built (not reused, uncovered or the cheap lane), the
 journey then selects it for every event, so a VM booted for the journey can
 take only a journey and never another run's proof. TartCI's Vellum lanes serve
 this class ahead of both proof classes; the journey runs about 1.4 minutes.

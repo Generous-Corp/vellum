@@ -300,8 +300,8 @@ inline TweetNaclRng& tweetnacl_rng() {
 // instead of drawing from CTR-DRBG. Used to make crypto_sign_keypair
 // derive a deterministic keypair from a seed (for RFC 8032 vectors and
 // reproducible-from-backup workflows).
-inline thread_local bool g_randombytes_inject_active = false;
-inline thread_local std::array<uint8_t, 32> g_randombytes_inject_seed{};
+static thread_local bool g_randombytes_inject_active = false;
+static thread_local std::array<uint8_t, 32> g_randombytes_inject_seed{};
 
 } // namespace ed25519_impl
 } // namespace vellum::runtime

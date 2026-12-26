@@ -252,10 +252,10 @@ CMAKE_POLICY_RANGE = re.compile(rb"^cmake_policy\(VERSION (\d+(?:\.\d+)+)\.\.\.(
 def reconcile_cmake_exports(arm: dict, intel: dict) -> None:
     """Give both legs' exported targets files the older leg's policy ceiling.
 
-    CMake writes its own version there, and the two builders need not run the
-    same CMake. The ceiling only limits which newer policies a consumer's CMake
-    turns on. A file that differs in anything else is left for the caller to
-    refuse.
+    CMake writes its own version there. Both legs are built with the pinned
+    CMake now, but legs of an older source may differ. The ceiling only limits
+    which newer policies a consumer's CMake turns on. A file that differs in
+    anything else is left for the caller to refuse.
     """
     for name in sorted(set(arm) & set(intel)):
         if not (name.startswith("sdk/") and name.endswith("Targets.cmake")):

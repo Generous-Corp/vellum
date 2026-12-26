@@ -17,7 +17,7 @@ import tempfile
 import textwrap
 import unittest
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -410,6 +410,7 @@ class PublishStep(unittest.TestCase):
         self.assertTrue(github.current()["releases"][0]["draft"])
 
     def test_one_draft_covers_a_two_platform_matrix(self) -> None:
+        # The first target carries the companion archives; the second publishes only its SDK.
         platforms = ("darwin-arm64", "linux-x64")
         done, github = self.run_publish("true", platforms=platforms)
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -419,20 +420,22 @@ class PublishStep(unittest.TestCase):
         root = github.root / "runner-temp"
         lines = []
         for platform in platforms:
+            companions = self.assertIn if platform == "darwin-arm64" else self.assertNotIn
             for kind in ("vellum-sdk", "vellum-gpu-runtime", "vellum-rmlui-sdk"):
                 name = f"{kind}-0.1.10-{platform}.tar.gz"
-                self.assertIn(name, uploaded)
+                (self.assertIn if kind == "vellum-sdk" else companions)(name, uploaded)
                 if kind == "vellum-sdk":
                     lines.append(f"{hashlib.sha256(f'{kind} {platform}'.encode()).hexdigest()}  {name}")
             if platform.startswith("darwin-"):
                 sidecar = f"vellum-sdk-0.1.10-{platform}-provider.dSYM.zip"
                 lines.append(f"{hashlib.sha256((root / 'gpu' / platform / sidecar).read_bytes()).hexdigest()}  {sidecar}")
             suffix = "" if platform == "darwin-arm64" else f"-{platform}"
-            for name in ("sdk-verification", "sdk-installed-validation", "web-payload",
-                         "gpu-runtime-verification", "rmlui-sdk-verification"):
+            for name in ("sdk-verification", "sdk-installed-validation"):
                 self.assertIn(f"{name}{suffix}.json", uploaded)
+            for name in ("web-payload", "gpu-runtime-verification", "rmlui-sdk-verification"):
+                companions(f"{name}{suffix}.json", uploaded)
             for kind in ("vellum-gpu-runtime", "vellum-rmlui-sdk"):
-                self.assertIn(f"{kind}{suffix}.sha256", uploaded)
+                companions(f"{kind}{suffix}.sha256", uploaded)
         for name in ("install.sh", "install_core.py"):
             lines.append(f"{hashlib.sha256((root / 'trusted' / name).read_bytes()).hexdigest()}  {name}")
         self.assertEqual((root / "trusted/SHA256SUMS").read_text().splitlines(), sorted(lines))
@@ -460,6 +463,7 @@ class PublishStep(unittest.TestCase):
 
     def test_six_platform_rehearsal_resumes_with_the_same_link_free_notes(self) -> None:
         platforms = ("darwin-arm64", "darwin-x64", "windows-x64", "windows-arm64", "linux-x64", "linux-arm64")
+        sdk_only = {"darwin-x64", *matrix.DESKTOP_RELEASE_LEGS}
         tag = "publish-rehearsal/41-2"
         first, github = self.run_publish("true", tag=tag, platforms=platforms)
         self.assertEqual(first.returncode, 0, first.stderr[-2000:])
@@ -470,7 +474,7 @@ class PublishStep(unittest.TestCase):
         for platform in platforms:
             suffix = "" if platform == "darwin-arm64" else f"-{platform}"
             expected_assets.update({f"vellum-sdk-0.1.10-{platform}.tar.gz"})
-            if platform not in {"darwin-x64", "linux-arm64"}:
+            if platform not in sdk_only:
                 expected_assets.update({f"vellum-gpu-runtime-0.1.10-{platform}.tar.gz",
                                         f"vellum-rmlui-sdk-0.1.10-{platform}.tar.gz",
                                         f"gpu-runtime-verification{suffix}.json",
@@ -480,11 +484,11 @@ class PublishStep(unittest.TestCase):
             expected_assets.update({f"sdk-verification{suffix}.json", f"sdk-installed-validation{suffix}.json"})
             if platform.startswith("darwin-"):
                 expected_assets.add(f"vellum-sdk-0.1.10-{platform}-provider.dSYM.zip")
-            if platform not in {"darwin-x64", "linux-arm64"}:
+            if platform not in sdk_only:
                 expected_assets.add(f"web-payload{suffix}.json")
         expected_assets.add("release-assets-verification.json")
         self.assertEqual(len(release["assets"]), len(expected_assets))
-        self.assertEqual(len(release["assets"]), 55)
+        self.assertEqual(len(release["assets"]), 34)
         for platform in ("darwin-arm64", "darwin-x64"):
             self.assertIn(f"vellum-sdk-0.1.10-{platform}-provider.dSYM.zip",
                           {asset["name"] for asset in release["assets"]})
@@ -1498,6 +1502,8 @@ class Gate(unittest.TestCase):
         gate = job_text("release-tag.yml", "dry-run-gate")
         self.assertNotIn("environment", gate)
         self.assertNotIn("secrets.", gate)
+        # Without the token no dry run is known to be green, and every push repeats one.
+        self.assertIn("        id: gate\n        env:\n          GH_TOKEN: ${{ github.token }}\n", gate)
         for status in dry.ACTIVE:
             self.assertIn(status, gate)
 
@@ -2272,6 +2278,50 @@ class GreenRehearsal(unittest.TestCase):
         self.history.git("tag", "v0.1.10", self.commit)
         self.assertIsNone(dry.waiting_release(root, self.commit))
 
+    def green(self, commit: str | None = None) -> str | None:
+        with contextlib.redirect_stderr(io.StringIO()):
+            return dry.already_green(self.history.root, commit or self.commit, "0.1.10", self.read)
+
+    def test_a_green_dry_run_of_the_same_source_is_not_repeated(self) -> None:
+        self.assertIsNone(self.green())
+        self.dry_run()
+        later = self.history.land(self.history.reconcile(self.commit))
+        for commit in (self.commit, later):
+            self.assertEqual(self.green(commit), DRY_TAG)
+        run, reason = dry.gate(self.history.root, "push", self.commit, later, [], "v0.1.10", DRY_TAG)
+        self.assertFalse(run)
+        self.assertIn(f"{DRY_TAG} already passed", reason)
+
+    def test_a_dry_run_starts_unless_the_newest_one_is_known_to_be_green(self) -> None:
+        self.dry_run("dry-run/v0.1.10/9-1")
+        self.dry_run("dry-run/v0.1.10/41-1", sdk_intel_release="failure")
+        self.assertIsNone(self.green())
+        self.finalized(finalize_sdk_release="failure")
+        self.assertIsNone(self.green())
+        self.finalized("in_progress", finalize_sdk_release=None)
+        self.assertIsNone(self.green())
+        self.finalized()
+        self.assertEqual(self.green(), DRY_TAG)
+        changed = self.history.land(self.history.reconcile(self.history.change("other source\n")))
+        self.assertIsNone(self.green(changed))
+        for error in (subprocess.CalledProcessError(4, "gh"), subprocess.TimeoutExpired("gh", 120),
+                      FileNotFoundError("gh"), KeyError("jobs"), ValueError("not JSON")):
+            with self.subTest(error=error), mock.patch.object(self, "read", side_effect=error):
+                self.assertIsNone(self.green())
+        self.assertTrue(dry.gate(self.history.root, "push", self.commit, self.commit, [], "v0.1.10", None)[0])
+
+    def test_a_dry_run_is_repeated_unless_every_selected_leg_passed(self) -> None:
+        leg = f"{dry.VALIDATE_JOB}linux-x64)"
+        rows = [{"platform": name} for name in ("darwin-arm64", "darwin-x64", "linux-x64")]
+        answer = {"legacy-only": "false", "matrix": json.dumps({"include": rows})}
+        with mock.patch.object(dry, "finalizer_selection", return_value=answer):
+            self.finalized()
+            self.assertIsNone(self.green())
+            self.finalized(extra=(leg,))
+            self.assertEqual(self.green(), DRY_TAG)
+        with mock.patch.object(dry, "finalizer_selection", return_value={**answer, "legacy-only": "true"}):
+            self.assertIsNone(self.green())
+
     def test_the_selector_job_can_read_runs_and_does_not_block_its_dry_run(self) -> None:
         select = job_text("release-tag.yml", "select-release-commit")
         self.assertIn("      actions: read\n", select)
@@ -2451,7 +2501,7 @@ class Wiring(unittest.TestCase):
 
 class IOSSdkReleaseContract(unittest.TestCase):
     def test_publication_companion_gate_matches_each_platform_contract(self) -> None:
-        for platform in ("darwin-x64", *matrix.IOS_PLATFORMS, "darwin-arm64"):
+        for platform in ("darwin-x64", *matrix.IOS_PLATFORMS, *matrix.DESKTOP_RELEASE_LEGS, "darwin-arm64"):
             with self.subTest(platform=platform):
                 done = subprocess.run(
                     [sys.executable, "-I", "scripts/sdk_release_matrix.py", "publication-companions",
@@ -2501,7 +2551,8 @@ class IOSSdkReleaseContract(unittest.TestCase):
                 trusted.mkdir()
                 for name, _, _ in matrix.RECEIPTS:
                     (trusted / name).write_text(json.dumps({"mirror": {}}))
-                receipt = fetch.fetch_receipt(descriptor, descriptor_digest, root / "pulp-view-audio")
+                runner_temp = PureWindowsPath(r"D:\a\_temp") if platform == "windows-x64" else root
+                receipt = fetch.fetch_receipt(descriptor, descriptor_digest, runner_temp / "pulp-view-audio")
                 (trusted / "pulp-view-audio-archive.json").write_text(json.dumps(receipt))
                 source = root / "source-fetch.json"
 
@@ -2606,8 +2657,9 @@ class IOSSdkReleaseContract(unittest.TestCase):
                 ))
         self.assertTrue(matrix.application_profile("darwin-universal"))
 
-    def test_ios_publication_has_only_sdk_assets_and_receipts(self) -> None:
-        for platform in matrix.IOS_PLATFORMS:
+    def test_sdk_only_publication_has_only_sdk_assets_and_receipts(self) -> None:
+        # The gpu-runtime and RmlUi companions are built for darwin-arm64 only.
+        for platform in (*matrix.IOS_PLATFORMS, *matrix.DESKTOP_RELEASE_LEGS):
             with self.subTest(platform=platform):
                 self.assertEqual(matrix.publication_contract(platform),
                                  {"companions": False, "web_payload": False})
@@ -2759,7 +2811,8 @@ class IOSSdkReleaseContract(unittest.TestCase):
                     (root / "source-run-jobs.json").write_text(json.dumps(jobs))
                     env = dict(os.environ, RUNNER_TEMP=temp, SOURCE_COMMIT=source,
                                SOURCE_RUN_ID="41", LEGACY_ONLY="false", platform=platform,
-                               leg_root=str(leg), lock_root=str(lock_root))
+                               leg_root=str(leg), lock_root=str(lock_root),
+                               jobs=str(root / "source-run-jobs.json"))
 
                     def verify(value: dict) -> subprocess.CompletedProcess:
                         binding_path.write_text(json.dumps(value))
