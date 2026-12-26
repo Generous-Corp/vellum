@@ -171,13 +171,13 @@ class GpuRuntimeArtifactTest(unittest.TestCase):
         thin_bytes = b"!<arch>\n" + header + b"xx"
         library.write_bytes(b"fat input")
         normalized = []
-        def run(command):
+        def run(command, *, env):
             if "-thin" in command:
                 Path(command[-1]).write_bytes(thin_bytes)
             else:
                 normalized.extend(Path(name).read_bytes() for name in command[2:4])
                 Path(command[-1]).write_bytes(b"fat normalized")
-        with mock.patch.object(builder, "run", side_effect=run):
+        with mock.patch.object(builder, "run", autospec=True, side_effect=run):
             builder.normalize_library(library)
         self.assertEqual(len(normalized), 2)
         self.assertNotIn(b"100755", normalized[0])

@@ -82,10 +82,10 @@ def normalize_library(path: Path) -> None:
             slices = []
             for arch in ("arm64", "x86_64"):
                 thin = Path(directory) / arch
-                run(["lipo", str(path), "-thin", arch, "-output", str(thin)])
+                run(["lipo", str(path), "-thin", arch, "-output", str(thin)], env=dict(os.environ))
                 normalize_library(thin)
                 slices.append(str(thin))
-            run(["lipo", "-create", *slices, "-output", str(path)])
+            run(["lipo", "-create", *slices, "-output", str(path)], env=dict(os.environ))
         return
     normalize_static_archive(path)
     data = bytearray(path.read_bytes())
