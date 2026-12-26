@@ -3731,7 +3731,9 @@ class RunnerPolicyTests(unittest.TestCase):
             "vellum-sterile-consumer-evidence-attempt-2": "success",
         })
 
+    @mock.patch.dict(os.environ, GITHUB_WORKSPACE=str(ROOT))
     def test_release_selects_intel_from_the_tagged_source(self) -> None:
+        from test_release_dry_run import add_desktop_policy, matrix as release_matrix
         finalizer = (WORKFLOWS / "sdk-release.yml").read_text()
         selector = run_block(finalizer, "Select release platforms")
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text()
@@ -3759,26 +3761,25 @@ class RunnerPolicyTests(unittest.TestCase):
             workflow = root / ".github/workflows/gpu-macos.yml"
             workflow.parent.mkdir(parents=True)
             boundary = "ba6155af35c659356d557b55a5def33d598f64b6"
-            git("fetch", "-q", str(ROOT), boundary)
+            git("fetch", "-q", str(ROOT), boundary, release_matrix.DESKTOP_HISTORICAL_TIP)
             workflow.write_text(gpu.replace("  sdk-intel-release:\n" + producer, ""))
             output = root / "output"
             output.write_text("")
             subprocess.run(["bash", "-c", selector], cwd=root, check=True,
-                           env={**os.environ, "SOURCE_COMMIT": boundary, "GITHUB_OUTPUT": str(output),
-                                "GITHUB_WORKSPACE": str(ROOT)})
+                           env={**os.environ, "SOURCE_COMMIT": boundary, "GITHUB_OUTPUT": str(output)})
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
             self.assertEqual(outputs["legacy-only"], "true")
             self.assertEqual([leg["platform"] for leg in json.loads(outputs["matrix"])["include"]],
                              ["darwin-arm64"])
             workflow.write_text(gpu)
+            add_desktop_policy(root)
             git("add", ".github")
             git("commit", "-q", "-m", "Intel release")
             new = git("rev-parse", "HEAD")
 
             output.write_text("")
             subprocess.run(["bash", "-c", selector], cwd=root, check=True,
-                           env={**os.environ, "SOURCE_COMMIT": new, "GITHUB_OUTPUT": str(output),
-                                "GITHUB_WORKSPACE": str(ROOT)})
+                           env={**os.environ, "SOURCE_COMMIT": new, "GITHUB_OUTPUT": str(output)})
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
             self.assertEqual(outputs["legacy-only"], "false")
             matrix = json.loads(outputs["matrix"])
@@ -3828,15 +3829,13 @@ class RunnerPolicyTests(unittest.TestCase):
             missing_intel = git("rev-parse", "HEAD")
             output.write_text("")
             result = subprocess.run(["bash", "-c", selector], cwd=root, capture_output=True, text=True,
-                                    env={**os.environ, "SOURCE_COMMIT": missing_intel, "GITHUB_OUTPUT": str(output),
-                                "GITHUB_WORKSPACE": str(ROOT)})
+                                    env={**os.environ, "SOURCE_COMMIT": missing_intel, "GITHUB_OUTPUT": str(output)})
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("outside the pinned legacy history", result.stderr)
             self.assertEqual(output.read_text(), "")
             output.write_text("")
             result = subprocess.run(["bash", "-c", selector], cwd=root, capture_output=True,
-                                    env={**os.environ, "SOURCE_COMMIT": "0" * 40, "GITHUB_OUTPUT": str(output),
-                                "GITHUB_WORKSPACE": str(ROOT)})
+                                    env={**os.environ, "SOURCE_COMMIT": "0" * 40, "GITHUB_OUTPUT": str(output)})
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(output.read_text(), "")
 

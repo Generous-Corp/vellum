@@ -736,6 +736,7 @@ class RendererBindingTest(unittest.TestCase):
             self.assertIn("strict receipt", done.stderr)
 
 
+@mock.patch.dict(os.environ, GITHUB_WORKSPACE=str(ROOT))
 class InlinePlatformSelectorTest(unittest.TestCase):
     def test_selector_checks_out_full_history(self) -> None:
         steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["release-platforms"]["steps"]
@@ -781,6 +782,7 @@ class InlinePlatformSelectorTest(unittest.TestCase):
             tagged = root / ".github/workflows/gpu-macos.yml"
             tagged.parent.mkdir(parents=True)
             tagged.write_text(legacy)
+            fixture.add_desktop_policy(root)
             git("add", ".github")
             git("commit", "-qm", "legacy source")
             legacy_source = git("rev-parse", "HEAD")
@@ -795,7 +797,7 @@ class InlinePlatformSelectorTest(unittest.TestCase):
                     git("commit", "-qm", "workflow fixture", "--allow-empty")
                     source = legacy_source if name == "legacy" else git("rev-parse", "HEAD")
                     output.write_text("")
-                    env = {**os.environ, "SOURCE_COMMIT": source, "GITHUB_WORKSPACE": str(ROOT),
+                    env = {**os.environ, "SOURCE_COMMIT": source,
                            "GITHUB_OUTPUT": str(output)}
                     done = subprocess.run(["bash", "-euo", "pipefail", "-c", body], cwd=root,
                                           env=env, capture_output=True, text=True, timeout=10)
@@ -828,6 +830,7 @@ class InlinePlatformSelectorTest(unittest.TestCase):
             git("config", "user.email", "selector@example.invalid")
             tagged = root / ".github/workflows/gpu-macos.yml"
             tagged.parent.mkdir(parents=True)
+            fixture.add_desktop_policy(root)
             commits = []
             def commit(text: str) -> str:
                 tagged.write_text(text)
@@ -848,8 +851,8 @@ class InlinePlatformSelectorTest(unittest.TestCase):
                     output = root / "output"
                     output.write_text("")
                     result = subprocess.run(["bash", "-c", body], cwd=root, text=True,
-                        capture_output=True, timeout=10, env={**os.environ, "SOURCE_COMMIT": source,
-                                                              "GITHUB_WORKSPACE": str(ROOT), "GITHUB_OUTPUT": str(output)})
+                        capture_output=True, timeout=10,
+                        env={**os.environ, "SOURCE_COMMIT": source, "GITHUB_OUTPUT": str(output)})
                     self.assertEqual(result.returncode == 0, succeeds, result.stderr)
                     if succeeds:
                         self.assertIn("legacy-only=true", output.read_text())
