@@ -11,11 +11,11 @@ from pathlib import Path
 import random
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
-import time
 from datetime import datetime, timedelta, timezone
 import unittest
 from unittest import mock
@@ -323,11 +323,77 @@ class GitInputTests(unittest.TestCase):
             observatory_common.git_bytes(self.repo, *args, input_bytes=payload)
         self.assertEqual(str(file_input.exception), str(inherited.exception))
 
+    @contextlib.contextmanager
+    def reader_deadline(self):
+        def expired(signum, frame):
+            raise AssertionError("capped Git reader exceeded test deadline")
+
+        previous = signal.signal(signal.SIGALRM, expired)
+        signal.setitimer(signal.ITIMER_REAL, 10)
+        try:
+            yield
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
+
+    def test_capped_git_reader_cleans_up_selector_construction_failure(self) -> None:
+        real_popen = subprocess.Popen
+        started = []
+
+        def launch(*args, **kwargs):
+            process = real_popen(*args, **kwargs)
+            started.append(process)
+            return process
+
+        try:
+            with self.reader_deadline(), \
+                    mock.patch.object(subprocess, "Popen", side_effect=launch), \
+                    mock.patch.object(observatory_common.selectors, "DefaultSelector",
+                                      side_effect=OSError("selector setup failed")):
+                with self.assertRaisesRegex(OSError, "selector setup failed"):
+                    observatory_common.git_bytes(
+                        self.repo, "cat-file", "--batch", input_bytes=b"", max_output_bytes=128)
+            self.assertEqual(len(started), 1)
+            self.assertIsNotNone(started[0].returncode)
+            self.assertTrue(started[0].stdout.closed)
+            self.assertTrue(started[0].stderr.closed)
+        finally:
+            for process in started:
+                if process.poll() is None:
+                    process.kill()
+                process.stdout.close()
+                process.stderr.close()
+                process.wait()
+
+    def test_capped_git_reader_attempts_all_cleanup_after_cleanup_errors(self) -> None:
+        for failing in ("kill", "stdout.close", "stderr.close", "selector.close"):
+            with self.subTest(failing=failing):
+                process = mock.Mock()
+                process.poll.return_value = None
+                selector = mock.Mock()
+                selector.register.side_effect = OSError("registration failed")
+                target = selector.close if failing == "selector.close" else process
+                if failing != "selector.close":
+                    for part in failing.split("."):
+                        target = getattr(target, part)
+                target.side_effect = OSError("cleanup failed")
+                with mock.patch.object(subprocess, "Popen", return_value=process), \
+                        mock.patch.object(observatory_common.selectors, "DefaultSelector",
+                                          return_value=selector):
+                    with self.assertRaises(OSError):
+                        observatory_common.git_bytes(
+                            self.repo, "show", input_bytes=b"", max_output_bytes=128)
+                process.kill.assert_called_once()
+                process.stdout.close.assert_called_once()
+                process.stderr.close.assert_called_once()
+                selector.close.assert_called_once()
+                process.wait.assert_called_once()
+
     def test_capped_git_reader_drains_stdout_and_stderr_together(self) -> None:
         tool = Path(self.repo.parent) / "git"
         tool.write_text("#!/bin/sh\nhead -c 2097152 /dev/zero >&2\nhead -c 2097152 /dev/zero\n", encoding="utf-8")
         tool.chmod(tool.stat().st_mode | stat.S_IXUSR)
-        with mock.patch.dict(os.environ, {"PATH": f"{tool.parent}:{os.environ['PATH']}"}):
+        with self.reader_deadline(), mock.patch.dict(os.environ, {"PATH": f"{tool.parent}:{os.environ['PATH']}"}):
             with self.assertRaises(observatory_common.GitOutputLimitExceeded):
                 observatory_common.git_bytes(
                     self.repo, "show", input_bytes=b"request\n", max_output_bytes=128
@@ -361,18 +427,22 @@ class GitInputTests(unittest.TestCase):
         git_module = sys.modules[observatory.observation_for_commit.__module__]
         producer_repo = self.repo.parent / "producer-repo"
         commits = list(init_repo(producer_repo, "graphics/extra.cpp"))
-        marker = self.repo.parent / "producer-finished"
+        started = self.repo.parent / "producer started"
+        marker = self.repo.parent / "producer finished"
         tool = self.repo.parent / "git"
+        real_git = shutil.which("git")
         tool.write_text(
-            "#!/bin/sh\n"
-            "if [ \"$1\" = show ]; then\n"
-            "  (sleep 2) &\n"
-            "  head -c 1048576 /dev/zero\n"
-            f"  : > {marker}\n"
-            "  wait\n"
-            "else\n"
-            "  exec /usr/bin/git \"$@\"\n"
-            "fi\n",
+            f"#!{sys.executable}\n"
+            "import os, signal, sys\n"
+            "from pathlib import Path\n"
+            "if sys.argv[1] == 'show':\n"
+            f"    Path({str(started)!r}).touch()\n"
+            "    for _ in range(256):\n"
+            "        os.write(1, b'x' * 4096)\n"
+            f"    Path({str(marker)!r}).touch()\n"
+            "    signal.pause()\n"
+            "else:\n"
+            f"    os.execv({real_git!r}, [{real_git!r}, *sys.argv[1:]])\n",
             encoding="utf-8",
         )
         tool.chmod(tool.stat().st_mode | stat.S_IXUSR)
@@ -385,12 +455,11 @@ class GitInputTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"PATH": f"{tool.parent}:{os.environ['PATH']}"}), \
                 mock.patch.object(git_module, "_MAX_PATCH_BATCH_BYTES", 128), \
                 mock.patch.object(git_module, "_read_patch_id", side_effect=fallback_patch_id):
-            started_at = time.monotonic()
-            git_module.load_patch_ids(producer_repo, commits)
-            elapsed = time.monotonic() - started_at
+            with self.reader_deadline():
+                git_module.load_patch_ids(producer_repo, commits)
+        self.assertTrue(started.exists())
         self.assertFalse(marker.exists())
         self.assertEqual(fallback, commits)
-        self.assertLess(elapsed, 1.0)
 
 
 class QueueBaseStepTests(unittest.TestCase):
@@ -1688,12 +1757,12 @@ class ObservatoryTests(unittest.TestCase):
                 for name in ("_parents_by_commit", "_trees_by_commit", "_diffs_by_commit",
                              "_patch_ids_by_commit", "_require_comparable", "tree_entries"):
                     getattr(git_module, name).cache_clear()
-                with mock.patch.object(subprocess, "run", side_effect=subprocess.run) as git_run:
+                with mock.patch.object(subprocess, "Popen", wraps=subprocess.Popen) as git_popen:
                     observatory.verify(
                         root=root, pulp_repo=pulp, vellum_repo=vellum, git_base=None,
                         allow_no_git_base=True, pulp_target=pulp_head, vellum_target=head,
                     )
-                counts.append(sum(call.args[0][0] == "git" for call in git_run.call_args_list))
+                counts.append(sum(call.args[0][0] == "git" for call in git_popen.call_args_list))
                 events.append(len(observatory.load_events(root)))
             self.assertGreaterEqual(events[1] - events[0], 12)
             self.assertEqual(counts[0], counts[1], f"git processes for {events} events")

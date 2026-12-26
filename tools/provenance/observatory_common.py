@@ -217,15 +217,16 @@ def git_bytes(
                         command, cwd=repo, stdin=requests, capture_output=True, check=True
                     )
                 else:
+                    selector = None
                     process = subprocess.Popen(
                         command, cwd=repo, stdin=requests, stdout=subprocess.PIPE,
                         stderr=subprocess.PIPE,
                     )
-                    assert process.stdout is not None and process.stderr is not None
-                    selector = selectors.DefaultSelector()
-                    output = bytearray()
-                    diagnostics = bytearray()
                     try:
+                        assert process.stdout is not None and process.stderr is not None
+                        selector = selectors.DefaultSelector()
+                        output = bytearray()
+                        diagnostics = bytearray()
                         selector.register(process.stdout, selectors.EVENT_READ, "stdout")
                         selector.register(process.stderr, selectors.EVENT_READ, "stderr")
                         while selector.get_map():
@@ -243,16 +244,25 @@ def git_bytes(
                                 elif len(diagnostics) < 65536:
                                     diagnostics.extend(chunk[:65536 - len(diagnostics)])
                         process.wait()
-                    except BaseException:
-                        if process.poll() is None:
-                            process.kill()
-                        for pipe in (process.stdout, process.stderr):
-                            if pipe is not None:
-                                pipe.close()
-                        process.wait()
-                        raise
                     finally:
-                        selector.close()
+                        # Each resource gets cleanup even if another cleanup raises.
+                        try:
+                            if process.poll() is None:
+                                process.kill()
+                        finally:
+                            try:
+                                if process.stdout is not None:
+                                    process.stdout.close()
+                            finally:
+                                try:
+                                    if process.stderr is not None:
+                                        process.stderr.close()
+                                finally:
+                                    try:
+                                        if selector is not None:
+                                            selector.close()
+                                    finally:
+                                        process.wait()
                     if process.returncode:
                         detail = diagnostics.decode("utf-8", errors="replace").strip()
                         raise ObservatoryError(
