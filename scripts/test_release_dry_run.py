@@ -333,24 +333,56 @@ class FakeGitHub:
 class PublishStep(unittest.TestCase):
     """sdk-release's publish step, run for real against a stand-in GitHub."""
 
-    def test_intel_publication_contract_has_no_application_companions_or_web_payload(self) -> None:
-        done, github = self.run_publish("true", platforms=("darwin-arm64", "darwin-x64"))
+    def test_intel_publication_contract_includes_companions_without_web_payload(self) -> None:
+        done, github = self.run_publish("true", tag="dry-run/v0.2.14/41-1",
+                                        platforms=("darwin-arm64", "darwin-x64"))
         self.assertEqual(done.returncode, 0, done.stderr)
         release, = github.current()["releases"]
         self.assertTrue(release["draft"])
         self.assertEqual({asset["name"] for asset in release["assets"]
                           if "darwin-x64" in asset["name"]}, {
-            "vellum-sdk-0.1.10-darwin-x64.tar.gz",
-            "vellum-sdk-0.1.10-darwin-x64-provider.dSYM.zip",
+            "vellum-sdk-0.2.14-darwin-x64.tar.gz",
+            "vellum-sdk-0.2.14-darwin-x64-provider.dSYM.zip",
             "sdk-verification-darwin-x64.json",
             "sdk-installed-validation-darwin-x64.json",
+            "vellum-gpu-runtime-0.2.14-darwin-x64.tar.gz",
+            "vellum-rmlui-sdk-0.2.14-darwin-x64.tar.gz",
+            "gpu-runtime-verification-darwin-x64.json",
+            "rmlui-sdk-verification-darwin-x64.json",
+            "vellum-gpu-runtime-darwin-x64.sha256",
+            "vellum-rmlui-sdk-darwin-x64.sha256",
         })
 
+    def test_retained_v0213_publishes_only_the_original_companions(self) -> None:
+        platforms = ("darwin-arm64", "darwin-x64")
+        done, github = self.run_publish("true", tag="dry-run/v0.2.13/41-1",
+                                        platforms=platforms, universal=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        release, = github.current()["releases"]
+        assets = {asset["name"] for asset in release["assets"]}
+        for platform in (*platforms, "darwin-universal"):
+            self.assertIn(f"vellum-sdk-0.2.13-{platform}.tar.gz", assets)
+        self.assertEqual({name for name in assets if "gpu-runtime" in name or "rmlui-sdk" in name}, {
+            "vellum-gpu-runtime-0.2.13-darwin-arm64.tar.gz", "gpu-runtime-verification.json",
+            "vellum-gpu-runtime.sha256", "vellum-rmlui-sdk-0.2.13-darwin-arm64.tar.gz",
+            "rmlui-sdk-verification.json", "vellum-rmlui-sdk.sha256",
+        })
+
+    def test_v0214_refuses_a_missing_universal_companion(self) -> None:
+        missing = "vellum-rmlui-sdk-0.2.14-darwin-universal.tar.gz"
+        done, github = self.run_publish("true", tag="dry-run/v0.2.14/41-1",
+                                        platforms=("darwin-arm64", "darwin-x64"),
+                                        universal=True, missing=missing)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(missing, done.stderr)
+        self.assertEqual(github.current()["published"], [])
+
     def run_publish(self, dry_run: str | None, tag: str = DRY_TAG, script: str | None = None,
-                    github: "FakeGitHub | None" = None, platforms: tuple[str, ...] = ("darwin-arm64",)):
+                    github: "FakeGitHub | None" = None, platforms: tuple[str, ...] = ("darwin-arm64",),
+                    *, universal: bool = False, missing: str | None = None):
         github = github or FakeGitHub(self, {tag: TAG_OBJECT})
         temp = github.root / "runner-temp"
-        version = "0.1.10"
+        version = "0.1.10" if tag.startswith("publish-rehearsal/") else dry.identity(tag)[1]
         trusted = temp / "trusted"
         trusted.mkdir(parents=True, exist_ok=True)
         (trusted / "install.sh").write_bytes(b"#!/bin/sh\n")
@@ -358,19 +390,25 @@ class PublishStep(unittest.TestCase):
         (temp / "immutable-release-preflight.json").write_text("{}\n")
         trust = trust_record(tag)
         (temp / "release-trust.json").write_text(json.dumps(trust))
-        for platform in platforms:
+        for platform in (*platforms, *(("darwin-universal",) if universal else ())):
             gpu = temp / "gpu" / platform
             validation = trusted / f"vellum-trusted-sdk-validation-{platform}"
             for directory in (gpu, validation):
                 directory.mkdir(parents=True, exist_ok=True)
-            intel = platform == "darwin-x64"
-            companions = () if intel else ("vellum-gpu-runtime", "vellum-rmlui-sdk")
+            companions = ()
+            if platform == "darwin-arm64" or (version == "0.2.14" and platform.startswith("darwin-")):
+                companions = ("vellum-gpu-runtime", "vellum-rmlui-sdk")
             for kind in ("vellum-sdk", *companions):
-                (gpu / f"{kind}-{version}-{platform}.tar.gz").write_bytes(f"{kind} {platform}".encode())
+                name = f"{kind}-{version}-{platform}.tar.gz"
+                if name != missing:
+                    (gpu / name).write_bytes(f"{kind} {platform}".encode())
             if platform.startswith("darwin-"):
                 (gpu / f"vellum-sdk-{version}-{platform}-provider.dSYM.zip").write_bytes(b"provider dsym")
-            evidence = () if intel else ("web-payload", "trusted-gpu-runtime-verification",
-                                         "trusted-rmlui-sdk-verification")
+            if platform == "darwin-universal":
+                (gpu / "universal-assembly-verification.json").write_text("{}")
+            evidence = [f"trusted-{kind.removeprefix('vellum-')}-verification" for kind in companions]
+            if platform == "darwin-arm64":
+                evidence.append("web-payload")
             for name in ("trusted-sdk-verification", "trusted-sdk-installed-validation", *evidence):
                 (validation / f"{name}.json").write_text(json.dumps({"target": platform}))
             (validation / "validation-release-trust.json").write_text(json.dumps(trust))
@@ -378,8 +416,8 @@ class PublishStep(unittest.TestCase):
                 (validation / f"{kind}.sha256").write_text("sums\n")
         env = github.env(RUNNER_TEMP=str(temp), RELEASE_TAG=tag, RELEASE_VERSION=version,
                          RELEASE_MATRIX=release_matrix(*platforms),
-                         RELEASE_NAME="Vellum 0.1.10 SDK" if tag == "v0.1.10"
-                         else "Vellum 0.1.10 experimental SDK (release dry run)",
+                         RELEASE_NAME=f"Vellum {version} SDK" if tag.startswith("v")
+                         else f"Vellum {version} experimental SDK (release dry run)",
                          GITHUB_SHA=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
                          TAG_OBJECT_SHA=TAG_OBJECT, SOURCE_COMMIT="a" * 40,
                          VALIDATED_TAG_OBJECT_SHA=TAG_OBJECT)
@@ -469,7 +507,6 @@ class PublishStep(unittest.TestCase):
 
     def test_six_platform_rehearsal_resumes_with_the_same_link_free_notes(self) -> None:
         platforms = ("darwin-arm64", "darwin-x64", "windows-x64", "windows-arm64", "linux-x64", "linux-arm64")
-        sdk_only = {"darwin-x64", *matrix.DESKTOP_RELEASE_LEGS}
         tag = "publish-rehearsal/41-2"
         first, github = self.run_publish("true", tag=tag, platforms=platforms)
         self.assertEqual(first.returncode, 0, first.stderr[-2000:])
@@ -480,7 +517,7 @@ class PublishStep(unittest.TestCase):
         for platform in platforms:
             suffix = "" if platform == "darwin-arm64" else f"-{platform}"
             expected_assets.update({f"vellum-sdk-0.1.10-{platform}.tar.gz"})
-            if platform not in sdk_only:
+            if platform == "darwin-arm64":
                 expected_assets.update({f"vellum-gpu-runtime-0.1.10-{platform}.tar.gz",
                                         f"vellum-rmlui-sdk-0.1.10-{platform}.tar.gz",
                                         f"gpu-runtime-verification{suffix}.json",
@@ -490,7 +527,7 @@ class PublishStep(unittest.TestCase):
             expected_assets.update({f"sdk-verification{suffix}.json", f"sdk-installed-validation{suffix}.json"})
             if platform.startswith("darwin-"):
                 expected_assets.add(f"vellum-sdk-0.1.10-{platform}-provider.dSYM.zip")
-            if platform not in sdk_only:
+            if platform == "darwin-arm64":
                 expected_assets.add(f"web-payload{suffix}.json")
         expected_assets.add("release-assets-verification.json")
         self.assertEqual(len(release["assets"]), len(expected_assets))
@@ -1390,6 +1427,8 @@ class Gate(unittest.TestCase):
             "scripts/version_at_land.py",
             "gpu-runtime/renderer-lock.json",
             "scripts/build_sdk_artifact.py",
+            "scripts/build_release_companions.py",
+            "scripts/verify_gpu_runtime_release.py",
         ):
             with self.subTest(path=path):
                 self.assertEqual(self.push({path: "x\n"})[0], True)
@@ -2655,34 +2694,34 @@ class Wiring(unittest.TestCase):
 
 class IOSSdkReleaseContract(unittest.TestCase):
     def test_publication_companion_gate_matches_each_platform_contract(self) -> None:
-        for platform in ("darwin-x64", *matrix.IOS_PLATFORMS, *matrix.DESKTOP_RELEASE_LEGS, "darwin-arm64"):
-            with self.subTest(platform=platform):
+        platforms = ("darwin-x64", "darwin-universal", *matrix.IOS_PLATFORMS,
+                     *matrix.DESKTOP_RELEASE_LEGS, "darwin-arm64")
+        for version, platform in ((v, p) for v in ("0.2.13", "0.2.14") for p in platforms):
+            with self.subTest(version=version, platform=platform):
                 done = subprocess.run(
                     [sys.executable, "-I", "scripts/sdk_release_matrix.py", "publication-companions",
-                     "--platform", platform], cwd=ROOT, capture_output=True, text=True, check=True)
-                expected = "true" if matrix.publication_contract(platform)["companions"] else "false"
+                     "--platform", platform], cwd=ROOT, env={**os.environ, "RELEASE_VERSION": version},
+                    capture_output=True, text=True, check=True)
+                expected = "true" if matrix.publication_contract(version, platform)["companions"] else "false"
                 self.assertEqual(done.stdout.strip(), expected)
 
     def test_release_validation_and_finalization_skip_sdk_only_legs(self) -> None:
-        workflow = (WORKFLOWS / "sdk-release.yml").read_text()
         validation = job_text("sdk-release.yml", "validate-sdk-artifacts")
         finalizer = job_text("sdk-release.yml", "finalize-sdk-release")
         gpu_hold = step_script("sdk-release.yml", "Hold the gpu-runtime archive to the release source")
         rmlui_hold = step_script("sdk-release.yml", "Hold the RmlUi SDK archive to the release source")
         self.assertIn("publication-companions --platform \"$RELEASE_PLATFORM\"", validation)
         self.assertIn("publication-companions --platform \"$RELEASE_PLATFORM\"", gpu_hold)
-        self.assertIn("publication-companions --platform \"$RELEASE_PLATFORM\"", rmlui_hold)
+        self.assertIn("publication-companions --package vellum-rmlui-sdk --platform \"$RELEASE_PLATFORM\"", rmlui_hold)
         self.assertIn("publication-companions --platform \"$platform\"", finalizer)
         self.assertNotIn("if: matrix.platform != 'darwin-x64'", gpu_hold)
         self.assertNotIn("if: matrix.platform != 'darwin-x64'", rmlui_hold)
         self.assertNotIn("[ \"$platform\" = darwin-x64 ]", finalizer)
-        self.assertIn("if [ \"$(python3 -I scripts/sdk_release_matrix.py publication-companions --platform \"$RELEASE_PLATFORM\")\" != true ]; then", workflow)
-        guard = 'publication-companions --platform "$RELEASE_PLATFORM")" != true ]; then'
+        guard = 'if [ "$publish_companion" != true ]; then'
         for text in (gpu_hold, rmlui_hold):
             start = text.index(guard)
             self.assertLess(text.index("exit 0", start), text.index("fi", start))
-        finalizer_guard = 'publication-companions --platform "$platform")" != true ]; then'
-        start = finalizer.index(finalizer_guard)
+        start = finalizer.index(guard)
         self.assertLess(finalizer.index("continue", start), finalizer.index("fi", start))
 
     def test_sdk_source_receipt_preserves_desktop_checks_and_ios_checks(self) -> None:
@@ -2832,7 +2871,7 @@ class IOSSdkReleaseContract(unittest.TestCase):
         # The gpu-runtime and RmlUi companions are built for darwin-arm64 only.
         for platform in (*matrix.IOS_PLATFORMS, *matrix.DESKTOP_RELEASE_LEGS):
             with self.subTest(platform=platform):
-                self.assertEqual(matrix.publication_contract(platform),
+                self.assertEqual(matrix.publication_contract("0.2.11", platform),
                                  {"companions": False, "web_payload": False})
                 rows = matrix.asset_rows(Path("unused"), "0.2.11", [platform])
                 self.assertEqual(set(rows), {
