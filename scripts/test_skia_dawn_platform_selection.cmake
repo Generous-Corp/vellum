@@ -309,6 +309,7 @@ function(_dawn_project name platform lock library expect)
     file(MAKE_DIRECTORY "${_dir}")
     file(WRITE "${_dir}/CMakeLists.txt" "cmake_minimum_required(VERSION 3.25)
 project(dawn_case NONE)
+${ARGN}
 include(\"${CMAKE_CURRENT_LIST_DIR}/../gpu-runtime/cmake/GpuRuntimeDawn.cmake\")
 gpu_runtime_find_dawn(PLATFORM ${platform} LOCK \"${lock}\" LIBRARY \"${library}\")
 if(NOT GPU_RUNTIME_HAS_DAWN OR NOT GPU_RUNTIME_DAWN_LIBRARY STREQUAL \"${library}\")
@@ -335,8 +336,15 @@ endif()
         endif()
     endif()
 endfunction()
-_dawn_project(dawn-windows windows-x64 "${_work}/win-dawn.json" "${_work}/dawn_combined.lib" OK)
-_dawn_project(dawn-linux linux-x64 "${_work}/linux-dawn.json" "${_work}/libdawn_combined.a" OK)
+# A Windows Dawn also links gpu-runtime's exception object: the target in its own
+# build, the file beside the module in a package. The target has to exist only.
+set(_on_windows "set(APPLE FALSE)\nset(WIN32 TRUE)")
+_dawn_project(dawn-windows windows-x64 "${_work}/win-dawn.json" "${_work}/dawn_combined.lib" OK
+    "${_on_windows}\nadd_custom_target(gpu-runtime-windows-std-exceptions)")
+_dawn_project(dawn-windows-no-exception-object windows-x64 "${_work}/win-dawn.json"
+    "${_work}/dawn_combined.lib" "the package lacks .*windows_std_exceptions.obj" "${_on_windows}")
+_dawn_project(dawn-linux linux-x64 "${_work}/linux-dawn.json" "${_work}/libdawn_combined.a" OK
+    "set(APPLE FALSE)\nset(WIN32 FALSE)")
 # A row that locks only the other platform's name finds no digest: the windows
 # lock holds dawn_combined.lib, never libdawn_combined.a.
 _dawn_project(dawn-wrong-digest windows-x64 "${_work}/win.json" "${_work}/dawn_combined.lib"
@@ -496,3 +504,63 @@ foreach(_case IN ITEMS "TRUE|@loader_path;@loader_path/../mirror/lib"
         message(FATAL_ERROR "APPLE=${APPLE} install search path: ${_actual}")
     endif()
 endforeach()
+
+# In a build from source, VellumGpuRuntime::Dawn carries an object of a target
+# built there. A try_compile that requires Dawn must still configure, and a
+# program must still link the object. The control appends the direct
+# $<TARGET_OBJECTS> entry and must fail.
+set(_probe "${_work}/dawn-try-compile")
+file(WRITE "${_probe}/object.cpp" "int from_the_object() { return 0; }\n")
+file(WRITE "${_probe}/dawn.cpp" "int from_dawn() { return 0; }\n")
+file(WRITE "${_probe}/main.cpp" "int from_the_object(); int main() { return from_the_object(); }\n")
+file(WRITE "${_probe}/CMakeLists.txt" [=[
+cmake_minimum_required(VERSION 3.25)
+project(dawn_try_compile LANGUAGES CXX)
+include(CheckCXXSourceCompiles)
+set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+try_compile(_built "${CMAKE_BINARY_DIR}/dawn-library" "${CMAKE_SOURCE_DIR}/dawn.cpp"
+    COPY_FILE "${CMAKE_BINARY_DIR}/fake-dawn${CMAKE_STATIC_LIBRARY_SUFFIX}")
+unset(CMAKE_TRY_COMPILE_TARGET_TYPE)
+if(NOT _built)
+    message(FATAL_ERROR "The stand-in Dawn library did not build")
+endif()
+add_library(gpu-runtime-windows-std-exceptions OBJECT object.cpp)
+# The Windows system libraries the Dawn target names.
+add_library(dxguid INTERFACE IMPORTED GLOBAL)
+add_library(onecore INTERFACE IMPORTED GLOBAL)
+set(APPLE FALSE)
+set(ANDROID FALSE)
+set(WIN32 TRUE)
+include("${DAWN_MODULE}")
+_gpu_runtime_define_dawn(
+    "${CMAKE_BINARY_DIR}/fake-dawn${CMAKE_STATIC_LIBRARY_SUFFIX}" "" stand-in)
+set(CMAKE_REQUIRED_LIBRARIES VellumGpuRuntime::Dawn)
+check_cxx_source_compiles("int main() { return 0; }" DAWN_TRY_COMPILES)
+if(NOT DAWN_TRY_COMPILES)
+    message(FATAL_ERROR "A try_compile that requires Dawn failed")
+endif()
+add_executable(program main.cpp)
+target_link_libraries(program PRIVATE VellumGpuRuntime::Dawn)
+if(CONTROL)
+    set_property(TARGET VellumGpuRuntime::Dawn APPEND PROPERTY INTERFACE_LINK_LIBRARIES
+        "$<TARGET_OBJECTS:gpu-runtime-windows-std-exceptions>")
+    check_cxx_source_compiles("int main() { return 0; }" DAWN_CONTROL_COMPILES)
+endif()
+]=])
+set(_dawn_module "${CMAKE_CURRENT_LIST_DIR}/../gpu-runtime/cmake/GpuRuntimeDawn.cmake")
+foreach(_control IN ITEMS OFF ON)
+    execute_process(COMMAND "${CMAKE_COMMAND}" -S "${_probe}" -B "${_probe}/control-${_control}"
+            "-DDAWN_MODULE=${_dawn_module}" "-DCONTROL=${_control}"
+        RESULT_VARIABLE _result OUTPUT_VARIABLE _output ERROR_VARIABLE _error)
+    if(_control AND (_result EQUAL 0 OR NOT "${_output}${_error}" MATCHES "TARGET_OBJECTS"))
+        message(FATAL_ERROR "The direct TARGET_OBJECTS entry configured: ${_output}${_error}")
+    endif()
+    if(NOT _control AND NOT _result EQUAL 0)
+        message(FATAL_ERROR "A try_compile that requires Dawn: ${_output}${_error}")
+    endif()
+endforeach()
+execute_process(COMMAND "${CMAKE_COMMAND}" --build "${_probe}/control-OFF" --config Debug --target program
+    RESULT_VARIABLE _result OUTPUT_VARIABLE _output ERROR_VARIABLE _error)
+if(NOT _result EQUAL 0)
+    message(FATAL_ERROR "A program that links Dawn lost the object: ${_output}${_error}")
+endif()
