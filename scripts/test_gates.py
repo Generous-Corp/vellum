@@ -374,7 +374,9 @@ class UpstreamCheckoutTest(unittest.TestCase):
         dead.wait()
         left = self.cache / f"checkouts/{dead.pid}.killed"
         live = self.cache / f"checkouts/{os.getpid()}.running"
-        for directory in (left, live):
+        # Process 1 lives and refuses our signals, as every outside process does in a sandbox.
+        foreign = self.cache / "checkouts/1.running"
+        for directory in (left, live, foreign):
             directory.mkdir(parents=True)
         alias = self.cache.parent / "alias"
         alias.symlink_to(self.cache, target_is_directory=True)
@@ -387,7 +389,7 @@ class UpstreamCheckoutTest(unittest.TestCase):
         self.assertTrue((self.cache / "pulp-src.lock").is_file())
         self.assertFalse((self.cache / "pulp-src/.lock").exists())
         # Nothing is left behind but what a live run still uses.
-        self.assertEqual(list((self.cache / "checkouts").iterdir()), [live])
+        self.assertEqual(set((self.cache / "checkouts").iterdir()), {live, foreign})
 
     def test_two_bare_repositories_each_keep_their_own_commit(self) -> None:
         text = (SCRIPTS / "gates.sh").read_text(encoding="utf-8")

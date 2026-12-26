@@ -17,6 +17,9 @@ The archive is fetched from Kitware's GitHub release, never from a URL the lock
 supplies, and is used only when its bytes match the locked digest. A cached
 copy is hashed again on every use, so a stale or planted file is replaced, not
 trusted. The unpacked CMake must then report the locked version.
+
+scripts/build_sdk_artifact.py builds the arm64 and Intel macOS SDKs with it too:
+they come from different hosts and are joined into the universal SDK.
 """
 
 from __future__ import annotations

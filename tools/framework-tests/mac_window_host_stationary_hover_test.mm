@@ -5,6 +5,7 @@
 
 #include "framework_test.hpp"
 
+#include <vellum/view/frame_clock.hpp>
 #include <vellum/view/view.hpp>
 #include <vellum/view/window_host.hpp>
 
@@ -205,6 +206,62 @@ FRAMEWORK_TEST(a_layout_callback_that_destroys_the_host_ends_the_draw) {
 #ifndef CPU_HOVER_TEST_ASAN
     CHECK(g_watched_block_kept);
 #endif
+}
+
+// The window's timers run its frame callbacks and its idle callback. Either
+// may close the window, and the timer then touches nothing of it.
+void close_window_from_timer(bool idle) {
+    [NSApplication sharedApplication];
+    View root;
+    WindowOptions options;
+    options.title = "closed by a callback";
+    options.width = 200;
+    options.height = 100;
+    options.use_gpu = false;
+    options.initially_hidden = true;
+    std::unique_ptr<WindowHost> host = WindowHost::create(root, options);
+    CHECK(host != nullptr);
+    if (!host) return;
+    bool closed = false;
+    int later = 0;
+    const auto close = [&] {
+        g_watched_block = dynamic_cast<void*>(host.get());
+        g_watched_block_kept = false;
+        g_keep_freed_blocks = true;
+        host.reset();
+        closed = true;
+    };
+    @autoreleasepool {
+        if (idle) {
+            host->set_idle_callback(close);
+        } else {
+            FrameClock* clock = root.frame_clock();
+            CHECK(clock != nullptr);
+            if (!clock) return;
+            clock->subscribe([&](float) { close(); return true; });
+            clock->subscribe([&](float) { ++later; return true; });
+            // The timer starts with the next event the view takes.
+            NSView* content = (__bridge NSView*)host->native_content_view_handle();
+            [content mouseExited:moved_at(content, 50, 50)];
+        }
+    }
+    NSDate* give_up = [NSDate dateWithTimeIntervalSinceNow:10];
+    while (!closed && give_up.timeIntervalSinceNow > 0)
+        [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:give_up];
+    g_keep_freed_blocks = false;
+    CHECK(closed);
+    CHECK(later == 0);
+#ifndef CPU_HOVER_TEST_ASAN
+    CHECK(g_watched_block_kept);
+#endif
+}
+
+FRAMEWORK_TEST(a_frame_callback_may_close_the_window) {
+    close_window_from_timer(/*idle=*/false);
+}
+
+FRAMEWORK_TEST(an_idle_callback_may_close_the_window) {
+    close_window_from_timer(/*idle=*/true);
 }
 
 } // namespace

@@ -1,0 +1,10 @@
+{
+  "change": "added",
+  "framework_blob": null,
+  "framework_path": "framework/core/view/include/vellum/view/host_window_scale.hpp",
+  "origin": "native",
+  "pulp_commits": [],
+  "pulp_path": null,
+  "reason": "The size and scale of a native window measured in physical pixels, and its conversion to logical units. Written for Vellum's Windows and X11 hosts.",
+  "target": null
+}

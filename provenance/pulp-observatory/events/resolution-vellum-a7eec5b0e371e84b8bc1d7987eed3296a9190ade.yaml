@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-a7eec5b0e371e84b8bc1d7987eed3296a9190ade",
+  "kind": "resolution",
+  "created_at": "2026-12-25T09:02:49Z",
+  "resolves": "vellum-a7eec5b0e371e84b8bc1d7987eed3296a9190ade",
+  "disposition": "superseded",
+  "rationale": "Merge of main (a8590e461386a9de4f16f8ea4de9ca491e1fa3a0) into a branch. `git show --remerge-diff` is empty, so the merge has no change of its own. Nine of the ten mapped files are byte for byte main's; authoring/design_pipeline/CMakeLists.txt is the automatic merge of both sides. The commits behind them have their own events, all classified: 506d69df1, 459d3da81, f37d0d1f4, 725eb1b43 and 889f179d6 ported, 6e84cb220 framework-only. Reason derived on 2026-12-25 from the commit. Classified by the Vellum lead under the owner's general approval of 2026-12-25. Any later resolution overrides it.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "a7eec5b0e371e84b8bc1d7987eed3296a9190ade"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 5
+}
