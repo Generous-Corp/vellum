@@ -7,6 +7,30 @@
 #include <iostream>
 #include <vector>
 
+// Exercise the visible-host scheduling decision without ordering a test
+// window onto the developer's desktop. A request is not proof of presentation.
+@interface VellumFrameTestWindow : NSWindow
+@property(nonatomic) BOOL simulateVisibleHost;
+@end
+
+@implementation VellumFrameTestWindow
+- (BOOL)isVisible { return self.simulateVisibleHost || [super isVisible]; }
+- (NSWindowOcclusionState)occlusionState {
+    return self.simulateVisibleHost ? NSWindowOcclusionStateVisible : [super occlusionState];
+}
+@end
+
+@interface VellumFrameTestLayer : CAMetalLayer
+@property(nonatomic) NSUInteger requests;
+@end
+
+@implementation VellumFrameTestLayer
+- (id<CAMetalDrawable>)nextDrawable {
+    self.requests += 1;
+    return [super nextDrawable];
+}
+@end
+
 int main() {
     @autoreleasepool {
         NSString* directory = [NSTemporaryDirectory()
@@ -132,6 +156,58 @@ int main() {
                 std::cerr << "A removed input retained focus after key release\n";
                 return 1;
             }
+        }
+
+        @autoreleasepool {
+            const auto frame = NSMakeRect(0, 0, 100, 60);
+            auto* host = [[VellumFrameTestWindow alloc]
+                initWithContentRect:frame styleMask:NSWindowStyleMaskBorderless
+                            backing:NSBackingStoreBuffered defer:NO];
+            host.releasedWhenClosed = NO;
+            NSView* container = [[NSView alloc] initWithFrame:frame];
+            host.contentView = container;
+            std::string failure;
+            NSView* replacement = vellum::app_host::create_application_view(
+                frame, path.fileSystemRepresentation, R"({"pressure":0.5})", {}, failure);
+            if (!replacement) {
+                std::cerr << "could not construct replacement view: " << failure << '\n';
+                return 1;
+            }
+            auto* original = static_cast<CAMetalLayer*>(replacement.layer);
+            auto* layer = [VellumFrameTestLayer layer];
+            layer.device = original.device;
+            layer.pixelFormat = original.pixelFormat;
+            layer.framebufferOnly = original.framebufferOnly;
+            replacement.layer = layer;
+            [container addSubview:replacement];
+            if (layer.requests != 0) {
+                std::cerr << "an unordered host acquired a drawable during attachment\n";
+                return 1;
+            }
+            [replacement removeFromSuperview];
+            host.simulateVisibleHost = YES;
+            [container addSubview:replacement];
+            if (layer.requests != 1) {
+                std::cerr << "reattached view deferred its first drawable until a later tick\n";
+                return 1;
+            }
+            [replacement removeFromSuperview];
+            NSView* fresh = vellum::app_host::create_application_view(
+                frame, path.fileSystemRepresentation, R"({"pressure":0.7})", {}, failure);
+            if (!fresh) return 1;
+            auto* cold = [VellumFrameTestLayer layer];
+            cold.device = original.device;
+            cold.pixelFormat = original.pixelFormat;
+            cold.framebufferOnly = original.framebufferOnly;
+            fresh.layer = cold;
+            [container addSubview:fresh];
+            if (cold.requests != 1) {
+                std::cerr << "new view deferred its first drawable until a later tick\n";
+                return 1;
+            }
+            host.simulateVisibleHost = NO;
+            [fresh removeFromSuperview];
+            [host close];
         }
 
         std::vector<std::string> observed;

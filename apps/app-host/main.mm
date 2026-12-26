@@ -1019,6 +1019,18 @@ bool drag_node(JsApplication& application, RenderedApplication& rendered,
     return YES;
 }
 
+- (void)startFramesAfterAttachment {
+    [self startFrames];
+    // A host can replace a view in an already visible window. Submit the
+    // new layer's first frame before AppKit commits that replacement. The
+    // normal tick handles idle suspension, animation and failed-frame retries.
+    if (_embedded && self.window.isVisible &&
+        (self.window.occlusionState & NSWindowOcclusionStateVisible) &&
+        !self.isHiddenOrHasHiddenAncestor && !NSIsEmptyRect(self.bounds)) {
+        [self frameTick:nil];
+    }
+}
+
 - (void)viewDidMoveToWindow {
     [super viewDidMoveToWindow];
     [NSNotificationCenter.defaultCenter removeObserver:self
@@ -1034,6 +1046,7 @@ bool drag_node(JsApplication& application, RenderedApplication& rendered,
     self.window.acceptsMouseMovedEvents = YES;
     if (_surface) {
         [self updateSurfaceForGeometryChange];
+        [self startFramesAfterAttachment];
         return;
     }
     CAMetalLayer* layer = static_cast<CAMetalLayer*>(self.layer);
@@ -1064,7 +1077,11 @@ bool drag_node(JsApplication& application, RenderedApplication& rendered,
     __weak VellumApplicationView* weakSelf = self;
     _driver->set_wake([weakSelf] {
         dispatch_async(dispatch_get_main_queue(), ^{
-            [weakSelf startFrames];
+            VellumApplicationView* owner = weakSelf;
+            // Attachment may already have consumed this wake.
+            if (owner != nil && owner->_driver && owner->_driver->frame_requested()) {
+                [owner startFrames];
+            }
         });
     });
     _driver->set_reduced_motion(
@@ -1080,7 +1097,7 @@ bool drag_node(JsApplication& application, RenderedApplication& rendered,
         owner->_driver->set_reduced_motion(
             NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion);
     }];
-    [self startFrames];
+    [self startFramesAfterAttachment];
 }
 
 - (void)mouseDown:(NSEvent*)event {
