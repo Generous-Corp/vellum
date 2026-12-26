@@ -1150,6 +1150,17 @@ def _computed_box_shadow(layer: str) -> dict[str, Any] | None:
     return shadow
 
 
+def _quantized_circle(computed: dict[str, str], box: tuple[float, ...]) -> bool:
+    # A rotated square can span one more Blink layout unit on one axis.
+    # Limit this to circles at least one CSS pixel across, where a single
+    # unit cannot account for a substantial fraction of the diameter.
+    unit = 1 / 64
+    smaller, larger = sorted(box[2:4])
+    return (smaller >= 1 and smaller % unit == 0 and larger - smaller == unit
+            and all(_computed_length(computed.get(f"border-{corner}-radius", ""), "%") == 50
+                    for corner, _ in _BOX_CORNERS))
+
+
 def _lower_computed_material(node: dict[str, Any], computed: dict[str, str],
                              box: tuple[float, ...] | None) -> None:
     properties = node["properties"]
@@ -1238,7 +1249,8 @@ def _lower_computed_material(node: dict[str, Any], computed: dict[str, str],
         if radius is None and box:
             percent = _computed_length(value, "%")
             if percent is not None:
-                if not math.isclose(box[2], box[3], rel_tol=0.0, abs_tol=1e-6):
+                if (not math.isclose(box[2], box[3], rel_tol=0.0, abs_tol=1e-6)
+                        and not _quantized_circle(computed, box)):
                     raise BackendFailure(
                         f"percentage border radius {css} is elliptical on a non-square box",
                         status="unsupported_material", exit_code=4,
