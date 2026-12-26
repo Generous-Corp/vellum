@@ -114,6 +114,82 @@ FRAMEWORK_TEST(browser_baselines_follow_the_grid_that_measured_the_text) {
 #endif
 }
 
+FRAMEWORK_TEST(captured_lines_use_independent_baselines_and_selection_boxes) {
+#if defined(__APPLE__)
+    const std::string family = "Helvetica Neue";
+    const auto face = vellum::canvas::resolved_face_identity(
+        family, 700, vellum::canvas::FontSlant::Normal, 15);
+    require(!face.empty());
+    for (bool styled : {false, true}) {
+        Label label("FirstSecond");
+        label.set_bounds({0, 14.25f, 160, 62});
+        label.set_font_family(family);
+        label.set_font_size(15);
+        label.set_font_weight(700);
+        if (styled) {
+            vellum::canvas::AttributedString runs;
+            for (const auto* text : {"First", "Sec", "ond"}) {
+                vellum::canvas::TextSpan span;
+                span.font_family = family;
+                span.font_size = 15;
+                span.font_weight = 700;
+                span.text = text;
+                runs.append(std::move(span));
+            }
+            label.set_attributed_string(std::move(runs));
+        } else {
+            label.set_selection_policy(Label::SelectionPolicy::always);
+            label.set_selection_highlight(5, 11);
+        }
+        // The first two frame-relative baselines round in opposite directions.
+        // A taller second box also has a different amount of half-leading.
+        for (float height : {18.0f, 20.0f}) {
+            label.set_cached_line_boxes({{0, 0, 80, 18, 0, 5},
+                                         {0, 18.5f, 80, height, 5, 6}}, 160, face, true);
+            // Switching the snap mode reuses the cached line breaks. Count
+            // the initial selection and both paints together.
+            Label::reset_line_break_path_counts();
+            for (bool snap : {true, false}) {
+                label.set_cached_line_metrics({15, 3}, snap);
+                vellum::canvas::RecordingCanvas canvas;
+                label.paint(canvas);
+                const auto paths = Label::line_break_path_counts();
+                require(paths.cached > 0 && paths.reflowed == 0 && paths.uncached == 0);
+                std::vector<float> painted;
+                int bands = 0;
+                for (const auto& cmd : canvas.commands()) {
+                    if (cmd.type == vellum::canvas::DrawCommand::Type::fill_text)
+                        painted.push_back(14.25f + cmd.f[1]);
+                    if (cmd.type == vellum::canvas::DrawCommand::Type::fill_rect) {
+                        ++bands;
+                        CHECK(cmd.f[1] == 18.5f);
+                        CHECK(cmd.f[3] == height);
+                    }
+                }
+                require(painted.size() == (styled ? 3u : 2u));
+                CHECK(painted[0] == (snap ? 29.0f : 29.25f));
+                const float second = (snap ? 48.0f : 47.75f) + (height - 18.0f) * 0.5f;
+                CHECK(painted[1] == second);
+                CHECK(painted.back() == second);
+                if (!styled) {
+                    const auto layout = label.selectable_layout();
+                    require(layout.measured && layout.lines.size() == 2);
+                    CHECK(layout.lines[0].top == 0.0f);
+                    CHECK(layout.lines[0].height == 18.0f);
+                    CHECK(layout.lines[1].top == 18.5f);
+                    CHECK(layout.lines[1].height == height);
+                    CHECK(layout.lines[1].start_utf8 == 5);
+                    CHECK(layout.lines[1].end_utf8 == 11);
+                    CHECK(bands == 1);
+                }
+            }
+        }
+    }
+#else
+    SKIP("The captured Helvetica Neue face needs macOS.");
+#endif
+}
+
 namespace {
 // A trivial custom control used to prove the Tier-3 factory dispatch.
 struct TestCustomControl : vellum::view::View {};

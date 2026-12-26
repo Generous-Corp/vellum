@@ -672,12 +672,12 @@ private:
     void paint_decoration_(canvas::Canvas& canvas, float x, float width,
                            float baseline, float font_size,
                            const canvas::Color& color);
+    struct CapturedLines;
     void paint_attributed_lines_(canvas::Canvas& canvas,
                                  const canvas::ShapedLayout& layout,
-                                 float baseline_y, float line_height,
-                                 int visible_lines, bool append_ellipsis,
-                                 bool single_line_ellipsis,
-                                 bool captured_positions);
+                                 float baseline_y, int visible_lines,
+                                 bool append_ellipsis, bool single_line_ellipsis,
+                                 const CapturedLines* captured);
     LabelAlign
     resolve_effective_align_() const; ///< text-align cascade (auto/match-parent resolved)
     bool has_own_font_size_ = false;

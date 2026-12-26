@@ -1616,13 +1616,31 @@ void Label::paint_decoration_(canvas::Canvas& canvas, float x, float width,
     canvas.stroke_line(x, y, x + width, y);
 }
 
+// Resolve each baseline in the captured frame. Rounding a first baseline
+// and adding line spacing loses the fractional position of later lines.
+struct Label::CapturedLines {
+    float frame_y;
+    float text_height;
+    float ascent;
+    std::optional<float> descent;
+    std::optional<LineMetrics> metrics;
+    bool snap_to_css_grid;
+
+    float baseline(const canvas::ShapedLayout::Line& line) const {
+        const float offset = metrics || descent
+            ? captured_baseline_offset(line.height, descent.value_or(0.0f), metrics)
+            : (line.height - text_height) * 0.5f + ascent;
+        if (metrics && !snap_to_css_grid)
+            return line.y + offset;
+        return captured_baseline(line.y, offset, frame_y);
+    }
+};
+
 void Label::paint_attributed_lines_(canvas::Canvas& canvas,
                                     const canvas::ShapedLayout& layout,
-                                    float baseline_y, float line_height,
-                                    int visible_lines,
-                                    bool append_ellipsis,
-                                    bool single_line_ellipsis,
-                                    bool captured_positions) {
+                                    float baseline_y, int visible_lines,
+                                    bool append_ellipsis, bool single_line_ellipsis,
+                                    const CapturedLines* captured) {
     const auto resolved_runs = resolved_attributed_string();
     const auto& spans = resolved_runs.spans();
     if (spans.empty()) return;
@@ -1645,7 +1663,7 @@ void Label::paint_attributed_lines_(canvas::Canvas& canvas,
                               fragment.text, 0.0f});
         }
 
-        const float available_width = captured_positions
+        const float available_width = captured
             ? std::max(0.0f, bounds().width - line.x_offset) : bounds().width;
         const bool needs_ellipsis =
             (append_ellipsis && emitted + 1 == visible_lines) ||
@@ -1702,8 +1720,8 @@ void Label::paint_attributed_lines_(canvas::Canvas& canvas,
             painted.push_back({&style, kEllipsis, painted_line_width});
         }
 
-        float x = captured_positions ? line.x_offset : 0.0f;
-        if (!captured_positions) {
+        float x = captured ? line.x_offset : 0.0f;
+        if (!captured) {
             switch (resolve_effective_align_()) {
                 case LabelAlign::center:
                     x += (bounds().width - painted_line_width) * 0.5f;
@@ -1716,6 +1734,9 @@ void Label::paint_attributed_lines_(canvas::Canvas& canvas,
             }
         }
 
+        const float fragment_baseline = captured
+            ? captured->baseline(line)
+            : baseline_y + line.y + line.ascent - layout.lines.front().ascent;
         for (const auto& fragment : painted) {
             const auto& style = *fragment.style;
             const std::string family = style.font_family.empty()
@@ -1726,12 +1747,6 @@ void Label::paint_attributed_lines_(canvas::Canvas& canvas,
                                  style.letter_spacing);
             canvas.set_fill_color({style.color.r, style.color.g,
                                    style.color.b, style.color.a});
-            const float fragment_baseline = captured_positions
-                ? baseline_y + line.y -
-                      (layout.lines.empty() ? 0.0f
-                                            : layout.lines.front().y)
-                : baseline_y + line.y + line.ascent -
-                      (layout.lines.empty() ? 0.0f : layout.lines.front().ascent);
             canvas.fill_text(fragment.text, x, fragment_baseline);
             const float painted_width = fragment.width;
             auto paint_span_decoration = [&] {
@@ -2257,18 +2272,7 @@ void Label::paint_text_(canvas::Canvas& canvas, Rect text_box) {
             ? 0.0f
             : (first_line_box_h - single_line_ink_height) * 0.5f;
     float baseline_y;
-    float captured_root_y = 0.0f;
-    float captured_offset = 0.0f;
-    const auto captured_line_baseline = [&](float line_top) {
-        if (cached_line_metrics_ && !snap_cached_baseline_to_css_grid_)
-            return line_top + captured_offset;
-        return captured_baseline(line_top, captured_offset, captured_root_y);
-    };
-    // Where a selection band sits relative to the baseline. A captured line
-    // overrides both with the run rect Chromium reported, so the band covers
-    // the box the text was laid out in rather than the worst-case glyph extent.
-    float selection_ascent = first_line_ascent;
-    float selection_height = single_line_text_height;
+    std::optional<CapturedLines> captured;
     switch (vertical_align_) {
         case canvas::TextVerticalAlign::top:
             baseline_y = pad.top + first_half_leading + first_line_ascent;
@@ -2307,17 +2311,11 @@ void Label::paint_text_(canvas::Canvas& canvas, Rect text_box) {
             if (fm.real)
                 css_descent = fm.typographic_descent;
         }
-        if (cached_line_metrics_ || css_descent) {
-            captured_offset = captured_baseline_offset(
-                first_line.height, css_descent.value_or(0.0f), cached_line_metrics_);
-        } else {
-            captured_offset =
-                (first_line.height - single_line_text_height) * 0.5f + first_line_ascent;
-        }
-        captured_root_y = captured_frame_y(*this) + (has_own_text_box() ? own_text_box().y : 0.0f);
-        baseline_y = captured_line_baseline(first_line.y);
-        selection_ascent = baseline_y - first_line.y;
-        selection_height = first_line.height;
+        captured = CapturedLines{
+            captured_frame_y(*this) + (has_own_text_box() ? own_text_box().y : 0.0f),
+            single_line_text_height, first_line_ascent, css_descent,
+            cached_line_metrics_, snap_cached_baseline_to_css_grid_};
+        baseline_y = captured->baseline(first_line);
     }
 
     // text-align cascade with `auto` + `match-parent` fully resolved. Shared
@@ -2398,8 +2396,9 @@ void Label::paint_text_(canvas::Canvas& canvas, Rect text_box) {
         if (draw_text != display_text && selectable_line.ends_with(kEllipsis)) {
             selectable_line.resize(selectable_line.size() - std::string_view(kEllipsis).size());
         }
-        paint_selection_line_(canvas, selectable_line, draw_x, baseline_y - selection_ascent,
-                              selection_height,
+        paint_selection_line_(canvas, selectable_line, draw_x,
+                              captured ? shaped_layout->lines.front().y : baseline_y - first_line_ascent,
+                              captured ? shaped_layout->lines.front().height : single_line_text_height,
                               /*source_start=*/0, text_color, vertical);
         canvas.fill_text(draw_text, draw_x, baseline_y);
         decorate_plain(draw_text, draw_x, baseline_y,
@@ -2420,13 +2419,13 @@ void Label::paint_text_(canvas::Canvas& canvas, Rect text_box) {
         int emitted = 0;
 
         if (use_shaper_wrap && has_attributed_) {
-            paint_attributed_lines_(canvas, *shaped_layout, baseline_y, lh,
+            paint_attributed_lines_(canvas, *shaped_layout, baseline_y,
                                     visible_lines, need_ellipsis,
                                     text_overflow_ellipsis() &&
                                         shaped_layout->line_count == 1 &&
                                         shaped_layout->lines.front().width >
                                             text_box.width,
-                                    captured_cache_usable);
+                                    captured ? &*captured : nullptr);
         } else if (use_shaper_wrap) {
             // Shaped-layout iteration path. TextShaper already split
             // display_text into shaped_layout.lines using the active
@@ -2441,10 +2440,7 @@ void Label::paint_text_(canvas::Canvas& canvas, Rect text_box) {
                 if (need_ellipsis && (emitted + 1 == visible_lines)) {
                     line.append("\xe2\x80\xa6");
                 }
-                const float line_baseline =
-                    captured_cache_usable
-                        ? captured_line_baseline(shaped_line.y)
-                        : y;
+                const float line_baseline = captured ? captured->baseline(shaped_line) : y;
                 // Map the shaped line back to its origin in `display_text`.
                 // The shaper drops the whitespace it broke at, so byte spans
                 // are not contiguous and cannot be accumulated from line
@@ -2457,8 +2453,8 @@ void Label::paint_text_(canvas::Canvas& canvas, Rect text_box) {
                     const int src =
                         static_cast<int>(found == std::string::npos ? source_cursor : found);
                     paint_selection_line_(canvas, shaped_line.text, x + shaped_line.x_offset,
-                                          line_baseline - selection_ascent,
-                                          captured_cache_usable ? shaped_line.height : lh, src,
+                                          captured ? shaped_line.y : line_baseline - first_line_ascent,
+                                          captured ? shaped_line.height : lh, src,
                                           text_color, vertical);
                     source_cursor = static_cast<std::size_t>(src) + shaped_line.text.size();
                 }
