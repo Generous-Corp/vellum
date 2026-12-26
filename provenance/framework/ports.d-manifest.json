@@ -77,6 +77,7 @@
     "provenance/framework/ports.d/preset_program_map.cpp~01877901~2.json": "d8fb74ca53537ff1be4616c9e3bae1d35675ad6cdf1a3697fe51dc06f0233073",
     "provenance/framework/ports.d/reload_autocaps.hpp~63945e50~1.json": "a4de7ef87d1682ba81c0402f07fb8e8b0d262ae4bfee265f62260f4f70ccf9c2",
     "provenance/framework/ports.d/reload_capabilities.hpp~6c519935~1.json": "e7ed78c800cd734d73d59765070afa2f7ca135d872fc1775f29b2143acff1159",
+    "provenance/framework/ports.d/resource_counters.cpp~64d4e394~1.json": "d1615c0cea8ff981e8c3e1c5195aa995bbb49c42b97de07fcee17b8cb598af2b",
     "provenance/framework/ports.d/screenshot_skia.cpp~b4884005~1.json": "806dfe3dd4d401992f714271488c34cd7c3e694a2193c590f45cb10c3d88f08e",
     "provenance/framework/ports.d/skia_chromium_raw_ptr_compat.cpp~0e3f90e3~1.json": "43295daa6531aef7311b26afc005a32e6767dc656d574f2e9d6179ba1c8cd5e8",
     "provenance/framework/ports.d/test_visibility.hpp~032d6bbe~1.json": "1cc7c5a3911d33ef419af53071d7bf6ce60be42aad06b760c79b95f31574112b",

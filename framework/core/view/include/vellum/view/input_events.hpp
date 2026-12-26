@@ -133,6 +133,20 @@ struct MouseEvent {
     /// which is how their deltas have always been treated.
     bool scroll_precise = true;
 
+    /// Pixels one wheel line scrolls. This is Chromium's
+    /// kScrollbarPixelsPerCocoaTick (ui/events/cocoa/cocoa_event_utils.h),
+    /// which multiplies the accelerated delta: a slow macOS notch of 0.1 lines
+    /// moves 4 pixels and a fast spin moves many lines at once.
+    static constexpr float kScrollPixelsPerLine = 40.0f;
+
+    /// The wheel delta in pixels, for a view that scrolls its content. Precise
+    /// deltas are pixels already and pass through unchanged.
+    float scroll_pixels_x() const { return scroll_delta_x * scroll_pixels_per_unit(); }
+    float scroll_pixels_y() const { return scroll_delta_y * scroll_pixels_per_unit(); }
+    float scroll_pixels_per_unit() const {
+        return scroll_precise ? 1.0f : kScrollPixelsPerLine;
+    }
+
     bool isShiftDown() const  { return (modifiers & kModShift) != 0; }
     bool isCtrlDown() const   { return (modifiers & kModCtrl) != 0; }
     bool isAltDown() const    { return (modifiers & kModAlt) != 0; }

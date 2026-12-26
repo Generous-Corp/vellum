@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import {
     cpSync,
     mkdirSync,
@@ -8,7 +9,7 @@ import {
     writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import vm from 'node:vm';
@@ -180,14 +181,154 @@ test('source-map loading fails closed for missing and malformed maps', async () 
     }
 });
 
+function externalMap({ projectRoot, mapPath, sources, sourceContent = 'export const value = 1;\n' }) {
+    return normalizeSourceMap({
+        version: 3,
+        sources,
+        sourcesContent: sources.map(() => sourceContent),
+        names: [],
+        mappings: sources.map(() => 'AAAA').join(';'),
+    }, { mapPath, projectRoot, packageRoot });
+}
+
+test('external source identities are independent of output depth and relocation', () => {
+    const first = mkdtempSync(join(tmpdir(), 'vellum-source-map-relocation-a-'));
+    const second = mkdtempSync(join(tmpdir(), 'vellum-source-map-relocation-b-'));
+    try {
+        const normalized = [first, second].map((root) => {
+            const projectRoot = join(root, 'consumer');
+            const source = join(root, 'ui', 'preset_strip.mjs');
+            const mapPaths = [
+                join(projectRoot, 'build/app.js.map'),
+                join(projectRoot, 'deep/nested/build/app.js.map'),
+            ];
+            return mapPaths.map((mapPath) => externalMap({
+                projectRoot,
+                mapPath,
+                sources: [relative(dirname(mapPath), source)],
+            }).sources[0]);
+        });
+
+        assert.equal(normalized[0][0], normalized[0][1]);
+        assert.equal(normalized[0][0], normalized[1][0]);
+        const windowsStyle = externalMap({
+            projectRoot: join(first, 'consumer'),
+            mapPath: join(first, 'build/app.js.map'),
+            sources: ['..\\ui\\preset_strip.mjs'],
+        }).sources[0];
+        assert.equal(windowsStyle, normalized[0][0]);
+        assert.match(normalized[0][0], /^vellum:\/\/external\/[0-9a-f]{64}\/preset_strip\.mjs$/);
+        assert.equal(normalized[0][0].includes(first), false);
+        assert.equal(normalized[0][0].includes(second), false);
+    } finally {
+        rmSync(first, { recursive: true, force: true });
+        rmSync(second, { recursive: true, force: true });
+    }
+});
+
+test('external sources with the same basename remain distinct even with equal contents', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'vellum-source-map-collision-'));
+    try {
+        const projectRoot = join(directory, 'consumer');
+        const mapPath = join(projectRoot, 'build/app.js.map');
+        const first = join(directory, 'ui-one', 'preset_strip.mjs');
+        const second = join(directory, 'ui-two', 'preset_strip.mjs');
+        const normalized = externalMap({
+            projectRoot,
+            mapPath,
+            sources: [relative(dirname(mapPath), first), relative(dirname(mapPath), second)],
+        });
+
+        assert.equal(normalized.sources[0].endsWith('/preset_strip.mjs'), true);
+        assert.equal(normalized.sources[1].endsWith('/preset_strip.mjs'), true);
+        assert.notEqual(normalized.sources[0], normalized.sources[1]);
+        assert.equal(normalized.sources[0].includes(directory), false);
+        assert.equal(normalized.sources[1].includes(directory), false);
+    } finally {
+        rmSync(directory, { recursive: true, force: true });
+    }
+});
+
+test('a genuine external source change still changes the normalized map digest', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'vellum-source-map-digest-'));
+    try {
+        const projectRoot = join(directory, 'consumer');
+        const mapPath = join(projectRoot, 'build/app.js.map');
+        const source = join(directory, 'ui', 'preset_strip.mjs');
+        const sourcePath = relative(dirname(mapPath), source);
+        const first = externalMap({ projectRoot, mapPath, sources: [sourcePath] });
+        const second = externalMap({
+            projectRoot,
+            mapPath,
+            sources: [sourcePath],
+            sourceContent: 'export const value = 2;\n',
+        });
+        const digest = (value) => createHash('sha256')
+            .update(JSON.stringify(value)).digest('hex');
+        assert.notEqual(digest(first), digest(second));
+    } finally {
+        rmSync(directory, { recursive: true, force: true });
+    }
+});
+
+test('the imported-design virtual source stays stable at every output depth', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'vellum-source-map-virtual-'));
+    try {
+        const projectRoot = join(directory, 'consumer');
+        const entry = join(projectRoot, 'src/main.tsx');
+        const design = join(projectRoot, 'generated/main.materialized.json');
+        const bindings = join(projectRoot, 'generated/main.bindings.json');
+        const script = resolve(packageRoot, 'scripts/build-project.mjs');
+        mkdirSync(dirname(entry), { recursive: true });
+        mkdirSync(dirname(design), { recursive: true });
+        writeFileSync(join(projectRoot, 'app.toml'), '[app]\nentry = "src/main.tsx"\n');
+        writeFileSync(entry, [
+            "import { Design, mount } from '@vellum/ui';",
+            "import { importedDesign } from '@vellum/imported';",
+            'mount(() => Design({ document: importedDesign }));',
+            '',
+        ].join('\n'));
+        writeFileSync(design, JSON.stringify({
+            source: { key: 'main', revision: 'virtual-map' },
+            root: { id: 'main/root', kind: 'view', properties: {}, children: [] },
+        }));
+        writeFileSync(bindings, '{}');
+
+        const outputs = ['build/app.js', 'deep/nested/build/app.js'].map((path) => {
+            const output = join(projectRoot, path);
+            const built = spawnSync(process.execPath, [script, entry, output, design], {
+                cwd: projectRoot,
+                encoding: 'utf8',
+            });
+            assert.equal(built.status, 0, built.stderr);
+            return {
+                bundle: readFileSync(output),
+                map: readFileSync(`${output}.map`, 'utf8'),
+            };
+        });
+        const virtualSource = 'vellum://external/vellum-imported%3A%40vellum%2Fimported';
+        for (const output of outputs) assert.equal(output.map.includes(virtualSource), true);
+        assert.equal(outputs[0].map, outputs[1].map);
+        assert.equal(
+            createHash('sha256').update(outputs[0].bundle).digest('hex'),
+            createHash('sha256').update(outputs[1].bundle).digest('hex'),
+        );
+    } finally {
+        rmSync(directory, { recursive: true, force: true });
+    }
+});
+
 test('blanking SDK install-path comments preserves generated line geometry', () => {
     const posix = '// ../lib/vellum-installs/0.1.0-test-abc/ui/src/runtime.js';
     const windows = '// ..\\lib\\vellum-installs\\0.1.0-test-abc\\ui\\src\\design.js';
+    const sourceCheckout = '// ../vellum-source-v0213/packages/vellum-ui/src/services.js';
     const bundle = [
         posix,
         'var runtime = 1;',
         windows,
         'var design = 2;',
+        sourceCheckout,
+        'var service = 3;',
         '// src/App.tsx',
         '// an authored comment mentioning vellum-installs in prose',
         'export { runtime, design };',
@@ -201,9 +342,11 @@ test('blanking SDK install-path comments preserves generated line geometry', () 
     assert.equal(after.length, before.length);
     assert.equal(blanked.includes('vellum-installs/0.1.0-test-abc'), false);
     assert.equal(blanked.includes('vellum-installs\\0.1.0-test-abc'), false);
+    assert.equal(blanked.includes('packages/vellum-ui/src/services.js'), false);
     assert.equal(after[0], '');
     assert.equal(after[2], '');
-    for (const index of [1, 3, 4, 5, 6, 7]) {
+    assert.equal(after[4], '');
+    for (const index of [1, 3, 5, 6, 7, 8, 9]) {
         assert.equal(after[index], before[index]);
     }
 });
@@ -310,6 +453,52 @@ for (const format of ['iife', 'esm']) {
             }
         } finally {
             rmSync(prefix, { recursive: true, force: true });
+            if (fixture) removeFixture(fixture);
+        }
+    });
+}
+
+for (const format of ['iife', 'esm']) {
+    test(`a real ${format} bundle is stable when the SDK source checkout moves`, () => {
+        const directory = mkdtempSync(join(tmpdir(), 'vellum-sdk-source-relocation-'));
+        let fixture;
+        try {
+            const checkouts = ['sdk-a', 'sdk-b'].map((name) => {
+                const destination = join(directory, name, 'packages/vellum-ui');
+                mkdirSync(dirname(destination), { recursive: true });
+                cpSync(packageRoot, destination, { recursive: true });
+                return destination;
+            });
+            fixture = prepareFixture();
+            const extension = format === 'esm' ? 'mjs' : 'js';
+            const outputs = checkouts.map((checkout, index) => {
+                const output = join(fixture, `sdk-output-${index}/app.${extension}`);
+                const built = spawnSync(
+                    process.execPath,
+                    [join(checkout, 'scripts/build-project.mjs'),
+                        join(fixture, 'src/App.tsx'), output],
+                    {
+                        cwd: fixture,
+                        encoding: 'utf8',
+                        env: { ...process.env, VELLUM_BUILD_FORMAT: format },
+                    },
+                );
+                assert.equal(built.status, 0, built.stderr);
+                return {
+                    bundle: readFileSync(output),
+                    map: readFileSync(`${output}.map`, 'utf8'),
+                };
+            });
+            assert.deepEqual(outputs[0].bundle, outputs[1].bundle);
+            assert.deepEqual(outputs[0].map, outputs[1].map);
+            for (const output of outputs) {
+                assert.equal(output.bundle.includes('sdk-a/packages/vellum-ui'), false);
+                assert.equal(output.bundle.includes('sdk-b/packages/vellum-ui'), false);
+                assert.equal(output.map.includes('sdk-a/packages/vellum-ui'), false);
+                assert.equal(output.map.includes('sdk-b/packages/vellum-ui'), false);
+            }
+        } finally {
+            rmSync(directory, { recursive: true, force: true });
             if (fixture) removeFixture(fixture);
         }
     });
