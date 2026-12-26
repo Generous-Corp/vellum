@@ -220,6 +220,7 @@ jobs:
             --pending-event-scope non-increasing
 
       - name: Prepare the evidence-only coalescing PR
+        id: evidence
         if: steps.plan.outputs.status == 'reconcile'
         env:
           GH_TOKEN: ${{ steps.evidence-token.outputs.token }}
@@ -231,12 +232,13 @@ jobs:
             git status --short --untracked-files=all -- \
               . ':(exclude).receiver-pulp/**' | \
               awk '{print $2}' | while read -r path; do
+              # macOS bash 3.2 needs the opening parentheses inside $( ).
               case "$path" in
-                provenance/pulp-observatory/cursor.json|\
+                (provenance/pulp-observatory/cursor.json|\
                 provenance/pulp-observatory/reports/current.json|\
                 provenance/pulp-observatory/reports/current.md|\
                 provenance/pulp-observatory/events/*.yaml) ;;
-                *) printf '%s\n' "$path" ;;
+                (*) printf '%s\n' "$path" ;;
               esac
             done
           } || true)"
@@ -271,18 +273,45 @@ jobs:
           remote_sha="$(
             git ls-remote origin "refs/heads/$EVIDENCE_BRANCH" | awk '{print $1}'
           )"
+          lease=()
           if test -n "$remote_sha"; then
-            git push \
-              --atomic \
-              --force-with-lease="refs/heads/$EVIDENCE_BRANCH:$remote_sha" \
-              origin \
-              "$vellum_main:refs/heads/main" \
-              "HEAD:refs/heads/$EVIDENCE_BRANCH"
-          else
-            git push --atomic origin \
-              "$vellum_main:refs/heads/main" \
-              "HEAD:refs/heads/$EVIDENCE_BRANCH"
+            lease=(--force-with-lease="refs/heads/$EVIDENCE_BRANCH:$remote_sha")
           fi
+          push_log="$RUNNER_TEMP/evidence-push.log"
+          if ! git push --atomic ${lease[@]+"${lease[@]}"} origin \
+              "$vellum_main:refs/heads/main" \
+              "HEAD:refs/heads/$EVIDENCE_BRANCH" 2> "$push_log"; then
+            cat "$push_log" >&2
+            # GitHub refuses a push to a branch whose pull request is in the
+            # merge queue. That evidence is about to land, and its landing on
+            # main runs this receiver again, so nothing is lost by waiting.
+            # Only that refusal of that branch counts; any other one fails.
+            # The watchdog still reports a cursor that lags beyond its limit.
+            rejected_refs=0
+            evidence_ref_rejected=false
+            other_ref_rejected=false
+            while IFS= read -r push_line; do
+              case "$push_line" in
+                *'[remote rejected]'*)
+                  rejected_refs=$((rejected_refs + 1))
+                  case "$push_line" in
+                    *"-> $EVIDENCE_BRANCH ("*) evidence_ref_rejected=true ;;
+                    (*) other_ref_rejected=true ;;
+                  esac
+                  ;;
+              esac
+            done < "$push_log"
+            if test "$rejected_refs" -eq 1 &&
+                test "$evidence_ref_rejected" = true &&
+                test "$other_ref_rejected" = false &&
+                grep -qF 'pull request for this branch has been added to a merge queue' "$push_log"; then
+              echo "::notice::the evidence PR is in the merge queue; its landing runs this receiver again"
+              echo "waiting=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            exit 1
+          fi
+          cat "$push_log" >&2
           open_prs="$(
             gh api --method GET --paginate \
               "repos/$GITHUB_REPOSITORY/pulls" \
@@ -360,6 +389,7 @@ jobs:
           SUMMARY_STATUS: ${{ steps.plan.outputs.status }}
           SUMMARY_LIVE: ${{ steps.coordinates.outputs.live }}
           SUMMARY_REASON: ${{ steps.plan.outputs.reason }}
+          SUMMARY_WAITING: ${{ steps.evidence.outputs.waiting }}
         run: |
           {
             echo '### Pulp observatory receiver'
@@ -369,4 +399,7 @@ jobs:
             echo "- coalesced target: ${SUMMARY_TARGET:-unresolved}"
             echo "- live control: ${SUMMARY_LIVE:-false}"
             echo "- coalesce decision: ${SUMMARY_REASON:-not applicable}"
+            if test "$SUMMARY_WAITING" = true; then
+              echo "- evidence not pushed: the evidence PR is in the merge queue"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"

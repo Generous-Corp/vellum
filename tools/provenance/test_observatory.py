@@ -3745,10 +3745,10 @@ class OwnCommitEventTests(unittest.TestCase):
         # its own copy of the allowlist in shell; this pins the two equal.
         workflow = (Path(__file__).resolve().parents[2]
                     / ".github/workflows/pulp-observatory-receiver.yml").read_text(encoding="utf-8")
-        block = workflow[workflow.index('case "$path" in'):]
-        block = block[:block.index(") ;;")]
-        patterns = sorted(p.strip().rstrip("|").strip() for p in block.split("in", 1)[1].split("|\\\n") if p.strip())
-        patterns = sorted(item.strip() for chunk in patterns for item in chunk.split("|") if item.strip())
+        case_header = 'case "$path" in'
+        start = workflow.index(case_header) + len(case_header)
+        arm = workflow[start:workflow.index(") ;;", start)].lstrip().removeprefix("(")
+        patterns = sorted(pattern.strip() for pattern in arm.replace("\\\n", "").split("|"))
         self.assertEqual(patterns, sorted([
             *observatory.EVIDENCE_MODIFIED_PATHS,
             observatory.EVENTS_PATH.as_posix() + "/*.yaml",
