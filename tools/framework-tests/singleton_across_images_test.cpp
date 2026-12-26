@@ -30,7 +30,7 @@ using vellum::view::Point;
 using vellum::view::Rect;
 using vellum::view::View;
 
-#if defined(PULP_HAS_TEXT_SHAPING)
+#if defined(VELLUM_HAS_SKIA)
 // The Skia canvas in the shared provider builds the paragraph. A header-local
 // counter in this executable would miss that work while still accepting
 // increments made by the executable itself.
