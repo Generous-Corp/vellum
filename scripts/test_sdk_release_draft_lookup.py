@@ -450,11 +450,19 @@ class ReleaseNotesTest(unittest.TestCase):
         for text in (*headings, "built with this release no longer do this", "not with VST3 or CLAP",
                      "tested only under Rosetta", "issues/1585"):
             self.assertEqual(shipped.count(text), 1, text)
-        # A published release's notes must render again without a change, and a
-        # later release must state its own limits.
-        for tag in ("v0.2.12", "v0.2.14"):
-            for heading in headings:
-                self.assertNotIn(heading, notes(tag, self.DARWIN_ASSETS), tag)
+        # A published release's notes must render again without a change, and
+        # v0.2.14 must carry the inherited macOS limits even when Linux assets
+        # are present in the same release.
+        for heading in headings:
+            self.assertNotIn(heading, notes("v0.2.12", self.DARWIN_ASSETS))
+        v0214_assets = self.DARWIN_ASSETS | {
+            "vellum-sdk-0.2.8-linux-x64.tar.gz",
+            "vellum-sdk-0.2.8-linux-arm64.tar.gz",
+        }
+        shipped_v0214 = notes("v0.2.14", v0214_assets)
+        for text in ("Known limits on macOS:", "pulp ship", "can mix up each other's graphics code", "not with VST3 or CLAP", "issues/1585",
+                     "Linux toolchain floor not declared"):
+            self.assertIn(text, shipped_v0214, text)
         self.assertNotIn(headings[1], notes("v0.2.13", {"vellum-sdk-0.2.8-linux-x64.tar.gz"}))
 
     def test_a_release_without_a_parity_record_says_so(self) -> None:
@@ -469,7 +477,7 @@ class ReleaseNotesTest(unittest.TestCase):
         self.assertEqual(release_notes.NO_PARITY_CLAIM,
                          {tag for tag in MIRROR_PROMOTION_RELEASE_TAGS if version(tag) > (0, 2, 12)})
         disclaimer = "This release does not claim that Vellum matches Pulp's own UI"
-        for tag, stated in (("v0.2.13", True), ("v0.2.14", False)):
+        for tag, stated in (("v0.2.13", True), ("v0.2.14", True), ("v0.2.15", False)):
             with self.subTest(tag=tag):
                 assets = {name.replace("0.2.8", tag[1:]) for name in self.DARWIN_ASSETS}
                 self.assertEqual(disclaimer in release_notes.render(self.REPOSITORY, tag, assets), stated)
