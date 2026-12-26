@@ -215,6 +215,38 @@ jobs:
           printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
           printf 'legacy-only=%s\n' "$legacy_only" >> "$GITHUB_OUTPUT"
 
+      # The checks come from main, so one that changed after the tag can refuse
+      # a release its own dry run passed. Only a notice: it names a likely cause.
+      # The sterile bundle works the other way round: its files, the installed
+      # package's validators among them, come from the tag, so a fix to one that
+      # landed on main since does not apply to this release.
+      - name: List the release checks that changed on main since the tag
+        env:
+          SOURCE_COMMIT: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          workflow=.github/workflows/sdk-release.yml
+          checks="$workflow $(grep -oE '(scripts|tools)/[A-Za-z0-9_/.-]+\.(py|sh)' "$workflow" | sort -u | tr '\n' ' ')"
+          # shellcheck disable=SC2086 # one path a word
+          changed="$(git diff --name-only "$SOURCE_COMMIT" "$GITHUB_SHA" -- $checks | tr '\n' ' ')"
+          if [ -n "$changed" ]; then
+            echo "::notice::Release checks changed on main since the tag: $changed"
+          else
+            echo "No release check named by this workflow changed on main since the tag."
+          fi
+          inputs="$(git show "$SOURCE_COMMIT:scripts/build_sterile_acceptance_bundle.py" | python3 -I -c '
+          import runpy, sys
+          paths = runpy.run_path("scripts/build_sterile_acceptance_bundle.py")["bundle_input_paths_from_source"]
+          print(*paths(sys.stdin.read()))
+          ')"
+          # shellcheck disable=SC2086 # one path a word
+          changed="$(git diff --name-only "$SOURCE_COMMIT" "$GITHUB_SHA" -- $inputs | tr '\n' ' ')"
+          if [ -n "$changed" ]; then
+            echo "::notice::This release uses the tag's version of these sterile bundle files, which changed on main since: $changed"
+          else
+            echo "No sterile bundle file changed on main since the tag."
+          fi
+
       # The tag push starts the desktop producer beside the GPU proof, so it may
       # still be running here. The wait is bounded; a producer run that is
       # absent, failed or late fails the release. No desktop leg, no wait.
@@ -345,6 +377,12 @@ jobs:
           test "$remote_type" = tag
           git fetch --no-tags origin "refs/tags/$RELEASE_TAG"
           test "$(git rev-parse "$tag_object_sha^{commit}")" = "$SOURCE_COMMIT"
+          # Files of the tagged commit are used below, so it must be one main
+          # already took through review, not merely a commit someone could tag.
+          git merge-base --is-ancestor "$SOURCE_COMMIT" "$GITHUB_SHA" || {
+            echo "::error::$RELEASE_TAG is on $SOURCE_COMMIT, which is not on main"
+            exit 1
+          }
           # Trust inputs come from the tagged commit, not from main: a change that
           # lands on main while a release is in flight must not change its answer.
           mkdir -p "$RUNNER_TEMP/source-trust"
@@ -460,15 +498,21 @@ jobs:
           assess_sdk(value, RECEIPTS[0][1], value["sha256"], os.environ["RELEASE_VERSION"],
                      os.environ["RELEASE_PLATFORM"], os.environ["SOURCE_COMMIT"])
           PY
-          python3 scripts/build_sterile_acceptance_bundle.py \
+          # The bundle is rebuilt from the tagged commit, whose signature and
+          # place on main were checked above, so a change on main while a
+          # release is in flight cannot fail it. main's script compares the two.
+          bundle_source="$RUNNER_TEMP/release-source-bundle"
+          git worktree add --detach "$bundle_source" "$SOURCE_COMMIT"
+          python3 -I "$bundle_source/scripts/build_sterile_acceptance_bundle.py" \
             --output "$RUNNER_TEMP/trusted-sterile-acceptance.tar.gz" --json \
             > "$RUNNER_TEMP/trusted-sterile-bundle.json"
+          git worktree remove --force "$bundle_source"
           # Same tar stream, not same gzip bytes: the two runners' zlib builds
           # may compress identical input differently.
           if ! python3 -I scripts/build_sterile_acceptance_bundle.py --compare \
             "$RUNNER_TEMP/trusted-sterile-acceptance.tar.gz" \
             "$input/vellum-sterile-acceptance.tar.gz"; then
-            echo "::error::Source sterile payload does not match this run's pinned controls. A retry needs an existing compatible SDK release run and retained inputs."
+            echo "::error::The source run's sterile payload was not built from the tagged commit."
             exit 1
           fi
           mkdir "$RUNNER_TEMP/trusted-sterile"
@@ -917,6 +961,12 @@ jobs:
           test "$tag_object_sha" = "$VALIDATED_TAG_OBJECT_SHA"
           git fetch --no-tags origin "refs/tags/$RELEASE_TAG"
           test "$(git rev-parse "$tag_object_sha^{commit}")" = "$SOURCE_COMMIT"
+          # Files of the tagged commit are used below, so it must be one main
+          # already took through review, not merely a commit someone could tag.
+          git merge-base --is-ancestor "$SOURCE_COMMIT" "$GITHUB_SHA" || {
+            echo "::error::$RELEASE_TAG is on $SOURCE_COMMIT, which is not on main"
+            exit 1
+          }
           # Trust inputs come from the tagged commit, not from main: a change that
           # lands on main while a release is in flight must not change its answer.
           mkdir -p "$RUNNER_TEMP/source-trust"
@@ -1074,6 +1124,11 @@ jobs:
             > "$lock_root/renderer-lock.json"
           git show "$SOURCE_COMMIT:provenance/renderer-attestation.json" \
             > "$lock_root/renderer-attestation.json"
+          # The two documents must name the tagged lock's sources, not main's.
+          mkdir "$lock_root/documents"
+          for name in NOTICE.md DEPENDENCIES.md; do
+            git show "$SOURCE_COMMIT:$name" > "$lock_root/documents/$name"
+          done
           # Every asset a builder-attested record names is fetched from the
           # locked release: the archive, its legal manifest, toolchain receipt
           # and provenance bundle, plus GitHub's release JSON for their asset
@@ -1153,6 +1208,7 @@ jobs:
           python3 -I tools/provenance/verify_renderer_dependency.py \
             --lock "$lock_root/third-party-lock.json" \
             --attestation "$lock_root/renderer-attestation.json" \
+            --documents "$lock_root/documents" \
             ${proof[@]+"${proof[@]}"} \
             --require-release-eligible --json \
             > "$RUNNER_TEMP/release-renderer-eligibility.json"
