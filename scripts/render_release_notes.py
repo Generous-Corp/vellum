@@ -186,10 +186,8 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
     else:
         everything = "on macOS it includes everything" if smaller else "it includes everything"
         opening = f"Most people want the Vellum SDK for their platform; {everything}."
-    sections = [
-        opening + " The GPU runtime and RmlUi SDK are smaller pieces for using one part on its own.",
-        "\n".join(rows),
-    ]
+    suffix = "" if tag == "v0.2.14" else " The GPU runtime and RmlUi SDK are smaller pieces for using one part on its own."
+    sections = [opening + suffix, "\n".join(rows)]
     if smaller:
         sections.append(
             f"The Vellum SDK for {smaller} contains the GPU renderer, the framework libraries that Pulp uses "
