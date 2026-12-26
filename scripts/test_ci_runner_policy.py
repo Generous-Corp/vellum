@@ -36,10 +36,7 @@ EXPECTED_RUNNERS = {
         '["macos-15"]',
     ),
     "ios.yml": ("__hosted__", "macos-15"),
-    "linux.yml": (
-        "VELLUM_LINUX_ARM64_RUNS_ON_JSON",
-        '["ubuntu-24.04-arm"]',
-    ),
+    "linux.yml": ("__mixed__", ""),
     "observatory-overdue-issue.yml": ("__hosted__", "ubuntu-latest"),
     "offgate-heartbeat.yml": ("__hosted__", "ubuntu-latest"),
     "offgate-report.yml": ("__hosted__", "ubuntu-latest"),
@@ -87,8 +84,8 @@ EXPECTED_RUNNERS = {
     "sdk-release.yml": ("__mixed__", ""),
     "sdk-mobile-qualification.yml": ("__hosted__", "macos-15"),
     "sdk-linux-arm64.yml": (
-        "VELLUM_LINUX_ARM64_SDK_RUNS_ON_JSON",
-        '["ubuntu-24.04-arm"]',
+        "__hosted__",
+        "ubuntu-24.04-arm",
     ),
     "version-at-land.yml": ("__hosted__", "ubuntu-latest"),
     "windows.yml": ("__hosted__", "windows-2022"),
@@ -2030,37 +2027,151 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
                     self.assertTrue((ROOT / path).is_file(), path)
 
 
-def linux_image_errors(workflows: dict[str, str], images: dict[str, str]) -> list[str]:
-    """Jobs that build against a Linux platform record on another image than the record's.
+LINUX_RECORD_PLATFORMS = ("linux-x64", "linux-arm64")
+LINUX_RECORD_CONSUMER_INVENTORY = (
+    ("linux.yml", "linux", "linux-x64"),
+    ("linux.yml", "linux-arm64", "linux-arm64"),
+    ("sdk-linux-arm64.yml", "build-and-validate", "linux-arm64"),
+)
 
-    A record names the system packages of the image it was exported on, and the
-    configure refuses any other version. So a job that installs those packages
-    runs on that image: not on a label that moves, such as ubuntu-latest.
+
+def _linux_job_text(body: dict) -> str:
+    """Include referenced local actions and scripts in the job inventory."""
+    texts = [json.dumps(body, sort_keys=True)]
+    def references(text: str) -> list[str]:
+        local = re.findall(r'"uses"\s*:\s*"\./((?:\.github/(?:actions|workflows))/[A-Za-z0-9_./-]+)', text)
+        scripts = []
+        for ref in re.findall(r"(?:^|[\"' ])(scripts/[A-Za-z0-9_./-]+)", text):
+            if any(token in ref.lower() for token in ("linux", "record")) and not Path(ref).name.startswith("test_"):
+                scripts.append(ref)
+        return [*local, *scripts]
+
+    pending = references(texts[0])
+    seen: set[str] = set()
+    while pending:
+        relative = pending.pop()
+        if relative in seen:
+            continue
+        seen.add(relative)
+        path = ROOT / relative
+        if path.is_dir():
+            candidates = [path / name for name in ("action.yml", "action.yaml")]
+            path = next((candidate for candidate in candidates if candidate.is_file()), path)
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        texts.append(text)
+        pending.extend(references(text))
+    return "\n".join(texts)
+
+
+def _linux_job_platforms(body: dict) -> set[str]:
+    """Return Linux records named by a parsed job, including matrix selectors."""
+    serialized = _linux_job_text(body)
+    return {platform for platform in LINUX_RECORD_PLATFORMS if platform in serialized}
+
+
+def linux_record_consumers(workflows: dict[str, str]) -> tuple[tuple[str, str, str], ...]:
+    """Inventory each workflow job or matrix platform row that consumes a record."""
+    consumers: list[tuple[str, str, str]] = []
+    for name, text in sorted(workflows.items()):
+        document = load_workflow_strict(text)
+        for job, body in (document.get("jobs") or {}).items():
+            if isinstance(body, dict):
+                consumers.extend((name, str(job), platform)
+                                 for platform in sorted(_linux_job_platforms(body)))
+    return tuple(consumers)
+
+
+def _ubuntu_labels(selector: str) -> list[str]:
+    return list(dict.fromkeys(re.findall(r"ubuntu-[A-Za-z0-9.-]+", selector)))
+
+
+def _linux_selector_labels(body: dict, platform: str) -> tuple[list[str], bool]:
+    """Resolve the labels selected for one platform row of a runs-on expression."""
+    selector = str(body.get("runs-on", ""))
+    labels: list[str] = []
+    unresolved = False
+    clauses = selector.split("||")
+    for clause in clauses:
+        exact = re.search(r"matrix\.platform\s*==\s*['\"]([^'\"]+)['\"]", clause)
+        linux_prefix = re.search(r"startsWith\(matrix\.platform\s*,\s*['\"]linux-['\"]\)", clause)
+        if ((exact and exact.group(1) == platform)
+                or (linux_prefix and platform.startswith("linux-"))
+                or ("matrix.platform" in clause and platform in clause)):
+            clause_labels = _ubuntu_labels(clause)
+            labels.extend(clause_labels)
+            unresolved |= not clause_labels
+
+    # A matrix include supplies the effective selector only when the job's
+    # runs-on expression actually references that field. Metadata that the
+    # selector ignores must not override the job's selected runner.
+    matrix = ((body.get("strategy") or {}).get("matrix") or {})
+    matrix_runner_fields = tuple(field for field in ("runs-on", "runs_on", "runner")
+                                 if f"matrix.{field}" in selector)
+    if matrix_runner_fields:
+        for row in matrix.get("include", []) if isinstance(matrix, dict) else []:
+            if isinstance(row, dict) and row.get("platform") == platform:
+                runner = next((row.get(field) for field in matrix_runner_fields if field in row), "")
+                row_labels = _ubuntu_labels(str(runner))
+                labels.extend(row_labels)
+                unresolved |= len(row_labels) != 1 or "${{" in str(runner)
+        if not isinstance(matrix, dict) or not matrix.get("include"):
+            unresolved = True
+    if not labels and "matrix.platform" not in selector:
+        static_labels = _ubuntu_labels(selector)
+        labels.extend(static_labels)
+        unresolved |= "${{" in selector or len(static_labels) != 1
+    if "${{" in selector and not ("matrix.platform" in selector or matrix_runner_fields):
+        unresolved = True
+    return list(dict.fromkeys(labels)), unresolved
+
+
+def linux_image_errors(workflows: dict[str, str], images: dict[str, str],
+                       inventory: tuple[tuple[str, str, str], ...] = LINUX_RECORD_CONSUMER_INVENTORY) -> list[str]:
+    """Check every workflow job that consumes a Linux platform record.
+
+    The platform comes from the job or matrix row, never from the runner
+    label's suffix. A repository variable cannot be accepted for a record
+    consumer because its effective value is outside this source-level check.
     """
     errors: list[str] = []
-    checked = 0
+    covered: set[str] = set()
+    consumer_ids: set[tuple[str, str, str]] = set()
     for name, text in sorted(workflows.items()):
-        for job, body in (load_workflow_strict(text).get("jobs") or {}).items():
-            steps = "\n".join(str(step.get("run", "")) for step in body.get("steps") or [])
-            if not re.search(r"\blibfreetype-dev\b|scripts/install_linux\w*\.sh", steps):
+        document = load_workflow_strict(text)
+        for job, body in (document.get("jobs") or {}).items():
+            if not isinstance(body, dict):
                 continue
-            checked += 1
-            selector = str(body.get("runs-on"))
-            labels = []
-            for clause in selector.split("||"):
-                # A matrix job also names the runners of its other platforms.
-                if re.search(r"matrix\.platform\b.*'(?!linux-)[a-z0-9]+-", clause):
+            platforms = _linux_job_platforms(body)
+            if not platforms:
+                continue
+            selector = str(body.get("runs-on", ""))
+            if "vars." in selector:
+                errors.append(f"{name}: {job}: record consumer uses an unvalidated runner variable: {selector}")
+            for platform in sorted(platforms):
+                covered.add(platform)
+                consumer_ids.add((name, str(job), platform))
+                labels, unresolved = _linux_selector_labels(body, platform)
+                if unresolved:
+                    errors.append(f"{name}: {job}: cannot resolve the effective runner for {platform}: {selector}")
+                if not labels:
+                    errors.append(f"{name}: {job}: names no Ubuntu image for {platform}: {selector}")
                     continue
-                labels += re.findall(r"ubuntu-[A-Za-z0-9.-]+", clause)
-            if not labels:
-                errors.append(f"{name}: {job}: names no Ubuntu image: {selector}")
-            for label in labels:
-                platform = "linux-arm64" if label.endswith("-arm") else "linux-x64"
-                if label.removesuffix("-arm") != images[platform]:
-                    errors.append(f"{name}: {job}: runs on {label}, but the {platform} record was exported on "
-                                  f"{images[platform]}")
-    if not checked:
-        errors.append("no job installs the packages a Linux platform record names")
+                expected = images[platform]
+                expected_runner = (expected if expected.endswith("-arm") else f"{expected}-arm") \
+                    if platform == "linux-arm64" else expected.removesuffix("-arm")
+                accepted = {expected_runner}
+                for label in labels:
+                    if label not in accepted:
+                        errors.append(f"{name}: {job}: runs {platform} on {label}, but its record was exported on "
+                                      f"{expected}")
+    for platform in LINUX_RECORD_PLATFORMS:
+        if platform in images and platform not in covered:
+            errors.append(f"no workflow job covers the {platform} platform record")
+    for workflow, job, platform in inventory:
+        if (workflow, job, platform) not in consumer_ids:
+            errors.append(f"{workflow}: {job}: missing {platform} record consumer")
     return errors
 
 
@@ -2071,35 +2182,108 @@ class LinuxRecordImageTest(unittest.TestCase):
         self.images = {platform: json.loads((ROOT / f"provenance/framework/platforms/{platform}/record.json")
                                             .read_text(encoding="utf-8"))["runner_image"]["name"]
                        for platform in ("linux-x64", "linux-arm64")}
-        self.workflows = {path.name: path.read_text(encoding="utf-8") for path in WORKFLOWS.glob("*.yml")}
+        self.workflows = workflow_texts()
+        self.inventory = LINUX_RECORD_CONSUMER_INVENTORY
 
     def test_every_job_runs_on_its_records_image(self) -> None:
-        self.assertEqual(linux_image_errors(self.workflows, self.images), [])
+        self.assertEqual(linux_image_errors(self.workflows, self.images, self.inventory), [])
+
+    def test_record_consumer_inventory_matches_the_workflow_sources(self) -> None:
+        self.assertEqual(linux_record_consumers(self.workflows), self.inventory)
 
     def test_a_moving_label_or_another_version_is_refused(self) -> None:
         linux = self.workflows["linux.yml"]
-        for label in ("ubuntu-latest", "ubuntu-26.04"):
+        for label in ("ubuntu-intentionally-wrong", "ubuntu-24.04-intentionally-wrong"):
             with self.subTest(label=label):
                 changed = linux.replace("runs-on: ubuntu-24.04\n", f"runs-on: {label}\n")
                 self.assertNotEqual(changed, linux)
-                self.assertEqual(linux_image_errors({"linux.yml": changed}, self.images), [
-                    f"linux.yml: linux: runs on {label}, but the linux-x64 record was exported on "
+                changed_workflows = dict(self.workflows)
+                changed_workflows["linux.yml"] = changed
+                self.assertEqual(linux_image_errors(changed_workflows, self.images, self.inventory), [
+                    f"linux.yml: linux: runs linux-x64 on {label}, but its record was exported on "
                     f"{self.images['linux-x64']}"])
 
     def test_a_record_exported_on_another_image_is_refused(self) -> None:
-        errors = linux_image_errors(self.workflows, {**self.images, "linux-x64": "ubuntu-26.04"})
-        self.assertTrue(any("linux.yml: linux: runs on ubuntu-24.04" in error for error in errors), errors)
+        errors = linux_image_errors(self.workflows, {**self.images, "linux-x64": "ubuntu-intentionally-wrong"},
+                                    self.inventory)
+        self.assertTrue(any("linux.yml: linux: runs linux-x64 on ubuntu-24.04" in error for error in errors), errors)
 
     def test_a_matrix_job_is_judged_by_its_linux_rows_only(self) -> None:
         template = ("jobs:\n  build:\n    runs-on: ${{ fromJSON(startsWith(matrix.platform, 'android-') && "
                     "'[\"ubuntu-latest\"]' || matrix.platform == 'linux-x64' && '[\"%s\"]' || "
                     "matrix.platform == 'linux-arm64' && '[\"ubuntu-24.04-arm\"]' || '[\"macos-15\"]') }}\n"
                     "    steps:\n      - run: bash scripts/install_linux_sdk_deps.sh\n")
-        self.assertEqual(linux_image_errors({"a.yml": template % self.images["linux-x64"]}, self.images), [])
-        self.assertEqual(len(linux_image_errors({"a.yml": template % "ubuntu-latest"}, self.images)), 1)
+        self.assertEqual(linux_image_errors({"a.yml": template % self.images["linux-x64"]}, self.images, ()), [])
+        errors = linux_image_errors({"a.yml": template % "ubuntu-24.04-arm"}, self.images)
+        self.assertTrue(any("linux-x64 on ubuntu-24.04-arm" in error for error in errors), errors)
+        arm_wrong = template.replace(
+            "matrix.platform == 'linux-arm64' && '[\"ubuntu-24.04-arm\"]'",
+            "matrix.platform == 'linux-arm64' && '[\"ubuntu-24.04\"]'",
+        )
+        errors = linux_image_errors({"a.yml": arm_wrong % self.images["linux-x64"]}, self.images)
+        self.assertTrue(any("linux-arm64 on ubuntu-24.04" in error for error in errors), errors)
 
     def test_a_scan_that_finds_no_job_fails(self) -> None:
-        self.assertEqual(len(linux_image_errors({}, self.images)), 1)
+        errors = linux_image_errors({}, self.images)
+        self.assertTrue(any("linux-x64" in error for error in errors), errors)
+        self.assertTrue(any("linux-arm64" in error for error in errors), errors)
+
+    def test_a_yaml_record_consumer_is_checked(self) -> None:
+        workflow = """
+jobs:
+  build:
+    runs-on: ubuntu-intentionally-wrong
+    steps:
+      - run: python3 scripts/build_sdk_artifact.py --target linux-x64
+"""
+        errors = linux_image_errors({"linux-consumer.yaml": workflow}, self.images)
+        self.assertTrue(any("linux-consumer.yaml: build" in error for error in errors), errors)
+
+    def test_a_missing_record_consumer_is_refused(self) -> None:
+        workflow = """
+jobs:
+  x64:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: python3 scripts/build_sdk_artifact.py --target linux-x64
+"""
+        errors = linux_image_errors({"linux.yml": workflow}, self.images)
+        self.assertTrue(any("no workflow job covers the linux-arm64 platform record" in error
+                            for error in errors), errors)
+
+    def test_a_missing_consumer_is_refused_even_when_another_job_covers_the_platform(self) -> None:
+        workflows = dict(self.workflows)
+        workflows["sdk-linux-arm64.yml"] = workflows["sdk-linux-arm64.yml"].replace("linux-arm64", "test-host")
+        errors = linux_image_errors(workflows, self.images, self.inventory)
+        self.assertTrue(any("sdk-linux-arm64.yml: build-and-validate: missing linux-arm64 record consumer"
+                            in error for error in errors), errors)
+
+    def test_a_record_consumer_cannot_use_an_unvalidated_runner_variable(self) -> None:
+        workflow = """
+jobs:
+  arm:
+    runs-on: ${{ fromJSON(vars.VELLUM_LINUX_RUNS_ON_JSON || '[\"ubuntu-24.04-arm\"]') }}
+    steps:
+      - run: python3 scripts/build_sdk_artifact.py --target linux-arm64
+"""
+        errors = linux_image_errors({"linux.yml": workflow}, self.images)
+        self.assertTrue(any("unvalidated runner variable" in error for error in errors), errors)
+
+    def test_a_matrix_include_runs_on_value_is_checked_for_its_platform_row(self) -> None:
+        workflow = """
+jobs:
+  build:
+    runs-on: ${{ matrix.runs-on }}
+    strategy:
+      matrix:
+        include:
+          - platform: linux-x64
+            runs-on: ubuntu-intentionally-wrong
+    steps:
+      - run: python3 scripts/build_sdk_artifact.py --target linux-x64
+"""
+        errors = linux_image_errors({"matrix.yml": workflow}, self.images)
+        self.assertTrue(any("matrix.yml: build" in error for error in errors), errors)
 
 
 class LinuxBuildPackagesTest(unittest.TestCase):
@@ -2611,7 +2795,7 @@ class RunnerPolicyTests(unittest.TestCase):
         linux = (WORKFLOWS / "linux.yml").read_text(encoding="utf-8")
         job = workflow_jobs(linux)["linux-arm64"]
         self.assertIn(
-            "runs-on: ${{ fromJSON(vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON || '[\"ubuntu-24.04-arm\"]') }}",
+            "runs-on: ubuntu-24.04-arm",
             job,
         )
         self.assertIn("continue-on-error: true", job)
@@ -2921,7 +3105,7 @@ class RunnerPolicyTests(unittest.TestCase):
             if path.name == "linux.yml":
                 self.assertEqual(set(runs_on_lines), {
                     "runs-on: ubuntu-24.04",
-                    "runs-on: ${{ fromJSON(vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON || '[\"ubuntu-24.04-arm\"]') }}",
+                    "runs-on: ubuntu-24.04-arm",
                 })
                 continue
             if variable == "__mixed__":

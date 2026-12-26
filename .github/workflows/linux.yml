@@ -163,7 +163,9 @@ jobs:
 
   linux-arm64:
     name: Linux build (ARM64 mirror and GPU)
-    runs-on: ${{ fromJSON(vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON || '["ubuntu-24.04-arm"]') }}
+    # This record is bound to the hosted ARM64 image; a repository variable
+    # must not move the job to an unverified runner.
+    runs-on: ubuntu-24.04-arm
     # This native receipt is an advisory signal while the ARM64 lane is being
     # established. It is not part of branch protection.
     continue-on-error: true
