@@ -513,7 +513,7 @@ Licensed under the Apache License, Version 2.0, reproduced below.
    See the License for the specific language governing permissions and
    limitations under the License.
 
-Other historical font and NanoSVG files remain reachable only through Git
+Other historical font files and earlier copies of NanoSVG remain reachable only through Git
 history and the immutable extraction record; they are absent from the active
 source tree, build graph, installed SDK, and release payload.
 
