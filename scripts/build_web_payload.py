@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -15,7 +16,7 @@ import tempfile
 from typing import Iterable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from install_core import payload_contamination_findings, web_view_problem  # noqa: E402
+from install_core import WEB_VIEW_SKIA_ARCHIVES, payload_contamination_findings, web_view_problem  # noqa: E402
 
 
 SCHEMA = "vellum.web-payload.v1"
@@ -41,6 +42,50 @@ EXCLUDED_HEADERS = frozenset(f"vellum/{name}" for name in (
 
 class WebPayloadError(RuntimeError):
     pass
+
+
+# Skia's build names an object after its library: libpng.pngread.o. These are Skia's own.
+SKIA_LIBRARIES = {"libskcms", "libskia", "libskparagraph", "libskresources", "libskshaper", "libskunicode_core",
+                  "libskunicode_icu", "libsvg"}
+# The NOTICE.md section of each library Skia's archives contain.
+SKIA_BUNDLED_NOTICES = {
+    "libbrotli": "Brotli in Skia for browsers", "libexpat": "Expat", "libfreetype2": "FreeType in Skia for browsers",
+    "libharfbuzz": "HarfBuzz", "libicu": "ICU", "libjpeg": "libjpeg-turbo", "libjpeg12": "libjpeg-turbo",
+    "libjpeg16": "libjpeg-turbo", "libpng": "libpng", "libwebp": "libwebp", "libwebp_sse41": "libwebp",
+    "libwuffs": "Wuffs", "libzlib": "Chromium zlib",
+}
+# What the View library always contains. Wuffs refers to the Apache text.
+VIEW_NOTICES = ("Skia and skcms", "CHOC", "Yoga", "NanoSVG", "Inter", "Jost", "JetBrains Mono", "Noto Sans JP",
+                "Noto Sans Arabic", "Emscripten", "musl", "Apache License, Version 2.0")
+
+
+def notice_section(text: str, heading: str) -> str:
+    """The section of NOTICE.md under a heading, up to the next one that is not deeper."""
+
+    lines, level, fenced = [], 0, False
+    for line in text.splitlines():
+        fenced ^= line.startswith("```")
+        found = None if fenced else re.match(r"(#+) (.+)", line)
+        if level and found and len(found[1]) <= level:
+            break
+        if not level and found and found[2].strip() == heading:
+            level = len(found[1])
+        if level:
+            lines.append(line)
+    if not any(line.strip() for line in lines[1:]):
+        raise WebPayloadError(f"NOTICE.md has no text for {heading}, which the View library contains")
+    return "\n".join(lines).rstrip(" \n-") + "\n"
+
+
+def view_notice(notices: str, skia_members: Iterable[str]) -> str:
+    """The license texts of what web/view/ contains. A library in Skia's archives that has none is refused."""
+
+    libraries = {name.split(".")[0] for name in skia_members if name.startswith("lib")} - SKIA_LIBRARIES
+    if unknown := sorted(libraries - SKIA_BUNDLED_NOTICES.keys()):
+        raise WebPayloadError(f"Skia's archives contain {unknown[0]}, which has no notice")
+    headings = {*VIEW_NOTICES, *(SKIA_BUNDLED_NOTICES[name] for name in libraries)}
+    sections = [notice_section(notices, heading) for heading in sorted(headings, key=str.lower)]
+    return "\n".join(["# Third-party notices of the View library for browsers\n", *sections])
 
 
 def run(arguments: list[str], *, cwd: Path | None = None) -> str:
@@ -85,6 +130,10 @@ def stage_view(repo: Path, build_dir: Path, staging: Path, consumer_build: Path)
 
     view = staging / "view"
     run(["cmake", "--install", str(build_dir), "--component", "web-view", "--prefix", str(view)])
+    members = [name for archive in sorted(WEB_VIEW_SKIA_ARCHIVES)
+               for name in run(["emar", "t", str(view / "lib" / archive)]).splitlines()]
+    (view / "NOTICE.md").write_text(view_notice((repo / "NOTICE.md").read_text(encoding="utf-8"), members),
+                                    encoding="utf-8")
     paths = [path for path in view.rglob("*") if path.is_file()]
     local = [str(repo).encode(), str(build_dir).encode()]
     if leaking := sorted(path.relative_to(view).as_posix() for path in paths

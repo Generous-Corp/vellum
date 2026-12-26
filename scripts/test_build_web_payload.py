@@ -58,6 +58,24 @@ class Payload(unittest.TestCase):
         self.assertLess(set(WEB_VIEW_REQUIRED), set(view))
         self.assertIn("view/include/vellum/view/widgets.hpp", view)
 
+    def test_the_notices_name_each_library_in_skias_archives(self) -> None:
+        notices = (build_web_payload.REPO / "NOTICE.md").read_text(encoding="utf-8")
+        members = [f"{name}.part.o" for name in build_web_payload.SKIA_BUNDLED_NOTICES] + ["libskia.SkCanvas.o", "core.o"]
+        text = build_web_payload.view_notice(notices, members)
+        for words in ("The FreeType Project LICENSE", "the Brotli Authors", "Mikko Mononen", "Rich Felker",
+                      "Independent JPEG Group", "Tracktion Corporation", "Apache License"):
+            self.assertIn(words, text)
+        self.assertNotIn("RmlUi", text)
+        self.assertNotIn("Independent JPEG Group", build_web_payload.view_notice(notices, ["libskia.SkCanvas.o"]))
+
+    def test_a_library_without_a_notice_is_refused(self) -> None:
+        notices = (build_web_payload.REPO / "NOTICE.md").read_text(encoding="utf-8")
+        with self.assertRaisesRegex(build_web_payload.WebPayloadError, "contain libnew, which has no notice"):
+            build_web_payload.view_notice(notices, ["libnew.part.o"])
+        for change in (notices.replace("### Yoga\n", "### Other\n"), notices[:notices.index("### Yoga\n") + 9]):
+            with self.assertRaisesRegex(build_web_payload.WebPayloadError, "no text for (CHOC|Emscripten|musl|Yoga)"):
+                build_web_payload.view_notice(change, [])
+
     def test_a_build_path_is_refused(self) -> None:
         for name in ("lib/cmake/VellumWebView/VellumWebViewTargets.cmake", "lib/libyogacore.a"):
             with self.subTest(name=name):
