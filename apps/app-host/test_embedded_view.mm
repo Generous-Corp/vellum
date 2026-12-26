@@ -11,11 +11,13 @@
 // window onto the developer's desktop. A request is not proof of presentation.
 @interface VellumFrameTestWindow : NSWindow
 @property(nonatomic) BOOL simulateVisibleHost;
+@property(nonatomic) BOOL simulateOccludedHost;
 @end
 
 @implementation VellumFrameTestWindow
 - (BOOL)isVisible { return self.simulateVisibleHost || [super isVisible]; }
 - (NSWindowOcclusionState)occlusionState {
+    if (self.simulateOccludedHost) return 0;
     return self.simulateVisibleHost ? NSWindowOcclusionStateVisible : [super occlusionState];
 }
 @end
@@ -186,9 +188,39 @@ int main() {
             }
             [replacement removeFromSuperview];
             host.simulateVisibleHost = YES;
+            host.simulateOccludedHost = YES;
+            [container addSubview:replacement];
+            if (layer.requests != 0) {
+                std::cerr << "an occluded host acquired a drawable during attachment\n";
+                return 1;
+            }
+            [replacement removeFromSuperview];
+            host.simulateOccludedHost = NO;
+            replacement.hidden = YES;
+            [container addSubview:replacement];
+            if (layer.requests != 0) {
+                std::cerr << "a hidden view acquired a drawable during attachment\n";
+                return 1;
+            }
+            [replacement removeFromSuperview];
+            replacement.hidden = NO;
+            [replacement setFrameSize:NSMakeSize(0, 0)];
+            [container addSubview:replacement];
+            if (layer.requests != 0) {
+                std::cerr << "an empty view acquired a drawable during attachment\n";
+                return 1;
+            }
+            [replacement removeFromSuperview];
+            [replacement setFrameSize:frame.size];
             [container addSubview:replacement];
             if (layer.requests != 1) {
                 std::cerr << "reattached view deferred its first drawable until a later tick\n";
+                return 1;
+            }
+            [[NSRunLoop mainRunLoop] runMode:NSDefaultRunLoopMode
+                                  beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+            if (layer.requests != 1) {
+                std::cerr << "queued attachment wake rendered an extra first frame\n";
                 return 1;
             }
             [replacement removeFromSuperview];
