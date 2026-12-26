@@ -50,6 +50,19 @@ EMSCRIPTEN_KEEPALIVE int surface_begin(SkiaSurface* surface, int red) {
     return 1;
 }
 
+// Overlapping dots at centers that no float holds exactly.
+EMSCRIPTEN_KEEPALIVE int surface_dots(SkiaSurface* surface, int count) {
+    auto* canvas = surface->begin_frame();
+    if (!canvas)
+        return -1;
+    for (int i = 0; i < count; ++i) {
+        const float along = static_cast<float>(i) / static_cast<float>(count);
+        canvas->set_fill_color(vellum::canvas::Color::rgba8(static_cast<uint8_t>(i), 0, 0));
+        canvas->fill_circle(10.1f + 1180.0f * along, 10.3f + 680.0f * along, 1.55f);
+    }
+    return code(surface->end_frame());
+}
+
 EMSCRIPTEN_KEEPALIVE int surface_end(SkiaSurface* surface) { return code(surface->end_frame()); }
 EMSCRIPTEN_KEEPALIVE int surface_outcome(SkiaSurface* surface) {
     return code(surface->last_frame_outcome());
