@@ -403,6 +403,9 @@ class Label : public View, public SelectableText {
     /// top instead of from this Label's own reading of the face. Applies to the
     /// boxes most recently set; setting new boxes forgets it.
     void set_cached_line_metrics(LineMetrics metrics);
+    /// Older captures snap the baseline in frame-relative CSS pixels.
+    /// Device measurements retain the fractional baseline until rasterization.
+    void set_cached_line_metrics(LineMetrics metrics, bool snap_to_css_grid);
     const std::vector<CachedLineBox>& cached_line_boxes() const {
         return cached_line_boxes_;
     }
@@ -669,12 +672,12 @@ private:
     void paint_decoration_(canvas::Canvas& canvas, float x, float width,
                            float baseline, float font_size,
                            const canvas::Color& color);
+    struct CapturedLines;
     void paint_attributed_lines_(canvas::Canvas& canvas,
                                  const canvas::ShapedLayout& layout,
-                                 float baseline_y, float line_height,
-                                 int visible_lines, bool append_ellipsis,
-                                 bool single_line_ellipsis,
-                                 bool captured_positions);
+                                 float baseline_y, int visible_lines,
+                                 bool append_ellipsis, bool single_line_ellipsis,
+                                 const CapturedLines* captured);
     LabelAlign
     resolve_effective_align_() const; ///< text-align cascade (auto/match-parent resolved)
     bool has_own_font_size_ = false;
@@ -833,6 +836,7 @@ private:
     // Set once the label's copy diverged from the captured basis; the boxes
     // are kept for reflow but never honored verbatim again.
     bool cached_line_basis_retired_ = false;
+    bool snap_cached_baseline_to_css_grid_ = false;
     std::string cached_line_basis_font_variant_;
     float cached_line_basis_font_size_ = 0.0f;
     float cached_line_basis_letter_spacing_ = 0.0f;

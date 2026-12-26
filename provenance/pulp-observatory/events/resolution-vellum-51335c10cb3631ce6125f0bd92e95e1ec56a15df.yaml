@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-51335c10cb3631ce6125f0bd92e95e1ec56a15df",
+  "kind": "resolution",
+  "created_at": "2026-12-25T09:02:48Z",
+  "resolves": "vellum-51335c10cb3631ce6125f0bd92e95e1ec56a15df",
+  "disposition": "not-applicable",
+  "rationale": "The two mapped files, graphics/src/skia_dawn_surface.cpp and its device recovery test, change how Vellum's Graphite memory-pressure policy is reset and applied to a redraw. Pulp has no such policy, so the fix has nothing to apply to. In framework/ the commit resets the same policy in skia_surface.cpp, removes three copies of Pulp files because Vellum keeps its own device layer, removes the alias VELLUM_CANVAS_GRAPHITE from skia_canvas.hpp, and tests SK_GRAPHITE in gpu_pass.cpp, as Pulp's gpu_pass.cpp already does. Pulp search on 2026-12-25 at main c80dd75db7bfc2c840e638b82491932277683f59 (git grep -lwF over the whole tree): GraphitePressure, GraphitePressurePolicy, committed_policy_, skip_optional_effects return 0 files; control GpuSurface returns 185. Reason derived on 2026-12-25 from the commit and this search. Classified by the Vellum lead under the owner's general approval of 2026-12-25. Any later resolution overrides it.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "51335c10cb3631ce6125f0bd92e95e1ec56a15df"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 5
+}

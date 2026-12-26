@@ -77,7 +77,10 @@ HostFrameTick begin_host_frame(View* root, FrameClock& clock, HostFramePump& pum
     // Activity probes run every host tick, BEFORE the repaint decision, and never
     // imply a repaint themselves — a probe that flips a liveness flag right now
     // is reflected in this tick's decision.
-    clock.pump_activity(tick.dt);
+    if (!clock.pump_activity(tick.dt)) {
+        tick.closed = true;
+        return tick;
+    }
 
     // Two answers, because they drive two different things. `animating` (the
     // tree paints new pixels every frame on its own) decides whether the frame
@@ -92,11 +95,17 @@ HostFrameTick begin_host_frame(View* root, FrameClock& clock, HostFramePump& pum
     return tick;
 }
 
-void advance_host_frame(View* root, FrameClock& clock, float dt) {
-    clock.tick(dt);
-    if (!root) return;
+bool advance_host_frame(View* root, FrameClock& clock, float dt) {
+    const auto alive = clock.liveness_token();
+    if (!clock.tick(dt))
+        return false;
+    if (!root)
+        return true;
     root->advance_gesture_recognizers();
+    if (alive.expired())
+        return false;
     advance_widget_animations(root, dt);
+    return !alive.expired();
 }
 
 void advance_widget_animations(View* view, float dt) {
