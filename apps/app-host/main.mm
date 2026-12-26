@@ -988,7 +988,7 @@ bool drag_node(JsApplication& application, RenderedApplication& rendered,
 
 - (void)pumpAsyncWork:(NSTimer*)timer {
     (void)timer;
-    if (!_application) return;
+    if (!_application || _publishingState) return;
     std::string error;
     vellum::authoring::PumpResult result;
     if (!_application->pump(16, 1024, _rendered, result, &error)) {
@@ -1038,6 +1038,10 @@ bool drag_node(JsApplication& application, RenderedApplication& rendered,
 
 - (BOOL)dispatchHostAction:(std::string_view)action payload:(std::string_view)payload
                      error:(std::string*)error {
+    if (_publishingState) {
+        *error = "cannot dispatch an action from a state observer";
+        return NO;
+    }
     return _application->dispatch(action, payload, _rendered, error) &&
            [self finishMutation:error];
 }
@@ -1271,6 +1275,10 @@ bool drag_node(JsApplication& application, RenderedApplication& rendered,
 
 - (BOOL)dispatchPointer:(vellum::app_host::PointerPhase)phase
                      at:(vellum::graphics::Point)point error:(std::string&)error {
+    if (_publishingState) {
+        error = "cannot dispatch a pointer event from a state observer";
+        return NO;
+    }
     using vellum::app_host::PointerPhase;
     constexpr auto button = vellum::graphics::PointerButton::primary;
     switch (phase) {
@@ -1695,9 +1703,9 @@ bool vellum::app_host::dispatch_application_action(
 
 bool vellum::app_host::dispatch_application_pointer(
     NSView* view, PointerPhase phase, float x, float y, std::string& error) {
-    if (![view isKindOfClass:VellumApplicationView.class] ||
+    if (!NSThread.isMainThread || ![view isKindOfClass:VellumApplicationView.class] ||
         !std::isfinite(x) || !std::isfinite(y)) {
-        error = "pointer automation requires a Vellum application view and finite coordinates";
+        error = "pointer automation requires an application view and finite coordinates on the UI thread";
         return false;
     }
     return [static_cast<VellumApplicationView*>(view) dispatchPointer:phase at:{x, y} error:error];

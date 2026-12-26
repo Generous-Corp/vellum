@@ -158,12 +158,30 @@ static bool checkReload(
     auto* current = focus();
     if (!current || !current.handler()) return false;
 
-    auto nested = std::make_shared<bool>(false);
+    // Check both preparation and a normal edit. A rejected nested pointer
+    // down must not capture the next gesture or mutate the published model.
+    auto notifications = std::make_shared<std::vector<std::string>>();
     __weak NSView* weakView = view;
-    if (!reload(R"({"pressure":0.55})", [nested, weakView, path](auto) {
+    if (!reload(R"({"pressure":0.55})", [notifications, weakView, path](auto model) {
+            notifications->emplace_back(model);
+            if (notifications->size() > 2) throw std::runtime_error("recursive notification");
             std::string reason;
-            *nested = reload_application_view(weakView, path, {}, {}, reason) || reason.empty();
-        }) || *nested) return false;
+            if (reload_application_view(weakView, path, {}, {}, reason) ||
+                reason.find("observer") == std::string::npos)
+                throw std::runtime_error("observer could reload");
+            reason.clear();
+            if (dispatch_application_action(weakView, "adjust", R"({"deltaY":50})", reason) ||
+                reason.find("observer") == std::string::npos)
+                throw std::runtime_error("observer could dispatch");
+            reason.clear();
+            if (dispatch_application_pointer(weakView, PointerPhase::down, 20, 15, reason) ||
+                reason.find("observer") == std::string::npos)
+                throw std::runtime_error("observer could capture a pointer");
+        }) || notifications->size() != 1 ||
+        !dispatch_application_action(view, "adjust", R"({"deltaY":25})", error) ||
+        !move(PointerPhase::move, 40) || !move(PointerPhase::up, 40) ||
+        notifications->size() != 2 ||
+        notifications->back() != R"({"pressure":0.8,"held":false})") return false;
     return reload(R"({"pressure":0.7})", {}) && view.layer == layer &&
            host.firstResponder == view && view.superview == parent;
 }

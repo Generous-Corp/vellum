@@ -49,7 +49,8 @@ bool dispatch_application_action(NSView* view, std::string_view action,
 
 enum class PointerPhase { down, move, up, cancel };
 
-/// Uses the view's normal native hit testing and pointer capture.
+/// Uses the view's normal native hit testing and pointer capture on the UI
+/// thread. Call outside the view's state observer.
 bool dispatch_application_pointer(NSView* view, PointerPhase phase, float x, float y,
                                   std::string& error);
 
