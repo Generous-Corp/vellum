@@ -35,7 +35,7 @@ jobs:
     name: rehearse-publication
     if: github.ref == 'refs/heads/main'
     environment: app-key
-    runs-on: ${{ fromJSON(vars.VELLUM_AUTHORITY_RUNS_ON_JSON || '["ubuntu-latest"]') }}
+    runs-on: ubuntu-24.04
     env:
       RELEASE_TAG: publish-rehearsal/${{ github.run_id }}-${{ github.run_attempt }}
       RELEASE_NAME: Vellum 0.0.0 experimental SDK (publish rehearsal)
@@ -227,7 +227,7 @@ jobs:
     needs: rehearse-publication
     if: always() && github.ref == 'refs/heads/main'
     environment: app-key
-    runs-on: ${{ fromJSON(vars.VELLUM_AUTHORITY_RUNS_ON_JSON || '["ubuntu-latest"]') }}
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out main's release scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

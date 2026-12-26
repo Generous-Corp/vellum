@@ -22,7 +22,7 @@ jobs:
       (startsWith(github.event.workflow_run.head_branch, 'v') ||
         startsWith(github.event.workflow_run.head_branch, 'dry-run/v')) &&
       github.event.workflow_run.conclusion == 'success'
-    runs-on: ${{ fromJSON(vars.VELLUM_AUTHORITY_RUNS_ON_JSON || '["ubuntu-latest"]') }}
+    runs-on: ubuntu-24.04
     outputs:
       matrix: ${{ steps.platforms.outputs.matrix }}
       legacy-only: ${{ steps.platforms.outputs.legacy-only }}
@@ -143,7 +143,7 @@ jobs:
                 keys.length == 1 && step[keys.first].is_a?(String) && !step[keys.first].strip.empty?
               end
               android_identity = android_job["name"] == "sdk-android-release" &&
-                android_job["runs-on"] == "ubuntu-latest"
+                %w[ubuntu-latest ubuntu-24.04].include?(android_job["runs-on"])
               android_trusted_steps = android_steps.is_a?(Array) && !android_steps.empty? &&
                 android_steps.all?(&android_executable) &&
                 android_steps.any? { |step| step.key?("uses") && step["uses"].to_s.start_with?("actions/checkout@") } &&
@@ -218,7 +218,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.release-platforms.outputs.matrix) }}
-    runs-on: ${{ fromJSON(startsWith(matrix.platform, 'android-') && '["ubuntu-latest"]' || matrix.platform == 'darwin-x64' && '["macos-15-intel"]' || vars.VELLUM_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
+    runs-on: ${{ fromJSON(startsWith(matrix.platform, 'android-') && '["ubuntu-24.04"]' || matrix.platform == 'darwin-x64' && '["macos-15-intel"]' || vars.VELLUM_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
     env:
       RELEASE_PLATFORM: ${{ matrix.platform }}
       SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
@@ -602,7 +602,7 @@ jobs:
       group: ${{ startsWith(github.event.workflow_run.head_branch, 'dry-run/v') && format('sdk-release-finalize-{0}', github.event.workflow_run.head_branch) || 'sdk-release-finalize' }}
       cancel-in-progress: false
     environment: app-key
-    runs-on: ${{ fromJSON(vars.VELLUM_AUTHORITY_RUNS_ON_JSON || '["ubuntu-latest"]') }}
+    runs-on: ubuntu-24.04
     env:
       RELEASE_MATRIX: ${{ needs.release-platforms.outputs.matrix }}
       LEGACY_ONLY: ${{ needs.release-platforms.outputs.legacy-only }}
@@ -1545,7 +1545,7 @@ jobs:
       group: ${{ startsWith(github.event.workflow_run.head_branch, 'dry-run/v') && format('sdk-release-finalize-{0}', github.event.workflow_run.head_branch) || 'sdk-release-finalize' }}
       cancel-in-progress: false
     environment: app-key
-    runs-on: ${{ fromJSON(vars.VELLUM_AUTHORITY_RUNS_ON_JSON || '["ubuntu-latest"]') }}
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out main's release scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

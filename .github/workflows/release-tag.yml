@@ -53,7 +53,7 @@ jobs:
   select-release-commit:
     name: select-release-commit
     if: github.event_name == 'push'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # What provenance.yml's tag run reads with the same Actions token.
     permissions:
       actions: read
@@ -169,7 +169,7 @@ jobs:
     name: release-policy-check
     needs: select-release-commit
     if: needs.select-release-commit.outputs.tag != ''
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
@@ -197,7 +197,7 @@ jobs:
     name: sign-release-tag
     needs: [select-release-commit, release-policy-check]
     if: needs.select-release-commit.outputs.tag != ''
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment: release
     steps:
       - name: Check out the reconciled commit
@@ -430,7 +430,7 @@ jobs:
   # Decides whether this run starts a dry run. No secret, no environment.
   dry-run-gate:
     name: dry-run-gate
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       actions: read
       contents: read
@@ -479,7 +479,7 @@ jobs:
     name: dry-run-policy-check
     needs: dry-run-gate
     if: needs.dry-run-gate.outputs.run == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     outputs:
@@ -518,7 +518,7 @@ jobs:
     name: sign-dry-run-tag
     needs: [dry-run-gate, dry-run-policy-check]
     if: needs.dry-run-gate.outputs.run == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment: release
     steps:
       - name: Check out main
