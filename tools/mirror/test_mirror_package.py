@@ -4438,6 +4438,63 @@ class ChocJsonInputBoundsTest(unittest.TestCase):
             with self.assertRaises(mp.PlanError):
                 mp.apply_patch("choc", "json-input-bounds", Path(temporary))
 
+    def test_the_real_parser_enforces_input_length_and_nesting_bounds(self) -> None:
+        source_name = os.environ.get("VELLUM_TEST_CHOC_ROOT") or os.environ.get("VELLUM_CHOC_ROOT")
+        if not source_name or not shutil.which("c++"):
+            self.skipTest("requires the pinned CHOC checkout and a C++ compiler")
+        source = Path(source_name)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            shutil.copytree(source / "choc", root / "choc")
+            mp.apply_patch("choc", "json-input-bounds", root)
+            program = root / "json_bounds.cpp"
+            program.write_text(textwrap.dedent(r'''
+                #include <cassert>
+                #include <choc/text/choc_JSON.h>
+                #include <string>
+
+                static bool rejects (const std::string& text)
+                {
+                    try { (void) choc::json::parse (text); }
+                    catch (const choc::json::ParseError&) { return true; }
+                    return false;
+                }
+
+                static std::string nested (char open, char close, int depth)
+                {
+                    std::string result;
+                    for (int i = 0; i < depth; ++i)
+                        result += open == '[' ? "[" : "{\"key\":";
+                    result += '0';
+                    for (int i = 0; i < depth; ++i)
+                        result += close;
+                    return result;
+                }
+
+                int main()
+                {
+                    char bytes[] = { '[', ']', 'x', 'x' };
+                    auto array = choc::json::parse (std::string_view (bytes, 2));
+                    assert (array.isArray() && array.size() == 0);
+                    bool truncated = false;
+                    try { (void) choc::json::parse (std::string_view (bytes, 1)); }
+                    catch (const choc::json::ParseError&) { truncated = true; }
+                    assert (truncated);
+                    assert (! rejects (nested ('[', ']', 512)));
+                    assert (rejects (nested ('[', ']', 513)));
+                    assert (! rejects (nested ('{', '}', 512)));
+                    assert (rejects (nested ('{', '}', 513)));
+                }
+            '''), encoding="utf-8")
+            executable = root / "json_bounds"
+            compile = subprocess.run(
+                ["c++", "-std=c++17", "-I", str(root), str(program), "-o", str(executable)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(compile.returncode, 0, compile.stderr)
+            run = subprocess.run([str(executable)], capture_output=True, text=True, check=False)
+            self.assertEqual(run.returncode, 0, run.stderr)
+
 
 class CmakePathTest(unittest.TestCase):
     def test_windows_paths_use_forward_slashes_in_any_shape(self) -> None:
