@@ -22,4 +22,6 @@ target_link_options(vellum-web-view-tree-test PRIVATE
     "-Wl,--whole-archive" "$<TARGET_FILE:vellum-web-view>" "-Wl,--no-whole-archive")
 
 add_custom_target(vellum-web-view-tests DEPENDS
-    vellum-web-page-services-test vellum-web-view-tree-test)
+    vellum-web-page-services-test
+    vellum-web-view-tree-test
+)
