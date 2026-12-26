@@ -15,7 +15,10 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
+from typing import Iterable
 import unicodedata
+from urllib.parse import quote
 from zipfile import BadZipFile, ZipFile
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -52,6 +55,11 @@ DESKTOP_RELEASE_LEGS = {
 }
 DESKTOP_WORKFLOW = ".github/workflows/sdk-desktop-release.yml"
 DESKTOP_WORKFLOW_NAME = "Desktop SDK producer"
+# How long the release waits for the producer run its tag started, and how long
+# that run may take to appear in the runs list.
+DESKTOP_RUN_TIMEOUT = 3 * 60 * 60
+DESKTOP_RUN_GRACE = 10 * 60
+DESKTOP_RUN_INTERVAL = 60
 
 
 def reject_duplicates(pairs: list[tuple[str, object]]) -> dict:
@@ -124,6 +132,48 @@ def desktop_job(platform: str) -> str:
 
 def gh_json(*args: str) -> object:
     return json.loads(subprocess.check_output(["gh", "api", *args]), object_pairs_hook=reject_duplicates)
+
+
+def find_desktop_run(repository: str, tag: str, source: str) -> dict | None:
+    """The one producer run a push of this tag started, or None before GitHub lists it."""
+    pages = gh_json("--paginate", "--slurp",
+                    f"repos/{repository}/actions/workflows/{DESKTOP_WORKFLOW.rsplit('/', 1)[1]}/runs"
+                    f"?event=push&head_sha={source}&branch={quote(tag, safe='')}&per_page=100")
+    if not isinstance(pages, list) or not all(
+            isinstance(page, dict) and isinstance(page.get("workflow_runs"), list) for page in pages):
+        raise ValueError("invalid desktop producer run listing")
+    rows = [row for page in pages for row in page["workflow_runs"]
+            if isinstance(row, dict) and row.get("head_branch") == tag and row.get("head_sha") == source]
+    if len(rows) > 1:
+        raise ValueError(f"more than one desktop producer run exists for {tag}")
+    return rows[0] if rows else None
+
+
+def await_desktop_run(repository: str, tag: str, source: str, *, clock=time.monotonic, sleep=time.sleep) -> int:
+    """Wait, for a bounded time, until the tag's producer run succeeded, and return its ID."""
+    start = clock()
+    while True:
+        elapsed = clock() - start
+        state = "unreadable"
+        try:
+            run = find_desktop_run(repository, tag, source)
+        except (subprocess.CalledProcessError, json.JSONDecodeError):
+            pass  # An API failure is retried until the deadline.
+        else:
+            if run is None:
+                if elapsed >= DESKTOP_RUN_GRACE:
+                    raise ValueError(f"no desktop producer run started for {tag}")
+                state = "not listed"
+            else:
+                state = str(run.get("status"))
+                if state == "completed":
+                    if run.get("conclusion") != "success" or not positive_count(run.get("id")):
+                        raise ValueError(f"the desktop producer run for {tag} ended as {run.get('conclusion')}")
+                    return run["id"]
+        if elapsed >= DESKTOP_RUN_TIMEOUT:
+            raise ValueError(f"the desktop producer run for {tag} did not finish in time (last state: {state})")
+        print(f"desktop producer run for {tag}: {state}; waiting", file=sys.stderr)
+        sleep(DESKTOP_RUN_INTERVAL)
 
 
 def trusted_leg(root: Path, platform: str) -> Path:
@@ -437,8 +487,22 @@ def read_json(path: Path) -> dict:
     return value
 
 
-def materialize_release_pin(source: str, pin_root: Path) -> None:
-    from fetch_view_audio_archive import DESCRIPTOR_PATH, INDEX_PATH, newest_receipt_path
+def view_audio_platform(platform: str) -> str:
+    """The platform whose view-audio archive an SDK is checked against."""
+    return platform if platform in DESKTOP_RELEASE_LEGS else LEGACY_PLATFORM
+
+
+def view_audio_archive(root: Path) -> str:
+    """The archive this job's own fetch verified, from its receipt: the name differs on Windows."""
+    archive = Path(read_json(root / "pulp-view-audio-archive.json")["archive"])
+    if archive.parent.resolve() != (root / "pulp-view-audio").resolve() or not archive.is_file():
+        raise ValueError("the view-audio fetch receipt names no archive in this job's fetch directory")
+    return archive.as_posix()
+
+
+def materialize_release_pin(source: str, pin_root: Path, platforms: Iterable[str] = ()) -> None:
+    """Copy the files that pin each platform's view-audio archive out of the release source."""
+    from fetch_view_audio_archive import DESCRIPTOR_PATH, INDEX_PATH, descriptor_path, newest_receipt_path
 
     if not re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", source):
         raise ValueError("SOURCE_COMMIT is not a full commit")
@@ -452,6 +516,18 @@ def materialize_release_pin(source: str, pin_root: Path) -> None:
     copy(INDEX_PATH)
     copy(newest_receipt_path(read_json(pin_root / INDEX_PATH)))
     copy(DESCRIPTOR_PATH)
+    desktop = [platform for platform in dict.fromkeys(platforms) if platform in DESKTOP_RELEASE_LEGS]
+    if not desktop:
+        return
+    from platform_closures import INDEX as RECORDS_INDEX, ROOT as RECORDS_ROOT
+
+    copy(RECORDS_INDEX)
+    for platform in desktop:
+        record = f"{RECORDS_ROOT}/{platform}/record.json"
+        if read_json(pin_root / RECORDS_INDEX).get("platforms", {}).get(platform) != record:
+            raise ValueError(f"the release source has no {platform} closure record")
+        copy(record)
+        copy(descriptor_path(platform))
 
 
 # The receipts the trusted validation job writes, by file name: the schema each
@@ -626,6 +702,7 @@ APPLICATION_PROFILES = {
 IOS_PLATFORMS = ("ios-device-arm64", "ios-simulator-arm64")
 ANDROID_PLATFORMS = ("android-arm64-v8a", "android-x86_64")
 SOURCE_WORKFLOW_NAME = "Locked macOS GPU proof"
+TIMESTAMP = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"
 PLATFORM_RENDERER_DIGESTS = frozenset((*IOS_PLATFORMS, *ANDROID_PLATFORMS, *DESKTOP_RELEASE_LEGS))
 
 
@@ -810,7 +887,7 @@ def check_view_audio_receipt(record: dict, descriptor: dict, descriptor_sha256: 
 def verify_sdk_receipts(trusted: Path, version: str, platform: str, commit: str, digest: str,
                         archive: tarfile.TarFile, pin_root: Path, *, source_fetch_receipt: Path,
                         view_audio_dir: Path | None = None) -> None:
-    from fetch_view_audio_archive import Mismatch, Unusable, check_descriptor
+    from fetch_view_audio_archive import INDEX_PATH, Mismatch, Unusable, check_descriptor, newest_receipt_path
 
     artifact_name, artifact_schema, _ = RECEIPTS[0]
     installed_name, installed_schema = RECEIPTS[1][0], installed_receipt_schema(platform)
@@ -819,13 +896,17 @@ def verify_sdk_receipts(trusted: Path, version: str, platform: str, commit: str,
     installed = read_json(trusted / installed_name)
     assess_sdk(installed, installed_schema, digest, version, platform, commit, artifact)
     try:
-        descriptor, descriptor_sha256 = check_descriptor(pin_root, PULP_REPOSITORY)
+        descriptor, descriptor_sha256 = check_descriptor(pin_root, PULP_REPOSITORY, view_audio_platform(platform))
         check_view_audio_receipt(read_json(trusted / "pulp-view-audio-archive.json"),
                                  descriptor, descriptor_sha256, view_audio_dir, platform)
         if platform != "darwin-x64":
             check_view_audio_receipt(read_json(source_fetch_receipt), descriptor, descriptor_sha256,
                                      None, platform)
-        check_mirror_install(installed["mirror"], archive, pin_root / descriptor["export_receipt"], platform)
+        # A desktop archive is pinned to its closure record; the mirror's identity is
+        # the export receipt's on every platform.
+        export = (newest_receipt_path(read_json(pin_root / INDEX_PATH)) if platform in DESKTOP_RELEASE_LEGS
+                  else descriptor["export_receipt"])
+        check_mirror_install(installed["mirror"], archive, pin_root / export, platform)
     except (InstallError, Mismatch, Unusable) as error:
         raise ValueError(str(error)) from error
 
@@ -955,8 +1036,20 @@ def bind_trust(root: Path, platforms: list[str]) -> None:
                     encoding="utf-8")
 
 
-def attempt_job(pages: object, name: str, attempt: int, run_id: int, source: str) -> dict:
-    """The one successful `name` job GitHub lists for this attempt of the source run."""
+def producer_job(platform: str) -> str:
+    """The job that builds a platform's SDK."""
+    return {
+        "darwin-x64": "sdk-intel-release",
+        "ios-device-arm64": "sdk-ios-device-release",
+        "ios-simulator-arm64": "sdk-ios-simulator-release",
+        "android-arm64-v8a": "sdk-android-release",
+        "android-x86_64": "sdk-android-release",
+        **{name: desktop_job(name) for name in DESKTOP_RELEASE_LEGS},
+    }.get(platform, "gpu-macos-arm64")
+
+
+def attempt_job(pages: object, name: str, attempt: int, run_id: int, source: str, workflow: str) -> dict:
+    """The one successful `name` job GitHub lists for this attempt of a producer run."""
     if (not isinstance(pages, list) or not all(
             isinstance(page, dict) and isinstance(page.get("jobs"), list)
             and all(isinstance(row, dict) for row in page["jobs"]) for page in pages)):
@@ -965,45 +1058,49 @@ def attempt_job(pages: object, name: str, attempt: int, run_id: int, source: str
     if len(rows) != 1:
         raise ValueError(f"attempt {attempt} does not list exactly one {name} job")
     job = rows[0]
-    if (any(type(job.get(key)) is not int or job[key] <= 0 for key in ("id", "run_attempt", "run_id", "runner_id"))
+    if (any(not positive_count(job.get(key)) for key in ("id", "run_attempt", "run_id", "runner_id"))
             or job["run_attempt"] != attempt or job["run_id"] != run_id
-            or job.get("head_sha") != source or job.get("workflow_name") != SOURCE_WORKFLOW_NAME
+            or job.get("head_sha") != source or job.get("workflow_name") != workflow
             or job.get("status") != "completed" or job.get("conclusion") != "success"
             or not isinstance(job.get("runner_name"), str) or not job["runner_name"]
             or any(not isinstance(job.get(key), str)
-                   or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", job[key])
+                   or not re.fullmatch(TIMESTAMP, job[key])
                    for key in ("created_at", "started_at", "completed_at"))):
         raise ValueError(f"attempt {attempt} has no successful {name} job for the source run")
     return job
 
 
-def job_left_out_of_reruns(attempts: object, name: str, attempt: int, latest: dict,
-                           run_id: int, source: str) -> dict:
-    """Return the job that ran in `attempt`, if no later attempt ran it again.
+def newest_job(attempts: object, platform: str, run_id: int, source: str) -> dict:
+    """The job that last built a platform's SDK in this run, which must have succeeded.
 
     A partial rerun lists a job it did not run under a new id and attempt number.
     The copy is created after the original finished and keeps the original's
-    times and runner. A job that ran is created before it starts.
+    times and runner. A job that ran is created before it starts. The newest
+    attempt that ran the job decides, so a failure is never passed over for an
+    older success. Attempts before it do not matter.
     """
-    if not isinstance(attempts, list) or len(attempts) != latest.get("run_attempt"):
-        raise ValueError("attempt listings do not reach the latest attempt")
-    ran = attempt_job(attempts[attempt - 1], name, attempt, run_id, source)
-    if not ran["created_at"] <= ran["started_at"] <= ran["completed_at"]:
-        raise ValueError(f"{name} did not run in attempt {attempt}")
-    for later in range(attempt + 1, len(attempts) + 1):
-        copy = attempt_job(attempts[later - 1], name, later, run_id, source)
-        if (copy["id"] == ran["id"] or copy["created_at"] <= ran["completed_at"]
-                or any(copy[key] != ran[key]
-                       for key in ("started_at", "completed_at", "runner_id", "runner_name"))):
-            raise ValueError(f"{name} ran again in attempt {later}")
-    if copy["id"] != latest.get("id"):
-        raise ValueError("attempt listings differ from the latest job listing")
-    return ran
+    name = producer_job(platform)
+    if not isinstance(attempts, list) or not attempts:
+        raise ValueError(f"{platform}: the producer run lists no attempt")
+    newer = None
+    for attempt in range(len(attempts), 0, -1):
+        try:
+            job = attempt_job(attempts[attempt - 1], name, attempt, run_id, source, SOURCE_WORKFLOW_NAME)
+        except ValueError as error:
+            raise ValueError(f"{platform}: {error}") from error
+        if newer is not None and (job["id"] == newer["id"] or any(
+                job[key] != newer[key] for key in ("started_at", "completed_at", "runner_id", "runner_name"))):
+            raise ValueError(f"{platform}: attempt {attempt + 1} copies a {name} job that attempt {attempt} does not list")
+        if job["created_at"] <= job["started_at"] <= job["completed_at"]:
+            return job
+        if job["created_at"] <= job["completed_at"]:
+            raise ValueError(f"{platform}: attempt {attempt} does not show whether it ran {name}")
+        newer = job
+    raise ValueError(f"{platform}: no attempt ran {name}")
 
 
 def verify_renderer_binding(root: Path, platform: str, source: str, lock_path: Path,
-                            jobs_path: Path, archive_path: Path, legacy_only: str,
-                            attempts_path: Path | None = None) -> None:
+                            jobs_path: Path, attempts_path: Path, archive_path: Path, legacy_only: str) -> None:
     if legacy_only not in ("true", "false"):
         raise ValueError("legacy-only must be true or false")
     root, jobs_path = Path(root), Path(jobs_path)
@@ -1018,14 +1115,7 @@ def verify_renderer_binding(root: Path, platform: str, source: str, lock_path: P
         raise ValueError(f"{platform}: renderer binding is not a strict receipt: {error}")
     pages = json.loads(jobs_path.read_text(), object_pairs_hook=reject_duplicates)
     jobs = [row for page in pages for row in page.get("jobs", [])]
-    expected_name = {
-        "darwin-x64": "sdk-intel-release",
-        "ios-device-arm64": "sdk-ios-device-release",
-        "ios-simulator-arm64": "sdk-ios-simulator-release",
-        "android-arm64-v8a": "sdk-android-release",
-        "android-x86_64": "sdk-android-release",
-        **{name: desktop_job(name) for name in DESKTOP_RELEASE_LEGS},
-    }.get(platform, "gpu-macos-arm64")
+    expected_name = producer_job(platform)
     matches = [row for row in jobs if row.get("name") == expected_name]
     expected_lock = hashlib.sha256(Path(lock_path).read_bytes()).hexdigest()
     if platform in PLATFORM_RENDERER_DIGESTS:
@@ -1040,23 +1130,18 @@ def verify_renderer_binding(root: Path, platform: str, source: str, lock_path: P
         expected_archive = hashlib.sha256(Path(archive_path).read_bytes()).hexdigest()
     if len(matches) != 1:
         raise ValueError(f"{platform}: renderer binding requires exactly one producer job")
-    producer = matches[0]
-    bound, latest = value.get("source_run_attempt"), producer.get("run_attempt")
-    if attempts_path is not None and type(bound) is int and type(latest) is int and 1 <= bound < latest:
-        try:
-            attempts = json.loads(Path(attempts_path).read_text(), object_pairs_hook=reject_duplicates)
-            producer = job_left_out_of_reruns(attempts, expected_name, bound, producer,
-                                              int(os.environ["SOURCE_RUN_ID"]), str(source))
-        except ValueError as error:
-            raise ValueError(f"{platform}: renderer binding names an earlier attempt: {error}") from error
+    attempts = json.loads(Path(attempts_path).read_text(), object_pairs_hook=reject_duplicates)
+    producer = newest_job(attempts, platform, int(os.environ["SOURCE_RUN_ID"]), str(source))
+    latest = attempt_job(attempts[-1], expected_name, len(attempts), producer["run_id"], str(source),
+                         producer["workflow_name"])
+    if (latest["id"], latest["run_attempt"]) != (matches[0].get("id"), matches[0].get("run_attempt")):
+        raise ValueError(f"{platform}: the attempt listings differ from the latest job listing")
     if (value.get("schema") != "vellum.renderer-leg-binding.v1"
             or value.get("platform") != platform
             or value.get("source_job") != expected_name
             or type(value.get("source_job_id")) is not int
             or value["source_job_id"] <= 0
             or value["source_job_id"] != producer.get("id")
-            or producer.get("conclusion") != "success"
-            or producer.get("head_sha") != str(source)
             or type(value.get("source_run_attempt")) is not int
             or value["source_run_attempt"] < 1
             or value["source_run_attempt"] != producer.get("run_attempt")
@@ -1073,7 +1158,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("legs", "require-android", "publication-companions", "assets", "checksums", "verify-sdk", "bind-trust",
                                             "materialize-pin", "download-validation", "select-validation",
-                                            "verify-renderer-binding", "download-source"))
+                                            "verify-renderer-binding", "download-source",
+                                            "view-audio-archive", "view-audio-platform"))
     parser.add_argument("--validated", action="store_true")
     parser.add_argument("--platform")
     parser.add_argument("--matrix")
@@ -1098,18 +1184,27 @@ def main() -> int:
             return 0
         if args.command == "verify-renderer-binding":
             if any(value is None for value in (args.binding_root, args.platform, args.source,
-                                               args.lock, args.jobs, args.archive, args.legacy_only)):
+                                               args.lock, args.jobs, args.attempts, args.archive, args.legacy_only)):
                 raise ValueError("renderer binding verification requires all binding inputs")
             verify_renderer_binding(args.binding_root, args.platform, args.source,
-                                    args.lock, args.jobs, args.archive, args.legacy_only, args.attempts)
+                                    args.lock, args.jobs, args.attempts, args.archive, args.legacy_only)
             return 0
         if args.command == "materialize-pin":
             from fetch_view_audio_archive import Unusable
 
             try:
-                materialize_release_pin(os.environ["SOURCE_COMMIT"], Path(os.environ["RUNNER_TEMP"]) / "release-source-pin")
+                pinned = [name for name, _ in legs(os.environ["RELEASE_MATRIX"])] if "RELEASE_MATRIX" in os.environ else []
+                pinned += [os.environ["RELEASE_PLATFORM"]] if "RELEASE_PLATFORM" in os.environ else []
+                materialize_release_pin(os.environ["SOURCE_COMMIT"],
+                                        Path(os.environ["RUNNER_TEMP"]) / "release-source-pin", pinned)
             except Unusable as error:
                 raise ValueError(str(error)) from error
+            return 0
+        if args.command == "view-audio-platform":
+            sys.stdout.buffer.write(f"{view_audio_platform(os.environ['RELEASE_PLATFORM'])}\n".encode())
+            return 0
+        if args.command == "view-audio-archive":
+            sys.stdout.buffer.write(f"{view_audio_archive(Path(os.environ['RUNNER_TEMP']))}\n".encode())
             return 0
         matrix = legs(os.environ["RELEASE_MATRIX"])
         platforms = [platform for platform, _ in matrix]
