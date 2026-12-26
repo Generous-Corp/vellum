@@ -11,6 +11,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -18,6 +19,21 @@ import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
+RENDERER_REPOSITORY = "https://github.com/danielraffel/skia-builder"
+MILESTONE_PATTERN = re.compile(r"chrome/m[0-9]+")
+RENDERER_ASSETS = {
+    "macos-arm64": "skia-build-mac-universal-gpu-release.zip",
+    "linux-x64": "skia-build-linux-x64-gpu-release.zip",
+    "linux-arm64": "skia-build-linux-arm64-gpu-release.zip",
+    "windows-x64": "skia-build-win-x64-gpu-release.zip",
+    "windows-arm64": "skia-build-win-arm64-gpu-release.zip",
+    "android-arm64-v8a": "skia-build-android-arm64-v8a-gpu-release.zip",
+    "android-x86_64": "skia-build-android-x86_64-gpu-release.zip",
+    "ios-device-arm64": "skia-build-ios-device-arm64-gpu-release.zip",
+    "ios-simulator-arm64": "skia-build-ios-simulator-arm64-x86_64-gpu-release.zip",
+    "wasm32": "skia-build-wasm-wasm32-gpu-release.zip",
+    "wasm32-simd": "skia-build-wasm-wasm32-gpu-simd-release.zip",
+}
 
 
 def locked_artifact(platform: str | None) -> dict[str, str]:
@@ -26,9 +42,20 @@ def locked_artifact(platform: str | None) -> dict[str, str]:
         return lock["runtime_toolchain_dependencies"]["renderer"]["artifact"]
     lock = json.loads((ROOT / "gpu-runtime/renderer-lock.json").read_text(encoding="utf-8"))
     row = lock["platforms"][platform]
+    repository = lock["builder"]["repository"]
+    milestone = lock["milestone"]
     release = row.get("release", lock["milestone"])
-    return {"name": row["asset"], "sha256": row["sha256"],
-            "url": f"{lock['builder']['repository']}/releases/download/{release}/{row['asset']}"}
+    asset = row["asset"]
+    sha256 = row["sha256"]
+    if (repository != RENDERER_REPOSITORY
+            or not isinstance(milestone, str) or MILESTONE_PATTERN.fullmatch(milestone) is None
+            or not isinstance(release, str)
+            or re.fullmatch(re.escape(milestone) + r"(-attested\.[0-9]+)?", release) is None
+            or asset != RENDERER_ASSETS[platform]
+            or not isinstance(sha256, str) or re.fullmatch(r"[0-9a-f]{64}", sha256) is None):
+        raise ValueError("renderer lock names an unexpected skia-builder asset")
+    return {"name": asset, "sha256": sha256,
+            "url": f"{repository}/releases/download/{release}/{asset}"}
 
 
 def main() -> int:
@@ -37,7 +64,7 @@ def main() -> int:
     platform = parser.parse_args().platform
     try:
         artifact = locked_artifact(platform)
-    except KeyError as error:
+    except (KeyError, ValueError) as error:
         print(f"fetch_pinned_renderer: no locked archive: {error}", file=sys.stderr)
         return 1
     name = artifact["name"]
