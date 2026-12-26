@@ -5,6 +5,7 @@
 
 #include <vellum/view/pending_damage.hpp>
 #include <vellum/view/view.hpp>
+#include <vellum/view/view_lifecycle.hpp>
 #include <memory>
 #include <cstddef>
 #include <cstdint>
@@ -79,9 +80,10 @@ std::size_t lite_host_gpu_request_count() noexcept;
 /// or false to use the window's screen.
 using PluginEditorDisplayResolver = bool (*)(void* ns_window, std::uint32_t& display);
 /// A display's refresh interval in seconds: true with `nominal_dt` filled in,
-/// or false to ask CoreVideo.
+/// or false to ask CoreVideo. An answer is also the interval repaints are spaced
+/// by, in place of the screen's own rate.
 using PluginEditorDisplayInterval = bool (*)(std::uint32_t display, float& nominal_dt);
-/// Installs both for the macOS GPU plug-in editor host's frame driver;
+/// Installs both for the macOS GPU plug-in editor host's frame pacing;
 /// nullptr restores the default. Main thread only.
 void set_plugin_editor_display_seam(PluginEditorDisplayResolver resolver,
                                     PluginEditorDisplayInterval interval);
@@ -323,6 +325,20 @@ public:
 
     // Detach from parent
     virtual void detach() = 0;
+
+    /// End an editor's host: its callbacks stop and it leaves its native parent
+    /// now. It is destroyed at once too, unless this runs inside one of the
+    /// host's own calls (an input event, a frame); then it is destroyed when
+    /// that call has returned (`EditorCallScope`). Call this before the root
+    /// view is released.
+    static void close(std::unique_ptr<PluginViewHost> host) {
+        if (!host)
+            return;
+        host->set_resize_callback({});
+        host->detach();
+        host->set_idle_callback({});
+        EditorCallScope::release(std::move(host));
+    }
 
     // Request a repaint (call when parameters change)
     virtual void repaint() = 0;
