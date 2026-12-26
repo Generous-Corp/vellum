@@ -229,8 +229,8 @@ class ProducerRun(FakeApi):
     def test_a_partial_rerun_is_accepted_only_with_its_own_listing(self) -> None:
         ran = producer_job("linux-x64")
         copy = {**ran, "id": 60, "run_attempt": 2, "created_at": "2026-12-24T03:00:00Z"}
-        for listed, status in ((copy, 0), (ran, 1)):
-            with self.subTest(listed=listed["id"]):
+        for listed, status in ((copy, 0), (ran, 1), ({**copy, "runner_id": 8}, 1)):
+            with self.subTest(listed=listed):
                 self.answer_run(producer_run(run_attempt=2), ran)
                 self.answer(f"{RUNS}/jobs?per_page=100", [{"jobs": [listed]}])
                 self.answer(f"{RUNS}/attempts/2/jobs?per_page=100", [{"jobs": [copy]}])
@@ -325,14 +325,10 @@ class Waiting(unittest.TestCase):
                 self.wait(answer)
 
     def test_success_arriving_at_deadline_is_refused(self) -> None:
-        now = [0.0]
-        def answer(*_args, **_kwargs):
-            now[0] = 5.0
-            return [{"workflow_runs": [producer_run()]}]
-        with mock.patch.object(release, "gh_json", side_effect=answer), \
-                mock.patch.object(release, "DESKTOP_RUN_TIMEOUT", 5), \
+        clock = iter((0, 0, release.DESKTOP_RUN_TIMEOUT))  # The start, the turn, and after the answer.
+        with mock.patch.object(release, "gh_json", return_value=[{"workflow_runs": [producer_run()]}]), \
                 self.assertRaisesRegex(ValueError, "did not finish in time"):
-            release.await_desktop_run(REPOSITORY, TAG, SOURCE, clock=lambda: now[0], sleep=lambda _: None)
+            release.await_desktop_run(REPOSITORY, TAG, SOURCE, clock=lambda: next(clock))
 
 
 class Artifacts(FakeApi):
@@ -516,12 +512,13 @@ class RendererBinding(FakeApi):
         return json.loads(self.binding.read_text())
 
     def finalize(self, platform: str, value: dict, job: dict | None = None,
-                 earlier: tuple[dict, ...] = ()) -> subprocess.CompletedProcess:
+                 earlier: tuple[dict, ...] = (), **listed) -> subprocess.CompletedProcess:
         self.binding.write_text(json.dumps(value))
         # Only the desktop run lists the producer's job; the GPU proof's list has another.
         (self.temp / "source-run-jobs.json").write_text(json.dumps([{"jobs": []}]))
         pages = [{"jobs": [job or producer_job(platform)]}]
-        (self.temp / "desktop-run-jobs.json").write_text(json.dumps(pages))
+        (self.temp / "desktop-run-jobs.json").write_text(
+            json.dumps([{"jobs": [{**pages[0]["jobs"][0], **listed}]}]))
         (self.temp / "desktop-run-attempts.json").write_text(json.dumps([
             *([{"jobs": [row]}] for row in earlier), pages]))
         rows = json.dumps({"include": [{"platform": platform, "source_artifact": f"vellum-gpu-{platform}-evidence"}]})
@@ -562,6 +559,7 @@ class RendererBinding(FakeApi):
             with self.subTest(platform=platform):
                 done = self.finalize(platform, value, copy, (ran,))
                 self.assertEqual(done.returncode, 0, done.stderr)
+                self.refused(self.finalize(platform, value, copy, (ran,), labels=["other"]), "listings differ")
                 rebuilt = {**value, "source_job_id": 60, "source_run_attempt": 2}
                 self.refused(self.finalize(platform, rebuilt, copy, (ran,)), "does not match the tagged source")
                 self.refused(self.finalize(platform, value, again, (ran,)), "does not match the tagged source")

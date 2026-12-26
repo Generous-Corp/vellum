@@ -180,8 +180,7 @@ def desktop_release_table(text: str) -> dict[str, dict[str, object]]:
     for platform, row in table.items():
         if platform not in DESKTOP_RELEASE_LEGS:
             raise ValueError(f"the tagged desktop release table names an unknown platform {platform!r}")
-        if (not isinstance(row, dict) or set(row) != {"enabled", "runner"}
-                or type(row["enabled"]) is not bool
+        if (not isinstance(row, dict) or set(row) != {"enabled", "runner"} or type(row["enabled"]) is not bool
                 or row["runner"] != DESKTOP_RELEASE_LEGS[platform]["runner"]):
             raise ValueError(f"the tagged desktop release table has a malformed {platform} row")
     return table
@@ -284,7 +283,7 @@ def check_desktop_run(run: object, pages: object, *, run_id: int, tag: str, sour
     """Hold a producer run, and the job of every selected leg, to the release tag and commit."""
     expected = {"id": run_id, "name": DESKTOP_WORKFLOW_NAME, "path": DESKTOP_WORKFLOW, "event": "push",
                 "head_branch": tag, "head_sha": source, "status": "completed", "conclusion": "success"}
-    if type(run_id) is not int or run_id < 1 or not isinstance(run, dict):
+    if not isinstance(run, dict):
         raise ValueError("invalid desktop producer run")
     for key, value in expected.items():
         if type(run.get(key)) is not type(value) or run[key] != value:
@@ -299,9 +298,8 @@ def check_desktop_run(run: object, pages: object, *, run_id: int, tag: str, sour
         if len(matches) != 1:
             raise ValueError(f"{platform}: expected exactly one {name} job")
         job = matches[0]
-        if (not positive_count(job.get("id")) or type(job.get("run_id")) is not int
-                or job.get("run_id") != run_id or type(job.get("run_attempt")) is not int
-                or job.get("run_attempt") < 1 or job.get("head_sha") != source
+        if (any(not positive_count(job.get(key)) for key in ("id", "run_id", "run_attempt"))
+                or job["run_id"] != run_id or job.get("head_sha") != source
                 or job.get("status") != "completed" or job.get("conclusion") != "success"
                 or job.get("labels") != [DESKTOP_RELEASE_LEGS[platform]["runner"]]):
             raise ValueError(f"{platform}: {name} is not a successful producer job for the release source")
@@ -317,7 +315,7 @@ def verify_desktop_run(root: Path, repository: str, tag: str, source: str, platf
     for platform in platforms:
         newest_job(attempts, platform, run_id, source)
         # The listing shows the newest attempt, which after a partial rerun holds a copy of the job that built the SDK.
-        current, newest = ([(row["id"], row["run_attempt"]) for page in listing for row in page["jobs"]
+        current, newest = ([[row.get(key) for key in JOB_EVIDENCE] for page in listing for row in page["jobs"]
                             if row["name"] == desktop_job(platform)] for listing in (pages, attempts[-1]))
         if current != newest:
             raise ValueError(f"{platform}: the job listing is not the one of attempt {len(attempts)}")
@@ -1205,6 +1203,10 @@ def producer_job(platform: str) -> str:
     }.get(platform, "gpu-macos-arm64")
 
 
+JOB_EVIDENCE = ("id", "run_id", "run_attempt", "head_sha", "workflow_name", "status", "conclusion", "labels",
+                "runner_id", "runner_name", "created_at", "started_at", "completed_at")
+
+
 def attempt_job(pages: object, name: str, attempt: int, run_id: int, source: str, workflow: str) -> dict:
     """The one successful `name` job GitHub lists for this attempt of a producer run."""
     if (not isinstance(pages, list) or not all(
@@ -1334,7 +1336,7 @@ def verify_renderer_binding(root: Path, platform: str, source: str, lock_path: P
     producer = newest_job(attempts, platform, producer_run_id(platform), str(source))
     latest = attempt_job(attempts[-1], expected_name, len(attempts), producer["run_id"], str(source),
                          producer["workflow_name"])
-    if (latest["id"], latest["run_attempt"]) != (matches[0].get("id"), matches[0].get("run_attempt")):
+    if any(latest.get(key) != matches[0].get(key) for key in JOB_EVIDENCE):
         raise ValueError(f"{platform}: the attempt listings differ from the latest job listing")
     if (value.get("schema") != "vellum.renderer-leg-binding.v1"
             or value.get("platform") != platform
