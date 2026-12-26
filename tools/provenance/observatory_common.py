@@ -202,6 +202,8 @@ def git_bytes(
     max_output_bytes: int | None = None,
 ) -> bytes:
     command = ["git", *args]
+    if input_bytes is None and max_output_bytes is not None:
+        raise ObservatoryError("max_output_bytes requires input_bytes")
     try:
         if input_bytes is None:
             completed = subprocess.run(command, cwd=repo, capture_output=True, check=True)
@@ -221,33 +223,36 @@ def git_bytes(
                     )
                     assert process.stdout is not None and process.stderr is not None
                     selector = selectors.DefaultSelector()
-                    selector.register(process.stdout, selectors.EVENT_READ, "stdout")
-                    selector.register(process.stderr, selectors.EVENT_READ, "stderr")
                     output = bytearray()
                     diagnostics = bytearray()
-                    exceeded = False
-                    while selector.get_map():
-                        for key, _ in selector.select():
-                            chunk = os.read(key.fileobj.fileno(), 65536)
-                            if not chunk:
-                                selector.unregister(key.fileobj)
-                                key.fileobj.close()
-                            elif key.data == "stdout":
-                                output.extend(chunk)
-                                if len(output) > max_output_bytes:
-                                    exceeded = True
-                                    process.kill()
-                            elif len(diagnostics) < 65536:
-                                diagnostics.extend(chunk[:65536 - len(diagnostics)])
-                        if exceeded:
-                            break
-                    selector.close()
-                    if exceeded:
-                        process.communicate()
-                        raise GitOutputLimitExceeded(
-                            f"git {' '.join(args)} exceeded {max_output_bytes} output bytes in {repo}"
-                        )
-                    process.wait()
+                    try:
+                        selector.register(process.stdout, selectors.EVENT_READ, "stdout")
+                        selector.register(process.stderr, selectors.EVENT_READ, "stderr")
+                        while selector.get_map():
+                            for key, _ in selector.select():
+                                chunk = os.read(key.fileobj.fileno(), 65536)
+                                if not chunk:
+                                    selector.unregister(key.fileobj)
+                                    key.fileobj.close()
+                                elif key.data == "stdout":
+                                    output.extend(chunk)
+                                    if len(output) > max_output_bytes:
+                                        raise GitOutputLimitExceeded(
+                                            f"git {' '.join(args)} exceeded {max_output_bytes} output bytes in {repo}"
+                                        )
+                                elif len(diagnostics) < 65536:
+                                    diagnostics.extend(chunk[:65536 - len(diagnostics)])
+                        process.wait()
+                    except BaseException:
+                        if process.poll() is None:
+                            process.kill()
+                        for pipe in (process.stdout, process.stderr):
+                            if pipe is not None:
+                                pipe.close()
+                        process.wait()
+                        raise
+                    finally:
+                        selector.close()
                     if process.returncode:
                         detail = diagnostics.decode("utf-8", errors="replace").strip()
                         raise ObservatoryError(

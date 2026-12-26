@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime, timedelta, timezone
 import unittest
 from unittest import mock
@@ -331,6 +332,65 @@ class GitInputTests(unittest.TestCase):
                 observatory_common.git_bytes(
                     self.repo, "show", input_bytes=b"request\n", max_output_bytes=128
                 )
+        with self.assertRaisesRegex(observatory_common.ObservatoryError, "requires input_bytes"):
+            observatory_common.git_bytes(self.repo, "status", max_output_bytes=128)
+
+    def test_capped_git_reader_reaps_after_interrupted_read(self) -> None:
+        tool = Path(self.repo.parent) / "git"
+        tool.write_text("#!/bin/sh\nsleep 2\n", encoding="utf-8")
+        tool.chmod(tool.stat().st_mode | stat.S_IXUSR)
+        started: list[subprocess.Popen[bytes]] = []
+        real_popen = subprocess.Popen
+
+        def capture_popen(*args: object, **kwargs: object) -> subprocess.Popen[bytes]:
+            process = real_popen(*args, **kwargs)
+            started.append(process)
+            return process
+
+        with mock.patch.dict(os.environ, {"PATH": f"{tool.parent}:{os.environ['PATH']}"}), \
+                mock.patch.object(observatory_common.subprocess, "Popen", side_effect=capture_popen), \
+                mock.patch.object(observatory_common.selectors.DefaultSelector, "select",
+                                  side_effect=OSError("interrupted test read")):
+            with self.assertRaisesRegex(OSError, "interrupted test read"):
+                observatory_common.git_bytes(
+                    self.repo, "show", input_bytes=b"request\n", max_output_bytes=128
+                )
+        self.assertTrue(started and started[0].poll() is not None)
+
+    def test_batch_cap_stops_producer_before_eof_and_falls_back(self) -> None:
+        git_module = sys.modules[observatory.observation_for_commit.__module__]
+        producer_repo = self.repo.parent / "producer-repo"
+        commits = list(init_repo(producer_repo, "graphics/extra.cpp"))
+        marker = self.repo.parent / "producer-finished"
+        tool = self.repo.parent / "git"
+        tool.write_text(
+            "#!/bin/sh\n"
+            "if [ \"$1\" = show ]; then\n"
+            "  (sleep 2) &\n"
+            "  head -c 1048576 /dev/zero\n"
+            f"  : > {marker}\n"
+            "  wait\n"
+            "else\n"
+            "  exec /usr/bin/git \"$@\"\n"
+            "fi\n",
+            encoding="utf-8",
+        )
+        tool.chmod(tool.stat().st_mode | stat.S_IXUSR)
+        fallback: list[str] = []
+
+        def fallback_patch_id(repo: Path, commit: str) -> str:
+            fallback.append(commit)
+            return f"patch-{commit}"
+
+        with mock.patch.dict(os.environ, {"PATH": f"{tool.parent}:{os.environ['PATH']}"}), \
+                mock.patch.object(git_module, "_MAX_PATCH_BATCH_BYTES", 128), \
+                mock.patch.object(git_module, "_read_patch_id", side_effect=fallback_patch_id):
+            started_at = time.monotonic()
+            git_module.load_patch_ids(producer_repo, commits)
+            elapsed = time.monotonic() - started_at
+        self.assertFalse(marker.exists())
+        self.assertEqual(fallback, commits)
+        self.assertLess(elapsed, 1.0)
 
 
 class QueueBaseStepTests(unittest.TestCase):
