@@ -1626,8 +1626,15 @@ class RunAllowlist(unittest.TestCase):
         line = "    runs-on: ubuntu-latest\n"
         self.assertEqual(text.count(line), 6)
         self.assertEqual(policy.run_body_problems(name, text), [])
-        self.assertEqual(policy.run_body_problems(name, text.replace(
-            line, "    runs-on: ubuntu-24.04\n")), [])
+        pinned = text.replace(line, "    runs-on: ubuntu-24.04\n")
+        self.assertEqual(policy.run_body_problems(name, pinned), [])
+        expected = policy.allowlist_entries(name, pinned)
+        self.assertEqual(len(expected), 6)
+        for job, entry in expected.items():
+            with self.subTest(job=job):
+                variants = policy.RUN_ALLOWLIST[(name, job)]
+                self.assertEqual([v for v in variants if v[0]["job"]["runs-on"] == "ubuntu-24.04"],
+                                 [entry])
         self.assert_unsupported(policy.run_body_problems(name, text.replace(
             line, "    runs-on: ubuntu-26.04\n")))
 
@@ -1646,7 +1653,6 @@ class RunAllowlist(unittest.TestCase):
         token = "          GH_TOKEN: ${{ github.token }}\n"
         self.assertEqual(text[start:end].count(token + gate), 1)
         without = text[:start] + text[start:end].replace(token + gate, gate) + text[end:]
-        # Only the committed shape passes.
         only = policy.allowlist_entries(name, text)[job]
         self.assertIn(only, policy.RUN_ALLOWLIST[(name, job)])
         self.assertEqual([entry.get("env", {}).get("GH_TOKEN") for entry in only],
