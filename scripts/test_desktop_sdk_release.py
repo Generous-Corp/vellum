@@ -132,9 +132,11 @@ class Selection(unittest.TestCase):
                                         "-C", str(self.root), *args], text=True).strip()
 
     def enable(self, *platforms: str) -> str:
+        """Return a fixture table with exactly the requested legs enabled."""
         text = self.profile
-        for platform in platforms:
-            text, count = re.subn(rf'("{platform}": {{"enabled": )(?:True|False)', r"\g<1>True", text)
+        for platform in PLATFORMS:
+            text, count = re.subn(rf'("{platform}": {{"enabled": )(?:True|False)',
+                                  rf"\g<1>{platform in platforms}", text)
             self.assertEqual(count, 1)
         return text
 
