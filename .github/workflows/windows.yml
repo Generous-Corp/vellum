@@ -87,7 +87,6 @@ jobs:
           persist-credentials: false
 
       - name: Download and verify the locked Skia and Dawn archive
-        if: matrix.mirror_gpu == 'ON'
         shell: bash
         run: |
           set -euo pipefail
@@ -209,6 +208,22 @@ jobs:
             echo "::error::ctest exited $fast_status (fast tests) and $slow_status (slow tests)"
             exit 1
           fi
+
+      # The static package on its own, on both architectures: a program that
+      # installs it links the locked Dawn archive directly.
+      - name: Test the installed gpu-runtime package
+        if: ${{ !cancelled() && env.VELLUM_SKIA_ARCHIVE != '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S gpu-runtime -B build-gpu-runtime -A "$WINDOWS_ARCH" \
+            "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded" \
+            "-DGPU_RUNTIME_RENDERER_ARCHIVE=$VELLUM_SKIA_ARCHIVE" \
+            -DGPU_RUNTIME_REQUIRE_DEVICE=ON -DGPU_RUNTIME_BUILD_TESTS=ON
+          cmake --build build-gpu-runtime --config Release --parallel 4 --target \
+            gpu-runtime-device gpu-runtime-skia-log-bridge
+          ctest --test-dir build-gpu-runtime -C Release --output-on-failure \
+            --no-tests=error --timeout 600 -R '^gpu-runtime\.windows-std-exceptions$'
 
       - name: Upload test results
         if: always()

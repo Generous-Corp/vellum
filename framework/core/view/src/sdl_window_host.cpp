@@ -13,6 +13,7 @@
 #include <vellum/view/hover_cursor.hpp>
 #include <vellum/view/plugin_key_routing.hpp>
 #include <vellum/view/pointer_dispatch.hpp>
+#include <vellum/view/view_lifecycle.hpp>
 #include <vellum/view/ui_components.hpp>
 #ifdef _WIN32
 #include "../platform/win/accessibility_win_internal.hpp"
@@ -371,8 +372,13 @@ class SdlWindowHostImpl : public SdlWindowHost {
 #endif
             accessibility_pump(accessibility_.get());
 
-            if (idle_callback_)
-                idle_callback_();
+            // A callback may destroy this host, and the clock with it.
+            const EditorCallScope call;
+            const auto alive = alive_;
+            if (const auto idle = idle_callback_)
+                idle();
+            if (!*alive)
+                return;
 
             // One measured dt per loop iteration, from SDL's monotonic
             // performance counter — never the 16 ms the delay below ASKS for
@@ -385,8 +391,11 @@ class SdlWindowHostImpl : public SdlWindowHost {
                 static_cast<double>(SDL_GetPerformanceFrequency());
             const auto tick = begin_host_frame(&root_, frame_clock_, frame_pump_,
                                                now, needs_repaint_);
+            if (tick.closed)
+                return;
             if (tick.should_render) {
-                advance_host_frame(&root_, frame_clock_, tick.dt);
+                if (!advance_host_frame(&root_, frame_clock_, tick.dt))
+                    return;
                 render_frame();
                 needs_repaint_ = false;
             }

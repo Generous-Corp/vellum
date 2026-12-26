@@ -19,11 +19,19 @@ on:
         type: choice
         options: ['off', 'split', 'on']
         default: 'off'
+      release_legs:
+        description: >-
+          Also build the Intel release leg, to rehearse a branch before it
+          lands. It signs nothing, and a release still needs its own dry run.
+        required: false
+        type: boolean
+        default: false
   pull_request:
   # The nightly run is the reproducibility backstop: a pull request or queue
   # run builds the SDK once (unless VELLUM_SDK_REPRO_PER_CHANGE is `on`), and
   # merge-queue proofs are reused by the push to main, so this run is what
-  # builds the SDK twice on main's tip.
+  # builds the SDK twice on main's tip. It also builds every release leg that
+  # otherwise runs only on a tag; release-watchdog.yml reports a red one.
   schedule:
     - cron: '23 9 * * *'
   # Merge-queue builds: the queue merges main's tip with the PR head on a
@@ -246,8 +254,10 @@ jobs:
     # proof is not handed to whichever PR-head or push job GitHub picks. Push
     # (main, release tags) stays on the generic class: a push re-proof must
     # never queue ahead of a merge-queue entry. Unset, every event selects
-    # exactly what it did before.
-    runs-on: ${{ fromJSON((vars.VELLUM_GPU_PREDECIDE == 'on' && needs.decide.result == 'success' && (needs.decide.outputs.unaffected == 'true' || needs.decide.outputs.reused_run != '') && (vars.VELLUM_DECIDE_RUNS_ON_JSON || '["ubuntu-24.04"]')) || (github.event_name == 'merge_group' && vars.VELLUM_LOCAL_MACOS_MERGE_GROUP_RUNS_ON_JSON) || vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
+    # exactly what it did before. The class counts only while the local selector
+    # names the fleet: when that is cleared or set back to a hosted runner, no
+    # merge group may wait for the Macs that were just found unhealthy.
+    runs-on: ${{ fromJSON((vars.VELLUM_GPU_PREDECIDE == 'on' && needs.decide.result == 'success' && (needs.decide.outputs.unaffected == 'true' || needs.decide.outputs.reused_run != '') && (vars.VELLUM_DECIDE_RUNS_ON_JSON || '["ubuntu-24.04"]')) || (github.event_name == 'merge_group' && contains(vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON, 'vellum-build-macos') && vars.VELLUM_LOCAL_MACOS_MERGE_GROUP_RUNS_ON_JSON) || vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
     # Bounds a hung job to 2.5 h instead of the 6 h default. The slowest green
     # proof in the last 300 successful runs took 92 min.
     timeout-minutes: 150
@@ -2138,6 +2148,12 @@ jobs:
           printf 'VELLUM_TAG_OBJECT_SHA=%s\n' \
             "$VELLUM_TAG_OBJECT_SHA" >> "$GITHUB_ENV"
 
+      # The tag object this run checked; release_dry_run.require_green reads it here.
+      - name: Signed tag object ${{ env.VELLUM_TAG_OBJECT_SHA }}
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && startsWith(github.ref, 'refs/tags/dry-run/')
+        run: |
+          true
+
       - name: Gate every release mutation on exact provenance readiness
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && startsWith(github.ref, 'refs/tags/') && !startsWith(github.ref, 'refs/tags/authority/')
         shell: bash
@@ -2433,7 +2449,11 @@ jobs:
             --keep vellum-sterile-vm \
             --baseline "$stage/baseline.env" \
             --receipt "$stage/quarantine.json"
-          mkdir -m 700 "$stage/home" "$stage/tmp" "$stage/out"
+          mkdir -m 700 "$stage/home" "$stage/out"
+          # The browser's control socket lies in TMPDIR, and macOS refuses a
+          # socket path of 104 bytes or more. RUNNER_TEMP is too long for it.
+          # sterile-consumer's own TMPDIR is outside RUNNER_TEMP too.
+          mktemp -d /tmp/vs.XXXXXX > "$stage/tmpdir"
 
       - name: Download only the release-shaped inputs
         id: sterile-input
@@ -2456,6 +2476,7 @@ jobs:
           stage="$RUNNER_TEMP/vellum-sterile-vm"
           input="$stage/input"
           root="$stage/sterile/vellum-sterile-acceptance"
+          journey_tmp="$(cat "$stage/tmpdir")"
           # The variables sterile-consumer's journey has at each point: its
           # job env and what its steps add to GITHUB_ENV, in the same order.
           sets=(--set "VELLUM_RELEASE_ARCHIVE=$VELLUM_RELEASE_ARCHIVE"
@@ -2463,7 +2484,7 @@ jobs:
           sterile() {
             python3 -I "$stage/sterile_proof_vm.py" exec \
               --baseline "$stage/baseline.env" --receipt "$stage/quarantine.json" \
-              --home "$stage/home" --tmpdir "$stage/tmp" \
+              --home "$stage/home" --tmpdir "$journey_tmp" \
               --report "$stage/out/isolation-checks.json" "${sets[@]}" -- "$@" || {
               status=$?
               # 3: the isolation check refused to run the command. That is
@@ -2606,8 +2627,9 @@ jobs:
   sdk-intel-release:
     name: sdk-intel-release
     if: >-
-      github.event_name == 'push' &&
-      (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/dry-run/v'))
+      (github.event_name == 'push' &&
+      (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/dry-run/v'))) ||
+      github.event_name == 'schedule' || inputs.release_legs
     runs-on: macos-15-intel
     # Two GPU SDK builds take about 44 minutes here, and the universal payload
     # is two larger builds.
@@ -2730,7 +2752,7 @@ jobs:
     # mode and it passed (sterile_in_proof_vm): the job then only verifies
     # that journey's evidence. It
     # still runs and reports exactly as before. Otherwise, while the local
-    # selector is set, the journey takes its own fleet runner class when
+    # selector names the fleet, the journey takes its own fleet runner class when
     # VELLUM_LOCAL_MACOS_STERILE_RUNS_ON_JSON is set, for every event: a VM
     # booted for it can then only take a journey, never another run's
     # 30-minute proof, and TartCI's Vellum lanes serve that class first. The
@@ -2742,7 +2764,7 @@ jobs:
     # proof is not handed to whichever PR-head or push job GitHub picks, and
     # push (main, release tags) stays on the generic class. Unset, every event
     # selects exactly what it did before.
-    runs-on: ${{ fromJSON(((needs.gpu-macos-arm64.outputs.reused_run != '' || needs.gpu-macos-arm64.outputs.unaffected == 'true' || needs.gpu-macos-arm64.outputs.cheap == 'true' || needs.gpu-macos-arm64.outputs.sterile_in_proof_vm == 'true') && '["ubuntu-24.04"]') || (vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON != '' && vars.VELLUM_LOCAL_MACOS_STERILE_RUNS_ON_JSON) || (github.event_name == 'merge_group' && vars.VELLUM_LOCAL_MACOS_MERGE_GROUP_RUNS_ON_JSON) || vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
+    runs-on: ${{ fromJSON(((needs.gpu-macos-arm64.outputs.reused_run != '' || needs.gpu-macos-arm64.outputs.unaffected == 'true' || needs.gpu-macos-arm64.outputs.cheap == 'true' || needs.gpu-macos-arm64.outputs.sterile_in_proof_vm == 'true') && '["ubuntu-24.04"]') || (contains(vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON, 'vellum-build-macos') && vars.VELLUM_LOCAL_MACOS_STERILE_RUNS_ON_JSON) || (github.event_name == 'merge_group' && contains(vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON, 'vellum-build-macos') && vars.VELLUM_LOCAL_MACOS_MERGE_GROUP_RUNS_ON_JSON) || vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
     env:
       VELLUM_RELEASE_ARCHIVE: ${{ needs.gpu-macos-arm64.outputs.release_archive }}
     steps:

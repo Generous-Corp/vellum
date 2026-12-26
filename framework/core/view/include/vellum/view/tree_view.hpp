@@ -148,7 +148,7 @@ public:
     void on_mouse_event(const MouseEvent& event) override {
         // Wheel/trackpad scroll, clamped so the top stays reachable.
         if (event.is_wheel) {
-            set_scroll_offset(scroll_offset_ + event.scroll_delta_y);
+            set_scroll_offset(scroll_offset_ + event.scroll_pixels_y());
             request_repaint();
             return;
         }

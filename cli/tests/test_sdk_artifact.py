@@ -152,15 +152,29 @@ class SdkArtifactTests(unittest.TestCase):
                 name: native for name in ("build", "run", "test", "capture", "package")}}}}
 
         self.assertEqual(refused("darwin-arm64", claims(True, True)), [])
-        for target in ("darwin-x64", "linux-x64", "windows-x64"):
+        for target in ("darwin-x64", "linux-x64", "linux-arm64", "windows-x64", "windows-arm64"):
             with self.subTest(target=target):
                 self.assertEqual(refused(target, claims(True, False)), [])
                 self.assertEqual(refused(target, claims(True, True)), ["native_application"])
-        self.assertEqual(refused("windows-arm64", claims(True, False)), ["gpu_renderer"])
+        self.assertEqual(refused("windows-arm64ec", claims(True, False)), ["gpu_renderer"])
+        self.assertEqual(refused("wasm32", claims(True, False)), ["gpu_renderer"])
         self.assertEqual(refused("test", claims(False, False)), [])
         source = (REPO / "scripts/install_core.py").read_text(encoding="utf-8")
         self.assertIn('refused = refused_target_capabilities(metadata["target"], capabilities)', source)
         self.assertNotIn("currently darwin-arm64 only", source)
+
+    def test_every_gpu_target_a_release_produces_may_claim_the_renderer(self) -> None:
+        capabilities = runpy.run_path(str(REPO / "scripts/install_core.py"))["TARGET_CAPABILITIES"]
+        profile = runpy.run_path(str(REPO / "scripts/sdk_target_profile.py"))
+        workflow = (REPO / ".github/workflows/sdk-release.yml").read_text(encoding="utf-8")
+        selected = set(re.findall(r'"platform": ?"([a-z0-9_-]+)"', workflow))
+        self.assertLessEqual({"darwin-arm64", "darwin-x64", "android-x86_64", "ios-device-arm64"}, selected)
+        produced = selected | set(profile["DESKTOP_RELEASE_LEGS"]) | {"darwin-universal"}
+        self.assertLessEqual(produced, set(profile["PROFILES"]))
+        missing = {target for target in produced if "gpu_renderer" not in capabilities.get(target, ())}
+        # The mobile archives are refused until their rows are added. This is an
+        # exact list: adding a row fails here until its name is removed.
+        self.assertEqual(missing, {"android-arm64-v8a", "android-x86_64", "ios-device-arm64", "ios-simulator-arm64"})
 
     def test_installed_backend_inspection_does_not_write_bytecode(self) -> None:
         module = runpy.run_path(str(VALIDATOR))
@@ -278,6 +292,8 @@ class SdkArtifactTests(unittest.TestCase):
             records = {}
             for name in names:
                 content = f"fixture:{name}\n".encode()
+                if name.endswith(".wasm"):
+                    content = b"\0asm\x01\0\0\0" + content
                 (source / name).write_bytes(content)
                 records[name] = {"sha256": hashlib.sha256(content).hexdigest(), "size": len(content)}
             commit = "a" * 40
@@ -291,6 +307,31 @@ class SdkArtifactTests(unittest.TestCase):
                              (source / "vellum_web_core.wasm").read_bytes())
             with self.assertRaisesRegex(artifact_error, "source commit"):
                 copy_web_payload(source, root / "wrong-commit", "b" * 40)
+            # A native file whose manifest record is correct is still refused.
+            manifest = json.loads((source / "manifest.json").read_text(encoding="utf-8"))
+            original = {name: (source / name).read_bytes() for name in names}
+            native = {"elf": b"\x7fELF\x02\x01", "pe": b"MZ\x90\0", "library": b"!<arch>\n",
+                      "mach-o": b"\xcf\xfa\xed\xfe", "universal": b"\xca\xfe\xba\xbe"}
+            for name, kind, content, message in (
+                    *(("vellum_web_core.wasm", kind, data, "native binary") for kind, data in native.items()),
+                    ("vellum_web_core.js", "library", native["library"], "native binary"),
+                    ("vellum_web_core.wasm", "text", b"not wasm", "not a WebAssembly module"),
+                    ("vellum_web_core.wasm", "version", b"\0asm\x02\0\0\0", "not a WebAssembly module")):
+                with self.subTest(name=name, kind=kind):
+                    (source / name).write_bytes(content)
+                    record = {"sha256": hashlib.sha256(content).hexdigest(), "size": len(content)}
+                    (source / "manifest.json").write_text(json.dumps(
+                        {**manifest, "files": {**records, name: record}}), encoding="utf-8")
+                    with self.assertRaisesRegex(artifact_error, message):
+                        copy_web_payload(source, root / f"native-{kind}-{name}", commit)
+                    (source / name).write_bytes(original[name])
+            (source / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            (source / "lib").mkdir()
+            (source / "lib/libskia.a").write_bytes(native["library"])
+            with self.assertRaisesRegex(artifact_error, "more than regular files: lib"):
+                copy_web_payload(source, root / "nested", commit)
+            (source / "lib/libskia.a").unlink()
+            (source / "lib").rmdir()
             (source / "vellum_web_core.wasm").write_bytes(b"tampered")
             with self.assertRaisesRegex(artifact_error, "hash or size mismatch"):
                 copy_web_payload(source, root / "tampered", commit)
