@@ -2035,21 +2035,36 @@ LINUX_RECORD_CONSUMER_INVENTORY = (
 )
 
 
+def _local_action_references(value: object) -> list[str]:
+    """Find structured local action uses fields in a workflow or action document."""
+    references: list[str] = []
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key == "uses" and isinstance(item, str) and item.startswith("./"):
+                references.append(item[2:])
+            references.extend(_local_action_references(item))
+    elif isinstance(value, list):
+        for item in value:
+            references.extend(_local_action_references(item))
+    return references
+
+
 def _linux_job_text(body: dict) -> str:
     """Include referenced local actions and scripts in the job inventory."""
     texts = [json.dumps(body, sort_keys=True)]
-    def references(text: str) -> list[str]:
-        local = re.findall(r'"uses"\s*:\s*"\./((?:\.github/(?:actions|workflows))/[A-Za-z0-9_./-]+)', text)
+
+    def script_references(text: str) -> list[str]:
         scripts = []
         for ref in re.findall(r"(?:^|[\"' ])(scripts/[A-Za-z0-9_./-]+)", text):
             if any(token in ref.lower() for token in ("linux", "record")) and not Path(ref).name.startswith("test_"):
                 scripts.append(ref)
-        return [*local, *scripts]
+        return scripts
 
-    pending = references(texts[0])
+    pending = [(relative, True) for relative in _local_action_references(body)]
+    pending.extend((relative, False) for relative in script_references(texts[0]))
     seen: set[str] = set()
     while pending:
-        relative = pending.pop()
+        relative, is_local_action = pending.pop()
         if relative in seen:
             continue
         seen.add(relative)
@@ -2058,10 +2073,15 @@ def _linux_job_text(body: dict) -> str:
             candidates = [path / name for name in ("action.yml", "action.yaml")]
             path = next((candidate for candidate in candidates if candidate.is_file()), path)
         if not path.is_file():
+            if is_local_action:
+                raise FileNotFoundError(f"local action reference does not exist: ./{relative}")
             continue
         text = path.read_text(encoding="utf-8")
         texts.append(text)
-        pending.extend(references(text))
+        if relative.startswith(".github/"):
+            manifest = load_workflow_strict(text)
+            pending.extend((ref, True) for ref in _local_action_references(manifest))
+            pending.extend((ref, False) for ref in script_references(text))
     return "\n".join(texts)
 
 
@@ -2078,8 +2098,12 @@ def linux_record_consumers(workflows: dict[str, str]) -> tuple[tuple[str, str, s
         document = load_workflow_strict(text)
         for job, body in (document.get("jobs") or {}).items():
             if isinstance(body, dict):
+                try:
+                    platforms = _linux_job_platforms(body)
+                except (OSError, ValueError) as error:
+                    raise ValueError(f"{name}: {job}: {error}") from error
                 consumers.extend((name, str(job), platform)
-                                 for platform in sorted(_linux_job_platforms(body)))
+                                 for platform in sorted(platforms))
     return tuple(consumers)
 
 
@@ -2087,21 +2111,40 @@ def _ubuntu_labels(selector: str) -> list[str]:
     return list(dict.fromkeys(re.findall(r"ubuntu-[A-Za-z0-9.-]+", selector)))
 
 
+def _single_ubuntu_selector(selector: str) -> tuple[list[str], bool]:
+    """Read a static runs-on value only when it is exactly one hosted image."""
+    if not isinstance(selector, str) or not re.fullmatch(r"ubuntu-[A-Za-z0-9.-]+", selector.strip()):
+        return [], True
+    return [selector.strip()], False
+
+
 def _linux_selector_labels(body: dict, platform: str) -> tuple[list[str], bool]:
     """Resolve the labels selected for one platform row of a runs-on expression."""
-    selector = str(body.get("runs-on", ""))
+    raw_selector = body.get("runs-on", "")
+    selector = raw_selector if isinstance(raw_selector, str) else ""
     labels: list[str] = []
     unresolved = False
     clauses = selector.split("||")
-    for clause in clauses:
+    matching_clause: int | None = None
+    for index, clause in enumerate(clauses):
         exact = re.search(r"matrix\.platform\s*==\s*['\"]([^'\"]+)['\"]", clause)
         linux_prefix = re.search(r"startsWith\(matrix\.platform\s*,\s*['\"]linux-['\"]\)", clause)
         if ((exact and exact.group(1) == platform)
                 or (linux_prefix and platform.startswith("linux-"))
                 or ("matrix.platform" in clause and platform in clause)):
+            if matching_clause is None:
+                matching_clause = index
             clause_labels = _ubuntu_labels(clause)
             labels.extend(clause_labels)
             unresolved |= not clause_labels
+            unresolved |= bool(linux_prefix)
+
+    # `a || b` selects the first truthy branch. A broad Linux branch before an
+    # exact platform branch makes the exact branch dead and must be rejected.
+    if matching_clause is not None:
+        for clause in clauses[:matching_clause]:
+            if ("matrix.platform" in clause or "startsWith(matrix.platform" in clause) and not _ubuntu_labels(clause):
+                unresolved = True
 
     # A matrix include supplies the effective selector only when the job's
     # runs-on expression actually references that field. Metadata that the
@@ -2113,15 +2156,15 @@ def _linux_selector_labels(body: dict, platform: str) -> tuple[list[str], bool]:
         for row in matrix.get("include", []) if isinstance(matrix, dict) else []:
             if isinstance(row, dict) and row.get("platform") == platform:
                 runner = next((row.get(field) for field in matrix_runner_fields if field in row), "")
-                row_labels = _ubuntu_labels(str(runner))
+                row_labels, row_unresolved = _single_ubuntu_selector(runner)
                 labels.extend(row_labels)
-                unresolved |= len(row_labels) != 1 or "${{" in str(runner)
+                unresolved |= row_unresolved or "${{" in str(runner)
         if not isinstance(matrix, dict) or not matrix.get("include"):
             unresolved = True
     if not labels and "matrix.platform" not in selector:
-        static_labels = _ubuntu_labels(selector)
+        static_labels, static_unresolved = _single_ubuntu_selector(selector)
         labels.extend(static_labels)
-        unresolved |= "${{" in selector or len(static_labels) != 1
+        unresolved |= static_unresolved or "${{" in selector
     if "${{" in selector and not ("matrix.platform" in selector or matrix_runner_fields):
         unresolved = True
     return list(dict.fromkeys(labels)), unresolved
@@ -2143,7 +2186,11 @@ def linux_image_errors(workflows: dict[str, str], images: dict[str, str],
         for job, body in (document.get("jobs") or {}).items():
             if not isinstance(body, dict):
                 continue
-            platforms = _linux_job_platforms(body)
+            try:
+                platforms = _linux_job_platforms(body)
+            except (OSError, ValueError) as error:
+                errors.append(f"{name}: {job}: {error}")
+                continue
             if not platforms:
                 continue
             selector = str(body.get("runs-on", ""))
@@ -2284,6 +2331,54 @@ jobs:
 """
         errors = linux_image_errors({"matrix.yml": workflow}, self.images)
         self.assertTrue(any("matrix.yml: build" in error for error in errors), errors)
+
+    def test_a_broad_linux_branch_cannot_hide_a_later_platform_branch(self) -> None:
+        workflow = """
+jobs:
+  build:
+    runs-on: ${{ fromJSON(startsWith(matrix.platform, 'linux-') && '[\"ubuntu-latest\"]' || matrix.platform == 'linux-x64' && '[\"ubuntu-24.04\"]' || '[\"macos-15\"]') }}
+    strategy:
+      matrix:
+        platform: [linux-x64]
+    steps:
+      - run: python3 scripts/build_sdk_artifact.py --target linux-x64
+"""
+        errors = linux_image_errors({"precedence.yml": workflow}, self.images)
+        self.assertTrue(any("cannot resolve the effective runner" in error for error in errors), errors)
+
+    def test_a_runner_group_that_contains_an_image_name_is_not_a_pin(self) -> None:
+        workflow = """
+jobs:
+  build:
+    runs-on: vellum-ubuntu-24.04-builders
+    steps:
+      - run: python3 scripts/build_sdk_artifact.py --target linux-x64
+"""
+        errors = linux_image_errors({"group.yml": workflow}, self.images)
+        self.assertTrue(any("cannot resolve the effective runner" in error for error in errors), errors)
+
+    def test_a_nested_yaml_action_is_followed(self) -> None:
+        action = ROOT / ".github" / "actions" / "_lane_nested_record_test"
+        manifest = action / "action.yml"
+        nested = action / "nested.yml"
+        action.mkdir(parents=True, exist_ok=True)
+        try:
+            manifest.write_text("name: nested\nruns:\n  using: composite\n  steps:\n    - uses: ./.github/actions/_lane_nested_record_test/nested.yml\n", encoding="utf-8")
+            nested.write_text("name: nested record\nruns:\n  using: composite\n  steps:\n    - run: python3 scripts/build_sdk_artifact.py --target linux-arm64\n", encoding="utf-8")
+            workflow = """
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: ./.github/actions/_lane_nested_record_test
+"""
+            errors = linux_image_errors({"nested.yml": workflow}, self.images)
+            self.assertTrue(any("runs linux-arm64" in error or "no workflow job covers the linux-arm64" in error
+                                for error in errors), errors)
+        finally:
+            nested.unlink(missing_ok=True)
+            manifest.unlink(missing_ok=True)
+            action.rmdir()
 
 
 class LinuxBuildPackagesTest(unittest.TestCase):
