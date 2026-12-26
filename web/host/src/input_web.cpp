@@ -3,6 +3,8 @@
 
 #include "input_web.hpp"
 
+#include <vellum/view/text_editor.hpp>
+
 #include <emscripten/em_js.h>
 #include <emscripten/emscripten.h>
 
@@ -51,7 +53,9 @@ EM_JS(void, vellum_input_install, (Listeners* self, const char* selector), {
     if (!canvas) return;
     var all = Module["vellumInput"] || (Module["vellumInput"] = new Map());
     var stop = new AbortController();
-    all.set(self, { canvas, stop });
+    var field = document.createElement("textarea");
+    var state = { canvas, field, stop, composing: false, moving: false };
+    all.set(self, state);
 
     // A press on a control must not pan the page, select its text or raise a
     // callout. A page that wants touches along one axis to scroll it says so
@@ -61,7 +65,17 @@ EM_JS(void, vellum_input_install, (Listeners* self, const char* selector), {
     style.userSelect = style.webkitUserSelect = "none";
     style.webkitTouchCallout = "none";
     if (!canvas.hasAttribute("tabindex")) canvas.tabIndex = 0;
+    state.tab = canvas.tabIndex;
     var pannable = () => getComputedStyle(canvas).touchAction !== "none";
+
+    // 16px keeps iOS from zooming the page when the field takes focus.
+    field.style.cssText = "position:fixed;width:1px;height:1px;padding:0;border:0;margin:0;" +
+        "opacity:0;resize:none;overflow:hidden;white-space:pre;pointer-events:none;font-size:16px";
+    field.tabIndex = -1;
+    field.spellcheck = false;
+    for (var name of ["autocomplete", "autocorrect", "autocapitalize"]) field.setAttribute(name, "off");
+    field.setAttribute("aria-hidden", "true");
+    canvas.after(field);
 
     var apple = /Mac|iPhone|iPad/.test(navigator.platform);
     // Windows reports AltGr, which types characters such as @, as Control and
@@ -94,7 +108,7 @@ EM_JS(void, vellum_input_install, (Listeners* self, const char* selector), {
         // Capture keeps a drag coming after it leaves the canvas. It throws for
         // a pointer that is already gone.
         if (ours) try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
-        canvas.focus({ preventScroll: true });
+        if (document.activeElement !== field) canvas.focus({ preventScroll: true });
         pressed.add(e.pointerId);
         down(e);
         if (ours) e.preventDefault();
@@ -110,6 +124,8 @@ EM_JS(void, vellum_input_install, (Listeners* self, const char* selector), {
         if (pressed.delete(e.pointerId)) lost(e);
     });
     on(canvas, "pointerleave", pointer(4));
+    // The browser moves focus on mousedown, which would undo the choice between
+    // the canvas and the text field made on pointerdown.
     for (var type of ["mousedown", "contextmenu", "selectstart", "dblclick"]) on(canvas, type, cancel);
     on(canvas, "wheel", (e) => {
         var keep = !pannable();
@@ -124,11 +140,63 @@ EM_JS(void, vellum_input_install, (Listeners* self, const char* selector), {
         stringToUTF8(text, copy, size);
         return copy;
     };
-    for (var direction of ["keydown", "keyup"]) on(canvas, direction, (e) => {
-        if (_vellum_input_key(self, string(e.key), e.type === "keydown", e.repeat, held(e)))
-            e.preventDefault();
+    var key = (name, isDown, repeat, modifiers) =>
+        _vellum_input_key(self, string(name), isDown, repeat, modifiers);
+    var pasting = 0;
+    for (var target of [canvas, field]) {
+        for (var direction of ["keydown", "keyup"]) on(target, direction, (e) => {
+            // The input method has the key. Safari reports the one that ends a
+            // composition after it, with only the old key code to tell.
+            if (e.isComposing || e.keyCode === 229) return;
+            var isDown = e.type === "keydown";
+            // A paste event would have come by now, and there may be none.
+            if (!isDown) pasting = 0;
+            // The text arrives with the paste event, which comes after this one.
+            if (isDown && e.target === field && e.key.toLowerCase() === "v" &&
+                held(e) & (apple ? 8 : 2)) {
+                pasting = held(e);
+                return;
+            }
+            if (key(e.key, isDown, e.repeat, held(e))) e.preventDefault();
+        });
+        on(target, "focus", () => {
+            // Shift-Tab from the field must reach what is before the canvas. The
+            // canvas would hand the focus straight back.
+            canvas.tabIndex = target === field ? -1 : state.tab;
+            _vellum_input_sync(self);
+        });
+        on(target, "blur", (e) => {
+            canvas.tabIndex = state.tab;
+            pasting = 0;
+            if (!state.moving && e.relatedTarget !== canvas && e.relatedTarget !== field)
+                _vellum_input_blur(self);
+        });
+    }
+    on(field, "paste", (e) => {
+        e.preventDefault();
+        var modifiers = pasting || (apple ? 8 | 16 : 2);
+        pasting = 0;
+        key("v", true, false, modifiers);
     });
-    on(canvas, "blur", () => _vellum_input_blur(self));
+
+    // Every event sends the text there is and empties the field, except during
+    // a composition, which the input method edits in place.
+    on(field, "input", () => {
+        if (state.composing || !field.value) return;
+        var text = field.value;
+        field.value = "";
+        _vellum_input_text(self, 0, string(text));
+    });
+    on(field, "compositionstart", () => {
+        state.composing = true;
+        _vellum_input_text(self, 1, 0);
+    });
+    on(field, "compositionupdate", (e) => _vellum_input_text(self, 2, string(e.data || "")));
+    on(field, "compositionend", (e) => {
+        state.composing = false;
+        field.value = "";
+        _vellum_input_text(self, 3, string(e.data || ""));
+    });
 
     var resized = () => _vellum_input_resized(self);
     var observer = new ResizeObserver(resized);
@@ -158,6 +226,32 @@ EM_JS(void, vellum_input_remove, (Listeners* self), {
     if (!state) return;
     all.delete(self);
     state.stop.abort();
+    // The field's blur, which no longer arrives, would have restored it.
+    state.canvas.tabIndex = state.tab;
+    if (document.activeElement === state.field) state.canvas.focus({ preventScroll: true });
+    state.field.remove();
+});
+
+// The field takes the keyboard only from the canvas, never from the page.
+EM_JS(void, vellum_input_field, (Listeners* self, int wanted, int restart, float u, float v, float height), {
+    var all = Module["vellumInput"];
+    var state = all && all.get(self);
+    if (!state) return;
+    var canvas = state.canvas;
+    var field = state.field;
+    if (wanted) {
+        var box = canvas.getBoundingClientRect();
+        field.style.left = box.left + u * box.width + "px";
+        field.style.top = box.top + v * box.height + "px";
+        field.style.height = Math.max(1, height * box.height) + "px";
+    }
+    var focused = document.activeElement;
+    if ((focused !== canvas && focused !== field) || state.moving) return;
+    state.moving = true;
+    if (restart && focused === field) field.blur();
+    var target = wanted ? field : canvas;
+    if (document.activeElement !== target) target.focus({ preventScroll: true });
+    state.moving = false;
 });
 
 EM_JS(void, vellum_input_cursor, (Listeners* self, const char* name), {
@@ -227,6 +321,24 @@ CanvasBox measure_canvas(const std::string& selector) {
 }
 
 void WebInputListeners::State::sync() {
+    const auto target = router.text_target();
+    float u = 0, v = 0, height = 0;
+    if (target.view && box.width > 0 && box.height > 0) {
+        Rect caret{0, 0, 1, target.view->bounds().height};
+        if (const auto* editor = dynamic_cast<const TextEditor*>(target.view))
+            caret = editor->caret_rect();
+        for (const View* view = target.view; view; view = view->parent()) {
+            caret.x += view->bounds().x;
+            caret.y += view->bounds().y;
+        }
+        const RootPlacement at = placement();
+        u = (caret.x * at.scale + at.left) / box.width;
+        v = (caret.y * at.scale + at.top) / box.height;
+        height = caret.height * at.scale / box.height;
+    }
+    const auto still = alive;
+    vellum_input_field(this, target.view != nullptr, target.composition_ended, u, v, height);
+    if (!*still) return;
     if (const auto style = cursor.poll(root))
         vellum_input_cursor(this, css_cursor(*style));
 }
@@ -311,7 +423,21 @@ EMSCRIPTEN_KEEPALIVE bool vellum_input_key(Listeners* self, char* name, int is_d
     return disposition == vellum::view::PluginKeyDisposition::consumed;
 }
 
+EMSCRIPTEN_KEEPALIVE void vellum_input_text(Listeners* self, int step, char* raw) {
+    const auto alive = self->alive;
+    const std::string text = vellum::view::web::take(raw);
+    switch (step) {
+        case 0: self->router.text(text); break;
+        case 1: self->router.compose_begin(); break;
+        case 2: self->router.compose(text); break;
+        default: self->router.compose_end(text); break;
+    }
+    if (*alive) self->sync();
+}
+
 EMSCRIPTEN_KEEPALIVE void vellum_input_blur(Listeners* self) { self->router.blur(); }
+
+EMSCRIPTEN_KEEPALIVE void vellum_input_sync(Listeners* self) { self->sync(); }
 
 EMSCRIPTEN_KEEPALIVE void vellum_input_resized(Listeners* self) {
     self->box = vellum::view::web::measure_canvas(self->selector);

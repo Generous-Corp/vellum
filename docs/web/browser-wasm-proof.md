@@ -75,7 +75,7 @@ Three more run in headless Chrome:
 - `vellum.web.window-host` runs an editor through `WindowHost` and checks what
   the page shows, when it asks for frames, and what closing it leaves behind.
 - `vellum.web.input-web` sends real input to the page listeners, along with
-  changes of focus, size and pixel ratio.
+  compositions, pastes and changes of focus, size and pixel ratio.
 
 The last two take the browser from `VELLUM_CHROME_PATH` and skip without it.
 
