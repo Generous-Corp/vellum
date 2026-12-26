@@ -2,7 +2,11 @@
 """Render SDK release notes from the finalizer's publication allowlist."""
 
 import argparse
+import fnmatch
 import re
+import tarfile
+from pathlib import Path
+from zipfile import ZipFile
 
 
 VERSION = r"[0-9]+\.[0-9]+\.[0-9]+"
@@ -115,7 +119,50 @@ LEGACY_BODY = (
 )
 
 
-def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False) -> str:
+
+def package_contents(path: Path) -> str:
+    """Describe the components present in the archive being published."""
+    if path.name.endswith(".zip"):
+        with ZipFile(path) as archive:
+            names = set(archive.namelist())
+    else:
+        with tarfile.open(path, "r:gz") as archive:
+            names = {member.name for member in archive if member.isfile()}
+    if not names:
+        raise ValueError(f"empty package: {path.name}")
+    components = (
+        ("CLI", "bin/vellum"),
+        ("GPU renderer", tuple(f"*vellum-gpu.{ext}" for ext in ("dylib", "so", "a", "dll", "lib"))),
+        ("mirror libraries", "VellumMirrorTargets.cmake"),
+        ("authoring", tuple(f"*vellum-authoring.{ext}" for ext in ("dylib", "so", "a", "dll", "lib"))),
+        ("application host", "vellum-app-host"),
+        ("host C API", tuple(f"*vellum-host-c.{ext}" for ext in ("dylib", "so", "a", "dll", "lib"))),
+        ("RmlUi editor", "VellumRmlUiConfig.cmake"),
+        ("Node", "node/bin/node"),
+        ("native design tools", "vellum-design-tool"),
+        ("web payload", "web/manifest.json"),
+        ("GPU runtime", "VellumGpuRuntimeConfig.cmake"),
+        ("Dawn static archive", "libdawn_combined.a"),
+        ("RmlUi Native and Metal", "VellumRmlUiNativeConfig.cmake"),
+    )
+    present, absent = [], []
+    for label, suffixes in components:
+        suffixes = (suffixes,) if isinstance(suffixes, str) else suffixes
+        (present if any(fnmatch.fnmatchcase(name, pattern) for name in names for suffix in suffixes
+                        for pattern in (suffix, "*/" + suffix, "*/" + suffix + ".exe"))
+         else absent).append(label)
+    if not present:
+        raise ValueError(f"package contains no recognized components: {path.name}")
+    return "Contains: " + ", ".join(present) + ". Not packaged: " + ", ".join(absent) + "."
+
+
+def unavailable(prefix: str, platform: str) -> str:
+    if prefix == "vellum-rmlui-sdk" and platform != "macOS":
+        return "Not built: the standalone renderer requires macOS Metal."
+    return "Not published: no validated archive for this platform and architecture."
+
+
+def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False, package_paths: dict[str, Path] | None = None) -> str:
     # Both rehearsal passes use the same body so they can resume the same draft.
     status = ""
     if re.fullmatch(rf"publish-rehearsal/{RUN}", tag):
@@ -131,6 +178,8 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
     if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", repository):
         raise ValueError("invalid GitHub repository")
 
+    contents_required = tuple(map(int, tag[1:].split("."))) >= (0, 2, 14)
+
     def link(name: str, label: str) -> str:
         return f"[{label}](https://github.com/{repository}/releases/download/{tag}/{name})"
 
@@ -143,6 +192,7 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
     available_families = set()
     for platform, architecture, targets in PLATFORMS:
         cells = []
+        shipping = False
         for prefix, _, _ in PACKAGES:
             downloads = []
             for target in targets:
@@ -154,15 +204,24 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
                         linked_archives.add(name)
                         downloads.append((name, extension))
             if downloads:
+                shipping = True
                 available_packages.add(prefix)
                 available_families.add(platform.split()[0])
             formats = [extension for _, extension in downloads]
-            cells.append(", ".join(link(name, extension if formats.count(extension) == 1 else name)
-                                   for name, extension in downloads) or "—")
-        if tag == "v0.2.14":
-            rows.append("| " + " | ".join([platform, architecture, PLATFORM_MINIMUMS[platform], *cells]) + " |")
-        elif any(cell != "—" for cell in cells):
-            rows.append("| " + " | ".join([platform, architecture, PLATFORM_MINIMUMS[platform], *cells]) + " |")
+            cell = ", ".join(link(name, extension if formats.count(extension) == 1 else name)
+                             for name, extension in downloads)
+            if contents_required:
+                for name, _ in downloads:
+                    if package_paths is None or name not in package_paths:
+                        raise ValueError(f"package contents required for {name}")
+                    cell += " " + package_contents(package_paths[name])
+                cell = cell or unavailable(prefix, platform)
+            cells.append(cell or "—")
+        if shipping:
+            minimum = PLATFORM_MINIMUMS[platform]
+            if contents_required and platform == "macOS":
+                minimum = f"{MACOS_SDK_MINIMUM}+ for libraries; {MACOS_CLI_MINIMUM}+ for packaged CLI or apps"
+            rows.append("| " + " | ".join([platform, architecture, minimum, *cells]) + " |")
 
     platform_suffix = "|".join(target for _, _, targets in PLATFORMS for target in targets)
     web_payload_pattern = re.compile(rf"web-payload(-({platform_suffix}))?\.json")
@@ -180,14 +239,16 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
     if unknown_archives:
         raise ValueError("unmapped release archives: " + ", ".join(unknown_archives))
 
+    sections = [
+        "Most people want the Vellum SDK for their platform; it includes everything. "
+        "The GPU runtime and RmlUi SDK are smaller pieces for using one part on its own."
+        if not contents_required else
+        "Choose the SDK for your platform and architecture. Package contents differ; "
+        "the table lists what each archive contains. The standalone GPU runtime and "
+        "RmlUi SDK provide separate CMake packages.",
+        "\n".join(rows),
+    ]
     smaller = " and ".join(family for family in ("Linux", "Windows") if family in available_families)
-    if tag == "v0.2.14":
-        opening = "Each row below names the packages that are present for that platform and architecture. An empty cell means that package is not built for that target."
-    else:
-        everything = "on macOS it includes everything" if smaller else "it includes everything"
-        opening = f"Most people want the Vellum SDK for their platform; {everything}."
-    suffix = "" if tag == "v0.2.14" else " The GPU runtime and RmlUi SDK are smaller pieces for using one part on its own."
-    sections = [opening + suffix, "\n".join(rows)]
     if smaller:
         sections.append(
             f"The Vellum SDK for {smaller} contains the GPU renderer, the framework libraries that Pulp uses "
@@ -203,18 +264,17 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
             "`--detect-only`, or write C++ or SwiftUI with `--emit`. "
             "`vellum design` commands such as `md-lint` and `scene` do not run."
         )
-    if tag == "v0.2.14":
-        sections.append("Empty package cells mean the package is not produced for that target. The macOS RmlUi SDK uses a Metal renderer and is not built for Linux, Windows, iOS, Android or Web/Wasm. The GPU runtime and Vellum SDK cells are empty where that platform's archive is absent from this release.")
     missing_families = [family for family in ("macOS", "Windows", "Linux", "iOS", "Android", "Web/Wasm")
                        if family not in available_families]
     if missing_families:
         sections.append("Not yet available: " + ", ".join(missing_families) + ".")
-    if available_packages:
+    if available_packages and not contents_required:
         sections.append("\n".join(f"- **{label}**: {use}" for prefix, label, use in PACKAGES
                                   if prefix in available_packages))
     if len(available_packages) > 1:
-        sections.append("Use the same version of all three.")
-    if any(f"vellum-sdk-{tag[1:]}-darwin-arm64.{ext}" in assets for ext in ARCHIVE_EXTENSIONS):
+        sections.append("Use matching versions when combining packages." if contents_required else
+                        "Use the same version of all three.")
+    if not contents_required and any(f"vellum-sdk-{tag[1:]}-darwin-arm64.{ext}" in assets for ext in ARCHIVE_EXTENSIONS):
         sections.append(
             f"The Apple silicon SDK libraries target macOS {MACOS_SDK_MINIMUM} or later. "
             f"The `vellum` CLI and native macOS `.app` bundles it packages require macOS {MACOS_CLI_MINIMUM} or later. "
@@ -251,7 +311,8 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
     if "install.sh" in assets:
         installer.append(
             f"The {link('install.sh', 'macOS installer')} installs the full Vellum SDK "
-            "on Apple silicon with macOS 15 or later."
+            "on Apple silicon with macOS 15 or later." if not contents_required else
+            f"Use the {link('install.sh', 'macOS installer')} on Apple silicon with macOS 15 or later."
         )
     if "install_core.py" in assets:
         installer.append(f"See also the {link('install_core.py', 'installer helper')}.")
@@ -281,5 +342,8 @@ if __name__ == "__main__":
     parser.add_argument("--tag", required=True)
     parser.add_argument("--allowed-asset", action="append", default=[])
     parser.add_argument("--legacy", action="store_true")
+    parser.add_argument("--package", action="append", default=[], help="published name=local archive")
     args = parser.parse_args()
-    print(render(args.repository, args.tag, set(args.allowed_asset), legacy=args.legacy), end="")
+    paths = dict(item.split("=", 1) for item in args.package)
+    print(render(args.repository, args.tag, set(args.allowed_asset), legacy=args.legacy,
+                 package_paths={name: Path(path) for name, path in paths.items()}), end="")
