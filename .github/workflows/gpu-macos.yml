@@ -1207,7 +1207,7 @@ jobs:
           emcmake cmake -S . -B "$RUNNER_TEMP/web-build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DVELLUM_ENABLE_WEB=ON -DVELLUM_ENABLE_WEB_VIEW=ON -DVELLUM_SKIA_ARCHIVE="$web_skia" \
             -DVELLUM_ENABLE_GPU=OFF -DVELLUM_ENABLE_AUTHORING=OFF -DVELLUM_BUILD_SMOKE_NATIVE=OFF
-          cmake --build "$RUNNER_TEMP/web-build" --target vellum-web-view-tests
+          cmake --build "$RUNNER_TEMP/web-build" --parallel "$VELLUM_BUILD_JOBS" --target vellum-web-view-tests
           ctest --test-dir "$RUNNER_TEMP/web-build/web/host" --output-on-failure --no-tests=error \
             | tee "$RUNNER_TEMP/web-view-tests.txt"
           # ctest passes a skipped test, such as a page test without a browser.

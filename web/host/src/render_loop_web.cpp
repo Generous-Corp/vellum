@@ -52,7 +52,11 @@ void schedule(const std::shared_ptr<FrameCore>& core) {
 
 class WebRenderLoop final : public RenderLoop {
 public:
-    ~WebRenderLoop() override { stop(); }
+    ~WebRenderLoop() override {
+        stop();
+        // A pending animation frame keeps the core; it need not keep what the callback captured.
+        core_->callback = nullptr;
+    }
 
     void start(FrameCallback on_frame) override {
         // A repeated start keeps the active callback, as on other platforms.
