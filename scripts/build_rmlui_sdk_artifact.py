@@ -38,7 +38,11 @@ sys.path.insert(0, str(REPO / "scripts"))
 import pinned_cmake  # noqa: E402
 from build_gpu_runtime_artifact import (  # noqa: E402
     GENERATOR,
+    COMPANION_TARGETS,
+    MACOS_ARCHITECTURES,
+    macos_architecture,
     normalize_library,
+    require_architecture,
     run,
     toolchain_identity,
     vellum_version,
@@ -113,14 +117,15 @@ def archive_name(version: str, target: str) -> str:
     return f"vellum-rmlui-sdk-{version}-{target}.tar.gz"
 
 
-def configure_command(repo: Path, build_dir: Path, prefix: Path, flags: str = "") -> list[str]:
+def configure_command(repo: Path, build_dir: Path, prefix: Path, flags: str = "", *,
+                      architecture: str) -> list[str]:
     """The one configure the builder uses: rmlui/ alone, with Native, Metal and
     fonts, installed as the VellumRmlUiNative package."""
     command = [
         "cmake", "-S", str(repo / "rmlui"), "-B", str(build_dir),
         "-G", GENERATOR,
         "-DCMAKE_BUILD_TYPE=Release",
-        "-DCMAKE_OSX_ARCHITECTURES=arm64",
+        f"-DCMAKE_OSX_ARCHITECTURES={architecture}",
         "-DCMAKE_OSX_DEPLOYMENT_TARGET=13.3",
         "-DVELLUM_RMLUI_BUILD_TESTS=OFF",
         "-DVELLUM_RMLUI_INSTALL=ON",
@@ -176,9 +181,10 @@ def build(args: argparse.Namespace) -> dict[str, object]:
     repo = args.repo.resolve()
     commit, clean = source_identity(repo, args.source_commit, args.allow_dirty)
     version = vellum_version(repo)
-    target = target_name()
-    if target != "darwin-arm64":
-        raise ArtifactError("the RmlUi SDK artifact is built for darwin-arm64 only")
+    target = args.target or target_name()
+    architecture = macos_architecture(target, "RmlUi SDK")
+    if COMPANION_TARGETS[target][2] != "Metal":
+        raise ArtifactError(f"no standalone RmlUi Metal renderer for {target}")
     output_dir = args.output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -194,8 +200,8 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             maps.append(f"-f{flag}-prefix-map={repo}={canonical_source}")
         env = dict(os.environ, ZERO_AR_DATE="1")
         cmake, cmake_version = pinned_cmake.provide(repo, temporary / "cmake")
-        run(pinned_cmake.use(configure_command(repo, build_dir, payload, " ".join(maps)), cmake),
-            env=env)
+        configure = configure_command(repo, build_dir, payload, " ".join(maps), architecture=architecture)
+        run(pinned_cmake.use(configure, cmake), env=env)
         jobs = str(max(1, min(args.jobs, os.cpu_count() or 1)))
         run([str(cmake), "--build", str(build_dir), "--parallel", jobs], env=env)
         run([str(cmake), "--install", str(build_dir), "--component", COMPONENT], env=env)
@@ -207,6 +213,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         if upstream_package.is_dir():
             shutil.rmtree(upstream_package)
         for relative in LIBRARIES:
+            require_architecture(payload / relative, architecture)
             normalize_library(payload / relative)
 
         metadata = {
@@ -241,6 +248,8 @@ def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     result.add_argument("--repo", type=Path, default=REPO)
     result.add_argument("--output-dir", type=Path, required=True)
+    result.add_argument("--target", choices=sorted(MACOS_ARCHITECTURES),
+                        help="the Mac to build for (default: this one)")
     result.add_argument("--source-commit", help="require HEAD to be exactly this commit")
     result.add_argument("--allow-dirty", action="store_true",
                         help="development only: attribute a dirty tree to HEAD")
