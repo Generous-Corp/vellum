@@ -5,14 +5,17 @@ from __future__ import annotations
 import fnmatch
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
+import re
 import subprocess
 import tempfile
 from typing import Iterable
 
 if __package__:
-    from .observatory_common import ObservatoryError, SHA_RE, git, git_bytes
+    from .observatory_common import (
+        GitOutputLimitExceeded, ObservatoryError, SHA_RE, git, git_bytes,
+    )
 else:
-    from observatory_common import ObservatoryError, SHA_RE, git, git_bytes
+    from observatory_common import GitOutputLimitExceeded, ObservatoryError, SHA_RE, git, git_bytes
 
 
 def require_commit(repo: Path, commit: str, field: str) -> None:
@@ -50,6 +53,24 @@ def _parents_by_commit(repo: Path) -> dict[str, tuple[str, ...]]:
     return {}
 
 
+@lru_cache(maxsize=4)
+def _trees_by_commit(repo: Path) -> dict[str, str]:
+    return {}
+
+
+def commit_trees(repo: Path, commits: Iterable[str]) -> list[str]:
+    """The root tree of each commit; commits_between has read most of them."""
+    wanted = list(commits)
+    trees = _trees_by_commit(repo)
+    missing = [commit for commit in dict.fromkeys(wanted) if commit not in trees]
+    if missing:
+        resolved = git(repo, "rev-parse", *(f"{commit}^{{tree}}" for commit in missing)).splitlines()
+        if len(resolved) != len(missing):
+            raise ObservatoryError(f"git rev-parse returned an incomplete tree batch in {repo}")
+        trees.update(zip(missing, resolved))
+    return [trees[commit] for commit in wanted]
+
+
 def commit_parents(repo: Path, commit: str) -> tuple[str, ...]:
     parents = _parents_by_commit(repo)
     if commit not in parents:
@@ -80,6 +101,13 @@ def is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
     return completed.returncode == 0
 
 
+@lru_cache(maxsize=4096)
+def _require_comparable(repo: Path, commit: str) -> None:
+    """Fail as is_ancestor does for a name that is not a commit here."""
+    if commit not in _parents_by_commit(repo):
+        is_ancestor(repo, commit, commit)
+
+
 def tree_identical_scanned_parent(
     repo: Path, commit: str, cursor_from: str
 ) -> str | None:
@@ -87,13 +115,12 @@ def tree_identical_scanned_parent(
     parents = commit_parents(repo, commit)
     if len(parents) < 2:
         return None
-    commit_tree, *parent_trees = git(
-        repo, "rev-parse", *(f"{rev}^{{tree}}" for rev in (commit, *parents))
-    ).splitlines()
-    if len(parent_trees) != len(parents):
-        raise ObservatoryError(f"git rev-parse returned an incomplete tree batch in {repo}")
+    # Parents with another tree are not compared below, so a cursor that names
+    # no commit must fail here.
+    _require_comparable(repo, cursor_from)
+    commit_tree, *parent_trees = commit_trees(repo, (commit, *parents))
     for parent, tree in zip(parents, parent_trees):
-        if is_ancestor(repo, cursor_from, parent) and tree == commit_tree:
+        if tree == commit_tree and is_ancestor(repo, cursor_from, parent):
             return parent
     return None
 
@@ -384,8 +411,94 @@ def _parse_diff_entries(commit: str, lines: Iterable[str]) -> list[dict[str, obj
     return entries
 
 
-@lru_cache(maxsize=16384)
+@lru_cache(maxsize=4)
+def _patch_ids_by_commit(repo: Path) -> dict[str, str | None]:
+    return {}
+
+
+# The line load_patch_ids puts before each commit. No line of a patch looks like
+# it: text lines start with "+", "-", " " or "\\", and base85 has no space.
+# What git patch-id reads as the start of another commit.
+_BINARY_PATCH = re.compile(rb"^GIT binary patch$", re.MULTILINE)
+_MAX_PATCH_BATCH_BYTES = 8 * 1024 * 1024
+
+
+def load_patch_ids(repo: Path, commits: Iterable[str]) -> None:
+    """Compute patch ids for many commits with two processes per batch.
+
+    git patch-id takes the commit of an id from the stream, where a line of a
+    binary patch can pass for one. So a commit with a binary patch, or with any
+    line patch-id could read as a header, is left to patch_id, which reads it
+    alone; the rows of the rest must be the commits sent, in order.
+    """
+    cached = _patch_ids_by_commit(repo)
+    missing = [commit for commit in dict.fromkeys(commits) if commit not in cached]
+    widths = {len(commit) for commit in missing}
+    if widths and (len(widths) != 1 or next(iter(widths)) not in (40, 64)):
+        raise ObservatoryError(f"commit IDs have an unsupported width in {repo}")
+    width = next(iter(widths), 40)
+    patch_frame = re.compile(rb"^commit ([0-9a-f]{%d})\n" % width, re.MULTILINE)
+    patch_id_header = re.compile(
+        rb"^(?:commit |From |diff-tree )?[0-9A-Fa-f]{%d}" % width, re.MULTILINE
+    )
+    for offset in range(0, len(missing), 256):
+        batch = missing[offset:offset + 256]
+        try:
+            output = git_bytes(
+                repo, "show", "--stdin", "--pretty=format:commit %H", "--no-ext-diff", "--binary",
+                input_bytes=("\n".join(batch) + "\n").encode("ascii"),
+                max_output_bytes=_MAX_PATCH_BATCH_BYTES,
+            )
+        except GitOutputLimitExceeded:
+            # Do not retain an oversized batch in memory. The single-commit
+            # path already handles binary, empty and unusual patches safely.
+            for commit in batch:
+                cached[commit] = _read_patch_id(repo, commit)
+            continue
+        before, *framed = patch_frame.split(output if output.endswith(b"\n") else output + b"\n")
+        names = [name.decode("ascii") for name in framed[::2]]
+        if before.strip() or names != batch:
+            raise ObservatoryError(f"git show returned an incomplete commit batch in {repo}")
+        sent = {
+            name: patch for name, patch in zip(names, framed[1::2])
+            if patch.strip() and not _BINARY_PATCH.search(patch) and not patch_id_header.search(patch)
+        }
+        found = _framed_patch_ids(repo, sent) if sent else {}
+        # A commit without an id is left to patch_id as well.
+        cached.update(found)
+
+
+def _framed_patch_ids(repo: Path, patches: dict[str, bytes]) -> dict[str, str]:
+    stream = b"".join(b"commit %s\n%s" % (name.encode("ascii"), patch) for name, patch in patches.items())
+    found: dict[str, str] = {}
+    remaining = iter(patches)
+    current = None
+    for row in git(repo, "patch-id", "--stable", input_bytes=stream).splitlines():
+        identifier, commit = row.split()
+        if commit == "0" * len(commit):
+            # patch-id splits the combined diff of a merge at each file and
+            # names the commit only for the first part. patch_id takes the
+            # first part too.
+            if current is None or len(commit_parents(repo, current)) < 2:
+                raise ObservatoryError(f"git patch-id returned an id without a commit in {repo}")
+            continue
+        # Consumes the commits up to this one, so a commit that was not sent, is
+        # out of order or comes twice is not found.
+        if commit not in remaining:
+            raise ObservatoryError(f"git patch-id returned a commit out of order in {repo}: {commit}")
+        found[commit] = identifier
+        current = commit
+    return found
+
+
 def patch_id(repo: Path, commit: str) -> str | None:
+    cached = _patch_ids_by_commit(repo)
+    if commit not in cached:
+        cached[commit] = _read_patch_id(repo, commit)
+    return cached[commit]
+
+
+def _read_patch_id(repo: Path, commit: str) -> str | None:
     patch = subprocess.run(
         ["git", "show", "--pretty=format:", "--no-ext-diff", "--binary", commit],
         cwd=repo,
@@ -553,12 +666,18 @@ def delta_paths(paths: list[str]) -> tuple[list[str], list[str]]:
 def commits_between(repo: Path, start: str, target: str) -> list[str]:
     require_commits(repo, (start, "scan start"), (target, "scan target"))
     require_ancestor(repo, start, target, "scan cursor")
-    output = git(repo, "rev-list", "--parents", "--reverse", "--topo-order", f"{start}..{target}")
+    # The trees spare tree_identical_scanned_parent one process per merge.
+    output = git(
+        repo, "rev-list", "--no-commit-header", "--format=%H %T %P", "--reverse", "--topo-order",
+        f"{start}..{target}",
+    )
     parents_by_commit = _parents_by_commit(repo)
+    trees = _trees_by_commit(repo)
     commits = []
     for row in output.splitlines():
-        commit, *parents = row.split()
+        commit, tree, *parents = row.split()
         commits.append(commit)
+        trees[commit] = tree
         parents_by_commit[commit] = tuple(parents)
     return commits
 
