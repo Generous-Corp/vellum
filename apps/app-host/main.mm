@@ -711,8 +711,10 @@ bool drag_node(JsApplication& application, RenderedApplication& rendered,
     std::unordered_map<unsigned short, std::pair<std::string, std::string>> _heldKeys;
     vellum::app_host::StateObserver _stateObserver;
     std::string _publishedState;
+    BOOL _embedded;
 }
 - (instancetype)initWithFrame:(NSRect)frame
+                     embedded:(BOOL)embedded
                        bundle:(const std::string&)bundle
                    components:(const std::vector<ComponentModuleSpec>&)components
                        options:(const vellum::authoring::JsApplicationOptions&)options
@@ -729,6 +731,7 @@ bool drag_node(JsApplication& application, RenderedApplication& rendered,
 
 @implementation VellumApplicationView
 - (instancetype)initWithFrame:(NSRect)frame
+                     embedded:(BOOL)embedded
                        bundle:(const std::string&)bundle
                    components:(const std::vector<ComponentModuleSpec>&)components
                        options:(const vellum::authoring::JsApplicationOptions&)options
@@ -737,6 +740,7 @@ bool drag_node(JsApplication& application, RenderedApplication& rendered,
                      observer:(vellum::app_host::StateObserver)observer {
     self = [super initWithFrame:frame];
     if (self) {
+        _embedded = embedded;
         std::string error;
         _components = std::make_unique<ComponentRegistry>();
         _application = JsApplication::create(bundle, options, &error);
@@ -813,6 +817,12 @@ bool drag_node(JsApplication& application, RenderedApplication& rendered,
 
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)acceptsFirstMouse:(NSEvent*)event {
+    // A host can keep a different window key while an editor is visible.
+    // Let the activating press start the gesture in an embedded editor.
+    if (_embedded && event.type == NSEventTypeLeftMouseDown) return YES;
+    return [super acceptsFirstMouse:event];
+}
 - (BOOL)isAccessibilityElement { return NO; }
 - (NSArray*)accessibilityChildren {
     return _accessibility == nullptr ? @[] : _accessibility->children();
@@ -1522,6 +1532,7 @@ bool drag_node(JsApplication& application, RenderedApplication& rendered,
     const std::filesystem::path persistence_path = packaged_state_path();
     self.window.contentView = [[VellumApplicationView alloc]
         initWithFrame:frame
+             embedded:NO
                bundle:bundle
            components:interactive_component_specs
                options:interactive_application_options
@@ -1553,7 +1564,7 @@ NSView* vellum::app_host::create_application_view(
     vellum::authoring::JsApplicationOptions options;
     if (!load_bundle_images(bundle_path, options, error)) return nil;
     NSView* view = [[VellumApplicationView alloc]
-        initWithFrame:frame bundle:bundle components:{} options:options
+        initWithFrame:frame embedded:YES bundle:bundle components:{} options:options
         persistencePath:{} initialState:initial_state observer:std::move(observer)];
     if (view == nil) error = "could not initialize embedded Vellum application view";
     return view;

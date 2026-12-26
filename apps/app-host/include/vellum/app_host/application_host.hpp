@@ -23,6 +23,7 @@ using StateObserver = std::function<void(std::string_view)>;
 /// The bundle and its optional images sidecar are read during construction.
 /// An optional authoring snapshot seeds application state before observation.
 /// The caller owns sizing, attachment, and first responder assignment.
+/// An activating primary press can start a gesture in a non-key host window.
 NSView* create_application_view(NSRect frame, const std::filesystem::path& bundle,
                                 std::string_view initial_state,
                                 StateObserver observer, std::string& error);

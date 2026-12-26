@@ -206,7 +206,6 @@ int main() {
             return 1;
         }
 
-        [view removeFromSuperview];
         NSWindow* window = [[NSWindow alloc]
             initWithContentRect:NSMakeRect(0, 0, 100, 60)
                       styleMask:NSWindowStyleMaskBorderless
@@ -214,7 +213,32 @@ int main() {
                           defer:NO];
         // ARC owns the window; the AppKit default would release it again on close.
         window.releasedWhenClosed = NO;
-        [window setContentView:view];
+        [window setContentView:parent];
+        // A window that was never ordered in ignores sendEvent:. Check
+        // AppKit's activation decision on the hit view before replaying.
+        const auto hostMouse = [&](NSEventType type, CGFloat y) {
+            return [NSEvent mouseEventWithType:type
+                location:[view convertPoint:NSMakePoint(20, y) toView:nil]
+                modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+                windowNumber:window.windowNumber context:nil eventNumber:1
+                clickCount:1 pressure:type == NSEventTypeLeftMouseUp ? 0 : 1];
+        };
+        auto* firstPress = hostMouse(NSEventTypeLeftMouseDown, 20);
+        NSView* target = [parent hitTest:firstPress.locationInWindow];
+        if (window.isKeyWindow || window.isVisible || target != view ||
+            ![target acceptsFirstMouse:firstPress] || [parent acceptsFirstMouse:firstPress]) {
+            std::cerr << "embedded editor rejected the first press in a non-key window\n";
+            return 1;
+        }
+        [target mouseDown:firstPress];
+        [target mouseDragged:hostMouse(NSEventTypeLeftMouseDragged, 25)];
+        [target mouseUp:hostMouse(NSEventTypeLeftMouseUp, 25)];
+        [target mouseDragged:hostMouse(NSEventTypeLeftMouseDragged, 35)];
+        if (observed.back() != R"({"pressure":1.35,"held":false,"cancelled":true})" ||
+            window.isVisible) {
+            std::cerr << "first drag did not reach the embedded editor: " << observed.back() << '\n';
+            return 1;
+        }
         [view setFrameSize:NSMakeSize(140, 80)];
         CAMetalLayer* layer = static_cast<CAMetalLayer*>(view.layer);
         const CGFloat scale = window.backingScaleFactor;
