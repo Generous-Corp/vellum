@@ -30,7 +30,7 @@ sys.path.insert(0, str(ROOT / "tools/mirror"))
 import sdk_release_matrix as release  # noqa: E402
 from retrying_download import DownloadError, download_with_retry  # noqa: E402
 from sdk_native_binaries import check_elf_image, check_pe_image  # noqa: E402
-from sdk_target_profile import ArtifactError, DESKTOP_RELEASE_LEGS  # noqa: E402
+from sdk_target_profile import ArtifactError  # noqa: E402
 
 LOCK = ROOT / "gpu-runtime/renderer-lock.json"
 RENDERER_REPOSITORY = "https://github.com/danielraffel/skia-builder"
@@ -47,6 +47,9 @@ MSVC_TOOLS = {"windows-x64": ("VC.Tools.x86.x64", "vcvars64.bat"), "windows-arm6
 # What the installed validation reads from a Visual Studio developer shell.
 MSVC_VARIABLES = ("INCLUDE", "LIB", "LIBPATH", "VCINSTALLDIR", "VCToolsInstallDir", "VCToolsVersion",
                   "VSINSTALLDIR", "WindowsSdkDir", "WindowsSDKVersion", "VSCMD_ARG_TGT_ARCH")
+
+# Keep producer selection on the same strict literal parser as the finalizer.
+DESKTOP_RELEASE_LEGS = release.desktop_release_table((SCRIPT_DIR / "sdk_target_profile.py").read_text(encoding="utf-8"))
 
 
 def file_sha256(path: Path) -> str:
@@ -96,13 +99,17 @@ def sdk_archive(platform: str, directory: Path) -> Path:
 def check_architecture(platform: str, archive: Path) -> int:
     """Require every native image in the archive to be built for the platform's machine."""
     magic, check = ((b"MZ", check_pe_image) if platform.startswith("windows-") else (b"\x7fELF", check_elf_image))
+    foreign_magic, foreign_name = ((b"\x7fELF", "ELF") if platform.startswith("windows-") else (b"MZ", "PE"))
     count = 0
     with tarfile.open(archive, "r:gz") as package:
         for member in package:
             if not member.isfile():
                 continue
             with package.extractfile(member) as stream:
-                if stream.read(len(magic)) != magic:
+                header = stream.read(max(len(magic), len(foreign_magic)))
+                if header.startswith(foreign_magic):
+                    raise ValueError(f"the {platform} SDK archive holds no native images for its target (foreign {foreign_name} image)")
+                if not header.startswith(magic):
                     continue
                 stream.seek(0)
                 check(stream.read(), Path(member.name), platform)

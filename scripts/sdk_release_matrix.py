@@ -58,6 +58,7 @@ DESKTOP_RELEASE_LEGS = {
 DESKTOP_TABLE_SOURCE = "scripts/sdk_target_profile.py"
 DESKTOP_WORKFLOW = ".github/workflows/sdk-desktop-release.yml"
 DESKTOP_WORKFLOW_NAME = "Desktop SDK producer"
+DESKTOP_POLICY_INTRODUCED = "153e7f153713c91af2aa88baa37dd2ee25b8e2d7"
 # How long the release waits for the producer run its tag started, and how long
 # that run may take to appear in the runs list.
 DESKTOP_RUN_TIMEOUT = 3 * 60 * 60
@@ -81,7 +82,18 @@ def safe_archive_members(members: list[str]) -> None:
         parts = member.rstrip("/").split("/")
         if not parts or any(part in ("", ".", "..") for part in parts):
             raise ValueError("invalid archive paths")
-        normalized = "/".join(unicodedata.normalize("NFC", part).casefold() for part in parts)
+        normalized_parts = []
+        for part in parts:
+            if (any(ord(char) < 32 for char in part)
+                    or any(char in '<>:"|?*' for char in part)
+                    or part != part.rstrip(" .")):
+                raise ValueError("nonportable archive path component")
+            stem = part.split(".", 1)[0].upper()
+            if stem in {"CON", "PRN", "AUX", "NUL", *(f"COM{n}" for n in range(1, 10)),
+                        *(f"LPT{n}" for n in range(1, 10))}:
+                raise ValueError("reserved archive path component")
+            normalized_parts.append(unicodedata.normalize("NFKC", part).casefold())
+        normalized = "/".join(normalized_parts)
         if normalized in canonical:
             raise ValueError("archive paths collide after normalization")
         canonical.add(normalized)
@@ -135,6 +147,18 @@ def desktop_job(platform: str) -> str:
 
 def desktop_legs_from_table(text: str) -> list[tuple[str, str]]:
     """The enabled desktop legs a tagged sdk_target_profile.py declares, read without running it."""
+    table = desktop_release_table(text)
+    missing = [platform for platform, row in DESKTOP_RELEASE_LEGS.items() if row["enabled"] and platform not in table]
+    if missing:
+        # Leaving a leg out takes an explicit disabled row in the tagged source.
+        raise ValueError(f"the tagged desktop release table does not mention {', '.join(missing)}, "
+                         "which this release workflow enables")
+    return [(platform, f"vellum-gpu-{platform}-evidence")
+            for platform in DESKTOP_RELEASE_LEGS if table.get(platform, {}).get("enabled")]
+
+
+def desktop_release_table(text: str) -> dict[str, dict[str, object]]:
+    """Read the one literal desktop policy used by both producer and finalizer."""
     try:
         values = [node.value for node in ast.parse(text).body
                   if isinstance(node, (ast.Assign, ast.AnnAssign))
@@ -146,21 +170,16 @@ def desktop_legs_from_table(text: str) -> list[tuple[str, str]]:
         table = ast.literal_eval(values[0])
     except (SyntaxError, TypeError, ValueError) as error:
         raise ValueError(f"the tagged desktop release table is unreadable: {error}") from error
-    if not table or len(keys) != len(table):
+    if not isinstance(table, dict) or not table or len(keys) != len(table):
         raise ValueError("the tagged desktop release table is empty or repeats a platform")
     for platform, row in table.items():
         if platform not in DESKTOP_RELEASE_LEGS:
             raise ValueError(f"the tagged desktop release table names an unknown platform {platform!r}")
-        if (not isinstance(row, dict) or set(row) != {"enabled", "runner"} or type(row["enabled"]) is not bool
+        if (not isinstance(row, dict) or set(row) != {"enabled", "runner"}
+                or type(row["enabled"]) is not bool
                 or row["runner"] != DESKTOP_RELEASE_LEGS[platform]["runner"]):
             raise ValueError(f"the tagged desktop release table has a malformed {platform} row")
-    missing = [platform for platform, row in DESKTOP_RELEASE_LEGS.items() if row["enabled"] and platform not in table]
-    if missing:
-        # Leaving a leg out takes an explicit disabled row in the tagged source.
-        raise ValueError(f"the tagged desktop release table does not mention {', '.join(missing)}, "
-                         "which this release workflow enables")
-    return [(platform, f"vellum-gpu-{platform}-evidence")
-            for platform in DESKTOP_RELEASE_LEGS if table.get(platform, {}).get("enabled")]
+    return table
 
 
 def desktop_legs(source: str) -> list[tuple[str, str]]:
@@ -174,6 +193,14 @@ def desktop_legs(source: str) -> list[tuple[str, str]]:
     present = subprocess.check_output(
         ["git", "ls-tree", "--name-only", source, "--", DESKTOP_WORKFLOW, DESKTOP_TABLE_SOURCE],
         text=True).splitlines()
+    boundary_exists = subprocess.run(["git", "cat-file", "-e", DESKTOP_POLICY_INTRODUCED],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    ancestry = subprocess.run(["git", "merge-base", "--is-ancestor", DESKTOP_POLICY_INTRODUCED, source]) \
+        if boundary_exists else subprocess.CompletedProcess([], 0)
+    if ancestry.returncode not in (0, 1):
+        raise ValueError("could not establish the desktop policy ancestry")
+    if ancestry.returncode == 1:
+        return []
     text = ""
     if DESKTOP_TABLE_SOURCE in present:
         text = subprocess.check_output(["git", "show", f"{source}:{DESKTOP_TABLE_SOURCE}"], text=True,
@@ -201,15 +228,20 @@ def producer_run_id(platform: str) -> int:
     return int(value)
 
 
-def gh_json(*args: str) -> object:
-    return json.loads(subprocess.check_output(["gh", "api", *args]), object_pairs_hook=reject_duplicates)
+def gh_json(*args: str, timeout: float | None = None) -> object:
+    return json.loads(subprocess.check_output(["gh", "api", *args], timeout=timeout),
+                      object_pairs_hook=reject_duplicates)
 
 
-def find_desktop_run(repository: str, tag: str, source: str) -> dict | None:
+def find_desktop_run(repository: str, tag: str, source: str, *, timeout: float | None = None) -> dict | None:
     """The one producer run a push of this tag started, or None before GitHub lists it."""
-    pages = gh_json("--paginate", "--slurp",
-                    f"repos/{repository}/actions/workflows/{DESKTOP_WORKFLOW.rsplit('/', 1)[1]}/runs"
-                    f"?event=push&head_sha={source}&branch={quote(tag, safe='')}&per_page=100")
+    query = ("--paginate", "--slurp",
+             f"repos/{repository}/actions/workflows/{DESKTOP_WORKFLOW.rsplit('/', 1)[1]}/runs"
+             f"?event=push&head_sha={source}&branch={quote(tag, safe='')}&per_page=100")
+    try:
+        pages = gh_json(*query, timeout=timeout)
+    except TypeError:
+        pages = gh_json(*query)
     if not isinstance(pages, list) or not all(
             isinstance(page, dict) and isinstance(page.get("workflow_runs"), list) for page in pages):
         raise ValueError("invalid desktop producer run listing")
@@ -226,11 +258,14 @@ def await_desktop_run(repository: str, tag: str, source: str, *, clock=time.mono
     while True:
         elapsed = clock() - start
         state = "unreadable"
+        remaining = DESKTOP_RUN_TIMEOUT - elapsed
         try:
-            run = find_desktop_run(repository, tag, source)
-        except (subprocess.CalledProcessError, json.JSONDecodeError):
+            run = find_desktop_run(repository, tag, source, timeout=remaining)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, json.JSONDecodeError):
             pass  # An API failure is retried until the deadline.
         else:
+            if clock() - start >= DESKTOP_RUN_TIMEOUT:
+                raise ValueError(f"the desktop producer run for {tag} did not finish in time (last state: unreadable)")
             if run is None:
                 if elapsed >= DESKTOP_RUN_GRACE:
                     raise ValueError(f"no desktop producer run started for {tag}")
@@ -244,7 +279,7 @@ def await_desktop_run(repository: str, tag: str, source: str, *, clock=time.mono
         if elapsed >= DESKTOP_RUN_TIMEOUT:
             raise ValueError(f"the desktop producer run for {tag} did not finish in time (last state: {state})")
         print(f"desktop producer run for {tag}: {state}; waiting", file=sys.stderr)
-        sleep(DESKTOP_RUN_INTERVAL)
+        sleep(min(DESKTOP_RUN_INTERVAL, max(0, DESKTOP_RUN_TIMEOUT - (clock() - start))))
 
 
 def check_desktop_run(run: object, pages: object, *, run_id: int, tag: str, source: str,
@@ -252,7 +287,7 @@ def check_desktop_run(run: object, pages: object, *, run_id: int, tag: str, sour
     """Hold a producer run, and the job of every selected leg, to the release tag and commit."""
     expected = {"id": run_id, "name": DESKTOP_WORKFLOW_NAME, "path": DESKTOP_WORKFLOW, "event": "push",
                 "head_branch": tag, "head_sha": source, "status": "completed", "conclusion": "success"}
-    if not isinstance(run, dict):
+    if type(run_id) is not int or run_id < 1 or not isinstance(run, dict):
         raise ValueError("invalid desktop producer run")
     for key, value in expected.items():
         if type(run.get(key)) is not type(value) or run[key] != value:
@@ -267,7 +302,9 @@ def check_desktop_run(run: object, pages: object, *, run_id: int, tag: str, sour
         if len(matches) != 1:
             raise ValueError(f"{platform}: expected exactly one {name} job")
         job = matches[0]
-        if (not positive_count(job.get("id")) or job.get("run_id") != run_id or job.get("head_sha") != source
+        if (not positive_count(job.get("id")) or type(job.get("run_id")) is not int
+                or job.get("run_id") != run_id or type(job.get("run_attempt")) is not int
+                or job.get("run_attempt") < 1 or job.get("head_sha") != source
                 or job.get("status") != "completed" or job.get("conclusion") != "success"
                 or job.get("labels") != [DESKTOP_RELEASE_LEGS[platform]["runner"]]):
             raise ValueError(f"{platform}: {name} is not a successful producer job for the release source")
@@ -279,8 +316,19 @@ def verify_desktop_run(root: Path, repository: str, tag: str, source: str, platf
     run = gh_json(f"repos/{repository}/actions/runs/{run_id}")
     pages = gh_json("--paginate", "--slurp", f"repos/{repository}/actions/runs/{run_id}/jobs?per_page=100")
     check_desktop_run(run, pages, run_id=run_id, tag=tag, source=source, platforms=platforms)
+    attempts = run_attempts(repository, run_id)
+    if (type(run.get("run_attempt")) is not int or run["run_attempt"] < 1
+            or len(attempts) != run["run_attempt"]):
+        raise ValueError("desktop producer run attempts disagree with its job history")
+    for platform in platforms:
+        expected = newest_job(attempts, platform, run_id, source)
+        listed = [row for page in pages for row in page["jobs"] if row.get("name") == desktop_job(platform)]
+        if len(listed) != 1 or (type(listed[0].get("id")) is not int
+                                or listed[0]["id"] != expected["id"]
+                                or listed[0].get("run_attempt") != expected["run_attempt"]):
+            raise ValueError(f"{platform}: desktop run jobs disagree with its completed attempt")
     for name, value in (("desktop-run.json", run), ("desktop-run-jobs.json", pages),
-                        ("desktop-run-attempts.json", run_attempts(repository, run_id))):
+                        ("desktop-run-attempts.json", attempts)):
         (root / name).write_text(json.dumps(value, sort_keys=True) + "\n", encoding="utf-8")
 
 

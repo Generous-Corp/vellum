@@ -2451,7 +2451,9 @@ class ObservatoryHealth(unittest.TestCase):
 class Wiring(unittest.TestCase):
     def test_production_and_rehearsal_share_the_release_matrix(self) -> None:
         script = step_script("sdk-release.yml", "Select release platforms")
-        source = dry.rr.git(ROOT, "rev-parse", "HEAD")
+        # Use the parent policy fixture so enabling a documented leg at HEAD
+        # does not turn this disabled-matrix regression into a false failure.
+        source = dry.rr.git(ROOT, "rev-parse", "HEAD^")
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp) / "output"
             subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=ROOT,

@@ -304,6 +304,16 @@ class Waiting(unittest.TestCase):
             with self.subTest(name), self.assertRaisesRegex(ValueError, message):
                 self.wait(answer)
 
+    def test_success_arriving_at_deadline_is_refused(self) -> None:
+        now = [0.0]
+        def answer(*_args, **_kwargs):
+            now[0] = 5.0
+            return [{"workflow_runs": [producer_run()]}]
+        with mock.patch.object(release, "gh_json", side_effect=answer), \
+                mock.patch.object(release, "DESKTOP_RUN_TIMEOUT", 5), \
+                self.assertRaisesRegex(ValueError, "did not finish in time"):
+            release.await_desktop_run(REPOSITORY, TAG, SOURCE, clock=lambda: now[0], sleep=lambda _: None)
+
 
 class Artifacts(FakeApi):
     def publish(self, platform: str, *, run_id: int = RUN, digest: str | None = None) -> None:
@@ -511,6 +521,24 @@ class ProducerHelper(unittest.TestCase):
                         producer.check_architecture(platform, self.archive(root, platform, self.image(other)))
             with self.assertRaisesRegex(ValueError, "no native images"):
                 producer.check_architecture("windows-x64", self.archive(root, "windows-x64", self.image("linux-x64")))
+
+    def test_mixed_native_formats_are_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            archive = root / "vellum-sdk-0.2.13-linux-x64.tar.gz"
+            with tarfile.open(archive, "w:gz") as package:
+                for name, data in (("sdk/lib/elf", self.image("linux-x64")),
+                                   ("sdk/lib/pe", self.image("windows-x64"))):
+                    member = tarfile.TarInfo(name)
+                    member.size = len(data)
+                    package.addfile(member, io.BytesIO(data))
+            with self.assertRaisesRegex(ValueError, "foreign PE"):
+                producer.check_architecture("linux-x64", archive)
+
+    def test_archive_paths_reject_windows_aliases_before_extraction(self) -> None:
+        for members in (("CON.txt",), ("folder/name. ",), ("folder/a", "FOLDER/A")):
+            with self.subTest(members=members), self.assertRaises(ValueError):
+                release.safe_archive_members(list(members))
 
     def test_staged_checksums_are_the_ones_the_release_requires(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -762,6 +790,19 @@ class Workflows(unittest.TestCase):
         self.assertIn("sdk_release_matrix.py verify-desktop-run\n", source)
         download = step_script(FINALIZER, "Download the exact source-run GPU artifact")
         self.assertLess(download.index("verify-desktop-run"), download.index("download-source"))
+
+    def test_enabled_desktop_validation_prepares_dependencies_before_installed_validation(self) -> None:
+        job = FINALIZER.read_text()
+        linux = job.index("- name: Prepare the Linux SDK check")
+        windows = job.index("- name: Prepare the Windows SDK check")
+        architecture = job.index("- name: Check the machine type of a desktop SDK")
+        journey = job.index("- name: Rebuild trusted controls and run the complete installed journey")
+        self.assertLess(linux, architecture)
+        self.assertLess(windows, architecture)
+        self.assertLess(architecture, journey)
+        self.assertIn('install_linux_sdk_deps.sh "$RELEASE_PLATFORM" --validate', job[linux:journey])
+        self.assertIn('desktop_sdk_producer.py export-msvc --platform "$RELEASE_PLATFORM"', job[windows:journey])
+        self.assertIn('desktop_sdk_producer.py check-architecture', job[architecture:journey])
 
 
 if __name__ == "__main__":
