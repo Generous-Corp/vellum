@@ -56,6 +56,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -75,6 +76,9 @@ NAME = re.compile(rf"^vellum-gpu-runtime-([0-9]+\.[0-9]+\.[0-9]+)-({'|'.join(ARC
 HEADER = re.compile(r"^include/gpu_runtime/(?:[a-z0-9_]+/)*[a-z0-9_]+\.hpp$")
 DIRECTORY = re.compile(r"^(?:include|include/gpu_runtime(?:/[a-z0-9_]+)*|lib|lib/cmake|"
                        r"lib/cmake/VellumGpuRuntime|share|share/doc|share/doc/VellumGpuRuntime)$")
+AR_MAGIC = b"!<arch>\n"
+FAT_MAGIC = b"\xca\xfe\xba\xbe"
+CPU_TYPES = {0x0100000C: "arm64", 0x01000007: "x86_64"}
 LIBRARIES = (
     "lib/libgpu-runtime-bootstrap.a",
     "lib/libgpu-runtime-device.a",
@@ -519,8 +523,7 @@ def verify(archive: Path, repo: Path | None,
     for heading in NOTICE_HEADINGS:
         require(heading.encode() in files[NOTICE_MEMBER], f"archive notice lacks {heading}")
     for library in LIBRARIES:
-        require(files[library].startswith(b"!<arch>\n"),
-                f"archive does not ship {library} as a static library")
+        check_static_library(files[library], library, target)
     check_targets_file(files[f"{PACKAGE_DIR}/VellumGpuRuntimeTargets.cmake"].decode("utf-8"),
                        "VellumGpuRuntimeTargets.cmake")
     check_targets_release_file(
@@ -542,6 +545,27 @@ def verify(archive: Path, repo: Path | None,
         "checked_against_source": repo is not None,
         **({"package_files_cmake": generated[1]} if repo is not None else {}),
     }
+
+
+def check_static_library(data: bytes, name: str, target: str) -> None:
+    """One ar archive for a one-architecture target. For a universal target,
+    a Mach-O fat file whose slices are ar archives of exactly its architectures."""
+    wanted = ARCHITECTURES[target].split(";")
+    refusal = f"archive does not ship {name} as a static library"
+    if len(wanted) == 1:
+        require(data.startswith(AR_MAGIC), refusal)
+        return
+    require(data[:4] == FAT_MAGIC and len(data) >= 8, f"{refusal} for {' and '.join(wanted)}")
+    count = struct.unpack_from(">I", data, 4)[0]
+    require(count == len(wanted) and len(data) >= 8 + 20 * count,
+            f"{name} does not hold exactly {' and '.join(wanted)}")
+    found = []
+    for index in range(count):
+        cpu, _, offset, size, _ = struct.unpack_from(">5I", data, 8 + 20 * index)
+        require(offset + size <= len(data) and data[offset:offset + size].startswith(AR_MAGIC),
+                f"{refusal} in every slice")
+        found.append(CPU_TYPES.get(cpu, hex(cpu)))
+    require(sorted(found) == sorted(wanted), f"{name} does not hold exactly {' and '.join(wanted)}")
 
 
 def run_consumer(archive: Path, version: str, target: str, repo: Path, require_adapter: bool) -> str:

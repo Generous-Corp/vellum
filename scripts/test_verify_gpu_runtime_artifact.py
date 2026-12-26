@@ -43,6 +43,20 @@ PINNED_VERSION_FILE = (EXPORTS / "VellumGpuRuntimeConfigVersion.cmake").read_byt
 OTHER_CMAKE_VERSION_FILE = (EXPORTS / "VellumGpuRuntimeConfigVersion.other-cmake.cmake").read_bytes()
 
 
+def fat_library(*slices: tuple[int, bytes]) -> bytes:
+    """A Mach-O fat file with the given (CPU type, content) slices."""
+    header = b"\xca\xfe\xba\xbe" + len(slices).to_bytes(4, "big")
+    offset, body = 8 + 20 * len(slices), b""
+    for cpu, content in slices:
+        for value in (cpu, 0, offset + len(body), len(content), 0):
+            header += value.to_bytes(4, "big")
+        body += content
+    return header + body
+
+
+ARM64, X86_64, AR = 0x0100000C, 0x01000007, b"!<arch>\n"
+
+
 class GpuRuntimeArtifactTest(unittest.TestCase):
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory()
@@ -122,8 +136,27 @@ class GpuRuntimeArtifactTest(unittest.TestCase):
 
     def test_universal_archive_identity_and_exact_slices(self) -> None:
         name = builder.archive_name(VERSION, "darwin-universal")
-        result = verifier.verify(self.archive(name, lambda m: m.update(target="darwin-universal")), None, None)
-        self.assertEqual(result["target"], "darwin-universal")
+
+        def universal(content: bytes) -> Path:
+            for library in builder.LIBRARIES:
+                if library != builder.DAWN_LIBRARY:
+                    (self.payload / library).write_bytes(content)
+            return self.archive(name, lambda m: m.update(target="darwin-universal"))
+
+        for slices in (((ARM64, AR), (X86_64, AR)), ((X86_64, AR), (ARM64, AR))):
+            result = verifier.verify(universal(fat_library(*slices)), None, None)
+            self.assertEqual(result["target"], "darwin-universal")
+        whole = fat_library((ARM64, AR), (X86_64, AR))
+        for content, message in (
+                (AR, "as a static library"),
+                (whole[:20], "does not hold exactly"),
+                (whole[:-1], "in every slice"),
+                (fat_library((ARM64, AR)), "does not hold exactly"),
+                (fat_library((ARM64, AR), (ARM64, AR)), "does not hold exactly"),
+                (fat_library((ARM64, AR), (7, AR)), "does not hold exactly"),
+                (fat_library((ARM64, AR), (X86_64, b"not an archive")), "in every slice")):
+            with self.subTest(content=content):
+                self.assert_refused(universal(content), message)
         for found in ("arm64 x86_64", "x86_64 arm64", "arm64", "x86_64", "arm64 arm64"):
             with self.subTest(found=found), mock.patch.object(builder.subprocess, "run",
                     return_value=subprocess.CompletedProcess([], 0, found, "")):
@@ -151,6 +184,11 @@ class GpuRuntimeArtifactTest(unittest.TestCase):
             self.assertIn(f"-DCMAKE_OSX_ARCHITECTURES={architecture}", command)
         with self.assertRaisesRegex(builder.ArtifactError, "not linux-x64"):
             builder.macos_architecture("linux-x64", "gpu-runtime")
+
+    def test_a_one_architecture_package_refuses_a_fat_library(self) -> None:
+        (self.payload / "lib/libgpu-runtime-device.a").write_bytes(
+            fat_library((ARM64, AR), (X86_64, AR)))
+        self.assert_refused(self.archive(), "as a static library")
 
     def test_a_library_of_another_architecture_stops_the_build(self) -> None:
         for answer, status, accepted in (("x86_64\n", 0, True), ("arm64\n", 0, False),
