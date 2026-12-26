@@ -564,6 +564,16 @@ scenario, capture, and packaging evidence exercises that path from a sterile
 installed SDK. Applications may use only the public installed targets and
 headers; reaching into Vellum source or renderer internals is forbidden.
 
+To switch content in an embedded Cocoa editor, call
+`vellum::app_host::reload_application_view` on the main thread outside the
+state observer. Pass the same bundle path, initial state and observer arguments
+as for `create_application_view`. The host prepares a new model before it
+releases the old keys and pointer capture. It keeps the existing view and
+Metal surface, drops cached layers and restarts the animation clock. Failure to
+load the bundle, its images or the initial state leaves the current editor
+usable. The observer can also reject the initial snapshot by throwing a
+standard exception. A submitted frame is separate from a displayed frame.
+
 `SkiaDawnSurface::Config` retains its original layout. A host linked with
 `Vellum::Gpu` and `Vellum::DawnHeaders` calls the separate versioned
 `register_dawn_bootstrap` API before `create`, authenticating its Dawn header,

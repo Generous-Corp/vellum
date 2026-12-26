@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-ac84f7ac43256ef922123ef607f7a0c357edfcca",
+  "kind": "resolution",
+  "created_at": "2026-12-24T21:17:18Z",
+  "resolves": "vellum-ac84f7ac43256ef922123ef607f7a0c357edfcca",
+  "disposition": "framework-only",
+  "rationale": "The HTML import carries CSS letter-spacing from the captured page into the imported text style (cli/vellum_cdp_client.py, cli/vellum_web_backend.py) and its geometry test checks it. This import is Vellum's own; Pulp has no apps/app-host folder. Pulp search at main ab99588a75c76d390d4e1952c631beb8cdeeea3c (git grep -lwF over core tools test examples apple ship inspect): titleLetterSpacing return 0; control GpuSurface on the same search returns 122 files. Classified framework-only by the Vellum lead under the owner's delegation of observatory rulings of 2026-12-18 (\"can you let yourself handle both of those and not require me\"). Any later resolution overrides it.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "ac84f7ac43256ef922123ef607f7a0c357edfcca"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 5
+}

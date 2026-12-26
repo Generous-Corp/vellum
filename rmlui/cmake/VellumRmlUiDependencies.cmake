@@ -58,7 +58,8 @@ function(vellum_rmlui_fetch_dependencies)
         set(SKIP_INSTALL_ALL ON CACHE BOOL "" FORCE)
         FetchContent_Declare(vellum_rmlui_freetype
             URL "${VELLUM_RMLUI_FREETYPE_URL}"
-            URL_HASH "SHA256=${VELLUM_RMLUI_FREETYPE_SHA256}")
+            URL_HASH "SHA256=${VELLUM_RMLUI_FREETYPE_SHA256}"
+            INACTIVITY_TIMEOUT 60)
         FetchContent_MakeAvailable(vellum_rmlui_freetype)
         if(NOT TARGET freetype)
             message(FATAL_ERROR "the pinned FreeType source did not define its freetype target")
@@ -93,6 +94,7 @@ function(vellum_rmlui_fetch_dependencies)
     FetchContent_Declare(vellum_rmlui_rmlui
         GIT_REPOSITORY https://github.com/mikke89/RmlUi.git
         GIT_TAG "${VELLUM_RMLUI_RMLUI_COMMIT}"
+        GIT_CONFIG http.lowSpeedLimit=1 http.lowSpeedTime=60
         PATCH_COMMAND "${CMAKE_COMMAND}" "-DVELLUM_RMLUI_PATCHES=${_vellum_rmlui_patches}"
             -P "${CMAKE_CURRENT_LIST_DIR}/ApplyRmlUiPatches.cmake")
     FetchContent_MakeAvailable(vellum_rmlui_rmlui)
@@ -124,7 +126,8 @@ function(vellum_rmlui_fetch_dependencies)
         # built; the lua and luac front ends are not.
         FetchContent_Declare(vellum_rmlui_lua
             URL "${VELLUM_RMLUI_LUA_URL}"
-            URL_HASH "SHA256=${VELLUM_RMLUI_LUA_SHA256}")
+            URL_HASH "SHA256=${VELLUM_RMLUI_LUA_SHA256}"
+            INACTIVITY_TIMEOUT 60)
         FetchContent_MakeAvailable(vellum_rmlui_lua)
         file(GLOB _lua_sources "${vellum_rmlui_lua_SOURCE_DIR}/src/*.c")
         list(REMOVE_ITEM _lua_sources
