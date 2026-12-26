@@ -79,6 +79,7 @@ jobs:
           rehearsal="Release rehearsal failed: $WORKFLOW"
           rehearsal_advice="No release tag was made. Land the fix, and the reconcile that covers it starts the next dry run. For an infrastructure failure, use Re-run all jobs on the \`Sign the release tag\` run that made this dry run."
           nightly=()
+          issue_footer="This issue closes on the next successful run of the same kind."
           # The issues a successful run closes.
           closes=("$title")
           # The tag workflow and the finalizer serve releases and dry runs, and
@@ -106,14 +107,22 @@ jobs:
               ;;
             "Finalize immutable SDK release")
               # Only a dry run's finalizer runs clean-dry-run.
-              if passed clean-dry-run || failed clean-dry-run; then
-                title="$rehearsal"
-                advice="$rehearsal_advice"
-              elif [ -z "$jobs" ]; then
-                advice="The run's jobs could not be read. If a dry run started it, no release tag was made. $advice"
-              fi
+              cleanup="$(grep '^clean-dry-run=' <<< "$jobs" || true)"
+              case "$cleanup" in
+                clean-dry-run=success|clean-dry-run=failure|clean-dry-run=timed_out|clean-dry-run=cancelled)
+                  title="$rehearsal"
+                  advice="$rehearsal_advice"
+                  ;;
+                *)
+                  if [[ "$cleanup" != clean-dry-run=skipped || "$CONCLUSION" == startup_failure ]]; then
+                    title="Release run kind unknown: $WORKFLOW"
+                    advice="The watchdog could not classify this run. Open the run to check which tag triggered it."
+                    issue_footer="Close this issue after confirming the run kind and addressing the failure."
+                  fi
+                  ;;
+              esac
               # After a failed GPU run only the cleanup runs, and that proves nothing.
-              if passed finalize-sdk-release; then closes+=("$title"); fi
+              if [[ "$title" != "Release run kind unknown: "* ]] && passed finalize-sdk-release; then closes+=("$title"); fi
               ;;
           esac
           case "$EVENT:$HEAD_BRANCH" in
@@ -172,7 +181,7 @@ jobs:
                 echo
                 echo "$advice"
                 echo
-                echo "_This issue closes on the next successful run of the same kind._"
+                echo "_${issue_footer}_"
               } > "$RUNNER_TEMP/body.md"
               if [ -n "$existing" ]; then
                 gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/$existing" \

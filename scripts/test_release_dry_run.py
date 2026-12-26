@@ -1530,22 +1530,23 @@ class Gate(unittest.TestCase):
 class FailureReport(unittest.TestCase):
     """The first error a failed job printed, not the exit code that ended it."""
 
+    STEP_TIME = "2026-12-24T03:26:27Z"
     LOG = "\n".join(f"2026-12-24T03:26:27.0Z {line}" for line in (
-        "##[group]Run earlier", "##[endgroup]", "error: from a step that passed", "##[group]Run set -e",
-        "\x1b[36;1mecho error: the script itself\x1b[0m", "##[endgroup]", "-- Configuring",
+        "##[group]Run set -e", "\x1b[36;1mecho error: the script itself\x1b[0m",
+        "##[endgroup]", "-- Configuring",
         "CMake Error at tools/mirror/VellumMirror.cmake:125 (message):", "  the mirror `cannot` be packaged",
-        "", "  @someone record\x07", "Call Stack", "##[error]Process completed with exit code 1.",
-        "error: from cleanup"))
+        "", "  @someone record\x07", "Call Stack", "##[error]Process completed with exit code 1."))
 
     def job(self, name: str = "sdk-ios-device-release", step: str = "Build it", conclusion: str = "failure") -> dict:
         return {"id": 7, "name": name, "conclusion": conclusion, "html_url": "https://example/job/7",
-                "steps": [{"name": "Check out", "conclusion": "success"}, {"name": step, "conclusion": conclusion}]}
+                "steps": [{"name": "Check out", "conclusion": "success"}, {"name": step, "conclusion": conclusion,
+                          "started_at": self.STEP_TIME, "completed_at": self.STEP_TIME}]}
 
     def report(self, *jobs: dict, nightly: bool = False, log=None) -> str:
         return dry.failures("5", nightly, lambda path, key: list(jobs), log or (lambda job: self.LOG))
 
     def test_the_first_error_of_the_failed_step_is_reported(self) -> None:
-        self.assertEqual(dry.error_lines(dry.step_log(self.LOG, {})), [
+        self.assertEqual(dry.error_lines(dry.step_log(self.LOG, self.job()["steps"][1])), [
             "CMake Error at tools/mirror/VellumMirror.cmake:125 (message):", "  the mirror `cannot` be packaged",
             "  @someone record\\x07"])
         text = self.report(self.job(), self.job("passed", conclusion="success"))
@@ -1564,9 +1565,6 @@ class FailureReport(unittest.TestCase):
         # continue-on-error leaves the steps before and after with their own errors.
         log = "\n".join((*ignored, *real, *cleanup))
         self.assertEqual(dry.error_lines(dry.step_log(log, times)), ["error: the real one"])
-        # The step before ended in the second this one started.
-        log = "\n".join((*step(20, "error: ignored"), *real, *cleanup))
-        self.assertEqual(dry.error_lines(dry.step_log(log, times)), ["error: the real one"])
         job = self.job()
         job["steps"][1].update(times)
         text = self.report(job, log=lambda number: log)
@@ -1574,11 +1572,25 @@ class FailureReport(unittest.TestCase):
         self.assertNotIn("ignored", text)
         self.assertNotIn("cleanup", text)
 
+    def test_same_second_cleanup_does_not_supply_the_failed_steps_error(self) -> None:
+        log = "\n".join(f"2026-12-24T03:26:20.5Z {line}" for line in (
+            "##[group]Run build", "##[endgroup]", "error: build failed",
+            "##[error]Process completed with exit code 1.",
+            "##[group]Run cleanup", "##[endgroup]", "error: cleanup failed",
+            "##[error]Process completed with exit code 1."))
+        job = self.job()
+        job["steps"][1].update(started_at="2026-12-24T03:26:20Z", completed_at="2026-12-24T03:26:20Z")
+        text = self.report(job, log=lambda _: log)
+        self.assertIn('at step "Build it"', text)
+        self.assertIn("excerpt is ambiguous", text)
+        self.assertNotIn("cleanup failed", text)
+
     def test_a_step_with_no_known_error_reports_its_last_line(self) -> None:
-        log = "\n".join(f"t {line}" for line in ("##[endgroup]", "first", "100% Unzipping", "##[error]Process completed with exit code 1."))
-        self.assertEqual(dry.error_lines(dry.step_log(log, {})), ["100% Unzipping"])
-        self.assertEqual(dry.error_lines(dry.step_log("t ##[error]Process completed with exit code 1.", {})), [])
-        self.assertEqual(dry.error_lines(dry.step_log("t ##[endgroup]\nt ##[error]the tag is wrong", {})), ["##[error]the tag is wrong"])
+        self.assertEqual(dry.error_lines(["##[endgroup]", "first", "100% Unzipping",
+                                          "##[error]Process completed with exit code 1."]), ["100% Unzipping"])
+        self.assertEqual(dry.error_lines(["##[error]Process completed with exit code 1."]), [])
+        self.assertEqual(dry.error_lines(["##[endgroup]", "##[error]the tag is wrong"]), ["##[error]the tag is wrong"])
+        self.assertIsNone(dry.step_log(self.LOG, {}))
 
     def test_an_unreadable_log_still_names_the_leg(self) -> None:
         def log(job: int) -> str:
@@ -1671,6 +1683,19 @@ elif args[2].endswith("/jobs?per_page=100"):
 
     RELEASE, REHEARSAL = "Release pipeline failed: ", "Release rehearsal failed: "
 
+    UNKNOWN = "Release run kind unknown: "
+
+    def test_unclassified_finalizer_startup_failure_leaves_publication_issue_alone(self) -> None:
+        for jobs in ("unreadable", "", "release-platforms=failure finalize-sdk-release=skipped"):
+            with self.subTest(jobs=jobs):
+                writes, body = self.run_step(
+                    dry.FINALIZER, conclusion="startup_failure", event="workflow_run", branch="main",
+                    opened=self.RELEASE + dry.FINALIZER, jobs=jobs)
+                self.assertEqual(len(writes), 1)
+                self.assertIn("title=" + self.UNKNOWN + dry.FINALIZER, writes[0])
+                self.assertNotIn("retire the tag", body)
+                self.assertIn("Close this issue after", body)
+
     def closed(self, workflow: str, jobs: str) -> list[str]:
         """Which of the workflow's two issues, when both are open, a successful run with these jobs closes."""
         found = []
@@ -1685,13 +1710,12 @@ elif args[2].endswith("/jobs?per_page=100"):
                 ("finalize-sdk-release=failure clean-dry-run=success", self.REHEARSAL, "No release tag", "retire the tag"),
                 ("finalize-sdk-release=success clean-dry-run=failure", self.REHEARSAL, "No release tag", "retire the tag"),
                 ("finalize-sdk-release=failure clean-dry-run=skipped", self.RELEASE, "retire the tag", "No release tag"),
-                ("unreadable", self.RELEASE, "retire the tag", "No release tag")):
+                ("unreadable", self.UNKNOWN, "could not classify", "retire the tag")):
             with self.subTest(jobs=jobs):
                 writes, body = self.run_step(dry.FINALIZER, event="workflow_run", branch="main", jobs=jobs)
                 self.assertIn(f"title={title}{dry.FINALIZER}", writes[0])
                 self.assertIn(advice, body)
                 self.assertNotIn(other, body)
-                self.assertEqual("could not be read. If a dry run started it" in body, jobs == "unreadable")
         for jobs, closes in (("finalize-sdk-release=success clean-dry-run=success", [self.REHEARSAL]),
                              ("finalize-sdk-release=success clean-dry-run=skipped", [self.RELEASE]),
                              # The GPU run of a dry run failed, so only the cleanup ran.

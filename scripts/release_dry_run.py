@@ -562,20 +562,19 @@ def require_green(root: Path, commit: str, version: str, run_id: int, attempt: i
         sleep(min(POLL_SECONDS, remaining()))
 
 
-def step_log(log: str, step: dict) -> list[str]:
-    """The lines of a job log that `step` printed, without their times; every line when the times cannot tell.
-
-    A job's log names no step, so the step's own times choose the lines. They
-    are whole seconds, so the step before can share the first one: what
-    follows the last step header before the last error is this step's.
-    """
-    rows = [line.partition(" ")[::2] for line in log.splitlines()]
+def step_log(log: str, step: dict) -> list[str] | None:
+    """Isolate one shell step, or return None when the job log cannot identify it."""
     first, last = str(step.get("started_at") or "")[:19], str(step.get("completed_at") or "")[:19]
-    lines = [text for at, text in rows if first <= at[:19] <= last]
-    end = max((number for number, line in enumerate(lines) if line.startswith("##[error]")), default=None)
-    if not first or end is None:
-        return [text for _, text in rows]
-    return lines[max((number for number in range(end) if lines[number].startswith("##[group]Run ")), default=0):end + 1]
+    if not first or not last:
+        return None
+    rows = (line.partition(" ")[::2] for line in log.splitlines())
+    lines = [line for at, line in rows if first <= at[:19] <= last]
+    groups = [index for index, line in enumerate(lines) if line.startswith("##[group]Run ")]
+    exits = [index for index, line in enumerate(lines) if line.startswith("##[error]Process completed")]
+    # Steps can share a whole-second timestamp, including the failing step and its cleanup.
+    if len(groups) != 1 or len(exits) != 1 or groups[0] >= exits[0]:
+        return None
+    return lines[groups[0]:exits[0] + 1]
 
 
 def error_lines(lines: list[str]) -> list[str]:
@@ -602,7 +601,8 @@ def failures(run_id: str, nightly: bool, read: Callable[[str, str], list[dict]],
         if nightly and not job["name"].startswith("sdk-") and step != REPRODUCIBLE_STEP:
             continue
         try:
-            lines = error_lines(step_log(log(job["id"]), failed))
+            excerpt = step_log(log(job["id"]), failed)
+            lines = error_lines(excerpt) if excerpt is not None else ["The job log excerpt is ambiguous."]
         except subprocess.SubprocessError as error:
             lines = [f"the job's log could not be read ({type(error).__name__})"]
         found.append(f"- **{job['name']}** concluded `{job['conclusion']}` at step \"{step}\": {job['html_url']}\n\n"
