@@ -18,6 +18,7 @@ set_target_properties(vellum-web-raster-benchmark PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/raster")
 
 vellum_add_web_view_test(page-services)
+vellum_add_web_view_test(input-router)
 
 vellum_add_web_view_test(view-tree)
 target_include_directories(vellum-web-view-tree-test PRIVATE
@@ -31,5 +32,6 @@ target_link_options(vellum-web-view-tree-test PRIVATE
 add_custom_target(vellum-web-view-tests DEPENDS
     vellum-web-raster-benchmark
     vellum-web-page-services-test
+    vellum-web-input-router-test
     vellum-web-view-tree-test
 )

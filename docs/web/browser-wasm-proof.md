@@ -58,13 +58,15 @@ emcmake cmake -S . -B build-web-view -G Ninja \
   -DVELLUM_ENABLE_AUTHORING=OFF \
   -DVELLUM_BUILD_SMOKE_NATIVE=OFF
 cmake --build build-web-view --target vellum-web-view-tests
-ctest --test-dir build-web-view -R 'vellum\.web\.(page-services|view-tree)$'
+ctest --test-dir build-web-view -R 'vellum\.web\.(page-services|input-router|view-tree)$'
 ```
 
-These tests run in Node. `vellum.web.view-tree` lays out and paints with Skia's
-CPU surface, so it says nothing about WebGL. It also links every object of the
-library, which fails if a listed source needs one that is not. The archive
-carries its own ICU data, so no `icudtl.dat` is shipped or loaded.
+These tests run in Node. `vellum.web.input-router` sends pointers, touches and
+keys into a View tree as the page listeners do. `vellum.web.view-tree` lays out
+and paints with Skia's CPU surface, so it says nothing about WebGL. It also
+links every object of the library, which fails if a listed source needs one that
+is not. The archive carries its own ICU data, so no `icudtl.dat` is shipped or
+loaded.
 
 ## Installed application lane
 
