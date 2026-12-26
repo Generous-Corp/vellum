@@ -204,8 +204,10 @@ void BridgeRegistrars::register_widget_typography_api(WidgetBridge& self) {
         // heights.
         if (args.numArgs >= 7 && args[5] && args[6] && (args[5]->isFloat() || args[5]->isInt()) &&
             (args[6]->isFloat() || args[6]->isInt()))
-            label->set_cached_line_metrics({static_cast<float>(args.get<double>(5, 0.0)),
-                                            static_cast<float>(args.get<double>(6, 0.0))});
+            label->set_cached_line_metrics(
+                {static_cast<float>(args.get<double>(5, 0.0)),
+                 static_cast<float>(args.get<double>(6, 0.0))},
+                args.numArgs >= 8 && args[7] && args[7]->isBool() && args.get<bool>(7, false));
         return choc::value::Value();
     });
 
