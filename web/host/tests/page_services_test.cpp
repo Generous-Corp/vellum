@@ -101,8 +101,9 @@ void test_frame_loop() {
     loop->stop();
 
     int animated = 0;
+    auto captured = std::make_shared<int>(0);
     auto animation = RenderLoop::create();
-    animation->start([&] {
+    animation->start([&, captured] {
         if (++animated < 3)
             animation->request_frame();
     });
@@ -115,6 +116,7 @@ void test_frame_loop() {
 
     animation->request_frame();
     animation.reset();
+    check(captured.use_count() == 1, "a destroyed loop frees its callback before the pending frame");
     run_frame();
     check(animated == 3, "a pending frame outlives its loop without drawing");
 

@@ -106,6 +106,7 @@ set(_vellum_web_view_sources
     canvas/src/path.cpp
     canvas/src/path_to_sdf.cpp
     canvas/src/recording_canvas.cpp
+    canvas/src/resource_counters.cpp
     canvas/src/scene.cpp
     canvas/src/sdf_atlas.cpp
     canvas/src/sdf_atlas_cache.cpp
