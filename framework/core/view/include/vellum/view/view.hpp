@@ -1795,6 +1795,9 @@ public:
     /// before focus is moved off it. Without this, the host's raw View* pointer
     /// dangles and the next keypress segfaults inside dynamic_cast<TextEditor*>.
     static View* focused_input_;
+    /// The same slot, read through the library: a consumer of a Windows DLL
+    /// cannot name the static itself without a dllimport declaration.
+    static View* global_input_focus();
     /// Claim focus / overlay for this view's tree. Writes the root-owned slot
     /// AND the process-global shim mirror. Defined out-of-line (needs tree_root).
     void claim_input_focus();
