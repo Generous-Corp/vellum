@@ -706,6 +706,41 @@ class BrowserCaptureLoweringTests(unittest.TestCase):
         self.assertEqual(computed[CAPTURE_STYLE_NAMES[0]], "block")
         self.assertEqual(computed[CAPTURE_STYLE_NAMES[1]], "")
 
+    def test_circle_survives_one_layout_unit_of_rounding_in_rotated_bounds(self) -> None:
+        styles = [2 if name.endswith("-radius") else -1 for name in CAPTURE_STYLE_NAMES]
+        for width, height in ((10.84375, 10.828125), (10.828125, 10.84375)):
+            with self.subTest(width=width, height=height):
+                snapshot = {
+                    "strings": ["#document", "::after", "50%"],
+                    "documents": [{
+                        "nodes": {"nodeType": [9, 1], "nodeName": [0, 1], "nodeValue": [-1, -1],
+                                  "parentIndex": [-1, 0], "attributes": [[], []]},
+                        "layout": {"nodeIndex": [0, 1], "styles": [[], styles],
+                                   "bounds": [[0, 0, 800, 600], [326.65625, 292.8125, width, height]]},
+                    }],
+                }
+                root, _, _ = lower_dom_snapshot(snapshot, settled_snapshot=snapshot, screenshot={})
+                properties = root["children"][0]["properties"]
+                self.assertEqual(properties["paint"], {"borderRadius": 5.4140625})
+                self.assertEqual(properties["layout"], {
+                    "x": 326.6562, "y": 292.8125, "width": round(width, 4), "height": round(height, 4),
+                })
+
+    def test_circle_rounding_does_not_allow_distinct_elliptical_materials(self) -> None:
+        circle = {f"border-{corner}-radius": "50%" for corner in
+                  ("top-left", "top-right", "bottom-right", "bottom-left")}
+        for styles, width, height in (
+            (circle, 10.84375, 10.8125),  # Two layout units.
+            (circle, 10.1, 10.115625),  # Off the layout grid.
+            (circle, 1 / 64, 2 / 64),
+            ({"border-top-left-radius": "50%"}, 10.84375, 10.828125),
+            ({**circle, "border-bottom-right-radius": "25%"}, 10.84375, 10.828125),
+        ):
+            with self.subTest(styles=styles, width=width, height=height):
+                with self.assertRaisesRegex(BackendFailure, "elliptical") as raised:
+                    lower_computed_material({"kind": "view", "properties": {}}, styles, (0, 0, width, height))
+                self.assertEqual(raised.exception.status, "unsupported_material")
+
     def test_empty_pseudo_element_row_cannot_replace_its_painted_box(self) -> None:
         gradient = "radial-gradient(80% 60% at 50% 20%, rgb(0, 0, 0), rgba(0, 0, 0, 0))"
         snapshot = {

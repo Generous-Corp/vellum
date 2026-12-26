@@ -151,12 +151,30 @@ POLICY_WORKTREE=""
 # can remove what a killed one left.
 CHECKOUTS=""
 
+# True only when the process does not exist. `kill -0` also fails for a process
+# this one may not signal, and in a sandbox that is every other gate run: a
+# repair agent's run deleted the checkouts of two live runs this way.
+process_is_gone() {
+  python3 -I - "$1" <<'PYCODE'
+import os
+import sys
+
+try:
+    os.kill(int(sys.argv[1]), 0)
+except ProcessLookupError:
+    raise SystemExit(0)
+except OSError:
+    pass
+raise SystemExit(1)
+PYCODE
+}
+
 remove_dead_checkouts() {
   local dir pid
   for dir in "$CACHE"/checkouts/*.*; do
     pid="$(basename "$dir")"
     pid="${pid%%.*}"
-    if [[ -d "$dir" && "$pid" =~ ^[1-9][0-9]*$ ]] && ! kill -0 "$pid" 2>/dev/null; then
+    if [[ -d "$dir" && "$pid" =~ ^[1-9][0-9]*$ ]] && process_is_gone "$pid"; then
       rm -rf "$dir"
     fi
   done

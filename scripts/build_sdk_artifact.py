@@ -41,6 +41,9 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import check_release_hooks  # noqa: E402
+import pinned_cmake  # noqa: E402
+import provider_exports  # noqa: E402
 from install_core import (  # noqa: E402
     InstallError, NATIVE_HOST_FILES, NATIVE_HOST_IMAGES, RUNTIME_IMAGES_MANIFEST,
     declared_runtime_images, runtime_images,
@@ -57,7 +60,7 @@ from sdk_native_binaries import (  # noqa: E402,F401  (re-exported for the tests
 
 
 REPO = SCRIPT_DIR.parent
-FRAMEWORK_VERSION = "0.2.12"
+FRAMEWORK_VERSION = "0.2.13"
 CLI_VERSION = FRAMEWORK_VERSION
 CLI_API = 1
 METADATA_SCHEMA = "vellum.sdk-artifact.v1"
@@ -197,8 +200,25 @@ def upstream_rmlui_leaks(install_tree: Path) -> list[str]:
     )
 
 
+def package_cmake(repo: Path, target: str, profile: SdkProfile | None, directory: Path) -> str:
+    """The CMake that configures, builds and installs this SDK.
+
+    CMake writes the exported targets files, and their text follows its
+    release. The two published macOS SDKs come from different hosts and are
+    joined into the universal one, so both use the CMake
+    gpu-runtime/cmake-lock.json pins. Every other build uses the one on PATH.
+    """
+
+    if profile is None or not target.startswith("darwin-"):
+        return "cmake"
+    try:
+        return str(pinned_cmake.provide(repo, directory)[0])
+    except (pinned_cmake.PinnedCMakeError, ValueError, EOFError, tarfile.TarError) as error:
+        raise ArtifactError(f"the pinned CMake is unavailable: {error}") from error
+
+
 def remove_install_component(build_dir: Path, install_tree: Path, component: str,
-                             scratch: Path) -> list[str]:
+                             scratch: Path, cmake: str = "cmake") -> list[str]:
     """Remove from install_tree every file one install component installs.
 
     A plain `cmake --install` installs every component. The component is
@@ -211,7 +231,7 @@ def remove_install_component(build_dir: Path, install_tree: Path, component: str
 
     if scratch.exists():
         shutil.rmtree(scratch)
-    run(["cmake", "--install", str(build_dir), "--config", "Release",
+    run([cmake, "--install", str(build_dir), "--config", "Release",
          "--component", component, "--prefix", str(scratch)])
     if not scratch.exists():
         return []
@@ -407,6 +427,7 @@ def check_profile_install(install_tree: Path, profile: SdkProfile, target: str) 
     Every profile installs the GPU renderer and the landed mirror's units and
     carries none of RmlUi's own files; the native application profile also
     installs the authoring runtime, the app host and the VellumRmlUi package.
+    No native file may carry a development hook.
     """
 
     images = installed_runtime_images(install_tree, target)
@@ -435,6 +456,8 @@ def check_profile_install(install_tree: Path, profile: SdkProfile, target: str) 
         raise ArtifactError(
             "--skia-archive build did not install the VellumRmlUi package: " + ", ".join(missing)
         )
+    if problems := check_release_hooks.problems([install_tree]):
+        raise ArtifactError("SDK is not fit for release: " + "; ".join(problems))
 
 
 def copy_web_payload(source: Path, destination: Path, commit: str) -> None:
@@ -1225,8 +1248,9 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             # per-build temporary root in source, macro, and DWARF paths so the
             # installed binaries do not retain a random TemporaryDirectory name.
             canonical_root = "/vellum-sdk-artifact"
+            cmake = package_cmake(repo, target, profile, temporary / "cmake")
             configure = [
-                "cmake", "-S", str(repo), "-B", str(build_dir),
+                cmake, "-S", str(repo), "-B", str(build_dir),
                 "-DCMAKE_BUILD_TYPE=Release",
                 "-DVELLUM_BUILD_TESTS=OFF",
                 "-DVELLUM_BUILD_SMOKE_NATIVE=OFF",
@@ -1259,11 +1283,11 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             # A bare --parallel is unbounded with the Makefiles generator; take the
             # caller's level, else three jobs (the hosted macOS runner's cores).
             jobs = os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL", "").strip() or "3"
-            run(["cmake", "--build", str(build_dir), "--config", "Release", "--parallel", jobs])
-            run(["cmake", "--install", str(build_dir), "--config", "Release", "--prefix", str(install_tree)])
+            run([cmake, "--build", str(build_dir), "--config", "Release", "--parallel", jobs])
+            run([cmake, "--install", str(build_dir), "--config", "Release", "--prefix", str(install_tree)])
             if profile and profile.application:
                 remove_install_component(
-                    build_dir, install_tree, RMLUI_UPSTREAM_COMPONENT, temporary / "upstream-install"
+                    build_dir, install_tree, RMLUI_UPSTREAM_COMPONENT, temporary / "upstream-install", cmake
                 )
             for archive in static_archives(install_tree, target):
                 normalize_static_archive(archive)
@@ -1285,6 +1309,8 @@ def build(args: argparse.Namespace) -> dict[str, object]:
                 )) if path.is_file() and not path.is_symlink())
                 run([strip_tool, "-S", str(provider_binary)])
                 normalize_darwin_binaries(install_tree, commit, target, profile)
+                if problems := provider_exports.release_problems(provider_binary):
+                    raise ArtifactError("SDK is not fit for release: " + "; ".join(problems))
             if profile:
                 check_profile_install(install_tree, profile, target)
             metadata = copy_payload(
