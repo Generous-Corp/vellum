@@ -994,6 +994,29 @@ class PlatformSelectorTest(unittest.TestCase):
                     self.assertEqual([leg["platform"] for leg in json.loads(outputs["matrix"])["include"]],
                                      ["darwin-arm64", "darwin-x64"][:count])
 
+    def test_android_runner_matches_pinned_and_older_tags(self) -> None:
+        boundary = self.commit(self.LEGACY)
+        intel = (
+            "  sdk-intel-release:\n    name: sdk-intel-release\n    runs-on: macos-15-intel\n"
+            "    steps:\n      - uses: actions/checkout@v4\n      - run: compare_sdk_archives.py\n"
+            "      - uses: actions/upload-artifact@v4\n"
+        )
+        for runner in ("ubuntu-24.04", "ubuntu-latest", "ubuntu-26.04"):
+            with self.subTest(runner=runner):
+                source = self.commit(
+                    self.LEGACY + intel + "  sdk-android-release:\n    name: sdk-android-release\n"
+                    f"    runs-on: {runner}\n    steps:\n      - uses: actions/checkout@v4\n"
+                    "      - uses: actions/upload-artifact@v4\n")
+                result = self.select(source, boundary)
+                if runner == "ubuntu-26.04":
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(self.output.read_text(), "")
+                    continue
+                self.assertEqual(result.returncode, 0, result.stderr)
+                outputs = dict(line.split("=", 1) for line in self.output.read_text().splitlines())
+                self.assertEqual([leg["platform"] for leg in json.loads(outputs["matrix"])["include"]],
+                                 ["darwin-arm64", "darwin-x64", "android-arm64-v8a", "android-x86_64"])
+
     def test_legacy_requires_pinned_ancestry(self) -> None:
         ancestor = self.commit(self.LEGACY)
         boundary = self.commit(self.LEGACY)

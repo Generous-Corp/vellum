@@ -71,10 +71,7 @@ EXPECTED_RUNNERS = {
     "release-path-review.yml": ("__hosted__", "ubuntu-24.04"),
     "release-path-review-trigger.yml": ("__hosted__", "ubuntu-24.04"),
     "release-policy.yml": ("__hosted__", "ubuntu-latest"),
-    "release-publish-rehearsal.yml": (
-        "VELLUM_AUTHORITY_RUNS_ON_JSON",
-        '["ubuntu-latest"]',
-    ),
+    "release-publish-rehearsal.yml": ("__hosted__", "ubuntu-24.04"),
     "release-tag.yml": ("__hosted__", "ubuntu-24.04"),
     "release-watchdog.yml": ("__hosted__", "ubuntu-latest"),
     "readme-quick-start.yml": (
@@ -191,7 +188,7 @@ GPU_HOSTED_JOBS = {
 MOBILE_SDK_JOBS = {
     "sdk-ios-device-release": "macos-15",
     "sdk-ios-simulator-release": "macos-15",
-    "sdk-android-release": "ubuntu-latest",
+    "sdk-android-release": "ubuntu-24.04",
 }
 # decide runs only when switched on and only where it can decide, so with the
 # variable unset the proof job starts exactly as it did before.
@@ -2887,7 +2884,7 @@ class RunnerPolicyTests(unittest.TestCase):
                 document = load_workflow_strict(text)
                 self.assertEqual({job: body["runs-on"] for job, body in document["jobs"].items()}, MOBILE_SDK_JOBS)
                 continue
-            if variable == "__mixed__":
+            if path.name == "sdk-release.yml":
                 jobs = load_workflow_strict(text)["jobs"]
                 self.assertEqual({job: body["runs-on"] for job, body in jobs.items()}, {
                     "release-platforms": "ubuntu-24.04",
@@ -3620,7 +3617,7 @@ class RunnerPolicyTests(unittest.TestCase):
         jobs = workflow_jobs((WORKFLOWS / "sdk-mobile-qualification.yml").read_text())
         self.assertIn("sdk-android-release", list(jobs))
         producer = jobs["sdk-android-release"]
-        for line in ("    name: sdk-android-release", "    runs-on: ubuntu-latest"):
+        for line in ("    name: sdk-android-release", "    runs-on: ubuntu-24.04"):
             self.assertIn(line, producer.splitlines())
         for forbidden in ("    strategy:", "    environment:", "continue-on-error:", "secrets."):
             self.assertNotIn(forbidden, producer)
@@ -3734,18 +3731,27 @@ class RunnerPolicyTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("iOS release jobs must be declared together", result.stderr)
                 self.assertEqual(output.read_text(), "")
-            workflow.write_text(with_mobile)
-            git("add", ".github")
-            git("commit", "-q", "-m", "mobile release producers")
-            android_source = git("rev-parse", "HEAD")
-            output.write_text("")
-            subprocess.run(["bash", "-c", selector], cwd=root, check=True,
-                           env={**os.environ, "SOURCE_COMMIT": android_source, "GITHUB_OUTPUT": str(output),
-                                "GITHUB_WORKSPACE": str(ROOT)})
-            outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
-            self.assertEqual([leg["platform"] for leg in json.loads(outputs["matrix"])["include"]],
-                             ["darwin-arm64", "darwin-x64", "android-arm64-v8a", "android-x86_64",
-                              "ios-device-arm64", "ios-simulator-arm64"])
+            for runner in ("ubuntu-24.04", "ubuntu-latest", "ubuntu-26.04"):
+                with self.subTest(android_runner=runner):
+                    workflow.write_text(with_mobile.replace(
+                        "    name: sdk-android-release\n    runs-on: ubuntu-24.04",
+                        f"    name: sdk-android-release\n    runs-on: {runner}"))
+                    git("add", ".github")
+                    git("commit", "-q", "-m", f"Android release on {runner}")
+                    output.write_text("")
+                    result = subprocess.run(
+                        ["bash", "-c", selector], cwd=root, capture_output=True, text=True,
+                        env={**os.environ, "SOURCE_COMMIT": git("rev-parse", "HEAD"),
+                             "GITHUB_OUTPUT": str(output), "GITHUB_WORKSPACE": str(ROOT)})
+                    if runner == "ubuntu-26.04":
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertEqual(output.read_text(), "")
+                        continue
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    self.assertEqual([leg["platform"] for leg in json.loads(outputs["matrix"])["include"]],
+                                     ["darwin-arm64", "darwin-x64", "android-arm64-v8a", "android-x86_64",
+                                      "ios-device-arm64", "ios-simulator-arm64"])
             workflow.write_text(gpu.replace("  sdk-intel-release:\n" + producer, ""))
             git("add", ".github")
             git("commit", "-q", "-m", "Intel job removed")

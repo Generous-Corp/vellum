@@ -1627,6 +1627,11 @@ class RunAllowlist(unittest.TestCase):
         parts = text.split(line)
         self.assertEqual(len(parts), 7)
         self.assertEqual(policy.run_body_problems(name, text), [])
+        expected = policy.allowlist_entries(name, text)
+        self.assertEqual(len(expected), 6)
+        for job, entry in expected.items():
+            with self.subTest(job=job):
+                self.assertIn(entry, policy.RUN_ALLOWLIST[(name, job)])
         for index in range(1, len(parts)):
             changed = line.join(parts[:index]) + "    runs-on: ubuntu-26.04\n" + line.join(parts[index:])
             with self.subTest(job=index):
