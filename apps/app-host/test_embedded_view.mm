@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include <vellum/app_host/application_host.hpp>
 
+#import <QuartzCore/CADisplayLink.h>
 #import <QuartzCore/CAMetalLayer.h>
 
 #include <cmath>
@@ -10,13 +11,14 @@
 // Exercise the visible-host scheduling decision without ordering a test
 // window onto the developer's desktop. A request is not proof of presentation.
 @interface VellumFrameTestWindow : NSWindow
-@property(nonatomic) BOOL simulateVisibleHost;
+@property(nonatomic) BOOL hostVisible;
+@property(nonatomic) BOOL hostExposed;
 @end
 
 @implementation VellumFrameTestWindow
-- (BOOL)isVisible { return self.simulateVisibleHost || [super isVisible]; }
+- (BOOL)isVisible { return self.hostVisible; }
 - (NSWindowOcclusionState)occlusionState {
-    return self.simulateVisibleHost ? NSWindowOcclusionStateVisible : [super occlusionState];
+    return self.hostExposed ? NSWindowOcclusionStateVisible : 0;
 }
 @end
 
@@ -30,6 +32,53 @@
     return [super nextDrawable];
 }
 @end
+
+@interface NSView (VellumFrameTestScheduling)
+- (void)startFramesAfterAttachment;
+@end
+
+// Inspect the actual tick source in the same turn as the queued wake. Waiting
+// for another drawable would miss a redundant tick that draws nothing.
+static bool tickSourceActive(NSView* view) {
+    if (@available(macOS 14.0, *)) {
+        CADisplayLink* link = [view valueForKey:@"displayLink"];
+        return link != nil && !link.paused;
+    }
+    NSTimer* timer = [view valueForKey:@"frameTimer"];
+    return timer.valid;
+}
+
+static bool checkFrameWakes(NSView* view, VellumFrameTestLayer* layer) {
+    __block bool delivered = false;
+    __block bool consumed = false;
+    __block bool pending = false;
+    // Drain AppKit's attachment notifications before isolating the geometry
+    // wake. A resize queues work, then attachment consumes it synchronously.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [view startFramesAfterAttachment];
+        const auto before = layer.requests;
+        [view setFrameSize:NSMakeSize(101, 60)];
+        [view startFramesAfterAttachment];
+        const bool paused = !tickSourceActive(view) && layer.requests == before + 1;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            consumed = paused && !tickSourceActive(view) && layer.requests == before + 1;
+            [view setFrameSize:NSMakeSize(102, 60)];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                pending = tickSourceActive(view);
+                delivered = true;
+            });
+        });
+    });
+    const auto deadline = CFAbsoluteTimeGetCurrent() + 2.0;
+    while (!delivered && CFAbsoluteTimeGetCurrent() < deadline)
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
+    if (!delivered || !consumed || !pending) {
+        std::cerr << "wake delivery " << delivered << ", idle after attachment " << consumed
+                  << ", active after resize " << pending << '\n';
+        return false;
+    }
+    return true;
+}
 
 int main() {
     @autoreleasepool {
@@ -179,13 +228,38 @@ int main() {
             layer.pixelFormat = original.pixelFormat;
             layer.framebufferOnly = original.framebufferOnly;
             replacement.layer = layer;
-            [container addSubview:replacement];
-            if (layer.requests != 0) {
-                std::cerr << "an unordered host acquired a drawable during attachment\n";
+            const auto deferred = [&](BOOL visible, BOOL exposed, BOOL hidden, NSRect bounds) {
+                host.hostVisible = visible;
+                host.hostExposed = exposed;
+                container.hidden = hidden;
+                replacement.frame = bounds;
+                [container addSubview:replacement];
+                const bool isDeferred = layer.requests == 0 && tickSourceActive(replacement) &&
+                                      NSIsEmptyRect(replacement.bounds) == NSIsEmptyRect(bounds);
+                if (!isDeferred)
+                    std::cerr << "bounds: " << replacement.bounds.size.width << "x"
+                              << replacement.bounds.size.height << ", requests: " << layer.requests
+                              << ", active: " << tickSourceActive(replacement) << '\n';
+                [replacement removeFromSuperview];
+                return isDeferred;
+            };
+            if (!deferred(NO, YES, NO, frame)) {
+                std::cerr << "an unordered host did not defer the first frame\n";
                 return 1;
             }
-            [replacement removeFromSuperview];
-            host.simulateVisibleHost = YES;
+            if (!deferred(YES, NO, NO, frame)) {
+                std::cerr << "an occluded host did not defer the first frame\n";
+                return 1;
+            }
+            if (!deferred(YES, YES, YES, frame)) {
+                std::cerr << "a hidden ancestor did not defer the first frame\n";
+                return 1;
+            }
+            if (!deferred(YES, YES, NO, NSMakeRect(0, 0, 0, 60))) {
+                std::cerr << "empty bounds did not defer the first frame\n";
+                return 1;
+            }
+            replacement.frame = frame;
             [container addSubview:replacement];
             if (layer.requests != 1) {
                 std::cerr << "reattached view deferred its first drawable until a later tick\n";
@@ -205,7 +279,9 @@ int main() {
                 std::cerr << "new view deferred its first drawable until a later tick\n";
                 return 1;
             }
-            host.simulateVisibleHost = NO;
+            if (!checkFrameWakes(fresh, cold)) return 1;
+            host.hostVisible = NO;
+            host.hostExposed = NO;
             [fresh removeFromSuperview];
             [host close];
         }
