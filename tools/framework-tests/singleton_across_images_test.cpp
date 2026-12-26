@@ -30,10 +30,11 @@ using vellum::view::Point;
 using vellum::view::Rect;
 using vellum::view::View;
 
+// Keep this case unconditional. Request the backend at runtime so a missing
+// renderer fails the pixel and counter checks on every mirror configuration.
 // The Skia canvas in the shared provider builds the paragraph. A header-local
 // counter in this executable would miss that work while still accepting
 // increments made by the executable itself.
-#if defined(PULP_HAS_SKIA) || defined(VELLUM_HAS_SKIA)
 FRAMEWORK_TEST(a_paragraph_built_in_the_canvas_library_is_counted_here) {
     struct TextView : View {
         void paint(vellum::canvas::Canvas& canvas) override {
@@ -49,7 +50,6 @@ FRAMEWORK_TEST(a_paragraph_built_in_the_canvas_library_is_counted_here) {
     CHECK(vellum::view::analyze_screenshot_content(png).non_background_coverage > 0);
     CHECK(after.paragraph_builds > before.paragraph_builds);
 }
-#endif
 
 // View::DisabledHitTestScope's depth is reached through an accessor defined
 // out of line in the view library. The scope is opened here; View::hit_test
