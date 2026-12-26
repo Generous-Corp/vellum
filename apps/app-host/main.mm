@@ -712,6 +712,8 @@ bool drag_node(JsApplication& application, RenderedApplication& rendered,
     vellum::app_host::StateObserver _stateObserver;
     std::string _publishedState;
     BOOL _embedded;
+    std::uint64_t _applicationGeneration;
+    BOOL _publishingState;
 }
 - (instancetype)initWithFrame:(NSRect)frame
                      embedded:(BOOL)embedded
@@ -727,6 +729,17 @@ bool drag_node(JsApplication& application, RenderedApplication& rendered,
 - (BOOL)dispatchHostAction:(std::string_view)action payload:(std::string_view)payload
                      error:(std::string*)error;
 - (BOOL)resizeSurfaceForCurrentBounds:(std::string*)error;
+- (BOOL)reloadBundle:(const std::string&)bundle
+             options:(const vellum::authoring::JsApplicationOptions&)options
+        initialState:(std::string_view)initialState
+            observer:(vellum::app_host::StateObserver)observer
+               error:(std::string*)error;
+- (BOOL)installBundle:(const std::string&)bundle
+           components:(const std::vector<ComponentModuleSpec>&)components
+              options:(const vellum::authoring::JsApplicationOptions&)options
+         initialState:(std::string_view)initialState
+             observer:(vellum::app_host::StateObserver)observer
+                error:(std::string*)error;
 @end
 
 @implementation VellumApplicationView
@@ -741,59 +754,17 @@ bool drag_node(JsApplication& application, RenderedApplication& rendered,
     self = [super initWithFrame:frame];
     if (self) {
         _embedded = embedded;
-        std::string error;
-        _components = std::make_unique<ComponentRegistry>();
-        _application = JsApplication::create(bundle, options, &error);
-        if (!load_components(components, *_components, &error) || !_application ||
-            !_application->render(_rendered, &error)) {
-            NSLog(@"Vellum application initialization failed: %s", error.c_str());
-            return nil;
-        }
-        _stateObserver = std::move(observer);
         _persistencePath = persistencePath;
-        _selectedTextRange = NSMakeRange(NSNotFound, 0);
-        _markedTextRange = NSMakeRange(NSNotFound, 0);
-        _markedText = [[NSMutableAttributedString alloc] init];
-        __weak VellumApplicationView* weakOwner = self;
-        _accessibility = std::make_unique<MacAccessibilityBridge>(
-            self,
-            [weakOwner](std::string_view nodeId) {
-                VellumApplicationView* owner = weakOwner;
-                if (owner == nil) return false;
-                return [owner performSemanticPress:std::string(nodeId)] == YES;
-            },
-            [weakOwner](std::string_view nodeId) {
-                VellumApplicationView* owner = weakOwner;
-                if (owner == nil) return false;
-                return [owner focusSemanticInput:std::string(nodeId)] == YES;
-            },
-            [weakOwner](std::string_view nodeId, std::string_view value) {
-                VellumApplicationView* owner = weakOwner;
-                if (owner == nil) return false;
-                return [owner setSemanticInput:std::string(nodeId)
-                                         value:std::string(value)] == YES;
-            });
-        if (!initialState.empty() && !_application->restore_state(initialState, _rendered, &error)) {
-            NSLog(@"Vellum initial state restore failed: %s", error.c_str());
-            return nil;
-        }
-        if (!restore_persisted_state(*_application, _rendered, _persistencePath, &error)) {
-            NSLog(@"Vellum persisted state restore failed: %s", error.c_str());
-            return nil;
-        }
-        if (!_components->expand(_rendered.scene, &error)) {
-            NSLog(@"Vellum custom component expansion failed: %s", error.c_str());
-            return nil;
-        }
-        if (![self publishApplicationState:&error]) {
-            NSLog(@"Vellum application state initialization failed: %s", error.c_str());
+        std::string error;
+        if (![self installBundle:bundle components:components options:options
+                    initialState:initialState observer:std::move(observer) error:&error]) {
+            NSLog(@"Vellum application initialization failed: %s", error.c_str());
             return nil;
         }
         self.wantsLayer = YES;
         self.layer = make_metal_layer(
             static_cast<std::uint32_t>(frame.size.width),
             static_cast<std::uint32_t>(frame.size.height), 1.0F);
-        _accessibility->sync(_rendered.accessibility_nodes);
         __weak VellumApplicationView* weakSelf = self;
         _pointer = std::make_unique<vellum::graphics::PointerRouter>(
             [weakSelf](vellum::graphics::Point point, PointerTarget target) {
@@ -801,13 +772,97 @@ bool drag_node(JsApplication& application, RenderedApplication& rendered,
                 return owner == nil ? std::optional<std::string>{}
                                     : [owner pickAt:point target:target];
             });
+    }
+    return self;
+}
+
+- (BOOL)reloadBundle:(const std::string&)bundle
+             options:(const vellum::authoring::JsApplicationOptions&)options
+        initialState:(std::string_view)initialState
+            observer:(vellum::app_host::StateObserver)observer
+               error:(std::string*)error {
+    if (!_embedded || _publishingState) {
+        *error = "reload requires an embedded application outside its state observer";
+        return NO;
+    }
+    return [self installBundle:bundle components:{} options:options initialState:initialState
+                      observer:std::move(observer) error:error];
+}
+
+- (BOOL)installBundle:(const std::string&)bundle
+           components:(const std::vector<ComponentModuleSpec>&)components
+              options:(const vellum::authoring::JsApplicationOptions&)options
+         initialState:(std::string_view)initialState
+             observer:(vellum::app_host::StateObserver)observer
+                error:(std::string*)error {
+    // Prepare the complete replacement before disturbing any live input.
+    auto registry = std::make_unique<ComponentRegistry>();
+    auto application = JsApplication::create(bundle, options, error);
+    RenderedApplication rendered;
+    std::string published;
+    if (!application || !load_components(components, *registry, error) ||
+        !application->render(rendered, error) ||
+        (!initialState.empty() && !application->restore_state(initialState, rendered, error)) ||
+        !restore_persisted_state(*application, rendered, _persistencePath, error) ||
+        !registry->expand(rendered.scene, error) ||
+        ![self publishModel:*application observer:observer previous:published error:error]) {
+        return NO;
+    }
+
+    if (_application) {
+        [self releaseApplicationKeys];
+        [self deliverPointerEvents:_pointer->leave()];
+        _focusedInputId.clear();
+        if (_markedTextRange.location != NSNotFound) [self.inputContext discardMarkedText];
+    }
+    _rendered = std::move(rendered);
+    _application = std::move(application);
+    _components = std::move(registry);
+    _stateObserver = std::move(observer);
+    _publishedState = std::move(published);
+    _selectedTextRange = NSMakeRange(NSNotFound, 0);
+    _markedTextRange = NSMakeRange(NSNotFound, 0);
+    _markedText = [[NSMutableAttributedString alloc] init];
+    // An accessibility client can retain an old action after a reload.
+    // Node IDs are local to each application, even when the names match.
+    const auto generation = ++_applicationGeneration;
+    __weak VellumApplicationView* weakOwner = self;
+    _accessibility = std::make_unique<MacAccessibilityBridge>(
+        self,
+        [weakOwner, generation](std::string_view nodeId) {
+            VellumApplicationView* owner = weakOwner;
+            if (owner == nil || owner->_applicationGeneration != generation) return false;
+            return [owner performSemanticPress:std::string(nodeId)] == YES;
+        },
+        [weakOwner, generation](std::string_view nodeId) {
+            VellumApplicationView* owner = weakOwner;
+            if (owner == nil || owner->_applicationGeneration != generation) return false;
+            return [owner focusSemanticInput:std::string(nodeId)] == YES;
+        },
+        [weakOwner, generation](std::string_view nodeId, std::string_view value) {
+            VellumApplicationView* owner = weakOwner;
+            if (owner == nil || owner->_applicationGeneration != generation) return false;
+            return [owner setSemanticInput:std::string(nodeId)
+                                     value:std::string(value)] == YES;
+        });
+    _accessibility->sync(_rendered.accessibility_nodes);
+    if (!_asyncTimer.valid) {
+        __weak VellumApplicationView* weakSelf = self;
         _asyncTimer = [NSTimer scheduledTimerWithTimeInterval:0.016
                                                        repeats:YES
                                                          block:^(NSTimer* timer) {
             [weakSelf pumpAsyncWork:timer];
         }];
     }
-    return self;
+    // Keep the current drawable on screen until the replacement presents.
+    // Reset retained damage and the animation clock even for reused node IDs.
+    if (_surface && _driver) {
+        _surface->invalidate(vellum::graphics::InvalidationReason::reload);
+        _driver->suspend();
+        _driver->set_clock(0.0);
+        [self startFramesAfterAttachment];
+    }
+    return YES;
 }
 
 - (BOOL)capturePng:(std::vector<std::uint8_t>&)png error:(std::string&)error {
@@ -946,25 +1001,36 @@ bool drag_node(JsApplication& application, RenderedApplication& rendered,
     }
 }
 
-- (BOOL)publishApplicationState:(std::string*)error {
-    if (!_stateObserver) return YES;
+- (BOOL)publishModel:(JsApplication&)application
+            observer:(const vellum::app_host::StateObserver&)observer
+            previous:(std::string&)previous
+               error:(std::string*)error {
+    if (!observer) return YES;
     std::string next;
-    if (!_application->snapshot_model(next, error)) return NO;
-    if (_publishedState == next) return YES;
+    if (!application.snapshot_model(next, error)) return NO;
+    if (previous == next) return YES;
+    _publishingState = YES;
     try {
-        _stateObserver(next);
+        observer(next);
     } catch (const std::exception& exception) {
+        _publishingState = NO;
         *error = exception.what();
         return NO;
+    } catch (...) {
+        _publishingState = NO;
+        *error = "state observer rejected the model";
+        return NO;
     }
-    _publishedState = std::move(next);
+    _publishingState = NO;
+    previous = std::move(next);
     return YES;
 }
 
 - (BOOL)finishMutation:(std::string*)error {
     if (!_components->expand(_rendered.scene, error)) return NO;
     if (!persist_state(*_application, _persistencePath, error)) return NO;
-    if (![self publishApplicationState:error]) return NO;
+    if (![self publishModel:*_application observer:_stateObserver
+                  previous:_publishedState error:error]) return NO;
     [self requestFrame];
     _accessibility->sync(_rendered.accessibility_nodes);
     return YES;
@@ -1570,21 +1636,42 @@ bool drag_node(JsApplication& application, RenderedApplication& rendered,
 }
 @end
 
+static bool read_embedded_bundle(
+    const std::filesystem::path& path, std::string& bundle,
+    vellum::authoring::JsApplicationOptions& options, std::string& error) {
+    if (!read_file(path, bundle)) {
+        error = "could not read embedded application bundle";
+        return false;
+    }
+    return load_bundle_images(path, options, error);
+}
+
 NSView* vellum::app_host::create_application_view(
     NSRect frame, const std::filesystem::path& bundle_path,
     std::string_view initial_state, StateObserver observer, std::string& error) {
     std::string bundle;
-    if (!read_file(bundle_path, bundle)) {
-        error = "could not read embedded application bundle";
-        return nil;
-    }
     vellum::authoring::JsApplicationOptions options;
-    if (!load_bundle_images(bundle_path, options, error)) return nil;
+    if (!read_embedded_bundle(bundle_path, bundle, options, error)) return nil;
     NSView* view = [[VellumApplicationView alloc]
         initWithFrame:frame embedded:YES bundle:bundle components:{} options:options
         persistencePath:{} initialState:initial_state observer:std::move(observer)];
     if (view == nil) error = "could not initialize embedded Vellum application view";
     return view;
+}
+
+bool vellum::app_host::reload_application_view(
+    NSView* view, const std::filesystem::path& bundle_path,
+    std::string_view initial_state, StateObserver observer, std::string& error) {
+    if (!NSThread.isMainThread || ![view isKindOfClass:VellumApplicationView.class]) {
+        error = "reload requires a Vellum application view on the main thread";
+        return false;
+    }
+    std::string bundle;
+    vellum::authoring::JsApplicationOptions options;
+    if (!read_embedded_bundle(bundle_path, bundle, options, error)) return false;
+    return [static_cast<VellumApplicationView*>(view)
+        reloadBundle:bundle options:options initialState:initial_state
+            observer:std::move(observer) error:&error];
 }
 
 bool vellum::app_host::capture_application_view(
