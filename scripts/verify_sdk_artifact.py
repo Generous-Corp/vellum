@@ -25,7 +25,7 @@ from install_core import (  # noqa: E402
     verify_archive_contract,
 )
 
-FRAMEWORK_VERSION = "0.2.13"
+FRAMEWORK_VERSION = "0.2.14"
 CLI_VERSION = FRAMEWORK_VERSION
 
 
