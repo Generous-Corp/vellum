@@ -86,6 +86,36 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Verify system ordinals against the Windows SDK import libraries
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PYTHON'
+          import os
+          import re
+          import winreg
+          from pathlib import Path
+          from tools.mirror.pe_symbols import SYSTEM_ORDINALS, validate_system_ordinals
+
+          with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                             r"SOFTWARE\Microsoft\Windows Kits\Installed Roots",
+                             access=winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+              sdk_root, _ = winreg.QueryValueEx(key, "KitsRoot10")
+          arch = os.environ["WINDOWS_ARCH"].lower()
+          versions = [
+              path for path in (Path(sdk_root) / "Lib").iterdir()
+              if re.fullmatch(r"10\.0\.\d+\.\d+", path.name) and (path / "um" / arch).is_dir()
+          ]
+          if not versions:
+              raise SystemExit(f"No Windows SDK import library directory for {arch} in {sdk_root}")
+          sdk = max(versions, key=lambda path: tuple(map(int, path.name.split("."))))
+          root = sdk / "um" / arch
+          libraries = {name: root / (name.decode("ascii").removesuffix(".dll") + ".lib") for name in SYSTEM_ORDINALS}
+          validate_system_ordinals(libraries, os.environ["WINDOWS_RENDERER_PLATFORM"])
+          count = sum(len(values) for values in SYSTEM_ORDINALS.values())
+          print(f"verified {count} system ordinal pairs against Windows SDK {sdk.name} ({arch})")
+          PYTHON
+
       - name: Download and verify the locked Skia and Dawn archive
         if: matrix.mirror_gpu == 'ON'
         shell: bash

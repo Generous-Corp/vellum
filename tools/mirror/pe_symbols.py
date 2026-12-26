@@ -18,6 +18,22 @@ class WindowsSymbolError(ValueError):
 MACHINES = {"windows-x64": 0x8664, "windows-arm64": 0xAA64}
 
 
+# Windows import libraries name these functions by number only. The numbers are
+# part of the DLL's published interface and the same on every architecture.
+SYSTEM_ORDINALS = {
+    b"oleaut32.dll": {
+        2: b"SysAllocString", 3: b"SysReAllocString", 4: b"SysAllocStringLen",
+        5: b"SysReAllocStringLen", 6: b"SysFreeString", 7: b"SysStringLen",
+        8: b"VariantInit", 9: b"VariantClear", 10: b"VariantCopy",
+        11: b"VariantCopyInd", 12: b"VariantChangeType",
+    },
+    b"comctl32.dll": {
+        410: b"SetWindowSubclass", 411: b"GetWindowSubclass",
+        412: b"RemoveWindowSubclass", 413: b"DefSubclassProc",
+    },
+}
+
+
 class PEImage:
     """The named exports, forwarders, and ordinary and delay imports of a PE32+ image."""
 
@@ -163,15 +179,88 @@ class PEImage:
 
     def references(self, images: dict[bytes, PEImage]) -> set[bytes]:
         names = set()
+        unresolved = []
         for library, target in self.imports | set(self.forwarders.values()):
             if isinstance(target, bytes):
                 names.add(target)
+                continue
+            if library in images:
+                resolved = images[library].exports.get(target)
             else:
-                resolved = images[library].exports.get(target) if library in images else None
-                if not resolved:
-                    raise WindowsSymbolError(f"unresolved ordinal {target} in {library.decode('ascii')}")
+                name = SYSTEM_ORDINALS.get(library, {}).get(target)
+                resolved = {name} if name else None
+            if not resolved:
+                unresolved.append((library, target))
+            else:
                 names.update(resolved)
+        if unresolved:
+            details = ", ".join(
+                f"ordinal {ordinal} in {library.decode('ascii')}"
+                for library, ordinal in sorted(unresolved))
+            raise WindowsSymbolError(f"unresolved ordinals: {details}")
         return names
+
+
+def _sdk_ordinal_names(path: Path, library: bytes, machine: int) -> dict[int, set[bytes]]:
+    """Read ordinal imports from the short COFF objects in an SDK archive."""
+    try:
+        data = path.read_bytes()
+    except OSError as error:
+        raise WindowsSymbolError(f"cannot read SDK import library {path}: {error}") from error
+    if not data.startswith(b"!<arch>\n"):
+        raise WindowsSymbolError(f"invalid SDK import library archive: {path}")
+
+    names: dict[int, set[bytes]] = {}
+    offset = 8
+    while offset < len(data):
+        header = data[offset:offset + 60]
+        size_field = header[48:58].rstrip(b" ")
+        if header[58:] != b"`\n" or not size_field.isdigit():
+            raise WindowsSymbolError(f"invalid SDK archive member header in {path} at {offset}")
+        size = int(size_field)
+        start = offset + 60
+        offset = start + size + size % 2
+        if offset > len(data):
+            raise WindowsSymbolError(f"truncated SDK archive member in {path} at {start}")
+        if header[:16].rstrip(b" ") in (b"/", b"//"):
+            continue
+        member = data[start:start + size]
+        if not member.startswith(b"\0\0\xff\xff\0\0"):
+            continue
+        if len(member) < 20:
+            raise WindowsSymbolError(f"truncated SDK short import header in {path} at {start}")
+
+        member_machine, _, payload_size, ordinal, flags = struct.unpack_from("<HIIHH", member, 6)
+        # ARM64 SDK archives also contain ARM64EC records for the same exports.
+        # A named import stores a hint in the ordinal field.
+        if member_machine != machine or flags >> 2 != 0:
+            continue
+        fields = member[20:].split(b"\0")
+        if (flags == 3 or payload_size != len(member) - 20
+                or len(fields) != 3 or not all(fields[:2]) or fields[2]):
+            raise WindowsSymbolError(f"invalid SDK ordinal import in {path} at {start}")
+        symbol, dll, _ = fields
+        if dll.lower() == library:
+            names.setdefault(ordinal, set()).add(symbol)
+    return names
+
+
+def validate_system_ordinals(libraries: dict[bytes, Path], target: str) -> None:
+    """Verify the ordinal-to-symbol mapping against the target Windows SDK."""
+    missing = []
+    for library, ordinals in sorted(SYSTEM_ORDINALS.items()):
+        path = libraries.get(library)
+        if path is None:
+            missing.append(f"{library.decode('ascii')}: import library path missing")
+            continue
+        names = _sdk_ordinal_names(path, library, MACHINES[target])
+        missing.extend(
+            f"{library.decode('ascii')} ordinal {ordinal} ({name.decode('ascii')})"
+            for ordinal, name in sorted(ordinals.items())
+            if names.get(ordinal) != {name}
+        )
+    if missing:
+        raise WindowsSymbolError("SDK ordinal imports missing or mismatched: " + ", ".join(missing))
 
 
 # These DbgHelp flags remove MSVC access, return type and calling convention
