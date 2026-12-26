@@ -21,14 +21,17 @@ std::vector<std::string>& log() {
 void hook_a(std::string_view id) noexcept { log().push_back("a:" + std::string(id)); }
 void hook_b(std::string_view id) noexcept { log().push_back("b:" + std::string(id)); }
 void hook_c(std::string_view id) noexcept { log().push_back("c:" + std::string(id)); }
-void many_0(std::string_view) noexcept {}
-void many_1(std::string_view) noexcept {}
-void many_2(std::string_view) noexcept {}
-void many_3(std::string_view) noexcept {}
-void many_4(std::string_view) noexcept {}
-void many_5(std::string_view) noexcept {}
-void many_6(std::string_view) noexcept {}
-void many_7(std::string_view) noexcept {}
+// Each body differs, so a linker that folds identical functions (MSVC's
+// /OPT:ICF) cannot give two of these hooks one address.
+int many_calls[kMaxPluginInstanceHooks] = {};
+void many_0(std::string_view) noexcept { ++many_calls[0]; }
+void many_1(std::string_view) noexcept { ++many_calls[1]; }
+void many_2(std::string_view) noexcept { ++many_calls[2]; }
+void many_3(std::string_view) noexcept { ++many_calls[3]; }
+void many_4(std::string_view) noexcept { ++many_calls[4]; }
+void many_5(std::string_view) noexcept { ++many_calls[5]; }
+void many_6(std::string_view) noexcept { ++many_calls[6]; }
+void many_7(std::string_view) noexcept { ++many_calls[7]; }
 } // namespace
 
 TEST_CASE("hooks run in registration order with the bundle id", "[plugin-instance-hooks]") {
@@ -63,6 +66,8 @@ TEST_CASE("a full table refuses another hook but keeps the ones it has",
     log().clear();
     table.notify("x");
     REQUIRE(log().empty()); // hook_c was refused, never ran
+    for (const int calls : many_calls)
+        REQUIRE(calls == 1);
 }
 
 TEST_CASE("notifying with no hook registered is harmless", "[plugin-instance-hooks]") {

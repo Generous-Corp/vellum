@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import selectors
 import subprocess
 import tempfile
 from typing import Any
@@ -110,6 +111,10 @@ class ObservatoryError(RuntimeError):
     pass
 
 
+class GitOutputLimitExceeded(ObservatoryError):
+    pass
+
+
 def canonical_bytes(value: object) -> bytes:
     return (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode()
 
@@ -192,8 +197,13 @@ def git(repo: Path, *args: str, input_bytes: bytes | None = None) -> str:
     return git_bytes(repo, *args, input_bytes=input_bytes).decode("utf-8", errors="strict").strip()
 
 
-def git_bytes(repo: Path, *args: str, input_bytes: bytes | None = None) -> bytes:
+def git_bytes(
+    repo: Path, *args: str, input_bytes: bytes | None = None,
+    max_output_bytes: int | None = None,
+) -> bytes:
     command = ["git", *args]
+    if input_bytes is None and max_output_bytes is not None:
+        raise ObservatoryError("max_output_bytes requires input_bytes")
     try:
         if input_bytes is None:
             completed = subprocess.run(command, cwd=repo, capture_output=True, check=True)
@@ -202,9 +212,63 @@ def git_bytes(repo: Path, *args: str, input_bytes: bytes | None = None) -> bytes
             with tempfile.TemporaryFile() as requests:
                 requests.write(input_bytes)
                 requests.seek(0)
-                completed = subprocess.run(
-                    command, cwd=repo, stdin=requests, capture_output=True, check=True
-                )
+                if max_output_bytes is None:
+                    completed = subprocess.run(
+                        command, cwd=repo, stdin=requests, capture_output=True, check=True
+                    )
+                else:
+                    selector = None
+                    process = subprocess.Popen(
+                        command, cwd=repo, stdin=requests, stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                    )
+                    try:
+                        assert process.stdout is not None and process.stderr is not None
+                        selector = selectors.DefaultSelector()
+                        output = bytearray()
+                        diagnostics = bytearray()
+                        selector.register(process.stdout, selectors.EVENT_READ, "stdout")
+                        selector.register(process.stderr, selectors.EVENT_READ, "stderr")
+                        while selector.get_map():
+                            for key, _ in selector.select():
+                                chunk = os.read(key.fileobj.fileno(), 65536)
+                                if not chunk:
+                                    selector.unregister(key.fileobj)
+                                    key.fileobj.close()
+                                elif key.data == "stdout":
+                                    output.extend(chunk)
+                                    if len(output) > max_output_bytes:
+                                        raise GitOutputLimitExceeded(
+                                            f"git {' '.join(args)} exceeded {max_output_bytes} output bytes in {repo}"
+                                        )
+                                elif len(diagnostics) < 65536:
+                                    diagnostics.extend(chunk[:65536 - len(diagnostics)])
+                        process.wait()
+                    finally:
+                        # Each resource gets cleanup even if another cleanup raises.
+                        try:
+                            if process.poll() is None:
+                                process.kill()
+                        finally:
+                            try:
+                                if process.stdout is not None:
+                                    process.stdout.close()
+                            finally:
+                                try:
+                                    if process.stderr is not None:
+                                        process.stderr.close()
+                                finally:
+                                    try:
+                                        if selector is not None:
+                                            selector.close()
+                                    finally:
+                                        process.wait()
+                    if process.returncode:
+                        detail = diagnostics.decode("utf-8", errors="replace").strip()
+                        raise ObservatoryError(
+                            f"git {' '.join(args)} failed in {repo}: {detail}"
+                        )
+                    return bytes(output)
     except subprocess.CalledProcessError as error:
         detail = error.stderr.decode("utf-8", errors="replace").strip()
         raise ObservatoryError(f"git {' '.join(args)} failed in {repo}: {detail}") from error

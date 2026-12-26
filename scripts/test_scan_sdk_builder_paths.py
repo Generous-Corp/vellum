@@ -103,6 +103,28 @@ class ScanTest(unittest.TestCase):
         self.assertEqual(status, 0, report)
         self.assertEqual(report["dropped"], ["/Users/runner/", "/Users/"])
 
+    def test_windows_builder_roots_are_found_in_each_spelling(self) -> None:
+        env = {"RUNNER_WORKSPACE": r"D:\a\vellum", "RUNNER_TEMP": r"D:\a\_temp",
+               "RUNNER_TOOL_CACHE": r"C:\hostedtoolcache\windows", "USERPROFILE": r"C:\Users\runneradmin"}
+        roots = scan.builder_roots(env, "")
+        needles, dropped = scan.usable_needles(roots, env["USERPROFILE"])
+        self.assertEqual(dropped, [])
+        for data in (rb"D:\a\vellum\vellum\src\x.cpp", rb"D:\\a\\vellum\\vellum\\x", b"D:/a/_temp/sdk-build/include",
+                     b"d:/a/vellum/vellum/x.h", rb"C:\Users\runneradmin\AppData\Local\Temp\x",
+                     rb"c:\users\runneradmin\.conan\x"):
+            with self.subTest(data=data):
+                status, _ = self.run_main(self.archive({"sdk/x": data}), needles, home=env["USERPROFILE"])
+                self.assertEqual(status, 1)
+        status, _ = self.run_main(self.archive({"sdk/x": rb"D:\a\skia-builder\src\x.cc C:\Users\other"}), needles,
+                                  home=env["USERPROFILE"])
+        self.assertEqual(status, 0)
+        self.assertEqual(scan.usable_needles(["C:/Users/"], env["USERPROFILE"]), ([], ["C:/Users/"]))
+        for needle in ("D:\\", "D:/a/"):
+            with self.subTest(needle), self.assertRaisesRegex(ValueError, "too broad"):
+                scan.usable_needles([needle], env["USERPROFILE"])
+        with self.assertRaisesRegex(ValueError, "not a drive path"):
+            scan.windows_builder_roots({**env, "RUNNER_TEMP": "temp"}, env["USERPROFILE"])
+
     def test_a_top_level_root_is_refused(self) -> None:
         archive = self.archive({"sdk/x": b"x"})
         for needle in ("/Volumes/", "/opt", "/"):

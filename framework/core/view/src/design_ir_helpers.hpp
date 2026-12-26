@@ -152,6 +152,24 @@ inline bool attr_bool(const IRNode& node, std::string_view key, bool fallback = 
     return fallback;
 }
 
+// Earlier browser captures measured and snapped a run in CSS pixels before
+// scaling the raster. A capture measured on the device grid names that scale
+// next to its paint geometry. Hand-authored lines have no browser paint grid.
+inline bool captured_text_uses_css_grid(const IRNode& node) {
+    const auto scale = [&](std::string_view key) {
+        const auto value = attr(node, key);
+        if (!value)
+            return 0.0f;
+        char* end = nullptr;
+        const float result = c_strtof(value->c_str(), &end);
+        if (end != value->data() + value->size() || !std::isfinite(result) || result <= 0.0f)
+            return 0.0f;
+        return result;
+    };
+    const float dpr = scale("browser_box_paint_dpr");
+    return dpr > 0.0f && dpr != scale("browser_text_metrics_dpr");
+}
+
 // The asset a node references: the explicit src / background / href / ref keys
 // in priority order, then any other `*AssetId` attribute. The fallback scan is
 // sorted by key so a node with several asset attributes resolves the same way
@@ -452,10 +470,16 @@ inline std::filesystem::path design_import_asset_cache_directory() {
 // True when a manifest path names a location by a root this platform does not
 // share with the document: a drive letter (`C:x`, `C:\x`) or a UNC / network
 // prefix (`\\server`, `//server`). Checked on the raw text because a POSIX
-// filesystem path would otherwise read `C:x` as an ordinary file name.
+// filesystem path would otherwise read `C:x` as an ordinary file name. On
+// Windows `C:\x` is an ordinary absolute path, judged against the document's
+// directory as `/x` is elsewhere; `C:x` depends on that drive's current
+// directory, so it stays foreign.
 inline bool asset_path_names_foreign_root(std::string_view raw) {
-    const bool drive = raw.size() >= 2 && raw[1] == ':' &&
-                       ((raw[0] >= 'A' && raw[0] <= 'Z') || (raw[0] >= 'a' && raw[0] <= 'z'));
+    bool drive = raw.size() >= 2 && raw[1] == ':' &&
+                 ((raw[0] >= 'A' && raw[0] <= 'Z') || (raw[0] >= 'a' && raw[0] <= 'z'));
+#ifdef _WIN32
+    if (raw.size() >= 3 && (raw[2] == '\\' || raw[2] == '/')) drive = false;
+#endif
     const bool unc =
         raw.size() >= 2 && (raw[0] == '\\' || raw[0] == '/') && (raw[1] == '\\' || raw[1] == '/');
     return drive || unc;

@@ -1648,6 +1648,7 @@ View* View::active_overlay_ = nullptr;
 // destroyed, preventing use-after-free in the platform window host's keyDown
 // handler.
 View* View::focused_input_ = nullptr;
+View* View::global_input_focus() { return focused_input_; }
 
 // Dismiss-path release. Pulls the slot, then fires the dismissed View's
 // `on_overlay_dismissed` callback so React state can sync. Order matters:
@@ -1828,7 +1829,7 @@ bool View::handle_scroll_wheel(const MouseEvent& event) {
     // Having range, it consumes the tick even when the offset is already
     // clamped at an edge — letting an edge tick fall through would scroll an
     // ancestor instead, which is not what a browser does here.
-    scroll_offset_by(event.scroll_delta_x, event.scroll_delta_y);
+    scroll_offset_by(event.scroll_pixels_x(), event.scroll_pixels_y());
     return true;
 }
 

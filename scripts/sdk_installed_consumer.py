@@ -195,7 +195,7 @@ def validate_installed_mirror(
         "-DCMAKE_BUILD_TYPE=Release",
     ]
     ninja = shutil.which("ninja")
-    if target == "windows-x64" and not ninja:
+    if target.startswith("windows-") and not ninja:
         raise ValidationError("Ninja is required for Windows installed-consumer dependency evidence")
     if ninja:
         cmake_common.extend(["-G", "Ninja"])

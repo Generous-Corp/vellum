@@ -249,7 +249,7 @@ jobs:
       matrix:
         include:
           - name: Linux
-            runs_on: ${{ vars.VELLUM_LINUX_RUNS_ON_JSON || '["ubuntu-latest"]' }}
+            runs_on: '["ubuntu-24.04"]'
           - name: Windows
             runs_on: '["windows-2022"]'
     runs-on: ${{ fromJSON(matrix.runs_on) }}
