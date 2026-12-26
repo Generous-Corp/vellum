@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-be004292b4144e3a7346ce436eda099e34a15224",
+  "kind": "resolution",
+  "created_at": "2026-12-25T09:02:48Z",
+  "resolves": "vellum-be004292b4144e3a7346ce436eda099e34a15224",
+  "disposition": "framework-only",
+  "rationale": "Vellum's rendered-tree materializer hands the state of imported range, checkbox and radio inputs to a native host. Pulp already lowers the same captured ua_* fields into its own widgets, in core/view/src/design_import_form_controls.cpp, so there is nothing to port. Pulp search on 2026-12-25 at main c80dd75db7bfc2c840e638b82491932277683f59 (git grep -lwF over the whole tree): ImportedFormControl, read_imported_form_control, importedFormState, rendered_tree_materializer return 0 files; control GpuSurface returns 185. Reason derived on 2026-12-25 from the commit and this search. Classified by the Vellum lead under the owner's general approval of 2026-12-25. Any later resolution overrides it.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "be004292b4144e3a7346ce436eda099e34a15224"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 5
+}

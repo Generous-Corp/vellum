@@ -69,6 +69,7 @@ include(FetchContent)
 FetchContent_Declare(vellum_perfetto
     URL "https://github.com/google/perfetto/releases/download/${VELLUM_PERFETTO_VERSION}/perfetto-cpp-sdk-src.zip"
     URL_HASH "SHA256=${VELLUM_PERFETTO_SHA256}"
+    INACTIVITY_TIMEOUT 60
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
 # The archive holds no CMakeLists, so this only downloads and unpacks it.
 FetchContent_MakeAvailable(vellum_perfetto)

@@ -1,0 +1,198 @@
+name: Desktop SDK producer
+
+# Builds the Linux and Windows SDKs a release publishes. A release tag, or a
+# release dry-run tag, builds every leg that DESKTOP_RELEASE_LEGS in
+# scripts/sdk_target_profile.py enables at that commit. Every
+# leg is disabled today, and sdk-release.yml does not read this run yet.
+#
+# A manual run builds one leg of a commit on main, enabled or not, and checks the
+# installed SDK itself. The release does that for a tagged build.
+on:
+  push:
+    tags: ['v[0-9]*', 'dry-run/**']
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: The SDK to build
+        required: true
+        type: choice
+        options: [linux-x64, linux-arm64, windows-x64, windows-arm64]
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  # No git call may wait for a person; gpu-macos.yml explains each variable.
+  GIT_TERMINAL_PROMPT: "0"
+  GIT_ASKPASS: /usr/bin/false
+  SSH_ASKPASS: /usr/bin/false
+  GCM_INTERACTIVE: never
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: credential.helper
+  GIT_CONFIG_VALUE_0: ""
+
+jobs:
+  select:
+    name: Select desktop SDKs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      platforms: ${{ steps.select.outputs.platforms }}
+    steps:
+      - name: Check out the release source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Require a manual run's commit to be on main
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD || {
+            echo "::error::a manual run builds only a commit on main"
+            exit 1
+          }
+
+      - name: Select the desktop SDKs to build
+        id: select
+        shell: bash
+        env:
+          REQUESTED_PLATFORM: ${{ inputs.platform }}
+        run: |
+          set -euo pipefail
+          platforms="$(python3 -I scripts/desktop_sdk_producer.py select --platform "$REQUESTED_PLATFORM")"
+          printf 'platforms=%s\n' "$platforms" | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    # The renderer binding records this job name.
+    name: sdk-${{ matrix.platform }}-release
+    needs: select
+    if: needs.select.outputs.platforms != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(needs.select.outputs.platforms) }}
+    runs-on: ${{ fromJSON(matrix.platform == 'linux-x64' && '["ubuntu-24.04"]' || matrix.platform == 'linux-arm64' && '["ubuntu-24.04-arm"]' || matrix.platform == 'windows-x64' && '["windows-2022"]' || '["windows-11-arm"]') }}
+    timeout-minutes: 180
+    env:
+      SDK_PLATFORM: ${{ matrix.platform }}
+      PYTHONUTF8: "1"
+    steps:
+      - name: Keep line endings as committed
+        shell: bash
+        run: |
+          # The Windows image checks files out with CRLF, which would change the
+          # installers and every file the archives are compared by.
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
+      - name: Check out the release source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select a Python with the release scripts' features
+        if: startsWith(matrix.platform, 'windows-')
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          # hashlib.file_digest needs 3.11; the image's default may be older.
+          python-version: '3.14'
+
+      - name: Install the Linux build dependencies
+        if: startsWith(matrix.platform, 'linux-')
+        shell: bash
+        run: bash scripts/install_linux_sdk_deps.sh "$SDK_PLATFORM"
+
+      - name: Download and verify the locked renderer archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$(python3 -I scripts/desktop_sdk_producer.py fetch-renderer \
+            --platform "$SDK_PLATFORM" --directory "$RUNNER_TEMP/renderer")"
+          printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$archive" >> "$GITHUB_ENV"
+
+      - name: Verify the renderer's build attestation
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/verify_sdk_renderer_platform.sh gpu-runtime/renderer-lock.json "$SDK_PLATFORM"
+
+      # Each platform is held to its own archive, whose name differs on Windows, so
+      # later steps read the path from the receipt.
+      - name: Fetch and verify the pinned Pulp view-audio archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -I tools/mirror/fetch_view_audio_archive.py \
+            --root "$GITHUB_WORKSPACE" \
+            --repository Generous-Corp/pulp \
+            --platform "$SDK_PLATFORM" \
+            --output-dir "$RUNNER_TEMP/pulp-view-audio" \
+            --json > "$RUNNER_TEMP/pulp-view-audio-archive.json"
+
+      - name: Build the SDK twice and compare the archives
+        env:
+          CCACHE_DISABLE: "1"
+        shell: bash
+        run: |
+          set -euo pipefail
+          for output in "$RUNNER_TEMP/sdk" "$RUNNER_TEMP/sdk-second"; do
+            python3 -I scripts/build_sdk_artifact.py --target "$SDK_PLATFORM" --graphics on \
+              --skia-archive "$VELLUM_SKIA_ARCHIVE" --output-dir "$output"
+          done
+          archives=("$RUNNER_TEMP/sdk"/vellum-sdk-*-"$SDK_PLATFORM".tar.gz)
+          test "${#archives[@]}" = 1
+          archive="${archives[0]##*/}"
+          python3 -I scripts/compare_sdk_archives.py "$RUNNER_TEMP/sdk/$archive" "$RUNNER_TEMP/sdk-second/$archive"
+          cmp "$RUNNER_TEMP/sdk/SHA256SUMS" "$RUNNER_TEMP/sdk-second/SHA256SUMS"
+          python3 -I scripts/desktop_sdk_producer.py check-architecture \
+            --platform "$SDK_PLATFORM" --directory "$RUNNER_TEMP/sdk"
+          python3 -I scripts/scan_sdk_builder_paths.py --archive "$RUNNER_TEMP/sdk/$archive" \
+            --builder-roots-from-env --output "$RUNNER_TEMP/sdk/sdk-builder-paths.json"
+
+      - name: Stage the release files
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -I scripts/desktop_sdk_producer.py stage --platform "$SDK_PLATFORM" \
+            --directory "$RUNNER_TEMP/sdk" --view-audio-receipt "$RUNNER_TEMP/pulp-view-audio-archive.json"
+          python3 -I scripts/build_sterile_acceptance_bundle.py \
+            --output "$RUNNER_TEMP/sdk/vellum-sterile-acceptance.tar.gz"
+          python3 -I scripts/desktop_sdk_producer.py bind --platform "$SDK_PLATFORM" \
+            --directory "$RUNNER_TEMP/sdk" --renderer "$VELLUM_SKIA_ARCHIVE"
+
+      - name: Prepare the Linux check of a manual run
+        if: github.event_name == 'workflow_dispatch' && startsWith(matrix.platform, 'linux-')
+        shell: bash
+        run: bash scripts/install_linux_sdk_deps.sh "$SDK_PLATFORM" --validate
+
+      - name: Prepare the Windows check of a manual run
+        if: github.event_name == 'workflow_dispatch' && startsWith(matrix.platform, 'windows-')
+        shell: bash
+        run: python3 -I scripts/desktop_sdk_producer.py export-msvc --platform "$SDK_PLATFORM"
+
+      - name: Install and check the SDK of a manual run
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I scripts/desktop_sdk_producer.py validate-installed --platform "$SDK_PLATFORM" \
+            --directory "$RUNNER_TEMP/sdk" --view-audio-receipt "$RUNNER_TEMP/pulp-view-audio-archive.json" \
+            --consumer "$RUNNER_TEMP/sdk-consumer"
+
+      - name: Retain the SDK and its release evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: vellum-gpu-${{ matrix.platform }}-evidence
+          path: ${{ runner.temp }}/sdk/*
+          if-no-files-found: error
+          retention-days: 90

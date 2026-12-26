@@ -32,7 +32,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <initializer_list>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <string>
 #include <thread>
@@ -54,19 +56,22 @@
 // deleted meanwhile then crashes, rather than finding stale data or another
 // object that reused the block. The replacements below take every image's
 // new and delete, the framework's included.
+// Any thread may delete: the lock keeps a block that another thread is adding
+// apart from the ones disarm() frees.
 namespace quarantine {
 constexpr std::size_t kCapacity = 1 << 16;
 std::atomic<bool> g_armed{false};
-std::atomic<std::size_t> g_count{0};
+std::mutex g_mutex;  // guards the two below
+std::size_t g_count = 0;
 void* g_blocks[kCapacity];
 
 void release(void* block) noexcept {
     if (block == nullptr) return;
     if (g_armed.load(std::memory_order_acquire)) {
-        const std::size_t slot = g_count.fetch_add(1, std::memory_order_acq_rel);
-        if (slot < kCapacity) {
+        const std::lock_guard lock(g_mutex);
+        if (g_armed.load(std::memory_order_relaxed) && g_count < kCapacity) {
             std::memset(block, 0x55, malloc_size(block));
-            g_blocks[slot] = block;
+            g_blocks[g_count++] = block;
             return;
         }
     }
@@ -74,21 +79,16 @@ void release(void* block) noexcept {
 }
 
 bool holds(const void* block) {
-    const std::size_t count = std::min(g_count.load(std::memory_order_acquire), kCapacity);
-    for (std::size_t i = 0; i < count; ++i)
-        if (g_blocks[i] == block) return true;
-    return false;
+    const std::lock_guard lock(g_mutex);
+    return std::find(g_blocks, g_blocks + g_count, block) != g_blocks + g_count;
 }
 
-void arm() {
-    g_count.store(0, std::memory_order_release);
-    g_armed.store(true, std::memory_order_release);
-}
+void arm() { g_armed.store(true, std::memory_order_release); }
 
 void disarm() {
+    const std::lock_guard lock(g_mutex);
     g_armed.store(false, std::memory_order_release);
-    const std::size_t count = std::min(g_count.exchange(0, std::memory_order_acq_rel), kCapacity);
-    for (std::size_t i = 0; i < count; ++i) std::free(g_blocks[i]);
+    while (g_count > 0) std::free(g_blocks[--g_count]);
 }
 }  // namespace quarantine
 
@@ -143,6 +143,7 @@ struct Editor {
     NSView* view = nil;
     ControlledWindow* window = nil;
     bool defer_presentation = false;
+    bool use_gpu = true;
 
     // A second window for the editor to move to.
     static ControlledWindow* make_window() {
@@ -158,12 +159,12 @@ struct Editor {
     bool open(View& root) {
         PluginViewHost::Options options;
         options.size = {static_cast<uint32_t>(kWidth), static_cast<uint32_t>(kHeight)};
-        options.use_gpu = true;
+        options.use_gpu = use_gpu;
         options.background_rgb = 0x05070A;
         options.defer_presentation = defer_presentation;
         host = PluginViewHost::create(root, options);
-        CHECK(host != nullptr && host->gpu_surface() != nullptr);
-        if (!host || !host->gpu_surface()) return false;
+        CHECK(host != nullptr && (host->gpu_surface() != nullptr) == use_gpu);
+        if (!host || (host->gpu_surface() != nullptr) != use_gpu) return false;
         // Never ordered in: nothing reaches the screen.
         window = make_window();
         view = (__bridge NSView*)host->native_handle();
@@ -303,55 +304,127 @@ public:
     std::vector<std::chrono::steady_clock::time_point> paints;
 };
 
-// A frame presented now (an open's frame) and a repaint asked for right after
-// it: the repaint waits for the next refresh instead of replacing that frame
-// within the same one.
-FRAMEWORK_TEST(a_repaint_right_after_a_frame_waits_for_the_next_refresh) {
-    // A display that reports no refresh is treated as 60 Hz, as the host
-    // treats it, so the threshold measures what the host does. Above 90 Hz a
-    // refresh can be shorter than a frame's own paint, so a repaint painted
-    // at once could also land a refresh later and the gap could not tell the
-    // two paths apart: fail rather than pass blind.
-    NSScreen* screen = [NSScreen mainScreen];
-    const NSInteger reported = screen ? screen.maximumFramesPerSecond : 0;
-    if (reported > 0)
-        std::printf("display reports %ld Hz\n", static_cast<long>(reported));
-    else
-        std::printf("display reports 0, treated as 60 Hz like the host\n");
-    CHECK(reported <= 90);
-    if (reported > 90) {
-        std::printf("cannot judge repaint spacing at %ld Hz\n", static_cast<long>(reported));
-        return;
+// The refresh rate the host is told its display has, so repaint spacing is
+// judged at rates this machine's screen does not run at.
+double g_injected_hz = 60;
+
+bool resolve_paced_display(void*, std::uint32_t& display) {
+    display = 0x7e57'0003;
+    return true;
+}
+
+bool paced_display_interval(std::uint32_t, float& nominal_dt) {
+    nominal_dt = static_cast<float>(1.0 / g_injected_hz);
+    return true;
+}
+
+struct InjectedRefresh {
+    InjectedRefresh() {
+        vellum::view::detail::set_plugin_editor_display_seam(&resolve_paced_display,
+                                                             &paced_display_interval);
     }
+    ~InjectedRefresh() {
+        vellum::view::detail::set_plugin_editor_display_seam(nullptr, nullptr);
+    }
+};
+
+// A frame presented now (an open's frame) and a repaint asked for right after
+// it: the repaint waits one refresh instead of replacing that frame within the
+// same one. Each rate in turn applies to the same open editor.
+//
+// The CPU editor is where a rate is judged: a repaint painted at once follows
+// in about a millisecond there. A GPU frame can also wait for the screen's next
+// drawable, so it is told apart only from a refresh longer than the screen's.
+void check_repaint_waits_a_refresh(std::initializer_list<int> rates, bool use_gpu = false) {
+    const InjectedRefresh seam;
+    g_injected_hz = *rates.begin();
     TimedRoot root;
     Editor editor;
+    editor.use_gpu = use_gpu;
     if (!editor.open(root)) return;
-    const double half_ms = 500.0 / display_fps();
-    constexpr int kCycles = 8;
-    double closest_ms = 1e9;
-    int pairs = 0;
-    for (int cycle = 0; cycle < kCycles; ++cycle) {
-        run_main_loop_for(0.25);
+    // How long after `ask` began the `expected`th paint did. Timed from the
+    // ask, not from the first paint: the host spaces from when a frame's paint
+    // started, and a loaded machine can put milliseconds between that and the
+    // paint() the test sees.
+    const auto paint_after = [&root](std::size_t expected, const std::function<void()>& ask) {
         root.paints.clear();
-        editor.host->present_first_frame();
-        root.request_repaint();
-        run_main_loop_for(0.1);
-        if (root.paints.size() >= 2) {
-            ++pairs;
-            closest_ms = std::min(
-                closest_ms,
-                std::chrono::duration<double, std::milli>(root.paints[1] - root.paints[0]).count());
+        const auto asked = std::chrono::steady_clock::now();
+        ask();
+        run_main_loop_for(0.08);
+        if (root.paints.size() < expected) return 1e9;
+        return std::chrono::duration<double, std::milli>(root.paints[expected - 1] - asked).count();
+    };
+    for (const int hz : rates) {
+        g_injected_hz = hz;
+        const double refresh_ms = 1000.0 / hz;
+        constexpr int kCycles = 5;
+        double closest_ms = 1e9;
+        double at_once_ms = 1e9;
+        int pairs = 0;
+        int judged = 0;
+        for (int cycle = 0; cycle < kCycles; ++cycle) {
+            // With no recent frame, a repaint paints at once.
+            run_main_loop_for(0.08);
+            at_once_ms = std::min(at_once_ms, paint_after(1, [&] { root.request_repaint(); }));
+            run_main_loop_for(0.08);
+            double asked_ms = 0;
+            const double gap = paint_after(2, [&] {
+                const framework_test::Stopwatch asking;
+                editor.host->present_first_frame();
+                root.request_repaint();
+                asked_ms = asking.seconds() * 1000.0;
+            });
+            if (gap < 1e9) ++pairs;
+            // Half a refresh after a frame the host rightly paints at once, so
+            // a machine that took that long to ask shows nothing either way.
+            if (asked_ms >= refresh_ms / 2) {
+                std::printf("at %d Hz: cycle %d not judged, the frame and the request took "
+                            "%.2f ms\n",
+                            hz, cycle, asked_ms);
+                continue;
+            }
+            ++judged;
+            closest_ms = std::min(closest_ms, gap);
         }
+        std::printf("at %d Hz (%s): %d of %d cycle(s) painted the frame and the repaint, %d judged; "
+                    "closest %.2f ms after the frame (a refresh %.2f ms); painted at once after "
+                    "%.2f ms\n",
+                    hz, use_gpu ? "GPU" : "CPU", pairs, kCycles, judged, closest_ms, refresh_ms,
+                    at_once_ms);
+        CHECK(pairs == kCycles);  // control: both frames were painted every cycle
+        CHECK(judged > 0);
+        // Control: painting at once is well short of a refresh, so the gap
+        // below can only come from waiting.
+        CHECK(at_once_ms < refresh_ms - 3.0);
+        CHECK(closest_ms >= refresh_ms - 2.0);
+        // Not a slower rate's refresh either: a host still using an earlier
+        // rate waits too long here.
+        CHECK(closest_ms <= refresh_ms + 4.0);
     }
-    std::printf("%d of %d cycle(s) painted the frame and the repaint; closest %.2f ms apart (half a "
-                "refresh %.2f ms)\n",
-                pairs, kCycles, closest_ms, half_ms);
-    CHECK(pairs == kCycles);  // control: both frames were painted every cycle
-    // The repaint waits for the next refresh, one refresh after the frame's
-    // paint began. Painted at once, it would follow as soon as that paint
-    // ended, which on any host whose paint fits in a refresh is sooner.
-    CHECK(closest_ms >= 2.0 * half_ms - 2.0);
     editor.close();
+}
+
+FRAMEWORK_TEST(a_repaint_right_after_a_frame_waits_for_the_next_refresh_at_60_hz) {
+    check_repaint_waits_a_refresh({60});
+}
+
+FRAMEWORK_TEST(a_repaint_right_after_a_frame_waits_for_the_next_refresh_at_90_hz) {
+    check_repaint_waits_a_refresh({90});
+}
+
+FRAMEWORK_TEST(a_repaint_right_after_a_frame_waits_for_the_next_refresh_at_120_hz) {
+    check_repaint_waits_a_refresh({120});
+}
+
+// A window moved between screens, or a screen whose rate is changed, while the
+// editor is open.
+FRAMEWORK_TEST(repaint_spacing_follows_a_refresh_rate_that_changes) {
+    check_repaint_waits_a_refresh({60, 120, 60, 90});
+}
+
+// The GPU frame path records its frames separately, so it is checked too.
+FRAMEWORK_TEST(a_gpu_repaint_right_after_a_frame_waits_for_the_next_refresh) {
+    check_repaint_waits_a_refresh({30}, true);
 }
 
 // An animating editor whose paint now and then holds the main thread for most
@@ -918,6 +991,35 @@ FRAMEWORK_TEST(destroying_the_host_from_held_drag_motion_during_detach_is_safe) 
     destroy_host_from_held_drag(Leave::detach);
 }
 
+// The GPU's threads delete while a case holds an editor's storage. Together the
+// threads here delete less than the quarantine can hold, however late this one
+// runs, so its own block always finds a place.
+FRAMEWORK_TEST(other_threads_may_delete_while_storage_is_held) {
+    constexpr int kThreads = 3;
+    constexpr int kDeletes = 20000;
+    static_assert(kThreads * kDeletes < quarantine::kCapacity);
+    std::atomic<int> running{kThreads};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < kThreads; ++t)
+        threads.emplace_back([&running] {
+            for (int i = 0; i < kDeletes; ++i) ::operator delete(::operator new(64));
+            --running;
+        });
+    int rounds = 0;
+    int held = 0;
+    do {
+        ++rounds;
+        quarantine::arm();
+        void* block = ::operator new(64);
+        ::operator delete(block);
+        held += quarantine::holds(block);
+        quarantine::disarm();
+    } while (running.load() > 0);
+    for (std::thread& thread : threads) thread.join();
+    std::printf("held in %d of %d round(s)\n", held, rounds);
+    CHECK(held == rounds);
+}
+
 // A view whose clock-change hook closes the editor, as a plug-in that tears
 // its editor down when the editor loses or gains its clock.
 class ClosingOnClockChange : public Counter {
@@ -992,6 +1094,55 @@ FRAMEWORK_TEST(destroying_the_host_from_held_drag_motion_during_a_reparent_is_sa
 
 FRAMEWORK_TEST(destroying_the_host_from_held_drag_motion_during_try_attach_is_safe) {
     destroy_host_from_held_drag(Leave::try_reparent);
+}
+
+// A frame callback closes the editor, as one that shuts the plug-in window
+// down when its data ends. The refresh that runs it touches neither the host
+// nor its clock afterwards; their storage is quarantined to prove it.
+void close_editor_from_frame_callback(bool activity) {
+    Counter root;
+    Editor editor;
+    if (!editor.open(root)) return;
+    run_main_loop_for(0.1);
+    FrameClock* clock = root.frame_clock();
+    CHECK(clock != nullptr);
+    if (!clock) { editor.close(); return; }
+    bool closed = false;
+    bool quarantined = false;
+    int later = 0;
+    const auto close = [&] {
+        void* storage = editor.host.get();
+        quarantine::arm();
+        editor.host.reset();
+        closed = true;
+        quarantined = quarantine::holds(storage);
+    };
+    // The test holds the view no longer: only the host keeps it alive.
+    editor.view = nil;
+    if (activity) {
+        clock->subscribe_activity([&](float) { close(); });
+        clock->subscribe_activity([&](float) { ++later; });
+    } else {
+        clock->subscribe([&](float) { close(); return true; });
+        clock->subscribe([&](float) { ++later; return true; });
+    }
+    root.request_repaint();
+    framework_test::run_main_loop_until([&] { return closed; });
+    run_main_loop_for(0.1);
+    quarantine::disarm();
+    CHECK(closed);
+    CHECK(quarantined);  // control: the host's own storage held the pattern
+    CHECK(later == 0);
+    CHECK(root.frame_clock() == nullptr);
+    [editor.window close];
+}
+
+FRAMEWORK_TEST(a_frame_subscriber_may_close_the_editor) {
+    close_editor_from_frame_callback(/*activity=*/false);
+}
+
+FRAMEWORK_TEST(an_activity_probe_may_close_the_editor) {
+    close_editor_from_frame_callback(/*activity=*/true);
 }
 
 // Records the GPU surface size each frame is painted at.

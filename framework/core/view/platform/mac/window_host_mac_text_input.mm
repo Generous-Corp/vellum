@@ -11,6 +11,7 @@
 #include <vellum/view/pointer_dispatch.hpp>
 #include <vellum/view/text_editor.hpp>
 #include <vellum/view/view.hpp>
+#include <vellum/view/view_lifecycle.hpp>
 
 #include <algorithm>
 #include <limits>
@@ -38,6 +39,7 @@ extern "C" void vellum_mac_text_input_client_category_anchor() {}
 }
 
 - (void)insertText:(id)string replacementRange:(NSRange)range {
+    const vellum::view::EditorCallScope call;
     (void)range;
     NSString* in_str = [string isKindOfClass:[NSAttributedString class]]
         ? [(NSAttributedString*)string string] : (NSString*)string;
@@ -94,6 +96,7 @@ extern "C" void vellum_mac_text_input_client_category_anchor() {}
 }
 
 - (void)setMarkedText:(id)string selectedRange:(NSRange)sel replacementRange:(NSRange)rep {
+    const vellum::view::EditorCallScope call;
     (void)rep;
     auto* te = [self focusedTextEditor];
     if (!te) return;
@@ -114,6 +117,7 @@ extern "C" void vellum_mac_text_input_client_category_anchor() {}
 }
 
 - (void)unmarkText {
+    const vellum::view::EditorCallScope call;
     auto* te = [self focusedTextEditor];
     if (te) te->unmark_text();
 }
