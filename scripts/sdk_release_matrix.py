@@ -169,7 +169,7 @@ def desktop_release_table(text: str) -> dict[str, dict[str, object]]:
         if len(values) != 1 or len(names) != 1 or not isinstance(values[0], ast.Dict):
             raise ValueError("expected one literal table that nothing else uses")
         for row in (values[0], *values[0].values):
-            keys = [ast.literal_eval(key) for key in getattr(row, "keys", ()) if key is not None]
+            keys = [ast.unparse(key) for key in getattr(row, "keys", ()) if key is not None]
             if len(keys) != len(set(keys)):
                 raise ValueError("the table repeats a key")
         table = ast.literal_eval(values[0])
@@ -195,15 +195,17 @@ def desktop_legs(source: str) -> list[tuple[str, str]]:
     """
     if not re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", source):
         raise ValueError("the release source is not a full commit")
-    known = subprocess.run(["git", "cat-file", "-e", DESKTOP_POLICY_INTRODUCED], stderr=subprocess.DEVNULL)
-    if known.returncode == 0:  # A clone without that commit cannot show that a source is older, so it counts as newer.
-        older = subprocess.run(["git", "merge-base", "--is-ancestor", DESKTOP_POLICY_INTRODUCED, source])
-        if older.returncode == 1:
-            return []
-        older.check_returncode()
     present = subprocess.check_output(
-        ["git", "ls-tree", "--name-only", source, "--", DESKTOP_WORKFLOW, DESKTOP_TABLE_SOURCE],
+        ["git", "ls-tree", "--full-tree", "--name-only", source, "--", DESKTOP_WORKFLOW, DESKTOP_TABLE_SOURCE],
         text=True).splitlines()
+    # A complete clone that lacks the policy's first commit holds only sources that do not descend from it.
+    if subprocess.run(["git", "cat-file", "-e", DESKTOP_POLICY_INTRODUCED], stderr=subprocess.DEVNULL).returncode:
+        shallow = subprocess.check_output(["git", "rev-parse", "--is-shallow-repository"], text=True).strip()
+        older = DESKTOP_WORKFLOW not in present and shallow == "false"
+    else:
+        older = subprocess.run(["git", "merge-base", "--is-ancestor", DESKTOP_POLICY_INTRODUCED, source]).returncode == 1
+    if older:
+        return []
     for name in (DESKTOP_WORKFLOW, DESKTOP_TABLE_SOURCE):
         if name not in present:
             raise ValueError(f"the release source has no {name}")
@@ -231,10 +233,9 @@ def gh_json(*args: str, timeout: float | None = None) -> object:
 
 def find_desktop_run(repository: str, tag: str, source: str, *, timeout: float | None = None) -> dict | None:
     """The one producer run a push of this tag started, or None before GitHub lists it."""
-    query = ("--paginate", "--slurp",
-             f"repos/{repository}/actions/workflows/{DESKTOP_WORKFLOW.rsplit('/', 1)[1]}/runs"
-             f"?event=push&head_sha={source}&branch={quote(tag, safe='')}&per_page=100")
-    pages = gh_json(*query, timeout=timeout)
+    pages = gh_json("--paginate", "--slurp",
+                    f"repos/{repository}/actions/workflows/{DESKTOP_WORKFLOW.rsplit('/', 1)[1]}/runs"
+                    f"?event=push&head_sha={source}&branch={quote(tag, safe='')}&per_page=100", timeout=timeout)
     if not isinstance(pages, list) or not all(
             isinstance(page, dict) and isinstance(page.get("workflow_runs"), list) for page in pages):
         raise ValueError("invalid desktop producer run listing")

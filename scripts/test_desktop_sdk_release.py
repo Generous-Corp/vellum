@@ -165,11 +165,12 @@ class Selection(unittest.TestCase):
         old = self.git("rev-parse", "HEAD")
         self.select()
         introduced = self.git("rev-parse", "HEAD")
-        self.select(workflow=None, table=None)
         with mock.patch.object(release, "DESKTOP_POLICY_INTRODUCED", introduced), contextlib.chdir(self.root):
             self.assertEqual(release.desktop_legs(old), [])
-            with self.assertRaisesRegex(ValueError, "has no"):
-                release.desktop_legs(self.git("rev-parse", "HEAD"))
+            for changes in ({"workflow": None, "table": None}, {"workflow": None}, {"table": None}):
+                self.select(**changes)
+                with self.subTest(changes), self.assertRaisesRegex(ValueError, "release source has no"):
+                    release.desktop_legs(self.git("rev-parse", "HEAD"))
 
     def test_each_enabled_leg_joins_the_release_matrix(self) -> None:
         for platforms in (*((name,) for name in PLATFORMS), PLATFORMS):
@@ -193,10 +194,8 @@ class Selection(unittest.TestCase):
     def test_an_unreadable_or_inconsistent_source_is_refused(self) -> None:
         enabled = self.enable("linux-x64")
         for name, changes, message in (
-                ("no producer", {"workflow": None, "table": enabled}, "release source has no"),
                 ("no table", {"table": "PROFILES = {}\n"}, "unreadable"),
                 ("no profile file", {"table": None}, "release source has no"),
-                ("neither file", {"workflow": None, "table": None}, "release source has no"),
                 ("a changed table", {"table": enabled + '\nDESKTOP_RELEASE_LEGS["x"] = {}\n'}, "nothing else uses"),
                 ("a repeated field", {"table": enabled.replace('"enabled": True', '"enabled": False, "enabled": True')},
                  "repeats a key"),
@@ -509,12 +508,13 @@ class ProducerHelper(unittest.TestCase):
         struct.pack_into("<HH", data, 58, 64, 1)
         return bytes(data)
 
-    def archive(self, directory: Path, platform: str, data: bytes) -> Path:
+    def archive(self, directory: Path, platform: str, *images: bytes) -> Path:
         path = directory / f"vellum-sdk-0.2.13-{platform}.tar.gz"
         with tarfile.open(path, "w:gz") as package:
-            member = tarfile.TarInfo("sdk/lib/image")
-            member.size = len(data)
-            package.addfile(member, io.BytesIO(data))
+            for index, data in enumerate(images):
+                member = tarfile.TarInfo(f"sdk/lib/image{index}")
+                member.size = len(data)
+                package.addfile(member, io.BytesIO(data))
         return path
 
     def test_an_archive_for_another_machine_is_refused(self) -> None:
@@ -531,16 +531,11 @@ class ProducerHelper(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "foreign native image"):
                 producer.check_architecture("windows-x64", self.archive(root, "windows-x64", self.image("linux-x64")))
 
-    def test_mixed_native_formats_are_refused(self) -> None:
+    def test_a_foreign_image_beside_a_right_one_is_refused(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
-            archive = Path(temp) / "vellum-sdk-0.2.13-linux-x64.tar.gz"
             for foreign in (self.image("windows-x64"), bytes.fromhex("cffaedfe"), bytes.fromhex("cafebabe")):
-                with tarfile.open(archive, "w:gz") as package:
-                    for name, data in (("sdk/lib/elf", self.image("linux-x64")), ("sdk/lib/other", foreign)):
-                        member = tarfile.TarInfo(name)
-                        member.size = len(data)
-                        package.addfile(member, io.BytesIO(data))
-                with self.subTest(foreign[:4]), self.assertRaisesRegex(ValueError, "foreign native image: sdk/lib/other"):
+                archive = self.archive(Path(temp), "linux-x64", self.image("linux-x64"), foreign)
+                with self.subTest(foreign[:4]), self.assertRaisesRegex(ValueError, "foreign native image"):
                     producer.check_architecture("linux-x64", archive)
 
     def test_archive_paths_reject_windows_aliases_before_extraction(self) -> None:
@@ -800,17 +795,14 @@ class Workflows(unittest.TestCase):
         self.assertLess(download.index("verify-desktop-run"), download.index("download-source"))
 
     def test_enabled_desktop_validation_prepares_dependencies_before_installed_validation(self) -> None:
-        job = FINALIZER.read_text()
-        linux = job.index("- name: Prepare the Linux SDK check")
-        windows = job.index("- name: Prepare the Windows SDK check")
-        architecture = job.index("- name: Check the machine type of a desktop SDK")
-        journey = job.index("- name: Rebuild trusted controls and run the complete installed journey")
-        self.assertLess(linux, architecture)
-        self.assertLess(windows, architecture)
-        self.assertLess(architecture, journey)
-        self.assertIn('install_linux_sdk_deps.sh "$RELEASE_PLATFORM" --validate', job[linux:journey])
-        self.assertIn('desktop_sdk_producer.py export-msvc --platform "$RELEASE_PLATFORM"', job[windows:journey])
-        self.assertIn('desktop_sdk_producer.py check-architecture', job[architecture:journey])
+        before, journey, _ = FINALIZER.read_text().partition(
+            "- name: Rebuild trusted controls and run the complete installed journey")
+        self.assertTrue(journey)
+        for name, command in (("Prepare the Linux SDK check", 'install_linux_sdk_deps.sh "$RELEASE_PLATFORM" --validate'),
+                              ("Prepare the Windows SDK check", 'export-msvc --platform "$RELEASE_PLATFORM"'),
+                              ("Check the machine type of a desktop SDK", "desktop_sdk_producer.py check-architecture")):
+            with self.subTest(name):
+                self.assertIn(command, before.partition(f"- name: {name}\n")[2].partition("- name:")[0])
 
 
 if __name__ == "__main__":

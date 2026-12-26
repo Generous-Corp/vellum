@@ -50,15 +50,8 @@ run, holds that run and its job to the tag, the commit and the runner, then
 validates the SDK on the same kind of runner. A leg that is missing, failed or
 late fails the release; it is never left out. A tagged table that has no row
 for a leg `main` enables fails it too; a disabled leg needs a row that says so.
-These legs publish the SDK
-archive and its two verification records, without the gpu-runtime and RmlUi
-archives.
-
-To check a leg before enabling it, start `sdk-desktop-release.yml` by hand and
-name the platform. A manual run never supplies a release. To enable a leg, set
-`enabled` in both copies of the table (`scripts/sdk_release_matrix.py` holds the
-other, and a test keeps them equal), then run a release dry run. A dry run whose
-producer failed needs a new dry run, because its tag is deleted at the end.
+These legs publish the SDK archive and its two verification records, without the
+gpu-runtime and RmlUi archives.
 
 Only the bot's pull request can release: `release-tag.yml` re-derives the bump
 from main's history and tags nothing when the landed version differs from it in
