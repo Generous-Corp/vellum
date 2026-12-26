@@ -58,6 +58,7 @@ DESKTOP_RELEASE_LEGS = {
 DESKTOP_TABLE_SOURCE = "scripts/sdk_target_profile.py"
 DESKTOP_WORKFLOW = ".github/workflows/sdk-desktop-release.yml"
 DESKTOP_WORKFLOW_NAME = "Desktop SDK producer"
+DESKTOP_POLICY_INTRODUCED = "153e7f153713c91af2aa88baa37dd2ee25b8e2d7"
 # How long the release waits for the producer run its tag started, and how long
 # that run may take to appear in the runs list.
 DESKTOP_RUN_TIMEOUT = 3 * 60 * 60
@@ -81,7 +82,18 @@ def safe_archive_members(members: list[str]) -> None:
         parts = member.rstrip("/").split("/")
         if not parts or any(part in ("", ".", "..") for part in parts):
             raise ValueError("invalid archive paths")
-        normalized = "/".join(unicodedata.normalize("NFC", part).casefold() for part in parts)
+        normalized_parts = []
+        for part in parts:
+            if (any(ord(char) < 32 for char in part)
+                    or any(char in '<>:"|?*' for char in part)
+                    or part != part.rstrip(" .")):
+                raise ValueError("nonportable archive path component")
+            normalized_parts.append(unicodedata.normalize("NFKC", part).casefold())
+            # Windows also reserves "CON .txt" and, by NFKC, a superscript port digit.
+            if re.fullmatch(r"con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9]",
+                            normalized_parts[-1].split(".", 1)[0].rstrip()):
+                raise ValueError("reserved archive path component")
+        normalized = "/".join(normalized_parts)
         if normalized in canonical:
             raise ValueError("archive paths collide after normalization")
         canonical.add(normalized)
@@ -135,25 +147,7 @@ def desktop_job(platform: str) -> str:
 
 def desktop_legs_from_table(text: str) -> list[tuple[str, str]]:
     """The enabled desktop legs a tagged sdk_target_profile.py declares, read without running it."""
-    try:
-        values = [node.value for node in ast.parse(text).body
-                  if isinstance(node, (ast.Assign, ast.AnnAssign))
-                  and any(isinstance(target, ast.Name) and target.id == "DESKTOP_RELEASE_LEGS"
-                          for target in (node.targets if isinstance(node, ast.Assign) else [node.target]))]
-        if len(values) != 1 or not isinstance(values[0], ast.Dict):
-            raise ValueError("expected one literal table")
-        keys = [ast.literal_eval(key) for key in values[0].keys if key is not None]
-        table = ast.literal_eval(values[0])
-    except (SyntaxError, TypeError, ValueError) as error:
-        raise ValueError(f"the tagged desktop release table is unreadable: {error}") from error
-    if not table or len(keys) != len(table):
-        raise ValueError("the tagged desktop release table is empty or repeats a platform")
-    for platform, row in table.items():
-        if platform not in DESKTOP_RELEASE_LEGS:
-            raise ValueError(f"the tagged desktop release table names an unknown platform {platform!r}")
-        if (not isinstance(row, dict) or set(row) != {"enabled", "runner"} or type(row["enabled"]) is not bool
-                or row["runner"] != DESKTOP_RELEASE_LEGS[platform]["runner"]):
-            raise ValueError(f"the tagged desktop release table has a malformed {platform} row")
+    table = desktop_release_table(text)
     missing = [platform for platform, row in DESKTOP_RELEASE_LEGS.items() if row["enabled"] and platform not in table]
     if missing:
         # Leaving a leg out takes an explicit disabled row in the tagged source.
@@ -161,6 +155,36 @@ def desktop_legs_from_table(text: str) -> list[tuple[str, str]]:
                          "which this release workflow enables")
     return [(platform, f"vellum-gpu-{platform}-evidence")
             for platform in DESKTOP_RELEASE_LEGS if table.get(platform, {}).get("enabled")]
+
+
+def desktop_release_table(text: str) -> dict[str, dict[str, object]]:
+    """Read the one literal desktop policy used by both producer and finalizer."""
+    try:
+        module = ast.parse(text)
+        values = [node.value for node in module.body
+                  if isinstance(node, (ast.Assign, ast.AnnAssign))
+                  and any(isinstance(target, ast.Name) and target.id == "DESKTOP_RELEASE_LEGS"
+                          for target in (node.targets if isinstance(node, ast.Assign) else [node.target]))]
+        names = [node for node in ast.walk(module) if isinstance(node, ast.Name) and node.id == "DESKTOP_RELEASE_LEGS"]
+        if len(values) != 1 or len(names) != 1 or not isinstance(values[0], ast.Dict):
+            raise ValueError("expected one literal table that nothing else uses")
+        for row in (values[0], *values[0].values):
+            keys = [ast.unparse(key) for key in getattr(row, "keys", ()) if key is not None]
+            if len(keys) != len(set(keys)):
+                raise ValueError("the table repeats a key")
+        table = ast.literal_eval(values[0])
+    except (SyntaxError, TypeError, ValueError) as error:
+        raise ValueError(f"the tagged desktop release table is unreadable: {error}") from error
+    if not table:
+        raise ValueError("the tagged desktop release table is empty")
+    for platform, row in table.items():
+        if platform not in DESKTOP_RELEASE_LEGS:
+            raise ValueError(f"the tagged desktop release table names an unknown platform {platform!r}")
+        if (not isinstance(row, dict) or set(row) != {"enabled", "runner"}
+                or type(row["enabled"]) is not bool
+                or row["runner"] != DESKTOP_RELEASE_LEGS[platform]["runner"]):
+            raise ValueError(f"the tagged desktop release table has a malformed {platform} row")
+    return table
 
 
 def desktop_legs(source: str, root: Path | None = None) -> list[tuple[str, str]]:
@@ -172,19 +196,23 @@ def desktop_legs(source: str, root: Path | None = None) -> list[tuple[str, str]]
     if not re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", source):
         raise ValueError("the release source is not a full commit")
     present = subprocess.check_output(
-        ["git", "ls-tree", "--name-only", source, "--", DESKTOP_WORKFLOW, DESKTOP_TABLE_SOURCE],
+        ["git", "ls-tree", "--full-tree", "--name-only", source, "--", DESKTOP_WORKFLOW, DESKTOP_TABLE_SOURCE],
         cwd=root, text=True).splitlines()
-    text = ""
-    if DESKTOP_TABLE_SOURCE in present:
-        text = subprocess.check_output(["git", "show", f"{source}:{DESKTOP_TABLE_SOURCE}"], cwd=root, text=True,
-                                       encoding="utf-8")
-    declares = "DESKTOP_RELEASE_LEGS" in text
-    if DESKTOP_WORKFLOW not in present:
-        if declares and desktop_legs_from_table(text):
-            raise ValueError(f"the release source enables desktop legs without {DESKTOP_WORKFLOW}")
+    # A complete clone that lacks the policy's first commit holds only sources that do not descend from it.
+    if subprocess.run(["git", "cat-file", "-e", DESKTOP_POLICY_INTRODUCED], cwd=root,
+                      stderr=subprocess.DEVNULL).returncode:
+        shallow = subprocess.check_output(["git", "rev-parse", "--is-shallow-repository"], cwd=root, text=True).strip()
+        older = DESKTOP_WORKFLOW not in present and shallow == "false"
+    else:
+        older = subprocess.run(["git", "merge-base", "--is-ancestor", DESKTOP_POLICY_INTRODUCED, source],
+                               cwd=root).returncode == 1
+    if older:
         return []
-    if not declares:
-        raise ValueError(f"the release source has {DESKTOP_WORKFLOW} but no desktop release table")
+    for name in (DESKTOP_WORKFLOW, DESKTOP_TABLE_SOURCE):
+        if name not in present:
+            raise ValueError(f"the release source has no {name}")
+    text = subprocess.check_output(["git", "show", f"{source}:{DESKTOP_TABLE_SOURCE}"], cwd=root, text=True,
+                                   encoding="utf-8")
     return desktop_legs_from_table(text)
 
 
@@ -201,15 +229,16 @@ def producer_run_id(platform: str) -> int:
     return int(value)
 
 
-def gh_json(*args: str) -> object:
-    return json.loads(subprocess.check_output(["gh", "api", *args]), object_pairs_hook=reject_duplicates)
+def gh_json(*args: str, timeout: float | None = None) -> object:
+    return json.loads(subprocess.check_output(["gh", "api", *args], timeout=timeout),
+                      object_pairs_hook=reject_duplicates)
 
 
-def find_desktop_run(repository: str, tag: str, source: str) -> dict | None:
+def find_desktop_run(repository: str, tag: str, source: str, *, timeout: float | None = None) -> dict | None:
     """The one producer run a push of this tag started, or None before GitHub lists it."""
     pages = gh_json("--paginate", "--slurp",
                     f"repos/{repository}/actions/workflows/{DESKTOP_WORKFLOW.rsplit('/', 1)[1]}/runs"
-                    f"?event=push&head_sha={source}&branch={quote(tag, safe='')}&per_page=100")
+                    f"?event=push&head_sha={source}&branch={quote(tag, safe='')}&per_page=100", timeout=timeout)
     if not isinstance(pages, list) or not all(
             isinstance(page, dict) and isinstance(page.get("workflow_runs"), list) for page in pages):
         raise ValueError("invalid desktop producer run listing")
@@ -226,11 +255,14 @@ def await_desktop_run(repository: str, tag: str, source: str, *, clock=time.mono
     while True:
         elapsed = clock() - start
         state = "unreadable"
+        remaining = DESKTOP_RUN_TIMEOUT - elapsed
         try:
-            run = find_desktop_run(repository, tag, source)
-        except (subprocess.CalledProcessError, json.JSONDecodeError):
+            run = find_desktop_run(repository, tag, source, timeout=remaining)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, json.JSONDecodeError):
             pass  # An API failure is retried until the deadline.
         else:
+            if clock() - start >= DESKTOP_RUN_TIMEOUT:
+                raise ValueError(f"the desktop producer run for {tag} did not finish in time (last state: unreadable)")
             if run is None:
                 if elapsed >= DESKTOP_RUN_GRACE:
                     raise ValueError(f"no desktop producer run started for {tag}")
@@ -244,7 +276,7 @@ def await_desktop_run(repository: str, tag: str, source: str, *, clock=time.mono
         if elapsed >= DESKTOP_RUN_TIMEOUT:
             raise ValueError(f"the desktop producer run for {tag} did not finish in time (last state: {state})")
         print(f"desktop producer run for {tag}: {state}; waiting", file=sys.stderr)
-        sleep(DESKTOP_RUN_INTERVAL)
+        sleep(min(DESKTOP_RUN_INTERVAL, max(0, DESKTOP_RUN_TIMEOUT - (clock() - start))))
 
 
 def check_desktop_run(run: object, pages: object, *, run_id: int, tag: str, source: str,
@@ -252,7 +284,7 @@ def check_desktop_run(run: object, pages: object, *, run_id: int, tag: str, sour
     """Hold a producer run, and the job of every selected leg, to the release tag and commit."""
     expected = {"id": run_id, "name": DESKTOP_WORKFLOW_NAME, "path": DESKTOP_WORKFLOW, "event": "push",
                 "head_branch": tag, "head_sha": source, "status": "completed", "conclusion": "success"}
-    if not isinstance(run, dict):
+    if type(run_id) is not int or run_id < 1 or not isinstance(run, dict):
         raise ValueError("invalid desktop producer run")
     for key, value in expected.items():
         if type(run.get(key)) is not type(value) or run[key] != value:
@@ -267,7 +299,9 @@ def check_desktop_run(run: object, pages: object, *, run_id: int, tag: str, sour
         if len(matches) != 1:
             raise ValueError(f"{platform}: expected exactly one {name} job")
         job = matches[0]
-        if (not positive_count(job.get("id")) or job.get("run_id") != run_id or job.get("head_sha") != source
+        if (not positive_count(job.get("id")) or type(job.get("run_id")) is not int
+                or job.get("run_id") != run_id or type(job.get("run_attempt")) is not int
+                or job.get("run_attempt") < 1 or job.get("head_sha") != source
                 or job.get("status") != "completed" or job.get("conclusion") != "success"
                 or job.get("labels") != [DESKTOP_RELEASE_LEGS[platform]["runner"]]):
             raise ValueError(f"{platform}: {name} is not a successful producer job for the release source")
@@ -279,8 +313,16 @@ def verify_desktop_run(root: Path, repository: str, tag: str, source: str, platf
     run = gh_json(f"repos/{repository}/actions/runs/{run_id}")
     pages = gh_json("--paginate", "--slurp", f"repos/{repository}/actions/runs/{run_id}/jobs?per_page=100")
     check_desktop_run(run, pages, run_id=run_id, tag=tag, source=source, platforms=platforms)
+    attempts = run_attempts(repository, run)
+    for platform in platforms:
+        newest_job(attempts, platform, run_id, source)
+        # The listing shows the newest attempt, which after a partial rerun holds a copy of the job that built the SDK.
+        current, newest = ([(row["id"], row["run_attempt"]) for page in listing for row in page["jobs"]
+                            if row["name"] == desktop_job(platform)] for listing in (pages, attempts[-1]))
+        if current != newest:
+            raise ValueError(f"{platform}: the job listing is not the one of attempt {len(attempts)}")
     for name, value in (("desktop-run.json", run), ("desktop-run-jobs.json", pages),
-                        ("desktop-run-attempts.json", run_attempts(repository, run_id))):
+                        ("desktop-run-attempts.json", attempts)):
         (root / name).write_text(json.dumps(value, sort_keys=True) + "\n", encoding="utf-8")
 
 
@@ -1215,14 +1257,13 @@ def newest_job(attempts: object, platform: str, run_id: int, source: str) -> dic
     raise ValueError(f"{platform}: no attempt ran {name}")
 
 
-def run_attempts(repository: str, run_id: int) -> list:
+def run_attempts(repository: str, run: dict) -> list:
     """GitHub's job listing for every attempt of a run, oldest first."""
-    run = gh_json(f"repos/{repository}/actions/runs/{run_id}")
-    count = run.get("run_attempt") if isinstance(run, dict) else None
+    count = run.get("run_attempt")
     if not positive_count(count) or count > 99:
-        raise ValueError(f"run {run_id} has an unexpected attempt number")
+        raise ValueError(f"run {run['id']} has an unexpected attempt number")
     return [gh_json("--paginate", "--slurp",
-                    f"repos/{repository}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
+                    f"repos/{repository}/actions/runs/{run['id']}/attempts/{attempt}/jobs?per_page=100")
             for attempt in range(1, count + 1)]
 
 
@@ -1398,7 +1439,10 @@ def main() -> int:
             if args.platform not in platforms:
                 raise ValueError("source download platform is outside the release matrix")
             repository, run_id = os.environ["GITHUB_REPOSITORY"], producer_run_id(args.platform)
-            job = newest_job(run_attempts(repository, run_id), args.platform, run_id, os.environ["SOURCE_COMMIT"])
+            run = gh_json(f"repos/{repository}/actions/runs/{run_id}")
+            if not isinstance(run, dict) or run.get("id") != run_id:
+                raise ValueError(f"GitHub did not return run {run_id}")
+            job = newest_job(run_attempts(repository, run), args.platform, run_id, os.environ["SOURCE_COMMIT"])
             name = source_artifact(repository, run_id, dict(matrix)[args.platform], job)
             download_source(root, repository, run_id, name, args.platform, validated=args.validated)
             return 0
