@@ -1477,14 +1477,39 @@ class ObservatoryTests(unittest.TestCase):
             for size, batches in ((256, 1), (257, 2)):
                 with self.subTest(commits=size):
                     git_module._patch_ids_by_commit.cache_clear()
-                    with mock.patch.object(subprocess, "run", side_effect=subprocess.run) as git_run:
+                    with mock.patch.object(subprocess, "run", side_effect=subprocess.run) as git_run, \
+                            mock.patch.object(subprocess, "Popen", wraps=subprocess.Popen) as git_popen:
                         git_module.load_patch_ids(repo, commits[:size])
                     names = [call.args[0][1] for call in git_run.call_args_list]
+                    names.extend(
+                        call.args[0][1] for call in git_popen.call_args_list
+                        if call.args[0][1] == "show"
+                    )
                     self.assertEqual((names.count("show"), names.count("patch-id")), (batches, batches))
                     loaded = git_module._patch_ids_by_commit(repo)
                     self.assertEqual(set(loaded), set(commits[:size]))
                     for sha in (commits[0], commits[255], commits[size - 1]):
                         self.assertEqual(loaded[sha], git_module._read_patch_id(repo, sha))
+
+    def test_oversized_patch_batch_falls_back_without_retaining_output(self) -> None:
+        git_module = sys.modules[observatory.observation_for_commit.__module__]
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = Path(temporary) / "repo"
+            commits = list(init_repo(repo, "graphics/render.cpp"))
+            git_module._patch_ids_by_commit.cache_clear()
+            with mock.patch.object(
+                git_module, "git_bytes",
+                side_effect=git_module.GitOutputLimitExceeded("test output cap"),
+            ), mock.patch.object(
+                git_module, "_read_patch_id",
+                side_effect=["a" * 40, None],
+            ) as read_patch:
+                git_module.load_patch_ids(repo, commits)
+            self.assertEqual(read_patch.call_args_list, [mock.call(repo, commit) for commit in commits])
+            self.assertEqual(git_module._patch_ids_by_commit(repo), {
+                commits[0]: "a" * 40,
+                commits[1]: None,
+            })
 
     def test_a_merge_event_with_a_cursor_that_is_no_commit_fails(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

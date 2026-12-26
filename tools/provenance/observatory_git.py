@@ -11,9 +11,11 @@ import tempfile
 from typing import Iterable
 
 if __package__:
-    from .observatory_common import ObservatoryError, SHA_RE, git, git_bytes
+    from .observatory_common import (
+        GitOutputLimitExceeded, ObservatoryError, SHA_RE, git, git_bytes,
+    )
 else:
-    from observatory_common import ObservatoryError, SHA_RE, git, git_bytes
+    from observatory_common import GitOutputLimitExceeded, ObservatoryError, SHA_RE, git, git_bytes
 
 
 def require_commit(repo: Path, commit: str, field: str) -> None:
@@ -420,6 +422,7 @@ _PATCH_FRAME = re.compile(rb"^commit ([0-9a-f]{40})\n", re.MULTILINE)
 # What git patch-id reads as the start of another commit.
 _PATCH_ID_HEADER = re.compile(rb"^(?:commit |From |diff-tree )?[0-9A-Fa-f]{40}", re.MULTILINE)
 _BINARY_PATCH = re.compile(rb"^GIT binary patch$", re.MULTILINE)
+_MAX_PATCH_BATCH_BYTES = 8 * 1024 * 1024
 
 
 def load_patch_ids(repo: Path, commits: Iterable[str]) -> None:
@@ -434,10 +437,18 @@ def load_patch_ids(repo: Path, commits: Iterable[str]) -> None:
     missing = [commit for commit in dict.fromkeys(commits) if commit not in cached]
     for offset in range(0, len(missing), 256):
         batch = missing[offset:offset + 256]
-        output = git_bytes(
-            repo, "show", "--stdin", "--pretty=format:commit %H", "--no-ext-diff", "--binary",
-            input_bytes=("\n".join(batch) + "\n").encode("ascii"),
-        )
+        try:
+            output = git_bytes(
+                repo, "show", "--stdin", "--pretty=format:commit %H", "--no-ext-diff", "--binary",
+                input_bytes=("\n".join(batch) + "\n").encode("ascii"),
+                max_output_bytes=_MAX_PATCH_BATCH_BYTES,
+            )
+        except GitOutputLimitExceeded:
+            # Do not retain an oversized batch in memory. The single-commit
+            # path already handles binary, empty and unusual patches safely.
+            for commit in batch:
+                cached[commit] = _read_patch_id(repo, commit)
+            continue
         before, *framed = _PATCH_FRAME.split(output if output.endswith(b"\n") else output + b"\n")
         names = [name.decode("ascii") for name in framed[::2]]
         if before.strip() or names != batch:

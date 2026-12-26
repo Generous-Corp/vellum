@@ -110,6 +110,10 @@ class ObservatoryError(RuntimeError):
     pass
 
 
+class GitOutputLimitExceeded(ObservatoryError):
+    pass
+
+
 def canonical_bytes(value: object) -> bytes:
     return (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode()
 
@@ -192,7 +196,10 @@ def git(repo: Path, *args: str, input_bytes: bytes | None = None) -> str:
     return git_bytes(repo, *args, input_bytes=input_bytes).decode("utf-8", errors="strict").strip()
 
 
-def git_bytes(repo: Path, *args: str, input_bytes: bytes | None = None) -> bytes:
+def git_bytes(
+    repo: Path, *args: str, input_bytes: bytes | None = None,
+    max_output_bytes: int | None = None,
+) -> bytes:
     command = ["git", *args]
     try:
         if input_bytes is None:
@@ -202,9 +209,30 @@ def git_bytes(repo: Path, *args: str, input_bytes: bytes | None = None) -> bytes
             with tempfile.TemporaryFile() as requests:
                 requests.write(input_bytes)
                 requests.seek(0)
-                completed = subprocess.run(
-                    command, cwd=repo, stdin=requests, capture_output=True, check=True
-                )
+                if max_output_bytes is None:
+                    completed = subprocess.run(
+                        command, cwd=repo, stdin=requests, capture_output=True, check=True
+                    )
+                else:
+                    process = subprocess.Popen(
+                        command, cwd=repo, stdin=requests, stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                    )
+                    assert process.stdout is not None
+                    output = process.stdout.read(max_output_bytes + 1)
+                    if len(output) > max_output_bytes:
+                        process.kill()
+                        process.communicate()
+                        raise GitOutputLimitExceeded(
+                            f"git {' '.join(args)} exceeded {max_output_bytes} output bytes in {repo}"
+                        )
+                    stderr = process.communicate()[1]
+                    if process.returncode:
+                        detail = stderr.decode("utf-8", errors="replace").strip()
+                        raise ObservatoryError(
+                            f"git {' '.join(args)} failed in {repo}: {detail}"
+                        )
+                    return output
     except subprocess.CalledProcessError as error:
         detail = error.stderr.decode("utf-8", errors="replace").strip()
         raise ObservatoryError(f"git {' '.join(args)} failed in {repo}: {detail}") from error
