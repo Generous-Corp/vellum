@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Checks the judging and bookkeeping with made-up numbers; needs no browser."""
 
+from __future__ import annotations
+
 import contextlib
 import io
 import json
@@ -145,6 +147,9 @@ class MeasureTests(unittest.TestCase):
             with self.subTest(changed_at=changed_at), self.assertRaisesRegex(SystemExit, "changed"):
                 self.measure()
             self.assertFalse(self.out.exists())
+        self.hashes = lambda number: "changed during a launch"
+        with self.assertRaisesRegex(SystemExit, "changed during a launch"):
+            self.measure()
 
     def test_a_refusal_before_any_launch_leaves_no_old_results(self) -> None:
         self.out.write_text("old")

@@ -130,10 +130,9 @@ def launch(chrome: str, variant: dict, mode: str, args: argparse.Namespace) -> d
             if path is None or not path.is_file() or not path.is_relative_to(root):
                 return self.reply(404)
             data = path.read_bytes()
-            if prefix != "bench" or name.startswith("scenes/"):
-                key, digest = f"{prefix}/{name}", hashlib.sha256(data).hexdigest()
-                if served.setdefault(key, digest) != digest:
-                    served[key] = "changed during a launch"
+            key, digest = f"{prefix}/{name}", hashlib.sha256(data).hexdigest()
+            if served.setdefault(key, digest) != digest:
+                served[key] = "changed during a launch"
             kind = {".mjs": "text/javascript", ".js": "text/javascript",
                     ".wasm": "application/wasm"}.get(path.suffix)
             self.reply(200, data, kind or mimetypes.guess_type(name)[0] or "application/octet-stream")
@@ -173,6 +172,8 @@ def launch(chrome: str, variant: dict, mode: str, args: argparse.Namespace) -> d
     finally:
         server.shutdown()
         server.server_close()
+    if "changed during a launch" in served.values():
+        raise SystemExit("a served file changed during a launch")
     if "refused" in result:
         raise Refused(f"{result['refused']} (adapter {json.dumps(result['adapter'])})")
     if "error" in result:
@@ -257,6 +258,8 @@ def measure(args: argparse.Namespace) -> int:
         trials.setdefault((name, mode), []).append(trial)
         recorded = files.setdefault(name, {})
         for path, digest in raw["files"].items():
+            if digest == "changed during a launch":
+                raise SystemExit(f"variant {name}: {path} changed during a launch")
             if recorded.setdefault(path, digest) != digest:
                 raise SystemExit(f"variant {name}: {path} changed during the run")
         print(f"{number}/{len(order)} round {index + 1} {name} {mode}: "
