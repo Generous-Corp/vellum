@@ -117,6 +117,10 @@ def windows_path_forms(path: str) -> list[str]:
     return list(dict.fromkeys(forms))
 
 
+# D:\ab and anything shorter could turn up by chance in a large binary.
+SHORTEST_BUILDER_ROOT = 6
+
+
 def builder_root_patterns(forms: list[str]) -> list[tuple[re.Pattern[bytes], re.Pattern[bytes], str]]:
     """(replace, detect, encoding) for one directory, given its spellings.
 
@@ -127,8 +131,12 @@ def builder_root_patterns(forms: list[str]) -> list[tuple[re.Pattern[bytes], re.
     so a spelling `replace` passes over is refused rather than shipped.
     """
     split = [[part for part in re.split(r"[\\/]+", form) if part] for form in forms]
-    if len(split[0]) < 3 or any(len(parts) != len(split[0]) for parts in split):
-        raise ArtifactError(f"builder root is too broad or its spellings disagree: {forms!r}")
+    if any(len(parts) != len(split[0]) for parts in split):
+        raise ArtifactError(f"the spellings of a builder directory disagree: {forms!r}")
+    if len(split[0]) < 2 or min(len("\\".join(parts)) for parts in split) < SHORTEST_BUILDER_ROOT:
+        raise ArtifactError(
+            f"builder directory {forms[0]!r} is too short to find safely in a binary: "
+            f"use a folder whose path has at least {SHORTEST_BUILDER_ROOT} characters")
     patterns = []
     for encoding in ("utf-8", "utf-16-le"):
         def one_of(texts):
@@ -141,6 +149,12 @@ def builder_root_patterns(forms: list[str]) -> list[tuple[re.Pattern[bytes], re.
         patterns.append((re.compile(body + end, re.IGNORECASE), re.compile(body + runs_on, re.IGNORECASE),
                          encoding))
     return patterns
+
+
+def check_builder_roots(roots: Iterable[str]) -> None:
+    """Refuse a directory `rewrite_builder_roots` could not handle, before the build starts."""
+    for root in roots:
+        builder_root_patterns(windows_path_forms(root))
 
 
 def rewrite_builder_roots(install_tree: Path, roots: Iterable[str], keep: Iterable[str] = (),

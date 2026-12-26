@@ -2208,8 +2208,38 @@ class SignedVendorBinaries(unittest.TestCase):
             with self.assertRaisesRegex(builder.ArtifactError, "still name a builder directory: vendor.exe"):
                 sdk_native_binaries.rewrite_builder_roots(tree, [root], ["vendor.exe"])
             sdk_native_binaries.rewrite_builder_roots(tree, [root])
-        with self.assertRaisesRegex(builder.ArtifactError, "too broad"):
-            sdk_native_binaries.rewrite_builder_roots(tree, [r"D:\a"])
+
+    def test_a_checkout_or_cache_directly_under_a_drive_is_handled(self):
+        repo, deps = r"C:\vellum", r"D:\deps"
+        content = (repo + "\\core\\a.cpp\0" + deps + "\\sdl\\b.c\0" + repo + "-other\\c.cpp\0").encode()
+        with tempfile.TemporaryDirectory() as temporary:
+            tree = Path(temporary)
+            self.assertEqual(sdk_native_binaries.rewrite_builder_roots(tree, [repo, deps]), {})
+            (tree / "a.lib").write_bytes(content)
+            self.assertEqual(sdk_native_binaries.rewrite_builder_roots(tree, [repo, deps]), {"a.lib": 2})
+            rewritten = (tree / "a.lib").read_bytes()
+        self.assertEqual(rewritten, content.replace(b"C:\\vellum\\", b"V:\\vellum\\")
+                         .replace(b"D:\\deps\\", b"V:\\vell\\"))
+
+    def test_a_builder_directory_too_short_to_find_is_refused_before_the_build(self):
+        for root in ("D:\\", r"D:\a", r"D:\ab"):
+            with self.subTest(root=root), self.assertRaisesRegex(builder.ArtifactError, "too short to find safely"):
+                sdk_native_binaries.check_builder_roots([root])
+        sdk_native_binaries.check_builder_roots([r"C:\src"])
+        with self.assertRaisesRegex(builder.ArtifactError, "spellings of a builder directory disagree"):
+            sdk_native_binaries.builder_root_patterns([r"C:\src\one", r"C:\src"])
+        source = inspect.getsource(builder)
+        build = source[source.index("with build_root(target) as temporary:"):]
+        self.assertLess(build.index("check_builder_roots("), build.index("run(configure)"))
+
+    def test_the_build_checks_its_folder_the_checkout_and_the_dependency_cache(self):
+        with mock.patch.dict(os.environ, {"VELLUM_MIRROR_DEPS_DIR": "/deps/cache"}):
+            roots = builder.windows_builder_roots(Path("/build"), Path("/checkout"))
+        self.assertEqual(roots, [str(Path("/build")), str(Path("/build").resolve()), str(Path("/checkout")),
+                                 str(Path("/deps/cache").resolve())])
+        with mock.patch.dict(os.environ):
+            os.environ.pop("VELLUM_MIRROR_DEPS_DIR", None)
+            self.assertEqual(len(builder.windows_builder_roots(Path("/build"), Path("/checkout"))), 3)
 
     def test_windows_builds_in_one_fixed_directory_and_removes_it(self):
         with tempfile.TemporaryDirectory() as temporary:

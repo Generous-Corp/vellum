@@ -55,7 +55,7 @@ from sdk_target_profile import (  # noqa: E402,F401  (re-exported for the tests)
 from sdk_native_binaries import (  # noqa: E402,F401  (re-exported for the tests)
     MACHO_TEMP_ROOT, canonicalize_macho_temp_root, clear_macho_signature_padding, native_identity, normalize_elf_binary,
     normalize_native_binaries, normalize_pe_binary, pe_checksum, target_architecture,
-    check_web_payload_file, rewrite_builder_roots,
+    check_builder_roots, check_web_payload_file, rewrite_builder_roots,
 )
 
 
@@ -946,6 +946,14 @@ def remove_tree(root: Path) -> None:
     shutil.rmtree(root, onerror=writable_then_retry)
 
 
+def windows_builder_roots(temporary: Path, repo: Path) -> list[str]:
+    """The directories a Windows build may write into what it compiles."""
+    roots = [temporary, temporary.resolve(), repo]
+    if os.environ.get("VELLUM_MIRROR_DEPS_DIR"):
+        roots.append(Path(os.environ["VELLUM_MIRROR_DEPS_DIR"]).resolve())
+    return [str(root) for root in roots]
+
+
 def deterministic_build_flags(target: str, temporary: Path,
                               canonical_root: str) -> dict[str, str]:
     """Compiler and linker flags that keep a target's build reproducible.
@@ -1282,6 +1290,8 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             install_tree = temporary / "install"
             payload = temporary / "payload"
             payload.mkdir()
+            builder_roots = windows_builder_roots(temporary, repo) if target.startswith("windows-") else []
+            check_builder_roots(builder_roots)
             # The artifact is built twice in the reproducibility gate. Remap the
             # per-build temporary root in source, macro, and DWARF paths so the
             # installed binaries do not retain a random TemporaryDirectory name.
@@ -1329,10 +1339,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
                 )
             if target.startswith("windows-"):
                 # Before normalization, which stamps identities over the bytes.
-                roots = [temporary, temporary.resolve(), repo]
-                if os.environ.get("VELLUM_MIRROR_DEPS_DIR"):
-                    roots.append(Path(os.environ["VELLUM_MIRROR_DEPS_DIR"]).resolve())
-                rewrite_builder_roots(install_tree, map(str, roots), signed_vendor_binaries(target))
+                rewrite_builder_roots(install_tree, builder_roots, signed_vendor_binaries(target))
             for archive in static_archives(install_tree, target):
                 normalize_static_archive(archive)
             if target.startswith(("linux-", "windows-")):
