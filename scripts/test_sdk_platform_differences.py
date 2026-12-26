@@ -119,9 +119,16 @@ class Comparison(unittest.TestCase):
                   if "sdk/bin/vellum-design-tool" in entry["files"] for platform in entry["platforms"]}
         self.assertEqual(listed, {family.lower() for family in release_notes.WITHOUT_DESIGN_TOOLS})
         for platform in differences.FAMILIES:
-            notes = release_notes.render("Generous-Corp/vellum", "v1.2.3", {f"vellum-sdk-1.2.3-{platform}-x64.tar.gz"})
+            name = f"vellum-sdk-1.2.3-{platform}-x64.tar.gz"
+            files = LINUX if platform == "linux" else WINDOWS
+            path = write_archive(self.root / name, files)
+            notes = release_notes.render("Generous-Corp/vellum", "v1.2.3", {name}, package_paths={name: path})
             with self.subTest(platform=platform):
                 self.assertEqual("has no design import tools" in notes, platform in listed)
+                self.assertIn(f"The Vellum SDK for {platform.title()} also has no design import tools", notes)
+                self.assertIn("Contains: CLI, GPU renderer.", notes)
+                self.assertIn("Not packaged:", notes)
+                self.assertNotIn("includes everything", notes)
 
 
 class FinalizerStep(unittest.TestCase):
