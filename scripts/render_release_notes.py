@@ -88,6 +88,15 @@ MACOS_LIMITS = {
         *_MACOS_LIMITS[2:],
     ),
 }
+LINUX_LIMITS = (
+    "The Linux SDK does not declare a toolchain floor beyond the tested Ubuntu runner. Check the producer's "
+    "glibc and libstdc++ requirements before distributing it to another Linux distribution.",
+    "The SDK has no app host, JavaScript app runtime, @vellum/ui, RmlUi package or design import tools. "
+    "The `vellum` CLI cannot build, run, test, capture or package apps there, and it cannot import HTML or Claude Design files.",
+    "Linux plug-in editors are supported at display scale 1. Other X11 display scales are not qualified.",
+    "Accessibility uses the SDK's libdbus-1.so.3 at runtime. A plug-in editor does not start that connection, "
+    "so accessibility in plug-in editors remains a known limit.",
+)
 PACKAGES = (
     ("vellum-sdk", "Vellum SDK", "the `vellum` CLI and libraries for apps and plug-ins, with Skia and [Dawn](https://dawn.googlesource.com/dawn) for GPU rendering and your own GPU work."),
     ("vellum-gpu-runtime", "GPU runtime", "Dawn with a simple surface and compute API, safe to share across plug-ins in one host. For GPU work without Vellum, such as an audio plug-in that processes on the GPU and has no UI."),
@@ -150,7 +159,9 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
             formats = [extension for _, extension in downloads]
             cells.append(", ".join(link(name, extension if formats.count(extension) == 1 else name)
                                    for name, extension in downloads) or "—")
-        if any(cell != "—" for cell in cells):
+        if tag == "v0.2.14":
+            rows.append("| " + " | ".join([platform, architecture, PLATFORM_MINIMUMS[platform], *cells]) + " |")
+        elif any(cell != "—" for cell in cells):
             rows.append("| " + " | ".join([platform, architecture, PLATFORM_MINIMUMS[platform], *cells]) + " |")
 
     platform_suffix = "|".join(target for _, _, targets in PLATFORMS for target in targets)
@@ -170,10 +181,13 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
         raise ValueError("unmapped release archives: " + ", ".join(unknown_archives))
 
     smaller = " and ".join(family for family in ("Linux", "Windows") if family in available_families)
-    everything = "on macOS it includes everything" if smaller else "it includes everything"
+    if tag == "v0.2.14":
+        opening = "Each row below names the packages that are present for that platform and architecture. An empty cell means that package is not built for that target."
+    else:
+        everything = "on macOS it includes everything" if smaller else "it includes everything"
+        opening = f"Most people want the Vellum SDK for their platform; {everything}."
     sections = [
-        f"Most people want the Vellum SDK for their platform; {everything}. "
-        "The GPU runtime and RmlUi SDK are smaller pieces for using one part on its own.",
+        opening + " The GPU runtime and RmlUi SDK are smaller pieces for using one part on its own.",
         "\n".join(rows),
     ]
     if smaller:
@@ -191,6 +205,8 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
             "`--detect-only`, or write C++ or SwiftUI with `--emit`. "
             "`vellum design` commands such as `md-lint` and `scene` do not run."
         )
+    if tag == "v0.2.14":
+        sections.append("Empty package cells mean the package is not produced for that target. The macOS RmlUi SDK uses a Metal renderer and is not built for Linux, Windows, iOS, Android or Web/Wasm. The GPU runtime and Vellum SDK cells are empty where that platform's archive is absent from this release.")
     missing_families = [family for family in ("macOS", "Windows", "Linux", "iOS", "Android", "Web/Wasm")
                        if family not in available_families]
     if missing_families:
@@ -211,6 +227,9 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
         for heading, items in (("Fixed on macOS:", MACOS_CHANGES), ("Known limits on macOS:", MACOS_LIMITS)):
             if tag in items:
                 sections.append(heading + "\n\n" + "\n".join(f"- {item}" for item in items[tag]))
+
+    if any(name.startswith(f"vellum-sdk-{tag[1:]}-linux-") for name in linked_archives) and tag == "v0.2.14":
+        sections.append("Known limits on Linux:\n\n" + "\n".join(f"- {item}" for item in LINUX_LIMITS))
 
     # gpu-runtime/src/windows_std_exceptions.cpp has the details. Remove this once
     # the Windows Skia and Dawn archives are built with exceptions.

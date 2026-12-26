@@ -951,8 +951,8 @@ class Workflows(unittest.TestCase):
         for platform, runner in (("linux-x64", "ubuntu-24.04"), ("linux-arm64", "ubuntu-24.04-arm")):
             with self.subTest(platform=platform):
                 self.assertIn(f"""matrix.platform == '{platform}' && '["{runner}"]'""", job)
-                self.assertFalse(release.DESKTOP_RELEASE_LEGS[platform]["enabled"])
-                self.assertFalse(producer.DESKTOP_RELEASE_LEGS[platform]["enabled"])
+                self.assertTrue(release.DESKTOP_RELEASE_LEGS[platform]["enabled"])
+                self.assertTrue(producer.DESKTOP_RELEASE_LEGS[platform]["enabled"])
         for name in ("Install the pinned Chrome browser", "Export the pinned Chrome browser path"):
             step = job.split(f"      - name: {name}\n", 1)[1].split("\n      - name: ", 1)[0]
             self.assertIn("!startsWith(matrix.platform, 'linux-')", step)

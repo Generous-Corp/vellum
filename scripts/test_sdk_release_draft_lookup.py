@@ -521,6 +521,21 @@ class ReleaseNotesTest(unittest.TestCase):
         self.assertIn("Not yet available: Windows, Linux, iOS, Android.", notes)
         self.assertIn("Most people want the Vellum SDK for their platform; it includes everything.", notes)
 
+    def test_v0214_notes_show_every_platform_row_and_linux_limits(self) -> None:
+        assets = {name.replace("0.2.8", "0.2.14") for name in self.DARWIN_ASSETS}
+        assets.update({
+            "vellum-sdk-0.2.14-linux-x64.tar.gz",
+            "vellum-sdk-0.2.14-linux-arm64.tar.gz",
+        })
+        notes = release_notes.render(self.REPOSITORY, "v0.2.14", assets)
+        rows = [line for line in notes.splitlines() if line.startswith("| ")]
+        self.assertEqual(len(rows), len(release_notes.PLATFORMS) + 2)
+        self.assertNotIn("it includes everything", notes)
+        self.assertIn("Known limits on Linux:", notes)
+        self.assertIn("display scale 1", notes)
+        self.assertIn("libdbus-1.so.3", notes)
+        self.assertIn("Empty package cells mean the package is not produced", notes)
+
     def test_a_linux_or_windows_sdk_is_not_said_to_include_everything(self) -> None:
         for targets, named in ((("linux-x64",), "Linux"), (("windows-arm64",), "Windows"),
                                (("windows-x64", "linux-arm64"), "Linux and Windows")):
