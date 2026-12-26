@@ -1631,7 +1631,9 @@ class RunAllowlist(unittest.TestCase):
         self.assertEqual(len(expected), 6)
         for job, entry in expected.items():
             with self.subTest(job=job):
-                self.assertIn(entry, policy.RUN_ALLOWLIST[(name, job)])
+                variants = policy.RUN_ALLOWLIST[(name, job)]
+                self.assertEqual([v for v in variants if v[0]["job"]["runs-on"] == "ubuntu-24.04"],
+                                 [entry])
         for index in range(1, len(parts)):
             changed = line.join(parts[:index]) + "    runs-on: ubuntu-26.04\n" + line.join(parts[index:])
             with self.subTest(job=index):
@@ -1661,8 +1663,8 @@ class RunAllowlist(unittest.TestCase):
             "the shape without the token": policy.run_body_problems(name, without),
             "token on the checkout": edit("          persist-credentials: false\n",
                                           "          persist-credentials: false\n        env:\n" + token),
-            "token on the job": edit("    runs-on: ubuntu-latest\n",
-                                     "    runs-on: ubuntu-latest\n    env:\n      GH_TOKEN: ${{ github.token }}\n"),
+            "token on the job": edit("    runs-on: ubuntu-24.04\n",
+                                     "    runs-on: ubuntu-24.04\n    env:\n      GH_TOKEN: ${{ github.token }}\n"),
             "token on a new step": edit("      - name: Decide whether", "      - name: Extra\n        env:\n" + token
                                         + "        run: echo hi\n\n      - name: Decide whether"),
             "another name": edit(gate, token.replace("GH_TOKEN", "GITHUB_TOKEN") + gate, without),
@@ -1788,10 +1790,10 @@ class RunAllowlist(unittest.TestCase):
                     job + "    permissions:\n      contents: write\n"):
             with self.subTest(new=new):
                 self.assert_unsupported(self.judged(policy.VERSION_WORKFLOW, job, new))
-        sign = "    runs-on: ubuntu-latest\n    environment: release\n"
+        sign = "    runs-on: ubuntu-24.04\n    environment: release\n"
         self.assertEqual(self.workflows[policy.SIGNING_WORKFLOW].count(sign), 2)
         for new in ("    runs-on: macos-latest\n    environment: release\n",
-                    "    runs-on: ubuntu-latest\n    environment: release\n    env:\n      BASH_ENV: x.sh\n"):
+                    "    runs-on: ubuntu-24.04\n    environment: release\n    env:\n      BASH_ENV: x.sh\n"):
             with self.subTest(new=new):
                 text = self.workflows[policy.SIGNING_WORKFLOW].replace(sign, new, 1)
                 problems = policy.run_body_problems(policy.SIGNING_WORKFLOW, text)
