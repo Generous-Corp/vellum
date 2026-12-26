@@ -391,7 +391,9 @@ jobs:
           DESKTOP_RUN_ID: ${{ needs.release-platforms.outputs.desktop-run-id }}
         run: |
           set -euo pipefail
-          python3 -I scripts/sdk_release_matrix.py verify-desktop-run --platform "$RELEASE_PLATFORM"
+          case "$RELEASE_PLATFORM" in
+            linux-*|windows-*) python3 -I scripts/desktop_sdk_producer.py verify-selected-run --platform "$RELEASE_PLATFORM" ;;
+          esac
           python3 -I scripts/sdk_release_matrix.py download-source --platform "$RELEASE_PLATFORM"
 
       # The pinned verifier reads the tagged commit's view-audio pin because
@@ -626,6 +628,19 @@ jobs:
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
+          macos_matrix="$(python3 -I - <<'PY'
+          import json, os, sys
+          sys.path.insert(0, "scripts")
+          from sdk_release_matrix import legs
+          inputs = [{"platform": platform, "source_artifact": artifact}
+                    for platform, artifact in legs(os.environ["RELEASE_MATRIX"])
+                    if platform in ("darwin-arm64", "darwin-x64")]
+          if len(inputs) != 2:
+              raise SystemExit("the universal SDK requires both macOS legs")
+          print(json.dumps({"include": inputs}, separators=(",", ":")))
+          PY
+          )"
+          export RELEASE_MATRIX="$macos_matrix"
           python3 -I scripts/sdk_release_matrix.py download-validation
           python3 -I scripts/sdk_release_matrix.py select-validation
           python3 -I scripts/sdk_release_matrix.py materialize-pin
@@ -893,7 +908,11 @@ jobs:
                   raise SystemExit("Intel source job is not bound to the tagged head")
           PY
           # Hold every Linux and Windows leg to its own producer run and job.
-          python3 -I scripts/sdk_release_matrix.py verify-desktop-run
+          if [ -n "$DESKTOP_RUN_ID" ]; then
+            python3 -I scripts/desktop_sdk_producer.py verify-selected-run
+          else
+            python3 -I scripts/sdk_release_matrix.py verify-desktop-run
+          fi
           remote_row="$(
             gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" \
               --jq '[.object.type, .object.sha] | @tsv'

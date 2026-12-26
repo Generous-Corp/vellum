@@ -3734,6 +3734,16 @@ class RunnerPolicyTests(unittest.TestCase):
             "vellum-sterile-consumer-evidence-attempt-2": "success",
         })
 
+    def test_linux_release_validation_cannot_fall_through_to_the_mac_runner(self) -> None:
+        name = "sdk-release.yml"
+        workflow = (WORKFLOWS / name).read_text()
+        self.assertEqual(intel_runner_scope_errors({name: workflow}), [])
+        for platform, runner in (("linux-x64", "ubuntu-24.04"), ("linux-arm64", "ubuntu-24.04-arm")):
+            with self.subTest(platform=platform):
+                clause = f"""matrix.platform == '{platform}' && '["{runner}"]' || """
+                self.assertIn(clause, workflow)
+                self.assertTrue(intel_runner_scope_errors({name: workflow.replace(clause, "", 1)}))
+
     def test_release_selects_intel_from_the_tagged_source(self) -> None:
         finalizer = (WORKFLOWS / "sdk-release.yml").read_text()
         selector = run_block(finalizer, "Select release platforms")
