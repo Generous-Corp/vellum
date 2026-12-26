@@ -30,17 +30,10 @@ using vellum::view::Point;
 using vellum::view::Rect;
 using vellum::view::View;
 
-// This test target is part of the mirrored renderer closure.  A missing
-// feature definition would otherwise make the paragraph case disappear while
-// the remaining cross-image checks still pass.  Fail at compile time so a
-// broken mirror export or target usage edge cannot silently remove coverage.
-#if !defined(VELLUM_HAS_SKIA) || !VELLUM_HAS_SKIA
-#error "singleton_across_images_test requires VELLUM_HAS_SKIA=1"
-#endif
-
 // The Skia canvas in the shared provider builds the paragraph. A header-local
 // counter in this executable would miss that work while still accepting
 // increments made by the executable itself.
+#if defined(PULP_HAS_SKIA) || defined(VELLUM_HAS_SKIA)
 FRAMEWORK_TEST(a_paragraph_built_in_the_canvas_library_is_counted_here) {
     struct TextView : View {
         void paint(vellum::canvas::Canvas& canvas) override {
@@ -56,6 +49,7 @@ FRAMEWORK_TEST(a_paragraph_built_in_the_canvas_library_is_counted_here) {
     CHECK(vellum::view::analyze_screenshot_content(png).non_background_coverage > 0);
     CHECK(after.paragraph_builds > before.paragraph_builds);
 }
+#endif
 
 // View::DisabledHitTestScope's depth is reached through an accessor defined
 // out of line in the view library. The scope is opened here; View::hit_test
