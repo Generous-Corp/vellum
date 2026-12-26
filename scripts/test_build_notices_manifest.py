@@ -27,12 +27,27 @@ class NoticesManifestTest(unittest.TestCase):
         bundled = json.loads((ROOT / "provenance/third-party-lock.json").read_text())[
             "runtime_toolchain_dependencies"
         ]["renderer"]["bundled_components"]
-        self.assertEqual(len(manifest["entries"]), 28)
+        self.assertEqual(len(manifest["entries"]), 35)
         self.assertEqual(
             sorted(row["name"] for row in bundled),
             sorted(entry["name"] for entry in manifest["entries"] if entry["name"] in {row["name"] for row in bundled}),
         )
         generator.validate_installed_package(self.output / "notices.json", ROOT / "provenance/third-party-lock.json")
+
+    def test_browser_components_carry_their_text_and_name_the_browser_target(self) -> None:
+        entries = {entry["name"]: entry for entry in json.loads((self.output / "notices.json").read_text())["entries"]}
+        for name, target, words in (
+            ("CHOC", "Vellum::WebView", "Tracktion Corporation"),
+            ("Yoga", "Vellum::WebView", "Facebook, Inc."),
+            ("NanoSVG", "Vellum::WebView", "Mikko Mononen"),
+            ("FreeType in Skia for browsers", "Vellum::WebView", "The FreeType Project LICENSE"),
+            ("Brotli in Skia for browsers", "Vellum::WebView", "the Brotli Authors"),
+            ("Emscripten", "vellum_web_core", "Emscripten authors"),
+            ("musl", "vellum_web_core", "Rich Felker"),
+        ):
+            with self.subTest(name):
+                self.assertEqual(entries[name]["required_by"], [target])
+                self.assertIn(words, (self.output / entries[name]["license_text"]).read_text(encoding="utf-8"))
 
     def test_installed_package_check_rejects_planted_license_gap(self) -> None:
         manifest = json.loads((self.output / "notices.json").read_text())
