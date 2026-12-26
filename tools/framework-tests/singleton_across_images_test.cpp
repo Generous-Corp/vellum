@@ -10,9 +10,13 @@
 
 #include "framework_test.hpp"
 
+#include <vellum/canvas/canvas.hpp>
+#include <vellum/canvas/resource_counters.hpp>
 #include <vellum/runtime/log.hpp>
 #include <vellum/state/parameter.hpp>
 #include <vellum/state/store.hpp>
+#include <vellum/view/screenshot.hpp>
+#include <vellum/view/screenshot_compare.hpp>
 #include <vellum/view/view.hpp>
 
 #include <memory>
@@ -25,6 +29,27 @@ namespace {
 using vellum::view::Point;
 using vellum::view::Rect;
 using vellum::view::View;
+
+#if defined(PULP_HAS_TEXT_SHAPING)
+// The Skia canvas in the shared provider builds the paragraph. A header-local
+// counter in this executable would miss that work while still accepting
+// increments made by the executable itself.
+FRAMEWORK_TEST(a_paragraph_built_in_the_canvas_library_is_counted_here) {
+    struct TextView : View {
+        void paint(vellum::canvas::Canvas& canvas) override {
+            canvas.set_font("Inter", 14.0f);
+            canvas.set_fill_color(vellum::canvas::Color::rgba8(255, 255, 255));
+            canvas.fill_text("Shared canvas probe", 4.0f, 19.0f);
+        }
+    } text;
+    const auto before = vellum::canvas::resource_counters();
+    const auto png = vellum::view::render_to_png(text, 200, 28, 1.0f,
+                                                 vellum::view::ScreenshotBackend::skia);
+    const auto after = vellum::canvas::resource_counters();
+    CHECK(vellum::view::analyze_screenshot_content(png).non_background_coverage > 0);
+    CHECK(after.paragraph_builds > before.paragraph_builds);
+}
+#endif
 
 // View::DisabledHitTestScope's depth is reached through an accessor defined
 // out of line in the view library. The scope is opened here; View::hit_test
