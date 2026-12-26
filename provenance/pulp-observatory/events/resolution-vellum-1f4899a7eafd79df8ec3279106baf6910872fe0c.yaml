@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-1f4899a7eafd79df8ec3279106baf6910872fe0c",
+  "kind": "resolution",
+  "created_at": "2026-12-24T21:17:18Z",
+  "resolves": "vellum-1f4899a7eafd79df8ec3279106baf6910872fe0c",
+  "disposition": "framework-only",
+  "rationale": "Test only: the wall-clock control of the manual clock capture test retries, because two runs could match by chance. The commit adds no name of its own, so no name search supports this; Pulp main ab99588a75c76d390d4e1952c631beb8cdeeea3c has no apps/app-host folder. Classified framework-only by the Vellum lead under the owner's delegation of observatory rulings of 2026-12-18 (\"can you let yourself handle both of those and not require me\"). Any later resolution overrides it.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "1f4899a7eafd79df8ec3279106baf6910872fe0c"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 5
+}

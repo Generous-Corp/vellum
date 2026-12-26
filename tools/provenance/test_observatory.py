@@ -8,8 +8,10 @@ import io
 import json
 import os
 from pathlib import Path
+import random
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -17,6 +19,7 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 import unittest
 from unittest import mock
+import zlib
 
 try:
     from .git_test_environment import disable_auto_maintenance
@@ -81,6 +84,51 @@ def receiver_tail_step(workflow: str) -> str:
     start = workflow.index(RECEIVER_TAIL_STEP)
     end = workflow.find("\n      - ", start + len(RECEIVER_TAIL_STEP))
     return workflow[start : end + 1 if end != -1 else len(workflow)]
+
+
+def binary_that_names(commit: str) -> bytes:
+    """A file whose `git show --binary` patch ends in a base85 line that git
+    patch-id reads as `commit`, an id that starts with f.
+
+    2101 bytes that do not compress become a stored deflate stream of 2112
+    bytes: 40 lines of 52 and one of 32. The length letter of that last line is
+    f; the 39 after it come from the last 28 bytes and the checksum.
+    """
+    digits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~"
+
+    def number(text: str) -> int:
+        value = 0
+        for character in text:
+            value = value * 85 + digits.index(character)
+        return value
+
+    assert len(commit) == 40 and commit[0] == "f"
+    size, prime = 2101, 65521
+    tail = b"".join(number(commit[at:at + 5]).to_bytes(4, "big") for at in range(1, 36, 5))
+    generator = random.Random(0)
+    for checksum in range(number(commit[36:]) * 85, number(commit[36:]) * 85 + 85):
+        low, high = checksum & 0xFFFF, checksum >> 16
+        if low >= prime or high >= prime:
+            continue
+        data = bytearray(generator.randrange(256) for _ in range(size - len(tail))) + tail
+        # Adler-32: `low` is the sum of the bytes, `high` the sum of its prefixes.
+        need = (low - 1 - sum(data) + prime // 2) % prime - prime // 2
+        for at in range(size - len(tail)):
+            step = max(-20, -data[at], min(20, 255 - data[at], need))
+            data[at] += step
+            need -= step
+        need = (high - (zlib.adler32(data) >> 16)) % prime
+        while need:
+            at = generator.randrange(size - len(tail) - 1)
+            distance = min(need, generator.randrange(1, size - len(tail) - at))
+            if data[at] < 255 and data[at + distance] > 0:
+                data[at] += 1
+                data[at + distance] -= 1
+                need -= distance
+        assert zlib.adler32(data) == checksum
+        if len(zlib.compress(data)) == size + 11:  # stored, not compressed
+            return bytes(data)
+    raise AssertionError(f"no checksum fits {commit}")
 
 
 def commit_all(repo: Path, message: str) -> str:
@@ -274,6 +322,144 @@ class GitInputTests(unittest.TestCase):
         with self.assertRaises(observatory.ObservatoryError) as file_input:
             observatory_common.git_bytes(self.repo, *args, input_bytes=payload)
         self.assertEqual(str(file_input.exception), str(inherited.exception))
+
+    @contextlib.contextmanager
+    def reader_deadline(self):
+        def expired(signum, frame):
+            raise AssertionError("capped Git reader exceeded test deadline")
+
+        previous = signal.signal(signal.SIGALRM, expired)
+        signal.setitimer(signal.ITIMER_REAL, 10)
+        try:
+            yield
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
+
+    def test_capped_git_reader_cleans_up_selector_construction_failure(self) -> None:
+        real_popen = subprocess.Popen
+        started = []
+
+        def launch(*args, **kwargs):
+            process = real_popen(*args, **kwargs)
+            started.append(process)
+            return process
+
+        try:
+            with self.reader_deadline(), \
+                    mock.patch.object(subprocess, "Popen", side_effect=launch), \
+                    mock.patch.object(observatory_common.selectors, "DefaultSelector",
+                                      side_effect=OSError("selector setup failed")):
+                with self.assertRaisesRegex(OSError, "selector setup failed"):
+                    observatory_common.git_bytes(
+                        self.repo, "cat-file", "--batch", input_bytes=b"", max_output_bytes=128)
+            self.assertEqual(len(started), 1)
+            self.assertIsNotNone(started[0].returncode)
+            self.assertTrue(started[0].stdout.closed)
+            self.assertTrue(started[0].stderr.closed)
+        finally:
+            for process in started:
+                if process.poll() is None:
+                    process.kill()
+                process.stdout.close()
+                process.stderr.close()
+                process.wait()
+
+    def test_capped_git_reader_attempts_all_cleanup_after_cleanup_errors(self) -> None:
+        for failing in ("kill", "stdout.close", "stderr.close", "selector.close"):
+            with self.subTest(failing=failing):
+                process = mock.Mock()
+                process.poll.return_value = None
+                selector = mock.Mock()
+                selector.register.side_effect = OSError("registration failed")
+                target = selector.close if failing == "selector.close" else process
+                if failing != "selector.close":
+                    for part in failing.split("."):
+                        target = getattr(target, part)
+                target.side_effect = OSError("cleanup failed")
+                with mock.patch.object(subprocess, "Popen", return_value=process), \
+                        mock.patch.object(observatory_common.selectors, "DefaultSelector",
+                                          return_value=selector):
+                    with self.assertRaises(OSError):
+                        observatory_common.git_bytes(
+                            self.repo, "show", input_bytes=b"", max_output_bytes=128)
+                process.kill.assert_called_once()
+                process.stdout.close.assert_called_once()
+                process.stderr.close.assert_called_once()
+                selector.close.assert_called_once()
+                process.wait.assert_called_once()
+
+    def test_capped_git_reader_drains_stdout_and_stderr_together(self) -> None:
+        tool = Path(self.repo.parent) / "git"
+        tool.write_text("#!/bin/sh\nhead -c 2097152 /dev/zero >&2\nhead -c 2097152 /dev/zero\n", encoding="utf-8")
+        tool.chmod(tool.stat().st_mode | stat.S_IXUSR)
+        with self.reader_deadline(), mock.patch.dict(os.environ, {"PATH": f"{tool.parent}:{os.environ['PATH']}"}):
+            with self.assertRaises(observatory_common.GitOutputLimitExceeded):
+                observatory_common.git_bytes(
+                    self.repo, "show", input_bytes=b"request\n", max_output_bytes=128
+                )
+        with self.assertRaisesRegex(observatory_common.ObservatoryError, "requires input_bytes"):
+            observatory_common.git_bytes(self.repo, "status", max_output_bytes=128)
+
+    def test_capped_git_reader_reaps_after_interrupted_read(self) -> None:
+        tool = Path(self.repo.parent) / "git"
+        tool.write_text("#!/bin/sh\nsleep 2\n", encoding="utf-8")
+        tool.chmod(tool.stat().st_mode | stat.S_IXUSR)
+        started: list[subprocess.Popen[bytes]] = []
+        real_popen = subprocess.Popen
+
+        def capture_popen(*args: object, **kwargs: object) -> subprocess.Popen[bytes]:
+            process = real_popen(*args, **kwargs)
+            started.append(process)
+            return process
+
+        with mock.patch.dict(os.environ, {"PATH": f"{tool.parent}:{os.environ['PATH']}"}), \
+                mock.patch.object(observatory_common.subprocess, "Popen", side_effect=capture_popen), \
+                mock.patch.object(observatory_common.selectors.DefaultSelector, "select",
+                                  side_effect=OSError("interrupted test read")):
+            with self.assertRaisesRegex(OSError, "interrupted test read"):
+                observatory_common.git_bytes(
+                    self.repo, "show", input_bytes=b"request\n", max_output_bytes=128
+                )
+        self.assertTrue(started and started[0].poll() is not None)
+
+    def test_batch_cap_stops_producer_before_eof_and_falls_back(self) -> None:
+        git_module = sys.modules[observatory.observation_for_commit.__module__]
+        producer_repo = self.repo.parent / "producer-repo"
+        commits = list(init_repo(producer_repo, "graphics/extra.cpp"))
+        started = self.repo.parent / "producer started"
+        marker = self.repo.parent / "producer finished"
+        tool = self.repo.parent / "git"
+        real_git = shutil.which("git")
+        tool.write_text(
+            f"#!{sys.executable}\n"
+            "import os, signal, sys\n"
+            "from pathlib import Path\n"
+            "if sys.argv[1] == 'show':\n"
+            f"    Path({str(started)!r}).touch()\n"
+            "    for _ in range(256):\n"
+            "        os.write(1, b'x' * 4096)\n"
+            f"    Path({str(marker)!r}).touch()\n"
+            "    signal.pause()\n"
+            "else:\n"
+            f"    os.execv({real_git!r}, [{real_git!r}, *sys.argv[1:]])\n",
+            encoding="utf-8",
+        )
+        tool.chmod(tool.stat().st_mode | stat.S_IXUSR)
+        fallback: list[str] = []
+
+        def fallback_patch_id(repo: Path, commit: str) -> str:
+            fallback.append(commit)
+            return f"patch-{commit}"
+
+        with mock.patch.dict(os.environ, {"PATH": f"{tool.parent}:{os.environ['PATH']}"}), \
+                mock.patch.object(git_module, "_MAX_PATCH_BATCH_BYTES", 128), \
+                mock.patch.object(git_module, "_read_patch_id", side_effect=fallback_patch_id):
+            with self.reader_deadline():
+                git_module.load_patch_ids(producer_repo, commits)
+        self.assertTrue(started.exists())
+        self.assertFalse(marker.exists())
+        self.assertEqual(fallback, commits)
 
 
 class QueueBaseStepTests(unittest.TestCase):
@@ -1255,9 +1441,339 @@ class ObservatoryTests(unittest.TestCase):
             self.assertFalse(any(cmd[1:3] == ["cat-file", "-e"] for cmd in commands))
             self.assertEqual(len(batches), 1)
             self.assertGreater(len(batches[0].splitlines()), 2)
-            self.assertIn(["git", "rev-parse", f"{head}^{{tree}}", f"{feature}^{{tree}}", f"{main_later}^{{tree}}"],
-                          commands)
+            # The trees come with the commit list, so no process reads them again;
+            # they must be the trees git rev-parse names.
+            self.assertFalse(any(cmd[1] == "rev-parse" and any(arg.endswith("^{tree}") for arg in cmd)
+                                 for cmd in commands))
+            git_module = sys.modules[observatory.observation_for_commit.__module__]
+            merged = [head, feature, main_later]
+            self.assertEqual(
+                [git_module._trees_by_commit(vellum)[sha] for sha in merged],
+                run(vellum, "git", "rev-parse", *(f"{sha}^{{tree}}" for sha in merged)).splitlines())
+            # The merge adds nothing beyond its two sides, so it gets no event.
+            # The change the pull request brings gets one.
+            self.assertIn(f"vellum-{feature}", result["new_events"])
             self.assertNotIn(f"vellum-{head}", result["new_events"])
+
+    def test_batched_patch_ids_equal_the_ids_of_single_commits(self) -> None:
+        git_module = sys.modules[observatory.observation_for_commit.__module__]
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = Path(temporary) / "repo"
+            root, change = init_repo(repo, "graphics/render.cpp")
+            commits = {"root": root, "change": change}
+            (repo / "a.bin").write_bytes(bytes(range(256)) * 8)
+            write(repo / "graphics/after-binary.cpp", "int after = 1;\n")
+            commits["binary first"] = commit_all(repo, "a binary file and a text file")
+            (repo / "a.bin").write_bytes(bytes(reversed(range(256))) * 8)
+            commits["binary only"] = commit_all(repo, "change the binary file")
+            write(repo / "note.txt", f"commit {root}\nFrom {root}\n{root}\n")
+            commits["text like a commit header"] = commit_all(repo, f"commit {root}")
+            run(repo, "git", "commit", "--allow-empty", "-m", "empty")
+            commits["empty"] = run(repo, "git", "rev-parse", "HEAD")
+            run(repo, "git", "update-index", "--chmod=+x", "note.txt")
+            run(repo, "git", "commit", "-m", "mode only")
+            commits["mode only"] = run(repo, "git", "rev-parse", "HEAD")
+            run(repo, "git", "reset", "-q", "--hard")
+            run(repo, "git", "mv", "graphics/render.cpp", "graphics/renamed.cpp")
+            commits["rename"] = commit_all(repo, "rename")
+            for text, name in (("int value = 30;\n", "side"), ("int value = 40;\n", "main")):
+                run(repo, "git", "checkout", "-q", *(["-b"] if name == "side" else []), name)
+                write(repo / "graphics/renamed.cpp", text)
+                write(repo / "graphics/second.cpp", text)
+                commits[f"before the merge, {name}"] = commit_all(repo, name)
+            subprocess.run(["git", "merge", "side"], cwd=repo, capture_output=True, check=False)
+            # Two resolved files: patch-id prints a second row without a commit.
+            write(repo / "graphics/renamed.cpp", "int value = 70;\n")
+            write(repo / "graphics/second.cpp", "int value = 80;\n")
+            commits["resolved merge"] = commit_all(repo, "merge side")
+            run(repo, "git", "checkout", "-q", "-b", "clean", commits["rename"])
+            write(repo / "graphics/clean.cpp", "int clean = 1;\n")
+            commits["clean side"] = commit_all(repo, "clean side")
+            run(repo, "git", "checkout", "-q", "main")
+            run(repo, "git", "merge", "--no-edit", "clean")
+            commits["clean merge"] = run(repo, "git", "rev-parse", "HEAD")
+
+            single = {name: git_module._read_patch_id(repo, sha) for name, sha in commits.items()}
+            git_module.load_patch_ids(repo, commits.values())
+            loaded = dict(git_module._patch_ids_by_commit(repo))
+            for name, sha in commits.items():
+                with self.subTest(commit=name):
+                    # A commit without an id is absent, and one with a binary
+                    # patch is left to patch_id, which reads it alone.
+                    expected = None if name.startswith("binary") else single[name]
+                    self.assertEqual(loaded.get(sha), expected)
+                    self.assertEqual(git_module.patch_id(repo, sha), single[name])
+            self.assertIsNone(single["empty"])
+            present = [value for value in single.values() if value is not None]
+            self.assertGreaterEqual(len(present), 9)
+            self.assertEqual(len(present), len(set(present)))
+
+    def test_batched_patch_ids_support_sha256_commit_ids(self) -> None:
+        git_module = sys.modules[observatory.observation_for_commit.__module__]
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = Path(temporary) / "repo"
+            repo.mkdir()
+            run(repo, "git", "init", "--object-format=sha256", "-b", "main")
+            run(repo, "git", "config", "user.email", "observatory@example.invalid")
+            run(repo, "git", "config", "user.name", "Observatory Test")
+            write(repo / "graphics/render.cpp", "int value = 1;\n")
+            first = commit_all(repo, "base")
+            write(repo / "graphics/render.cpp", "int value = 2;\n")
+            second = commit_all(repo, "change")
+            self.assertEqual({len(first), len(second)}, {64})
+            git_module._patch_ids_by_commit.cache_clear()
+            git_module.load_patch_ids(repo, [first, second])
+            self.assertEqual(
+                git_module._patch_ids_by_commit(repo).get(second),
+                git_module._read_patch_id(repo, second),
+            )
+
+    def test_a_binary_patch_cannot_name_the_commit_of_another_patch_id(self) -> None:
+        git_module = sys.modules[observatory.observation_for_commit.__module__]
+        with tempfile.TemporaryDirectory() as temporary:
+            top = Path(temporary)
+            pulp, vellum, root = top / "pulp", top / "vellum-source", top / "state"
+            pulp_base, pulp_head = init_repo(pulp, "unmapped/pulp.cpp")
+            vellum_base, base = init_repo(vellum, "graphics/render.cpp")
+            make_state(root, pulp_base, vellum_base)
+            run(vellum, "git", "checkout", "-q", "-b", "side")
+            target = ""
+            for number in range(500):
+                write(vellum / "graphics/target.cpp", f"int target = {number};\n")
+                target = commit_all(vellum, f"side {number}")
+                if target.startswith("f"):
+                    break
+                run(vellum, "git", "reset", "-q", "--hard", base)
+            run(vellum, "git", "checkout", "-q", "main")
+            (vellum / "a.bin").write_bytes(binary_that_names(target))
+            write(vellum / "graphics/z.cpp", "int forged = 1;\n")
+            carrier = commit_all(vellum, "a binary file and a source file")
+            run(vellum, "git", "merge", "--no-edit", "side")
+            head = run(vellum, "git", "rev-parse", "HEAD")
+
+            # Controls: patch-id does read the last binary line as the target.
+            patch = subprocess.run(["git", "show", "--pretty=format:commit %H", "--binary", carrier],
+                                   cwd=vellum, capture_output=True, check=True).stdout
+            self.assertIn(f"\n{target}".encode(), patch)
+            rows = dict(reversed(row.split()) for row in subprocess.run(
+                ["git", "patch-id", "--stable"], cwd=vellum, input=patch, capture_output=True, check=True,
+            ).stdout.decode().splitlines())
+            self.assertEqual(set(rows), {carrier, target})
+            forged, honest = rows[target], git_module._read_patch_id(vellum, target)
+            self.assertNotEqual(forged, honest)
+
+            def check() -> None:
+                git_module._patch_ids_by_commit.cache_clear()
+                observatory.verify(
+                    root=root, pulp_repo=pulp, vellum_repo=vellum, git_base=None,
+                    allow_no_git_base=True, pulp_target=pulp_head, vellum_target=head,
+                )
+
+            observatory.reconcile(
+                root=root, pulp_repo=pulp, vellum_repo=vellum, pulp_target=pulp_head,
+                vellum_target=head, now_text="2026-10-11T00:00:00Z", write=True,
+            )
+            events = {event["source_commit"]: (path, event) for path, event in observatory.load_events(root)}
+            path, event = events[target]
+            self.assertEqual(event["patch_id"], honest)
+            self.assertEqual(events[carrier][1]["patch_id"], git_module._read_patch_id(vellum, carrier))
+            check()
+            write_json(path, {**event, "patch_id": forged})
+            with self.assertRaisesRegex(observatory.ObservatoryError, "patch_id"):
+                check()
+
+    def test_batched_patch_ids_fail_on_any_row_that_was_not_expected(self) -> None:
+        git_module = sys.modules[observatory.observation_for_commit.__module__]
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = Path(temporary) / "repo"
+            commits = list(init_repo(repo, "graphics/render.cpp"))
+            write(repo / "graphics/third.cpp", "int third = 1;\n")
+            commits.append(commit_all(repo, "third"))
+            read = git_module.git
+            identifier, zero, unknown = "a" * 40, "0" * 40, "b" * 40
+            first, second, third = commits
+
+            def load(rows: list[tuple[str, str]]) -> dict[str, str | None]:
+                git_module._patch_ids_by_commit.cache_clear()
+                answer = "\n".join(" ".join(row) for row in rows)
+                with mock.patch.object(git_module, "git", side_effect=lambda where, *args, **kwargs: (
+                        answer if args[0] == "patch-id" else read(where, *args, **kwargs))):
+                    git_module.load_patch_ids(repo, commits)
+                return dict(git_module._patch_ids_by_commit(repo))
+
+            # Control: the expected rows load, and a missing one is only absent.
+            self.assertEqual(set(load([(identifier, sha) for sha in commits])), set(commits))
+            self.assertEqual(set(load([(identifier, first), (identifier, third)])), {first, third})
+            for name, rows in {
+                "unknown commit": [(identifier, first), (identifier, unknown)],
+                "a commit twice": [(identifier, first), (identifier, first)],
+                "out of order": [(identifier, second), (identifier, first)],
+                "no commit first": [(identifier, zero), (identifier, first)],
+                "no commit after a commit that is no merge": [(identifier, first), (identifier, zero)],
+            }.items():
+                with self.subTest(rows=name), self.assertRaisesRegex(observatory.ObservatoryError, "patch-id returned"):
+                    load(rows)
+            git_module._patch_ids_by_commit.cache_clear()
+            show = git_module.git_bytes
+            with mock.patch.object(git_module, "git_bytes", side_effect=lambda *args, **kwargs: (
+                    show(*args, **kwargs).replace(b"commit " + second.encode(), b"commit " + unknown.encode()))):
+                with self.assertRaisesRegex(observatory.ObservatoryError, "git show returned an incomplete"):
+                    git_module.load_patch_ids(repo, commits)
+
+    def test_batched_patch_ids_cross_the_batch_boundary(self) -> None:
+        git_module = sys.modules[observatory.observation_for_commit.__module__]
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = Path(temporary) / "repo"
+            init_repo(repo, "graphics/render.cpp")
+            stream = "".join(
+                f"commit refs/heads/main\ncommitter T <t@example.invalid> {number} +0000\ndata 1\nx\n"
+                f"{'from refs/heads/main^0' + chr(10) if number == 1 else ''}"
+                f"M 100644 inline graphics/n.cpp\ndata {len(str(number))}\n{number}\n"
+                for number in range(1, 258))
+            subprocess.run(["git", "fast-import", "--quiet"], cwd=repo, input=stream.encode(), check=True)
+            commits = run(repo, "git", "rev-list", "--max-count=257", "main").splitlines()
+            self.assertEqual(len(commits), 257)
+            for size, batches in ((256, 1), (257, 2)):
+                with self.subTest(commits=size):
+                    git_module._patch_ids_by_commit.cache_clear()
+                    with mock.patch.object(subprocess, "run", side_effect=subprocess.run) as git_run, \
+                            mock.patch.object(subprocess, "Popen", wraps=subprocess.Popen) as git_popen:
+                        git_module.load_patch_ids(repo, commits[:size])
+                    names = [call.args[0][1] for call in git_run.call_args_list]
+                    names.extend(
+                        call.args[0][1] for call in git_popen.call_args_list
+                        if call.args[0][1] == "show"
+                    )
+                    self.assertEqual((names.count("show"), names.count("patch-id")), (batches, batches))
+                    loaded = git_module._patch_ids_by_commit(repo)
+                    self.assertEqual(set(loaded), set(commits[:size]))
+                    for sha in (commits[0], commits[255], commits[size - 1]):
+                        self.assertEqual(loaded[sha], git_module._read_patch_id(repo, sha))
+
+    def test_oversized_patch_batch_falls_back_without_retaining_output(self) -> None:
+        git_module = sys.modules[observatory.observation_for_commit.__module__]
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = Path(temporary) / "repo"
+            commits = list(init_repo(repo, "graphics/render.cpp"))
+            git_module._patch_ids_by_commit.cache_clear()
+            expected = {
+                commit: git_module._read_patch_id(repo, commit) for commit in commits
+            }
+            with mock.patch.object(git_module, "_MAX_PATCH_BATCH_BYTES", 1), mock.patch.object(
+                git_module, "git_bytes", wraps=git_module.git_bytes
+            ) as run_git:
+                git_module.load_patch_ids(repo, commits)
+            self.assertTrue(any(call.kwargs.get("max_output_bytes") == 1 for call in run_git.call_args_list))
+            self.assertEqual(
+                {commit: git_module._patch_ids_by_commit(repo).get(commit) for commit in commits},
+                expected,
+            )
+
+    def test_a_merge_event_with_a_cursor_that_is_no_commit_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            top = Path(temporary)
+            pulp, vellum, root = top / "pulp", top / "vellum-source", top / "state"
+            pulp_base, pulp_head = init_repo(pulp, "unmapped/pulp.cpp")
+            vellum_base, _ = init_repo(vellum, "graphics/render.cpp")
+            make_state(root, pulp_base, vellum_base)
+            run(vellum, "git", "checkout", "-q", "-b", "side")
+            write(vellum / "graphics/render.cpp", "int side = 1;\n")
+            commit_all(vellum, "side")
+            run(vellum, "git", "checkout", "-q", "main")
+            write(vellum / "graphics/render.cpp", "int main_side = 1;\n")
+            commit_all(vellum, "main")
+            subprocess.run(["git", "merge", "side"], cwd=vellum, capture_output=True, check=False)
+            write(vellum / "graphics/render.cpp", "int resolved = 1;\n")
+            head = commit_all(vellum, "merge side")
+            observatory.reconcile(
+                root=root, pulp_repo=pulp, vellum_repo=vellum, pulp_target=pulp_head,
+                vellum_target=head, now_text="2026-10-11T00:00:00Z", write=True,
+            )
+
+            def check() -> None:
+                observatory.verify(
+                    root=root, pulp_repo=pulp, vellum_repo=vellum, git_base=None,
+                    allow_no_git_base=True, pulp_target=pulp_head, vellum_target=head,
+                )
+
+            check()  # control
+            path, event = next((path, event) for path, event in observatory.load_events(root)
+                               if event["source_commit"] == head)
+            for cursor in ("1" * 40, run(vellum, "git", "rev-parse", "HEAD^{tree}")):
+                write_json(path, {**event, "scan_cursor": {**event["scan_cursor"], "from_commit": cursor}})
+                with self.subTest(cursor=cursor), self.assertRaisesRegex(
+                        observatory.ObservatoryError, "cannot compare Git ancestry"):
+                    check()
+
+    def test_a_merge_is_identical_only_to_a_parent_after_the_cursor(self) -> None:
+        git_module = sys.modules[observatory.observation_for_commit.__module__]
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = Path(temporary) / "repo"
+            base, first = init_repo(repo, "graphics/render.cpp")
+            run(repo, "git", "checkout", "-q", "-b", "side", base)
+            write(repo / "graphics/side.cpp", "int side = 1;\n")
+            commit_all(repo, "side")
+            run(repo, "git", "checkout", "-q", "main")
+            run(repo, "git", "merge", "-s", "ours", "--no-edit", "side")
+            merge = run(repo, "git", "rev-parse", "HEAD")
+            write(repo / "graphics/later.cpp", "int later = 1;\n")
+            later = commit_all(repo, "later")
+            self.assertEqual(git_module.tree_identical_scanned_parent(repo, merge, base), first)
+            # The parent has the merge's tree but is not after this cursor.
+            self.assertIsNone(git_module.tree_identical_scanned_parent(repo, merge, later))
+
+    def test_verify_does_not_start_more_git_processes_for_a_longer_history(self) -> None:
+        def grow(vellum: Path, start: int, count: int) -> None:
+            for index in range(start, start + count):
+                write(vellum / f"graphics/linear-{index}.cpp", f"int value = {index};\n")
+                commit_all(vellum, f"mapped {index}")
+                run(vellum, "git", "checkout", "-q", "-b", f"side-{index}")
+                write(vellum / f"docs/side-{index}.md", f"{index}\n")
+                commit_all(vellum, f"side {index}")
+                run(vellum, "git", "checkout", "-q", "main")
+                write(vellum / f"docs/main-{index}.md", f"{index}\n")
+                commit_all(vellum, f"main {index}")
+                run(vellum, "git", "merge", "--no-edit", f"side-{index}")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            top = Path(temporary)
+            pulp, vellum, root = top / "pulp", top / "vellum-source", top / "state"
+            pulp_base, pulp_head = init_repo(pulp, "unmapped/pulp.cpp")
+            vellum_base, _ = init_repo(vellum, "graphics/render.cpp")
+            make_state(root, pulp_base, vellum_base)
+            budgets = root / "product/budgets.yaml"
+            write(budgets, budgets.read_text().replace(
+                "maximum_pending_events: 20", "maximum_pending_events: 200"))
+            git_module = sys.modules[observatory.observation_for_commit.__module__]
+            counts, events = [], []
+            for start, count in ((0, 4), (4, 12)):
+                grow(vellum, start, count)
+                head = run(vellum, "git", "rev-parse", "HEAD")
+                observatory.reconcile(
+                    root=root, pulp_repo=pulp, vellum_repo=vellum, pulp_target=pulp_head,
+                    vellum_target=head, now_text="2026-10-11T00:00:00Z", write=True,
+                )
+                # A real run is a new process and starts without cached answers.
+                for name in ("_parents_by_commit", "_trees_by_commit", "_diffs_by_commit",
+                             "_patch_ids_by_commit", "_require_comparable", "tree_entries"):
+                    getattr(git_module, name).cache_clear()
+                with mock.patch.object(subprocess, "Popen", wraps=subprocess.Popen) as git_popen:
+                    observatory.verify(
+                        root=root, pulp_repo=pulp, vellum_repo=vellum, git_base=None,
+                        allow_no_git_base=True, pulp_target=pulp_head, vellum_target=head,
+                    )
+                counts.append(sum(call.args[0][0] == "git" for call in git_popen.call_args_list))
+                events.append(len(observatory.load_events(root)))
+            self.assertGreaterEqual(events[1] - events[0], 12)
+            self.assertEqual(counts[0], counts[1], f"git processes for {events} events")
+
+            path, event = observatory.load_events(root)[0]
+            write_json(path, {**event, "patch_id": "0" * 40})
+            with self.assertRaisesRegex(observatory.ObservatoryError, "patch_id"):
+                observatory.verify(
+                    root=root, pulp_repo=pulp, vellum_repo=vellum, git_base=None,
+                    allow_no_git_base=True, pulp_target=pulp_head, vellum_target=head,
+                )
 
     def test_the_receiver_records_no_event_for_a_covered_integration_merge(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

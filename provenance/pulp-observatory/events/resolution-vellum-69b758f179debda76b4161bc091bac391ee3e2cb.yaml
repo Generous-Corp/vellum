@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-69b758f179debda76b4161bc091bac391ee3e2cb",
+  "kind": "resolution",
+  "created_at": "2026-12-25T09:02:48Z",
+  "resolves": "vellum-69b758f179debda76b4161bc091bac391ee3e2cb",
+  "disposition": "framework-only",
+  "rationale": "Carries CSS font-style: italic through Vellum's own HTML import, scene and paragraph cache. It adds a field `italic`, false by default, to the public headers scene.hpp and paint_command.hpp of Vellum's graphics library. Pulp includes GPU headers of that library, such as dawn_bootstrap.hpp and skia_dawn_surface.hpp, but uses none of the scene or paint command types that gain the field. The default keeps existing code compiling unchanged. Pulp already has italic text: its importer reads the slant in core/view/src/design_import_native_common.cpp, and its paragraph cache key has a slant field. So there is nothing to port. Pulp search on 2026-12-25 at main c80dd75db7bfc2c840e638b82491932277683f59 (git grep -lwF over the whole tree): rendered_tree_materializer, PaintCommand, paint_command, text_paragraph, vellum/graphics/scene, vellum/graphics/paint_command return 0 files; control GpuSurface returns 185. Reason derived on 2026-12-25 from the commit and this search. Classified by the Vellum lead under the owner's general approval of 2026-12-25. Any later resolution overrides it.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "69b758f179debda76b4161bc091bac391ee3e2cb"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 5
+}

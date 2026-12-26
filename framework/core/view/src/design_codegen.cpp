@@ -2438,8 +2438,11 @@ static void emit_js_text_node(const NativeEmit& e) {
         ss << "], " << emit_js_number(node.text_layout_basis->width) << ", "
            << emit_js_string(node.text_layout_basis->resolved_face) << ", "
            << (browser_wrap_fallback ? "true" : "false");
-        if (const auto& m = node.text_layout_basis->line_metrics)
+        if (const auto& m = node.text_layout_basis->line_metrics) {
             ss << ", " << emit_js_number(m->ascent) << ", " << emit_js_number(m->descent);
+            if (captured_text_uses_css_grid(node))
+                ss << ", true";
+        }
         ss << ");\n";
     }
     // Cache eligibility and stale-cache fallback are separate. Even when a

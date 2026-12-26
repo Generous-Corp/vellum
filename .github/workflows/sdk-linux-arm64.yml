@@ -10,7 +10,9 @@ permissions:
 jobs:
   build-and-validate:
     name: Build and validate Linux ARM64 SDK
-    runs-on: ${{ fromJSON(vars.VELLUM_LINUX_ARM64_SDK_RUNS_ON_JSON || '["ubuntu-24.04-arm"]') }}
+    # The platform record names this hosted image; do not let a repository
+    # variable select an unverified runner.
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     permissions:
       actions: read
