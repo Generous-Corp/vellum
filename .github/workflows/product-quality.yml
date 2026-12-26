@@ -99,6 +99,23 @@ jobs:
         run: |
           python3 -I scripts/run_ci_lane.py --lane product-quality
 
+      - name: Fetch the pinned CHOC checkout for mirror parser tests
+        if: steps.reuse.outputs.run_id == ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          choc="$RUNNER_TEMP/choc"
+          git init --quiet "$choc"
+          git -C "$choc" fetch --quiet --depth 1 \
+            https://github.com/danielraffel/choc.git b586f33d1c9e8bee98c2b420a5b20bf525c3c7be
+          git -C "$choc" checkout --quiet --detach FETCH_HEAD
+          test "$(git -C "$choc" rev-parse HEAD)" = b586f33d1c9e8bee98c2b420a5b20bf525c3c7be
+          echo "VELLUM_TEST_CHOC_ROOT=$choc" >> "$GITHUB_ENV"
+
+      - name: Run the real CHOC JSON parser bounds regression
+        if: steps.reuse.outputs.run_id == ''
+        run: python3 -m unittest tools.mirror.test_mirror_package.ChocJsonInputBoundsTest.test_the_real_parser_enforces_input_length_and_nesting_bounds
+
       - name: Test Chromium capture modules
         if: steps.reuse.outputs.run_id == ''
         run: |
