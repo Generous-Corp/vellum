@@ -15,9 +15,15 @@ for a test only the GPU lane runs, or the list is empty or malformed, and
 `cheap` otherwise. A base without this flag exits 2, which the workflow reads as
 `early`. The merge group runs the full proof whatever this says.
 
+With --pr-mac it prints `no-mac` or `mac` for a pull request on the cheap lane:
+`no-mac` only when every changed path is on NO_MAC, whose files no Mac-only
+part of that lane reads, and `mac` otherwise. A base without this flag exits
+2, which the workflow reads as `mac`. It never applies to a merge group.
+
 In every mode a malformed list (an unterminated or empty record, text that is
 not UTF-8, a path with a leading `/` or an empty, `.` or `..` component) gets
-the conservative answer: `required`, or `early` with --early-proof.
+the conservative answer: `required`, `early` with --early-proof, or `mac` with
+--pr-mac.
 
 The proof is required unless every changed path is observatory evidence that
 nothing the proof runs reads: the cursor, the generated reports, and event
@@ -216,10 +222,76 @@ def early_proof(paths: list[str], classes_text: str | None) -> tuple[bool, str]:
     return False, f"none of the {len(paths)} changed paths needs a GPU adapter"
 
 
+# Paths whose change a pull request's Mac run is not needed for: their own tests
+# run in required Linux checks with no macOS case skipped, and no test that only
+# the Mac's cheap lane runs names them. Tests that only the merge group runs may.
+# The list is closed: a path that is not on it, a new directory included, takes
+# the Mac. test_classify_gpu_proof.py compares it with the CMake files, with
+# scripts/ci_lanes.json and with what the Mac-only test scripts import and name.
+# It does not follow indirect reads; the merge group's full proof covers those.
+NO_MAC = (
+    # By file type: a Mac-only audit reads every C and C++ file in the checkout.
+    re.compile(r"docs/.*\.(?:md|yaml)"),
+    re.compile(r"decisions/[^/]+\.(?:md|json)"),
+    # DEPENDENCIES, LICENSE and NOTICE feed the notices manifest, a native test.
+    re.compile(r"(?:AGENTS|CHANGELOG|README|RECONCILE)\.md"),
+    re.compile(r"provenance/pulp-observatory/(?:cursor\.json|reports/[^/]+\.(?:json|md)|events/[^/]+\.yaml)"),
+    re.compile(r"provenance/importers/[^/]+\.json"),
+    # No workflow and no shell script is here: vellum.ci-runner-policy, which the
+    # Mac and Linux both run, runs steps of many workflows with /bin/bash, and
+    # that is version 3.2 on a Mac.
+    # No file that asks which system it runs on is here, and nothing a test with
+    # cases for macOS alone imports: Linux skips those cases.
+    # Node-only capture and import code; its C++ and Python neighbours are not here.
+    re.compile(r"authoring/chromium/(?!browser-discovery\.js$).*\.m?js"),
+    re.compile(r"authoring/figma/.*\.m?js"),
+    re.compile(r"authoring/adapters/[^/]+\.js"),
+    re.compile(r"authoring/source-(?:detect|router)(?:\.test)?\.js"),
+    # Only the modules that neither the C++ generator nor the SwiftUI tests, which
+    # compile their output on a Mac, import; the package's fixtures, which native
+    # tests read, are not here either.
+    re.compile(r"packages/vellum-design-ir/package\.json"),
+    re.compile(r"packages/vellum-design-ir/(?:bin|scripts)/[^/]+\.m?js"),
+    re.compile(r"packages/vellum-design-ir/src/(?:(?:generate-js|jsx-lock|recognition-resolver)\.js|[^/]+\.d\.ts)"),
+    re.compile(r"packages/vellum-design-ir/test/(?!generate-(?:cpp|swiftui))[^/]+\.test\.js"),
+    re.compile(r"packages/vellum-design-ir/test/support/[^/]+\.js"),
+    # The CLI tests CMake does not register. The CLI's own modules are not here:
+    # native tests that skip on Linux run the command, which imports them.
+    re.compile(r"cli/tests/test_(?:web_backend|interaction_plan|chrome_selection|chrome_for_testing|"
+               r"contamination_scanner)\.py"),
+    re.compile(r"tools/visual/.*\.py"),
+    # Release and gate tooling that only Linux jobs and people run.
+    re.compile(r"scripts/(?:linux_arm64_release|release_dry_run|release_request|render_release_notes|"
+               r"pretag_checks|renderer_platform_evidence|select_sdk_release_platforms|gates_ci_coverage)\.py"),
+    re.compile(r"scripts/test_(?:ci_lanes|gates|gates_ci_coverage|linux_arm64_release|"
+               r"linux_arm64_sdk_workflow|parallel_unittest|pretag_checks|release_dry_run|release_request|"
+               r"renderer_platform_evidence|sdk_release_draft_lookup|sdk_release_evidence_retention)\.py"),
+)
+
+
+def pr_needs_mac(paths: list[str]) -> tuple[bool, str]:
+    """Return (needed, reason): whether a pull request on the cheap lane needs
+    a Mac at all. Every doubt needs one."""
+    if not paths:
+        return True, "no changed paths were supplied"
+    for path in paths:
+        if not canonical_path(path):
+            return True, f"unexpected path {path!r}"
+        if not any(rule.fullmatch(path) for rule in NO_MAC):
+            return True, f"{path} may be read by a test only the Mac runs"
+    return False, f"no Mac-only cheap-lane test reads any of the {len(paths)} changed paths"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--files0-from", type=Path)
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--pr-mac",
+        action="store_true",
+        help="print `no-mac` or `mac`: whether a pull request on the cheap lane needs a Mac",
+    )
+    mode.add_argument(
         "--early-proof",
         action="store_true",
         help="print `early` or `cheap`: whether a pull request should run the full proof now",
@@ -237,7 +309,12 @@ def main(argv: list[str] | None = None) -> int:
     if paths is None or not all(canonical_path(path) for path in paths):
         # A malformed list gets each mode's conservative answer.
         print("classify: the changed-path list is malformed", file=sys.stderr)
-        print("early" if args.early_proof else "required")
+        print("early" if args.early_proof else "mac" if args.pr_mac else "required")
+        return 0
+    if args.pr_mac:
+        needed, reason = pr_needs_mac(paths)
+        print(f"classify: {reason}", file=sys.stderr)
+        print("mac" if needed else "no-mac")
         return 0
     if args.early_proof:
         classes_text = None

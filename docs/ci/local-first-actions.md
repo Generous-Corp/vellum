@@ -330,6 +330,20 @@ full build, so this mode skips it. Unset, or any other value (the match is
 exact and case-sensitive), changes nothing. `VELLUM_PR_GPU_PROOF=full` still
 wins over this mode. To turn the mode off, delete `VELLUM_GPU_PR_GATING`.
 
+#### Defer pull-request Mac proof to the merge queue
+
+Set the repository variable `VELLUM_PR_MAC_SKIP` to `all` to report
+`gpu-macos-arm64` and `sterile-consumer` from Linux on first-party pull requests.
+With `on`, the skip is limited to the closed list in `scripts/classify_gpu_proof.py`
+and requires `VELLUM_GPU_PR_GATING=merge-queue` with `VELLUM_PR_GPU_PROOF` other
+than `full`. Add the `mac-proof` label and rerun the workflow to run the full
+Mac proof on that pull request. Forks keep their existing runner policy.
+
+The merge queue runs the full proof on the merged tree after a deferred run.
+A Mac-only fault can first surface in the queue and eject its merge group.
+The measured baseline was 6 failed runs out of 151. Unset
+`VELLUM_PR_MAC_SKIP` to roll back.
+
 ### Roll back
 
 Set the repository variable `VELLUM_PR_GPU_PROOF` to `full`. Every pull request

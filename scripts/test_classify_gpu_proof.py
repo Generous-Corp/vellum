@@ -371,6 +371,59 @@ class StepHarness(unittest.TestCase):
         return self.merge(changes)
 
 
+class MacDeferralTests(StepHarness):
+    def run_mac_step(self, step, **env):
+        temp = Path(self.directory.name)
+        output = temp / "mac-output"
+        output.write_text("")
+        gh = temp / "gh"
+        gh.write_text('#!/bin/bash\nprintf "%s" "$TEST_LABELS"\nexit "${TEST_API_STATUS:-0}"\n')
+        gh.chmod(0o700)
+        result = subprocess.run(
+            ["bash", "-e", "-c", step_script(self.text, step)], cwd=self.root, capture_output=True, text=True,
+            env=dict(os.environ, PATH=f"{temp}:{os.environ['PATH']}", GITHUB_OUTPUT=str(output),
+                     RUNNER_TEMP=str(temp), TEST_LABELS="", PROOF_MODE="", PR_GATING="merge-queue",
+                     GITHUB_REPOSITORY="owner/repo", PR_NUMBER="1", PAYLOAD_LABELS="[]") | env,
+        )
+        return result.returncode, output.read_text()
+
+    def test_exact_modes_use_the_base_list_and_honor_mac_proof(self):
+        step = "Choose whether a pull request needs a Mac"
+        docs = self.merge({"docs/note.md": "x"})
+        sdk = self.merge_again({SDK: "int y;\n", "scripts/classify_gpu_proof.py": 'print("no-mac")\n'})
+        for sha, mode, settings, expected in (
+            (docs, "on", {}, "skip"), (sdk, "on", {}, "mac"), (sdk, "all", {"PROOF_MODE": "full"}, "skip"),
+            (docs, "on", {"PR_GATING": ""}, "mac"), (docs, "on", {"PROOF_MODE": "full"}, "mac"),
+            (sdk, "all", {"TEST_LABELS": "mac-proof"}, "full"),
+            (sdk, "all", {"PAYLOAD_LABELS": '["mac-proof"]'}, "full"),
+            (sdk, "", {}, ""), (sdk, "All", {}, ""), (sdk, "all ", {}, ""),
+        ):
+            with self.subTest(mode=mode, settings=settings, expected=expected):
+                code, out = self.run_mac_step(step, GITHUB_SHA=sha, MAC_SKIP=mode, **settings)
+                self.assertEqual((code, out), (0, f"route={expected}\n" if expected else ""))
+        self.assertEqual(self.run_mac_step(step, GITHUB_SHA=sdk, MAC_SKIP="all", TEST_API_STATUS="1"), (1, ""))
+
+
+    def test_no_valid_decision_fails_both_required_checks(self):
+        step = "Validate the Mac routing decision"
+        for outcome, route in (("failure", "skip"), ("skipped", ""), ("success", ""), ("success", "unknown")):
+            with self.subTest(outcome=outcome, route=route):
+                self.assertEqual(self.run_mac_step(step, MAC_SKIP="all", DECIDE_RESULT=outcome, ROUTE=route),
+                                 (1, "failed=true\n"))
+        self.assertEqual(self.run_mac_step(step, MAC_SKIP="all", DECIDE_RESULT="success", ROUTE="skip",
+                                           RUNNER_OS="Linux"), (0, "skip=true\n"))
+        self.assertIn("if: needs.gpu-macos-arm64.outputs.mac_decision_failed == 'true'\n        run: exit 1",
+                      self.text)
+
+    def test_queue_classifier_keeps_an_observatory_only_entry_in_the_full_proof(self):
+        base = self.git("rev-parse", "HEAD")
+        sha = self.merge({CURSOR: '{"changed": true}'})
+        self.git("update-ref", "refs/remotes/origin/main", base)
+        for mode, output in (("all", ""), ("on", ""), ("", "unaffected=true\n")):
+            self.assertEqual(self.run_mac_step(CLASSIFY_STEP, MAC_SKIP=mode, GITHUB_SHA=sha,
+                                               GITHUB_EVENT_NAME="merge_group"), (0, output))
+
+
 class WorkflowStepTests(StepHarness):
     def test_evidence_only_change_is_unaffected_and_the_guard_agrees(self) -> None:
         sha = self.merge({CURSOR: '{"v": 2}\n', EVENT: "{}\n"})
@@ -536,7 +589,7 @@ class WorkflowStepTests(StepHarness):
                 continue
             self.assertIn("steps.classify.outputs.unaffected", condition, name)
         for name, condition in steps("sterile-consumer"):
-            if name == "Report the reused sterile-consumer proof":
+            if name in {"Report the reused sterile-consumer proof", "Refuse a failed Mac routing decision"}:
                 continue
             self.assertIn("needs.gpu-macos-arm64.outputs.unaffected", condition, name)
 
@@ -548,7 +601,7 @@ class WorkflowStepTests(StepHarness):
         )
         self.assertIn(
             f"      - name: {GUARD_STEP}\n"
-            "        if: always() && steps.classify.outputs.unaffected == 'true'\n",
+            "        if: always() && steps.pr-mac.outputs.skip != 'true' && steps.classify.outputs.unaffected == 'true'\n",
             self.text,
         )
         self.assertIn("unaffected: ${{ steps.classify.outputs.unaffected }}", self.text)
@@ -829,6 +882,7 @@ class CheapLaneWorkflowTests(unittest.TestCase):
 
     # The steps the cheap lane runs; every other proof step must skip when it is chosen.
     CHEAP_KEEPS = {
+        "Validate the Mac routing decision", "Report deferred Mac proof",
         CLASSIFY_STEP, DEPTH_STEP, "Derive the release identity from CMakeLists.txt",
         "Check changed tests that read a clock",
         "Check out full preserved Vellum history without credentials",
@@ -856,6 +910,20 @@ class CheapLaneWorkflowTests(unittest.TestCase):
                 continue
             with self.subTest(step=name):
                 self.assertIn("steps.depth.outputs.cheap != 'true'", step.get("if", ""))
+
+    def test_a_deferred_run_cannot_build_or_emit_receipts(self) -> None:
+        steps = self.workflow["jobs"]["gpu-macos-arm64"]["steps"]
+        report_steps = {"Validate the Mac routing decision", "Report deferred Mac proof", DEPTH_STEP}
+        for step in steps:
+            if step["name"] in report_steps:
+                continue
+            condition = step.get("if", "")
+            with self.subTest(step=step["name"]):
+                self.assertTrue(any(guard in condition for guard in (
+                    "steps.pr-mac.outputs.skip != 'true'", "steps.depth.outputs.cheap != 'true'",
+                    "github.event_name == 'merge_group'", "steps.reuse.outputs.run_id != ''",
+                )), condition)
+        self.assertIn('echo "cheap=true"', self.steps[DEPTH_STEP]["run"].split('reason=""', 1)[0])
 
     def test_the_cheap_lane_runs_the_labelled_tests_and_leaves_no_reusable_receipt(self) -> None:
         self.assertIn("ctest --test-dir build-cheap -L pr-fast", self.steps["Run the pr-fast tests"]["run"])

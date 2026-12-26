@@ -207,6 +207,10 @@ def check_run(
                 f"in attempt {job.get('run_attempt')}", candidate=run_id,
             )
 
+        if any(step.get("name") == "Report deferred Mac proof" and step.get("conclusion") == "success"
+               for step in job.get("steps") or []):
+            raise decline("pr_mac_deferred", f"run {run_id} deferred Mac proof to the queue", candidate=run_id)
+
     listing = guarded("list_artifacts", run_id, lambda: api(
         f"repos/{repository}/actions/runs/{run_id}/artifacts"
         f"?name={RECEIPT_ARTIFACT}&per_page=100"
@@ -325,6 +329,8 @@ def select(
             reasons.append(str(reason))
             if on_reason:
                 on_reason(decline_record(reason.candidate, reason.code, reason.operation))
+            if reason.code == "pr_mac_deferred":
+                raise
         except OperationFailed as failure:
             # Same outcome as any other unexpected error (the whole selection
             # ends and the caller runs the full proof); the record only keeps

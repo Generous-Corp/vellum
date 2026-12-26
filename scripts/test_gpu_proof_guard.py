@@ -88,6 +88,13 @@ class RetryTests(unittest.TestCase):
         self.assertTrue(outcome.startswith("declined: no failed job"), outcome)
         self.assertEqual(posted, [])
 
+    def test_a_deferred_pull_request_run_is_not_a_failed_gpu_proof(self) -> None:
+        jobs = [{"id": 1, "name": "gpu-macos-arm64", "conclusion": "failure", "steps": [
+            {"name": "Report deferred Mac proof", "conclusion": "success"},
+        ]}]
+        self.assertEqual(self.attempt(run(event="pull_request"), jobs, {"1": NETWORK}),
+                         ("declined: the pull request deferred Mac proof to the queue", []))
+
     def test_an_unreadable_log_is_not_evidence(self) -> None:
         jobs = [{"id": 1, "name": "gpu-macos-arm64", "conclusion": "failure", **FAILED_STEP}]
         outcome, posted = self.attempt(run(), jobs, {})
@@ -117,6 +124,25 @@ class AlarmTests(unittest.TestCase):
     def test_a_quiet_day_raises_nothing(self) -> None:
         queue = [queue_run(n, "success") for n in range(1, 12)] + [queue_run(20, "cancelled")]
         self.assertEqual(self.evaluate(queue)["alarms"], [])
+
+    def test_a_queue_failure_after_deferral_alarms_on_its_own(self) -> None:
+        head, group = "a" * 40, "b" * 40
+        queue = dict(queue_run(1, "failure"), head_sha=group)
+        run = {"id": 2, "run_attempt": 3, "path": guard.WORKFLOW_PATH, "head_sha": head,
+               "event": "pull_request", "head_repository": {"full_name": REPO}, "conclusion": "success"}
+        replies = {
+            f"repos/{REPO}/git/commits/{group}": {"parents": [{"sha": "c" * 40}, {"sha": head}]},
+            f"repos/{REPO}/actions/workflows/{guard.WORKFLOW_FILE}/runs"
+            f"?event=pull_request&status=success&head_sha={head}&per_page=1": {"workflow_runs": [run]},
+            f"repos/{REPO}/actions/runs/2/attempts/3/jobs?per_page=100": {"jobs": [
+                {"name": "gpu-macos-arm64", "steps": [{"name": "Report deferred Mac proof", "conclusion": "success"}]},
+            ]},
+        }
+        report = guard.evaluate([queue], [], lambda _: [],
+                                lambda row: guard.deferred_pr_for_group(replies.__getitem__, REPO, row))
+        self.assertEqual(report["alarms"], ["queue run 1 failed after Mac proof was deferred"])
+        run["head_repository"]["full_name"] = "fork/repo"
+        self.assertFalse(guard.deferred_pr_for_group(replies.__getitem__, REPO, queue))
 
     def test_more_than_one_ejection_a_day_alarms(self) -> None:
         queue = [queue_run(n, "success") for n in range(1, 40)]
@@ -333,6 +359,12 @@ class MainProofTests(unittest.TestCase):
         # The control: the bot's own dispatch is a backstop run, and its failure alarms.
         bot = main_run(5, "failure", hours_ago=1, event="workflow_dispatch")
         self.assertTrue(self.evaluate([green, bot])["alarms"])
+
+    def test_a_green_pull_request_cannot_clear_a_failed_main_proof(self) -> None:
+        report = self.evaluate([main_run(2, "success", hours_ago=1, event="pull_request"),
+                                main_run(1, "failure", hours_ago=2)])
+        self.assertEqual(report["latest_run"], 1)
+        self.assertTrue(report["alarms"])
 
     def test_the_issue_opens_comments_once_per_new_bad_run_and_closes_on_green(self) -> None:
         posts, patches = [], []
