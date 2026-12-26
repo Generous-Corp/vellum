@@ -40,19 +40,6 @@ regenerates with it. `scripts/build_sdk_artifact.py` builds both macOS SDKs with
 the same CMake: they come from different hosts, and the universal SDK needs
 their exported targets files to match.
 
-The Linux and Windows SDKs come from a second workflow,
-`sdk-desktop-release.yml`, that the same tag push starts.
-`DESKTOP_RELEASE_LEGS` in `scripts/sdk_target_profile.py` lists the four legs
-(`linux-x64`, `linux-arm64`, `windows-x64`, `windows-arm64`), and all four are disabled today,
-so a release carries none of them. `sdk-release.yml` reads that table at the
-tagged commit. For each enabled leg it waits up to three hours for the producer
-run, holds that run and its job to the tag, the commit and the runner, then
-validates the SDK on the same kind of runner. A leg that is missing, failed or
-late fails the release; it is never left out. A tagged table that has no row
-for a leg `main` enables fails it too; a disabled leg needs a row that says so.
-These legs publish the SDK archive and its two verification records, without the
-gpu-runtime and RmlUi archives.
-
 Only the bot's pull request can release: `release-tag.yml` re-derives the bump
 from main's history and tags nothing when the landed version differs from it in
 any way (a hand-set number, an extra hunk, a skipped version). To release a

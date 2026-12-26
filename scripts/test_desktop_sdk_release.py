@@ -19,6 +19,8 @@ import unittest
 from unittest import mock
 from zipfile import ZipFile
 
+import yaml
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import desktop_sdk_producer as producer
 import sdk_release_matrix as release
@@ -223,6 +225,16 @@ class ProducerRun(FakeApi):
         jobs = json.loads((self.temp / "desktop-run-jobs.json").read_text())
         self.assertEqual(len(jobs[0]["jobs"]), len(PLATFORMS))
         self.assertEqual(json.loads((self.temp / "desktop-run-attempts.json").read_text()), [jobs])
+
+    def test_a_partial_rerun_is_accepted_only_with_its_own_listing(self) -> None:
+        ran = producer_job("linux-x64")
+        copy = {**ran, "id": 60, "run_attempt": 2, "created_at": "2026-12-24T03:00:00Z"}
+        for listed, status in ((copy, 0), (ran, 1)):
+            with self.subTest(listed=listed["id"]):
+                self.answer_run(producer_run(run_attempt=2), ran)
+                self.answer(f"{RUNS}/jobs?per_page=100", [{"jobs": [listed]}])
+                self.answer(f"{RUNS}/attempts/2/jobs?per_page=100", [{"jobs": [copy]}])
+                self.assertEqual(self.command("verify-desktop-run", RELEASE_MATRIX=matrix_of("linux-x64")).returncode, status)
 
     def test_a_wrong_producer_is_refused_for_each_platform(self) -> None:
         for platform in PLATFORMS:
@@ -795,14 +807,21 @@ class Workflows(unittest.TestCase):
         self.assertLess(download.index("verify-desktop-run"), download.index("download-source"))
 
     def test_enabled_desktop_validation_prepares_dependencies_before_installed_validation(self) -> None:
-        before, journey, _ = FINALIZER.read_text().partition(
-            "- name: Rebuild trusted controls and run the complete installed journey")
-        self.assertTrue(journey)
-        for name, command in (("Prepare the Linux SDK check", 'install_linux_sdk_deps.sh "$RELEASE_PLATFORM" --validate'),
-                              ("Prepare the Windows SDK check", 'export-msvc --platform "$RELEASE_PLATFORM"'),
-                              ("Check the machine type of a desktop SDK", "desktop_sdk_producer.py check-architecture")):
+        steps = yaml.safe_load(FINALIZER.read_text())["jobs"]["validate-sdk-artifacts"]["steps"]
+        names = [step.get("name") for step in steps]
+        journey = names.index("Rebuild trusted controls and run the complete installed journey")
+        linux, windows = (f"startsWith(matrix.platform, '{system}-')" for system in ("linux", "windows"))
+        for name, condition, command in (
+                ("Prepare the Linux SDK check", linux, 'install_linux_sdk_deps.sh "$RELEASE_PLATFORM" --validate'),
+                ("Prepare the Windows SDK check", windows, 'export-msvc --platform "$RELEASE_PLATFORM"'),
+                ("Check the machine type of a desktop SDK", f"{linux} || {windows}", "producer.py check-architecture")):
             with self.subTest(name):
-                self.assertIn(command, before.partition(f"- name: {name}\n")[2].partition("- name:")[0])
+                step = steps[names.index(name, 0, journey)]
+                self.assertEqual((step.get("if"), step.get("continue-on-error")), (condition, None))
+                self.assertIn(command, step["run"])
+        self.assertNotIn("if", steps[journey])
+        self.assertRegex(steps[journey]["run"], r"linux-\*\|windows-\*\) python3 -I scripts/desktop_sdk_producer.py "
+                         r'check-machine --platform "\$RELEASE_PLATFORM" ;;[\s\S]*validate_installed_sdk')
 
 
 if __name__ == "__main__":

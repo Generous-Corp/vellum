@@ -310,17 +310,14 @@ def verify_desktop_run(root: Path, repository: str, tag: str, source: str, platf
     run = gh_json(f"repos/{repository}/actions/runs/{run_id}")
     pages = gh_json("--paginate", "--slurp", f"repos/{repository}/actions/runs/{run_id}/jobs?per_page=100")
     check_desktop_run(run, pages, run_id=run_id, tag=tag, source=source, platforms=platforms)
-    attempts = run_attempts(repository, run_id)
-    if (type(run.get("run_attempt")) is not int or run["run_attempt"] < 1
-            or len(attempts) != run["run_attempt"]):
-        raise ValueError("desktop producer run attempts disagree with its job history")
+    attempts = run_attempts(repository, run)
     for platform in platforms:
-        expected = newest_job(attempts, platform, run_id, source)
-        listed = [row for page in pages for row in page["jobs"] if row.get("name") == desktop_job(platform)]
-        if len(listed) != 1 or (type(listed[0].get("id")) is not int
-                                or listed[0]["id"] != expected["id"]
-                                or listed[0].get("run_attempt") != expected["run_attempt"]):
-            raise ValueError(f"{platform}: desktop run jobs disagree with its completed attempt")
+        newest_job(attempts, platform, run_id, source)
+        # The listing shows the newest attempt, which after a partial rerun holds a copy of the job that built the SDK.
+        current, newest = ([(row["id"], row["run_attempt"]) for page in listing for row in page["jobs"]
+                            if row["name"] == desktop_job(platform)] for listing in (pages, attempts[-1]))
+        if current != newest:
+            raise ValueError(f"{platform}: the job listing is not the one of attempt {len(attempts)}")
     for name, value in (("desktop-run.json", run), ("desktop-run-jobs.json", pages),
                         ("desktop-run-attempts.json", attempts)):
         (root / name).write_text(json.dumps(value, sort_keys=True) + "\n", encoding="utf-8")
@@ -1257,14 +1254,13 @@ def newest_job(attempts: object, platform: str, run_id: int, source: str) -> dic
     raise ValueError(f"{platform}: no attempt ran {name}")
 
 
-def run_attempts(repository: str, run_id: int) -> list:
+def run_attempts(repository: str, run: dict) -> list:
     """GitHub's job listing for every attempt of a run, oldest first."""
-    run = gh_json(f"repos/{repository}/actions/runs/{run_id}")
-    count = run.get("run_attempt") if isinstance(run, dict) else None
+    count = run.get("run_attempt")
     if not positive_count(count) or count > 99:
-        raise ValueError(f"run {run_id} has an unexpected attempt number")
+        raise ValueError(f"run {run['id']} has an unexpected attempt number")
     return [gh_json("--paginate", "--slurp",
-                    f"repos/{repository}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
+                    f"repos/{repository}/actions/runs/{run['id']}/attempts/{attempt}/jobs?per_page=100")
             for attempt in range(1, count + 1)]
 
 
