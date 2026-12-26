@@ -5,6 +5,7 @@
 #include <vellum/view/modal.hpp>
 #include <vellum/view/plugin_key_routing.hpp>
 #include <vellum/view/ui_components.hpp>
+#include <vellum/view/view_lifecycle.hpp>
 #include <vellum/view/script_event_dispatch.hpp>
 #include <vellum/view/accessibility.hpp>
 #include <vellum/view/text_accessibility.hpp>
@@ -139,7 +140,7 @@ void add_method(Class cls, SEL selector, const char* return_type, id block) {
 // Keeps an Objective-C receiver alive until the end of the enclosing scope. An
 // input method calls into plug-in code, which may close the editor and so
 // release the view's last owner; the method then returns through a view that
-// must still exist.
+// must still exist. The script and the views are kept as long (`EditorCallScope`).
 namespace {
 std::atomic<std::uint64_t> text_warms{0};
 std::atomic<std::uint64_t> host_classes{0};
@@ -155,6 +156,7 @@ struct ScopedKeepAlive {
     ~ScopedKeepAlive() { [object_ release]; }
     id object_;
 #endif
+    vellum::view::EditorCallScope call_;
     ScopedKeepAlive(const ScopedKeepAlive&) = delete;
     ScopedKeepAlive& operator=(const ScopedKeepAlive&) = delete;
 };
@@ -863,6 +865,7 @@ public:
             // drag motion is delivered by the stop, and the editor it reaches
             // may destroy this host: nothing below runs then.
             if (!stop_frame_link()) return;
+            if (!end_drag_session()) return;
             [view_ removeFromSuperview];
             // A new parent composites this layer from scratch: its first
             // frame goes out with the transaction that inserts it.
@@ -905,6 +908,7 @@ public:
         // this host from it.
         if (!stop_frame_link()) return;
         if (!remove_frame_clock()) return;
+        if (!end_drag_session()) return;
         [view_ removeFromSuperview];
     }
     // A repaint never goes through AppKit's invalidation: the view draws
@@ -1600,6 +1604,7 @@ public:
     // Callbacks may throw or destroy this host, as in run_queued_paint().
     void run_frame_tick(const std::shared_ptr<std::atomic<bool>>& alive, std::uint64_t generation,
                         double frame_time) {
+        const EditorCallScope call;
         frame_tick_queued_.store(false, std::memory_order_release);
         if (!frame_link_.is_open()) return;
 #if __has_feature(objc_arc)
@@ -1716,6 +1721,13 @@ private:
     }
     void mark_waiting_for_window(NSView* view) {
         objc_setAssociatedObject(view, &kPaintWaitsForWindowKey, @YES, OBJC_ASSOCIATION_RETAIN);
+    }
+    // Before the view leaves its superview. A hovered drop receiver is left
+    // here, and it may destroy this host: false then, and the caller returns.
+    bool end_drag_session() {
+        const std::shared_ptr<std::atomic<bool>> alive = alive_;
+        [view_ pulpEndDragSession];
+        return alive->load(std::memory_order_acquire);
     }
     bool has_design_viewport() const {
         return design_width_ > 0.0f && design_height_ > 0.0f;

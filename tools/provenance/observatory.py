@@ -66,6 +66,7 @@ if __package__:
         delta_paths,
         existing_objects,
         is_ancestor,
+        load_patch_ids,
         load_range_diffs,
         mapped_change,
         observation_for_commit,
@@ -135,6 +136,7 @@ else:
         delta_paths,
         existing_objects,
         is_ancestor,
+        load_patch_ids,
         load_range_diffs,
         mapped_change,
         observation_for_commit,
@@ -414,6 +416,7 @@ def coverage_gaps(
         scanned_commit_list = commits_between(repo, start, target)
         load_range_diffs(repo, scanned_commit_list)
         scanned_commits = set(scanned_commit_list)
+        load_patch_ids(repo, [c for c in scanned_commit_list if (repository, c) in observations])
         for commit in scanned_commit_list:
             probe = observation_for_commit(
                 source=source, repository=repository, repo=repo, commit=commit,

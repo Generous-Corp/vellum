@@ -658,7 +658,7 @@ void TextEditor::on_mouse_event(const MouseEvent& event) {
         return;
     }
     if (multi_line && event.is_wheel) {
-        scroll_offset_ = std::max(0.0f, scroll_offset_ + event.scroll_delta_y);
+        scroll_offset_ = std::max(0.0f, scroll_offset_ + event.scroll_pixels_y());
         return;
     }
     if (event.button == MouseButton::right && event.isPress()) {

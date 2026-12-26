@@ -15507,14 +15507,142 @@
       ],
       "source_commit": "f5bdc3f7ae0587d100de2a2787f0a284224f06b6",
       "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "platform",
+      "deadline": "2026-12-30T05:09:07Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "pending",
+      "event_id": "vellum-aa53e23d6b8b51efec1ee3b9d3c663c583d4a0b9",
+      "mapped_contracts": [
+        "capture-primitives",
+        "macos-shell"
+      ],
+      "source_commit": "aa53e23d6b8b51efec1ee3b9d3c663c583d4a0b9",
+      "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "platform",
+      "deadline": "2026-12-30T05:39:12Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "pending",
+      "event_id": "vellum-3eaf60e44c8e4ff4c5489e1a3ec68d0b875f568e",
+      "mapped_contracts": [
+        "capture-primitives",
+        "macos-shell"
+      ],
+      "source_commit": "3eaf60e44c8e4ff4c5489e1a3ec68d0b875f568e",
+      "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "platform",
+      "deadline": "2026-12-30T06:44:59Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "pending",
+      "event_id": "vellum-c6e3a11e51c7cf8feae4850e027fb9a201f155bb",
+      "mapped_contracts": [
+        "capture-primitives",
+        "macos-shell"
+      ],
+      "source_commit": "c6e3a11e51c7cf8feae4850e027fb9a201f155bb",
+      "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "platform",
+      "deadline": "2026-12-30T07:07:27Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "pending",
+      "event_id": "vellum-da5ece3f923f5ce4bfabc20bfd0272e609dff250",
+      "mapped_contracts": [
+        "capture-primitives",
+        "macos-shell"
+      ],
+      "source_commit": "da5ece3f923f5ce4bfabc20bfd0272e609dff250",
+      "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "platform",
+      "deadline": "2026-12-30T07:31:25Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "pending",
+      "event_id": "vellum-2fae7f9abb545701a9489df0b8cdb284d5fb7d5a",
+      "mapped_contracts": [
+        "capture-primitives",
+        "macos-shell"
+      ],
+      "source_commit": "2fae7f9abb545701a9489df0b8cdb284d5fb7d5a",
+      "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "platform",
+      "deadline": "2026-12-30T07:31:25Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "pending",
+      "event_id": "vellum-9b566b23830f24582d20306456fb45138f08ec8c",
+      "mapped_contracts": [
+        "capture-primitives",
+        "macos-shell"
+      ],
+      "source_commit": "9b566b23830f24582d20306456fb45138f08ec8c",
+      "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "test",
+      "deadline": "2027-01-02T10:01:26Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "pending",
+      "event_id": "vellum-3d3397b6126444edf6f0e6856f5334de6dcab733",
+      "mapped_contracts": [
+        "retained-ui-kernel"
+      ],
+      "source_commit": "3d3397b6126444edf6f0e6856f5334de6dcab733",
+      "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "test",
+      "deadline": "2027-01-02T10:30:20Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "pending",
+      "event_id": "vellum-770a9010437c68e6ac6ef78c05e754b0cb0536cf",
+      "mapped_contracts": [
+        "retained-ui-kernel"
+      ],
+      "source_commit": "770a9010437c68e6ac6ef78c05e754b0cb0536cf",
+      "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "platform",
+      "deadline": "2026-12-30T10:57:46Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "pending",
+      "event_id": "vellum-a11ac547918049698a184494a9f4119bed812800",
+      "mapped_contracts": [
+        "capture-primitives",
+        "macos-shell"
+      ],
+      "source_commit": "a11ac547918049698a184494a9f4119bed812800",
+      "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "platform",
+      "deadline": "2026-12-30T10:57:46Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "pending",
+      "event_id": "vellum-ec0391acdb1cc58c6f91608d978441372496e3e6",
+      "mapped_contracts": [
+        "capture-primitives",
+        "macos-shell"
+      ],
+      "source_commit": "ec0391acdb1cc58c6f91608d978441372496e3e6",
+      "source_repository": "Generous-Corp/vellum"
     }
   ],
-  "generated_at": "2026-12-25T17:15:34Z",
+  "generated_at": "2026-12-26T12:59:28Z",
   "health": "pass",
-  "maximum_pending_age_days": 0.0,
+  "maximum_pending_age_days": 0.327,
   "observatory_effort_percent": 0.0,
   "overdue": 0,
-  "pending": 0,
+  "pending": 10,
   "release_blockers": [],
   "repeated_generic_fixes": {},
   "schema_version": 2,
