@@ -50,30 +50,42 @@ MACOS_CHANGES = {
         "Plug-ins built with Pulp get these fixes with the Pulp release that contains this version.",
     ),
 }
+_MACOS_LIMITS = (
+    "`pulp ship` in Pulp v1.309.0 still refuses a plug-in with a scripted editor (`UI_SCRIPT`), because of a "
+    "development hook in Pulp's own code. That needs a newer Pulp release.",
+    "Two plug-ins that both use older, different Vellum versions still have the problem described above until they "
+    "are rebuilt.",
+    "Different Vellum versions in one host were tested with small test plug-ins and with AU plug-ins, not with VST3 "
+    "or CLAP. They were not tested in a DAW, on an Intel Mac or with editors built with RmlUi. Intel plug-ins were "
+    "tested only under Rosetta and only beside v0.2.12.",
+    "If the GPU hangs while an editor closes, the host can freeze until the system resets the GPU "
+    "([issue 1585](https://github.com/Generous-Corp/vellum/issues/1585)).",
+    "Do not close an editor or a window from inside one of its own callbacks: the program can crash. Close it "
+    "after the callback has returned.",
+    "If the host resizes the editor's `NSView` itself, the editor keeps its old size and `set_resize_callback()` "
+    "is not called. Call `set_size()`.",
+    "`PluginViewHost::set_idle_callback()` does nothing. Use your own timer for periodic work.",
+    "Mouse-move events that a program sends through `-[NSWindow sendEvent:]` do not reach an editor unless the "
+    "window sets `acceptsMouseMovedEvents`. Real pointer movement is not affected.",
+    "On a canvas that cannot run shaders, a knob or fader that uses one is drawn on a solid block.",
+    "A style changed only in `onParamChanged()`, `bindEvents()` or `setTimeout()` appears only when something else causes a "
+    "repaint.",
+    "A script that reads an asset, a font or a stored value at its top level opens, but cannot be reloaded.",
+    "A hidden editor keeps GPU memory it no longer needs until it is destroyed, and a closed `WindowHost` window stays in memory "
+    "until the process ends.",
+)
 MACOS_LIMITS = {
-    "v0.2.13": (
-        "`pulp ship` in Pulp v1.309.0 still refuses a plug-in with a scripted editor (`UI_SCRIPT`), because of a "
-        "development hook in Pulp's own code. That needs a newer Pulp release.",
-        "Two plug-ins that both use older, different Vellum versions still have the problem described above until they "
-        "are rebuilt.",
-        "Different Vellum versions in one host were tested with small test plug-ins and with AU plug-ins, not with VST3 "
-        "or CLAP. They were not tested in a DAW, on an Intel Mac or with editors built with RmlUi. Intel plug-ins were "
-        "tested only under Rosetta and only beside v0.2.12.",
-        "If the GPU hangs while an editor closes, the host can freeze until the system resets the GPU "
-        "([issue 1585](https://github.com/Generous-Corp/vellum/issues/1585)).",
-        "Do not close an editor or a window from inside one of its own callbacks: the program can crash. Close it "
-        "after the callback has returned.",
-        "If the host resizes the editor's `NSView` itself, the editor keeps its old size and `set_resize_callback()` "
-        "is not called. Call `set_size()`.",
-        "`PluginViewHost::set_idle_callback()` does nothing. Use your own timer for periodic work.",
-        "Mouse-move events that a program sends through `-[NSWindow sendEvent:]` do not reach an editor unless the "
-        "window sets `acceptsMouseMovedEvents`. Real pointer movement is not affected.",
-        "On a canvas that cannot run shaders, a knob or fader that uses one is drawn on a solid block.",
-        "A style changed only in `onParamChanged()`, `bindEvents()` or `setTimeout()` appears only when something else causes a "
-        "repaint.",
-        "A script that reads an asset, a font or a stored value at its top level opens, but cannot be reloaded.",
-        "A hidden editor keeps GPU memory it no longer needs until it is destroyed, and a closed `WindowHost` window stays in memory "
-        "until the process ends.",
+    # v0.2.14 inherits v0.2.13's waiver terms and the same verified macOS
+    # limitations. Keep both exact tags so a retry renders each release's
+    # published notes identically.
+    "v0.2.13": _MACOS_LIMITS,
+    # This release has no "Fixed on macOS" section, so spell out the
+    # compatibility limitation instead of referring to text from v0.2.13.
+    "v0.2.14": (
+        _MACOS_LIMITS[0],
+        "Two plug-ins that use older, different Vellum versions can mix up each other's graphics code in one host "
+        "until they are rebuilt with this release.",
+        *_MACOS_LIMITS[2:],
     ),
 }
 PACKAGES = (
