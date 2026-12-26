@@ -121,7 +121,9 @@ struct FileDragRequest {
 // platform is unsupported, the handle is null, there are no files, or there is
 // no active mouse event to anchor the drag. Implemented per-platform alongside
 // register_drop_target (macOS, Windows, and Linux/X11 today; a no-op stub
-// elsewhere).
+// elsewhere). On iOS it always returns false: an app window cannot drag files
+// out. The iOS plug-in editor host overrides PluginViewHost::start_file_drag()
+// instead, and the drag starts from the user's next lift gesture.
 bool begin_file_drag(void* native_view, const FileDragRequest& request);
 
 // Process-global outbound file-drag backend for HOSTLESS platforms — Android,

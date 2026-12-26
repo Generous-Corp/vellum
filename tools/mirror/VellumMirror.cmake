@@ -463,6 +463,7 @@ if(TARGET pulp-view-core AND APPLE)
         target_sources(pulp-view-core PRIVATE
             "${PROJECT_SOURCE_DIR}/framework/core/view/platform/ios/ios_accessibility_bridge.mm"
             "${PROJECT_SOURCE_DIR}/framework/core/view/platform/ios/ios_editor_surface_host.mm"
+            "${PROJECT_SOURCE_DIR}/framework/core/view/platform/ios/ios_touch_view.mm"
             "${PROJECT_SOURCE_DIR}/framework/core/view/platform/ios/ios_window_surface_host.mm")
     else()
         target_sources(pulp-view-core PRIVATE
