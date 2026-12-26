@@ -82,4 +82,11 @@
 - (BOOL)reconcileStationaryHover;
 @end
 
+// Implemented with the drag destination methods in drag_drop_mac.mm. A host
+// that drops its root view without moving the view out of its window calls this
+// first, while the tree is still there to leave a hovered drop receiver.
+@interface VellumMirrorView (PulpDragSession)
+- (void)pulpEndDragSession;
+@end
+
 #endif

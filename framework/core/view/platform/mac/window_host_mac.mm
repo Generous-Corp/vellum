@@ -169,6 +169,9 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 // guaranteed no-ops and the AppKit animation timer can no longer tick the host's
 // FrameClock after it is freed.
 - (void)prepareForTeardown {
+    // While the tree is still alive: a hovered drop receiver is left now, not
+    // when a torn-down view later leaves its window.
+    [self pulpEndDragSession];
     [self.animationTimer invalidate];
     self.animationTimer = nil;
     self.frameClock = nullptr;
@@ -1512,6 +1515,9 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
     // Belt-and-suspenders: even if a host teardown path forgot
     // to call -prepareForTeardown, cancel any still-queued deferred-click
     // blocks here so a dangling block can never outlive this view.
+    // Nothing says the tree is still alive this late, so no drop receiver is
+    // called from here: the drag session is only forgotten.
+    self.rootView = nullptr;
     [self prepareForTeardown];
 #if !__has_feature(objc_arc)
     // This file is compiled without ARC, so the retained and copied
