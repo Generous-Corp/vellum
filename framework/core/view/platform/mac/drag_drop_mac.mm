@@ -1,4 +1,5 @@
 #include <vellum/view/drag_drop.hpp>
+#include <vellum/view/view_lifecycle.hpp>
 
 #ifdef __APPLE__
 #import <Cocoa/Cocoa.h>
@@ -66,22 +67,54 @@ static std::unordered_map<void*, vellum::view::DropTarget*> g_drop_targets;
     return [self draggingUpdated:sender];
 }
 
+// A receiver's callbacks may close the editor, so every method that runs one
+// keeps the view alive until it returns. A plug-in editor draws only when asked,
+// so a change of hovered receiver asks for a frame; a still hover does not.
 - (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender {
     if (!self.rootView) return NSDragOperationNone;
+    CFAutorelease(CFRetain((__bridge CFTypeRef)self));
     @autoreleasepool {
-        auto& session = vellum::view::mac_drag_session((__bridge void*)self);
+        const vellum::view::EditorCallScope call;
+        auto session = vellum::view::mac_drag_session((__bridge void*)self);
         auto data = vellum::view::extract_drop_data(sender);
+        const auto* hovered = session->hover;
         bool accepted = vellum::view::dispatch_drag_enter(
-            *self.rootView, session, data, [self pulpDropPoint:sender]);
+            *self.rootView, *session, data, [self pulpDropPoint:sender]);
+        if (session->hover != hovered) [self setNeedsDisplay:YES];
         return accepted ? NSDragOperationCopy : NSDragOperationNone;
     }
 }
 
 - (void)draggingExited:(id<NSDraggingInfo>)sender {
+    const vellum::view::EditorCallScope call;
     (void)sender;
     if (!self.rootView) return;
-    vellum::view::dispatch_drag_exit(
-        *self.rootView, vellum::view::mac_drag_session((__bridge void*)self));
+    CFAutorelease(CFRetain((__bridge CFTypeRef)self));
+    auto session = vellum::view::mac_drag_session((__bridge void*)self);
+    const bool hovered = session->hover != nullptr;
+    vellum::view::dispatch_drag_exit(*self.rootView, *session);
+    if (hovered) [self setNeedsDisplay:YES];
+}
+
+// Leave the hovered receiver and forget the session: for a view whose drag can
+// no longer end through -draggingExited: or -performDragOperation:.
+- (void)pulpEndDragSession {
+    const vellum::view::EditorCallScope call;
+    auto& sessions = vellum::view::mac_drag_sessions();
+    const auto found = sessions.find((__bridge const void*)self);
+    if (found == sessions.end()) return;
+    const auto session = found->second;
+    sessions.erase(found);
+    if (!self.rootView) return;
+    CFAutorelease(CFRetain((__bridge CFTypeRef)self));
+    const bool hovered = session->hover != nullptr;
+    vellum::view::dispatch_drag_exit(*self.rootView, *session);
+    if (hovered) [self setNeedsDisplay:YES];
+}
+
+- (void)viewWillMoveToWindow:(NSWindow*)window {
+    [super viewWillMoveToWindow:window];
+    if (self.window && window != self.window) [self pulpEndDragSession];
 }
 
 - (BOOL)prepareForDragOperation:(id<NSDraggingInfo>)sender {
@@ -91,13 +124,16 @@ static std::unordered_map<void*, vellum::view::DropTarget*> g_drop_targets;
 
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
     if (!self.rootView) return NO;
+    CFAutorelease(CFRetain((__bridge CFTypeRef)self));
     @autoreleasepool {
-        auto& session = vellum::view::mac_drag_session((__bridge void*)self);
+        const vellum::view::EditorCallScope call;
+        auto session = vellum::view::mac_drag_session((__bridge void*)self);
         auto data = vellum::view::extract_drop_data(sender);
-        return vellum::view::dispatch_drop(*self.rootView, session, data,
-                                         [self pulpDropPoint:sender])
-                   ? YES
-                   : NO;
+        const bool hovered = session->hover != nullptr;
+        const bool dropped = vellum::view::dispatch_drop(
+            *self.rootView, *session, data, [self pulpDropPoint:sender]);
+        if (dropped || hovered) [self setNeedsDisplay:YES];
+        return dropped ? YES : NO;
     }
 }
 

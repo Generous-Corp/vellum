@@ -1829,7 +1829,7 @@ bool View::handle_scroll_wheel(const MouseEvent& event) {
     // Having range, it consumes the tick even when the offset is already
     // clamped at an edge — letting an edge tick fall through would scroll an
     // ancestor instead, which is not what a browser does here.
-    scroll_offset_by(event.scroll_delta_x, event.scroll_delta_y);
+    scroll_offset_by(event.scroll_pixels_x(), event.scroll_pixels_y());
     return true;
 }
 

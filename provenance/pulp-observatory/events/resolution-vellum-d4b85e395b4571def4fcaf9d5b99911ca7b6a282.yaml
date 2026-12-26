@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-d4b85e395b4571def4fcaf9d5b99911ca7b6a282",
+  "kind": "resolution",
+  "created_at": "2026-12-25T09:02:49Z",
+  "resolves": "vellum-d4b85e395b4571def4fcaf9d5b99911ca7b6a282",
+  "disposition": "superseded",
+  "rationale": "Merge of main (a8362fea46ba47173b6ee43e4aee556a5ca08a04) into the italic text branch. `git show --remerge-diff` shows conflicts in four files, one of them mapped, apps/app-host/test_html_import_geometry.py; each resolution keeps the lines of both sides and adds none. The mapped content is covered by the events of the merged commits: 69b758f17 (framework-only) and 51335c10c (not-applicable), both classified with this one, and ac84f7ac4 (framework-only). Reason derived on 2026-12-25 from the commit. Classified by the Vellum lead under the owner's general approval of 2026-12-25. Any later resolution overrides it.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "d4b85e395b4571def4fcaf9d5b99911ca7b6a282"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 5
+}

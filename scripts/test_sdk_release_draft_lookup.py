@@ -428,6 +428,60 @@ class ReleaseNotesTest(unittest.TestCase):
     }
     DOWNLOAD_BASE = f"https://github.com/{REPOSITORY}/releases/download/v0.2.8"
 
+    def test_the_windows_limits_appear_only_with_an_archive_that_carries_skia_or_dawn(self) -> None:
+        limit = "Known limits on Windows"
+        self.assertNotIn(limit, release_notes.render(self.REPOSITORY, "v0.2.8", self.DARWIN_ASSETS))
+        self.assertNotIn(limit, release_notes.render(
+            self.REPOSITORY, "v0.2.8", {"vellum-rmlui-sdk-0.2.8-windows-x64.zip"}))
+        for name in ("vellum-sdk-0.2.8-windows-x64.zip", "vellum-sdk-0.2.8-windows-arm64.zip",
+                     "vellum-gpu-runtime-0.2.8-windows-x64.tar.gz"):
+            with self.subTest(name=name):
+                notes = release_notes.render(self.REPOSITORY, "v0.2.8", {name})
+                self.assertIn(limit, notes)
+                self.assertIn("do not go on using Skia or Dawn", notes)
+
+    def test_the_macos_fixes_and_limits_belong_to_one_release(self) -> None:
+        headings = ("Fixed on macOS:", "Known limits on macOS:")
+
+        def notes(tag: str, names: set[str]) -> str:
+            return release_notes.render(self.REPOSITORY, tag, {name.replace("0.2.8", tag[1:]) for name in names})
+
+        shipped = notes("v0.2.13", self.DARWIN_ASSETS)
+        for text in (*headings, "built with this release no longer do this", "not with VST3 or CLAP",
+                     "tested only under Rosetta", "issues/1585"):
+            self.assertEqual(shipped.count(text), 1, text)
+        # A published release's notes must render again without a change, and
+        # v0.2.14 must carry the inherited macOS limits even when Linux assets
+        # are present in the same release.
+        for heading in headings:
+            self.assertNotIn(heading, notes("v0.2.12", self.DARWIN_ASSETS))
+        v0214_assets = self.DARWIN_ASSETS | {
+            "vellum-sdk-0.2.8-linux-x64.tar.gz",
+            "vellum-sdk-0.2.8-linux-arm64.tar.gz",
+        }
+        shipped_v0214 = notes("v0.2.14", v0214_assets)
+        for text in ("Known limits on macOS:", "pulp ship", "can mix up each other's graphics code", "not with VST3 or CLAP", "issues/1585",
+                     "Linux toolchain floor not declared"):
+            self.assertIn(text, shipped_v0214, text)
+        self.assertNotIn(headings[1], notes("v0.2.13", {"vellum-sdk-0.2.8-linux-x64.tar.gz"}))
+
+    def test_a_release_without_a_parity_record_says_so(self) -> None:
+        sys.path.insert(0, str(ROOT / "tools/provenance"))
+        self.addCleanup(sys.path.remove, str(ROOT / "tools/provenance"))
+        from verify_authority_expansion import MIRROR_PROMOTION_RELEASE_TAGS
+
+        # The notes of v0.2.12 and older are published and stay as they are.
+        def version(tag: str) -> tuple[int, ...]:
+            return tuple(int(part) for part in tag[1:].split("."))
+
+        self.assertEqual(release_notes.NO_PARITY_CLAIM,
+                         {tag for tag in MIRROR_PROMOTION_RELEASE_TAGS if version(tag) > (0, 2, 12)})
+        disclaimer = "This release does not claim that Vellum matches Pulp's own UI"
+        for tag, stated in (("v0.2.13", True), ("v0.2.14", True), ("v0.2.15", False)):
+            with self.subTest(tag=tag):
+                assets = {name.replace("0.2.8", tag[1:]) for name in self.DARWIN_ASSETS}
+                self.assertEqual(disclaimer in release_notes.render(self.REPOSITORY, tag, assets), stated)
+
     def test_six_platform_matrix_links_only_the_final_allowlist(self) -> None:
         import sdk_release_matrix as matrix
 

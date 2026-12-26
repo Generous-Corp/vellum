@@ -205,8 +205,8 @@ if ($LocalRoot) {
         $localMetadata = @'
 {
   "schema": "vellum.sdk-artifact.v1",
-  "framework_version": "0.2.12",
-  "cli_version": "0.2.12",
+  "framework_version": "0.2.13",
+  "cli_version": "0.2.13",
   "cli_api": 1,
   "source_commit": null,
   "target": "local-development",
@@ -235,7 +235,7 @@ if ($LocalRoot) {
   "verified": false,
   "artifact": null,
   "artifact_sha256": null,
-  "framework_version": "0.2.12",
+  "framework_version": "0.2.13",
   "target": "local-development",
   "source_commit": null
 }

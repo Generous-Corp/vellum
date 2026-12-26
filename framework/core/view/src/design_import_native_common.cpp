@@ -2360,7 +2360,7 @@ std::unique_ptr<View> make_widget(const IRNode& node,
                     node.text_layout_basis->resolved_face,
                     wrap_on_cache_miss);
                 if (const auto& m = node.text_layout_basis->line_metrics)
-                    label->set_cached_line_metrics(*m);
+                    label->set_cached_line_metrics(*m, captured_text_uses_css_grid(node));
                 if (!explicit_nowrap && node.text_line_boxes.size() > 1)
                     label->set_multi_line(true);
             }

@@ -5,7 +5,11 @@
 
 #include "gpu_proc_installer_registry.hpp"
 
+#include "detail/editor_dawn_procs.hpp"
 #include "detail/log.hpp"
+
+#include <mutex>
+#include <string>
 
 namespace gpu_runtime {
 
@@ -54,6 +58,33 @@ bool set_dawn_proc_installer(const DawnProcInstaller& installer, std::string* er
 
 bool ensure_dawn_procs(std::string* error) {
     return registry().ensure(error);
+}
+
+bool dawn_proc_installer_is_registered() {
+    return registry().has_host_installer();
+}
+
+bool ensure_editor_dawn_procs(std::string* error) {
+#if defined(GPU_RUNTIME_HOST_OWNS_DAWN_PROCS)
+    // One editor decides at a time: the coordinator refuses a registration made
+    // while another is running.
+    static std::mutex mutex;
+    std::lock_guard lock(mutex);
+    std::string reason;
+    if (ensure_dawn_procs(&reason))
+        return true;
+    std::string refusal;
+    if (dawn_bootstrap_was_refused(&refusal))
+        reason = "a Dawn bootstrap was refused: " + refusal;
+    else if (!registry().has_host_installer() &&
+             register_native_dawn_bootstrap({}, &reason) && ensure_dawn_procs(&reason))
+        return true;
+    if (error != nullptr)
+        *error = std::move(reason);
+    return false;
+#else
+    return ensure_dawn_procs(error);
+#endif
 }
 
 } // namespace gpu_runtime

@@ -3,7 +3,8 @@
 
 namespace vellum::view {
 
-void FrameClock::tick(float dt) {
+bool FrameClock::tick(float dt) {
+    const auto alive = liveness_token();
     if (dt < 0) dt = 0;
     dt_ = dt;
     time_ += dt;
@@ -19,6 +20,8 @@ void FrameClock::tick(float dt) {
         const int id = subscribers_[i].id;
         auto callback = subscribers_[i].callback;
         const bool keep = callback(dt);
+        if (alive.expired())
+            return false;
 
         auto it = std::find_if(subscribers_.begin(), subscribers_.end(),
             [id](const Subscriber& s) { return s.id == id; });
@@ -32,6 +35,7 @@ void FrameClock::tick(float dt) {
         std::remove_if(subscribers_.begin(), subscribers_.end(),
             [](const Subscriber& s) { return !s.active; }),
         subscribers_.end());
+    return true;
 }
 
 int FrameClock::subscribe(std::function<bool(float dt)> callback) {
@@ -78,7 +82,8 @@ bool FrameClock::has_activity_subscribers() const {
     return false;
 }
 
-void FrameClock::pump_activity(float dt) {
+bool FrameClock::pump_activity(float dt) {
+    const auto alive = liveness_token();
     if (dt < 0) dt = 0;
 
     // Re-entrancy-safe like tick(): snapshot the count, re-find by id (a callback
@@ -89,6 +94,8 @@ void FrameClock::pump_activity(float dt) {
         const int id = activity_subscribers_[i].id;
         auto callback = activity_subscribers_[i].callback;
         callback(dt);
+        if (alive.expired())
+            return false;
         // The callback may have marked this id inactive; nothing else to do.
         (void)id;
     }
@@ -97,6 +104,7 @@ void FrameClock::pump_activity(float dt) {
         std::remove_if(activity_subscribers_.begin(), activity_subscribers_.end(),
             [](const ActivitySubscriber& s) { return !s.active; }),
         activity_subscribers_.end());
+    return true;
 }
 
 void FrameClock::reset() {

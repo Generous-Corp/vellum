@@ -56,6 +56,14 @@ class SharedExceptionTypeinfoTest(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertFalse(check.is_local_std_typeinfo(name))
 
+    def test_libstdcxx_make_shared_tag_is_not_an_exception(self) -> None:
+        tag = "_ZTSSt19_Sp_make_shared_tag V 28879c8 18\n"
+        self.assertEqual(check.posix_definitions(tag), [])
+        # A real exception of the same length beside it is still found.
+        listing = tag + "_ZTISt19bad_optional_access V 12d8 18\n"
+        self.assertEqual([line.split()[0] for line in check.posix_definitions(listing)],
+                         ["_ZTISt19bad_optional_access"])
+
     def test_posix_listing(self) -> None:
         listing = "_ZTISt9exception V 12d8 10\n_ZTISt11logic_error U\n_ZTSSt9bad_alloc R f10 12\n"
         self.assertEqual([line.split()[0] for line in check.posix_definitions(listing)],
