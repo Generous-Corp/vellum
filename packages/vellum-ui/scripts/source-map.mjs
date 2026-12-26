@@ -175,9 +175,15 @@ const SDK_INSTALL_PATH_COMMENT = new RegExp(
     `^([ \\t]*)//[ ]${LINE_BODY}[\\\\/]vellum-installs[\\\\/]${LINE_BODY}(?=\\r?$)`,
     'gm',
 );
+const SDK_SOURCE_CHECKOUT_COMMENT = new RegExp(
+    `^([ \\t]*)//[ ]${LINE_BODY}[\\\\/]packages[\\\\/]vellum-ui[\\\\/]src[\\\\/]${LINE_BODY}(?=\\r?$)`,
+    'gm',
+);
 
 export function blankSdkInstallPathComments(bundle) {
-    return bundle.replace(SDK_INSTALL_PATH_COMMENT, '$1');
+    return bundle
+        .replace(SDK_INSTALL_PATH_COMMENT, '$1')
+        .replace(SDK_SOURCE_CHECKOUT_COMMENT, '$1');
 }
 
 export function runtimeFooter(map) {

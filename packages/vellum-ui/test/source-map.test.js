@@ -321,11 +321,14 @@ test('the imported-design virtual source stays stable at every output depth', ()
 test('blanking SDK install-path comments preserves generated line geometry', () => {
     const posix = '// ../lib/vellum-installs/0.1.0-test-abc/ui/src/runtime.js';
     const windows = '// ..\\lib\\vellum-installs\\0.1.0-test-abc\\ui\\src\\design.js';
+    const sourceCheckout = '// ../vellum-source-v0213/packages/vellum-ui/src/services.js';
     const bundle = [
         posix,
         'var runtime = 1;',
         windows,
         'var design = 2;',
+        sourceCheckout,
+        'var service = 3;',
         '// src/App.tsx',
         '// an authored comment mentioning vellum-installs in prose',
         'export { runtime, design };',
@@ -339,9 +342,11 @@ test('blanking SDK install-path comments preserves generated line geometry', () 
     assert.equal(after.length, before.length);
     assert.equal(blanked.includes('vellum-installs/0.1.0-test-abc'), false);
     assert.equal(blanked.includes('vellum-installs\\0.1.0-test-abc'), false);
+    assert.equal(blanked.includes('packages/vellum-ui/src/services.js'), false);
     assert.equal(after[0], '');
     assert.equal(after[2], '');
-    for (const index of [1, 3, 4, 5, 6, 7]) {
+    assert.equal(after[4], '');
+    for (const index of [1, 3, 5, 6, 7, 8, 9]) {
         assert.equal(after[index], before[index]);
     }
 });
@@ -448,6 +453,52 @@ for (const format of ['iife', 'esm']) {
             }
         } finally {
             rmSync(prefix, { recursive: true, force: true });
+            if (fixture) removeFixture(fixture);
+        }
+    });
+}
+
+for (const format of ['iife', 'esm']) {
+    test(`a real ${format} bundle is stable when the SDK source checkout moves`, () => {
+        const directory = mkdtempSync(join(tmpdir(), 'vellum-sdk-source-relocation-'));
+        let fixture;
+        try {
+            const checkouts = ['sdk-a', 'sdk-b'].map((name) => {
+                const destination = join(directory, name, 'packages/vellum-ui');
+                mkdirSync(dirname(destination), { recursive: true });
+                cpSync(packageRoot, destination, { recursive: true });
+                return destination;
+            });
+            fixture = prepareFixture();
+            const extension = format === 'esm' ? 'mjs' : 'js';
+            const outputs = checkouts.map((checkout, index) => {
+                const output = join(fixture, `sdk-output-${index}/app.${extension}`);
+                const built = spawnSync(
+                    process.execPath,
+                    [join(checkout, 'scripts/build-project.mjs'),
+                        join(fixture, 'src/App.tsx'), output],
+                    {
+                        cwd: fixture,
+                        encoding: 'utf8',
+                        env: { ...process.env, VELLUM_BUILD_FORMAT: format },
+                    },
+                );
+                assert.equal(built.status, 0, built.stderr);
+                return {
+                    bundle: readFileSync(output),
+                    map: readFileSync(`${output}.map`, 'utf8'),
+                };
+            });
+            assert.deepEqual(outputs[0].bundle, outputs[1].bundle);
+            assert.deepEqual(outputs[0].map, outputs[1].map);
+            for (const output of outputs) {
+                assert.equal(output.bundle.includes('sdk-a/packages/vellum-ui'), false);
+                assert.equal(output.bundle.includes('sdk-b/packages/vellum-ui'), false);
+                assert.equal(output.map.includes('sdk-a/packages/vellum-ui'), false);
+                assert.equal(output.map.includes('sdk-b/packages/vellum-ui'), false);
+            }
+        } finally {
+            rmSync(directory, { recursive: true, force: true });
             if (fixture) removeFixture(fixture);
         }
     });
