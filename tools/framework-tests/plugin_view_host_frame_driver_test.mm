@@ -994,6 +994,55 @@ FRAMEWORK_TEST(destroying_the_host_from_held_drag_motion_during_try_attach_is_sa
     destroy_host_from_held_drag(Leave::try_reparent);
 }
 
+// A frame callback closes the editor, as one that shuts the plug-in window
+// down when its data ends. The refresh that runs it touches neither the host
+// nor its clock afterwards; their storage is quarantined to prove it.
+void close_editor_from_frame_callback(bool activity) {
+    Counter root;
+    Editor editor;
+    if (!editor.open(root)) return;
+    run_main_loop_for(0.1);
+    FrameClock* clock = root.frame_clock();
+    CHECK(clock != nullptr);
+    if (!clock) { editor.close(); return; }
+    bool closed = false;
+    bool quarantined = false;
+    int later = 0;
+    const auto close = [&] {
+        void* storage = editor.host.get();
+        quarantine::arm();
+        editor.host.reset();
+        closed = true;
+        quarantined = quarantine::holds(storage);
+    };
+    // The test holds the view no longer: only the host keeps it alive.
+    editor.view = nil;
+    if (activity) {
+        clock->subscribe_activity([&](float) { close(); });
+        clock->subscribe_activity([&](float) { ++later; });
+    } else {
+        clock->subscribe([&](float) { close(); return true; });
+        clock->subscribe([&](float) { ++later; return true; });
+    }
+    root.request_repaint();
+    framework_test::run_main_loop_until([&] { return closed; });
+    run_main_loop_for(0.1);
+    quarantine::disarm();
+    CHECK(closed);
+    CHECK(quarantined);  // control: the host's own storage held the pattern
+    CHECK(later == 0);
+    CHECK(root.frame_clock() == nullptr);
+    [editor.window close];
+}
+
+FRAMEWORK_TEST(a_frame_subscriber_may_close_the_editor) {
+    close_editor_from_frame_callback(/*activity=*/false);
+}
+
+FRAMEWORK_TEST(an_activity_probe_may_close_the_editor) {
+    close_editor_from_frame_callback(/*activity=*/true);
+}
+
 // Records the GPU surface size each frame is painted at.
 class SizeRecorder : public Counter {
 public:
