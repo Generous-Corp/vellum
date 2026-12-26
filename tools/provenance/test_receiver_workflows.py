@@ -329,6 +329,7 @@ class EvidencePushTests(unittest.TestCase):
         shim.write_text(f'''#!/bin/sh
 test "$1" = push || exec "{git}" "$@"
 echo "remote: - A pull request for this branch has been added to a merge queue." >&2
+echo " ! [remote rejected] HEAD -> {self.BRANCH} (protected branch hook declined)" >&2
 echo " ! [remote rejected] HEAD -> main (protected branch hook declined)" >&2
 exit 1
 ''', encoding="utf-8")

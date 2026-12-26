@@ -287,7 +287,23 @@ jobs:
             # main runs this receiver again, so nothing is lost by waiting.
             # Only that refusal of that branch counts; any other one fails.
             # The watchdog still reports a cursor that lags beyond its limit.
-            if grep -F '[remote rejected]' "$push_log" | grep -qF -- "-> $EVIDENCE_BRANCH (" &&
+            rejected_refs=0
+            evidence_ref_rejected=false
+            other_ref_rejected=false
+            while IFS= read -r push_line; do
+              case "$push_line" in
+                *'[remote rejected]'*)
+                  rejected_refs=$((rejected_refs + 1))
+                  case "$push_line" in
+                    *"-> $EVIDENCE_BRANCH ("*) evidence_ref_rejected=true ;;
+                    (*) other_ref_rejected=true ;;
+                  esac
+                  ;;
+              esac
+            done < "$push_log"
+            if test "$rejected_refs" -eq 1 &&
+                test "$evidence_ref_rejected" = true &&
+                test "$other_ref_rejected" = false &&
                 grep -qF 'pull request for this branch has been added to a merge queue' "$push_log"; then
               echo "::notice::the evidence PR is in the merge queue; its landing runs this receiver again"
               echo "waiting=true" >> "$GITHUB_OUTPUT"
