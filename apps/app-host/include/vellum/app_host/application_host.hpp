@@ -28,6 +28,16 @@ NSView* create_application_view(NSRect frame, const std::filesystem::path& bundl
                                 std::string_view initial_state,
                                 StateObserver observer, std::string& error);
 
+/// Replaces the application inside an embedded view on the main thread.
+/// Use this outside observer callbacks to preserve the native view, window,
+/// first responder and last displayed frame. A failed load leaves the current
+/// application and input routes intact. The new observer receives its initial
+/// snapshot during preparation. The old observer may then receive key releases
+/// and a gesture cancellation before control passes to the replacement.
+bool reload_application_view(NSView* view, const std::filesystem::path& bundle,
+                             std::string_view initial_state,
+                             StateObserver observer, std::string& error);
+
 /// Captures the current view state with the same Skia renderer, offscreen.
 bool capture_application_view(NSView* view, std::vector<std::uint8_t>& png,
                               std::string& error);
@@ -39,7 +49,8 @@ bool dispatch_application_action(NSView* view, std::string_view action,
 
 enum class PointerPhase { down, move, up, cancel };
 
-/// Uses the view's normal native hit testing and pointer capture.
+/// Uses the view's normal native hit testing and pointer capture on the UI
+/// thread. Call outside the view's state observer.
 bool dispatch_application_pointer(NSView* view, PointerPhase phase, float x, float y,
                                   std::string& error);
 
