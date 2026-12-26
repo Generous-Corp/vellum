@@ -58,7 +58,8 @@ DESKTOP_RELEASE_LEGS = {
 DESKTOP_TABLE_SOURCE = "scripts/sdk_target_profile.py"
 DESKTOP_WORKFLOW = ".github/workflows/sdk-desktop-release.yml"
 DESKTOP_WORKFLOW_NAME = "Desktop SDK producer"
-DESKTOP_POLICY_INTRODUCED = "153e7f153713c91af2aa88baa37dd2ee25b8e2d7"
+# The last commit on main before the workflow and the table landed.
+DESKTOP_HISTORICAL_TIP = "fe2eb00c0ee0e64fcf183f439367d7d3de47682c"
 # How long the release waits for the producer run its tag started, and how long
 # that run may take to appear in the runs list.
 DESKTOP_RUN_TIMEOUT = 3 * 60 * 60
@@ -189,22 +190,17 @@ def desktop_release_table(text: str) -> dict[str, dict[str, object]]:
 def desktop_legs(source: str) -> list[tuple[str, str]]:
     """The desktop legs the release source enables.
 
-    A source from before the producer workflow existed has none. Any other
-    source must carry both the workflow and a readable table.
+    A source in the pinned history from before the producer workflow existed has
+    none. Any other source, or one Git cannot place, must carry both the workflow
+    and a readable table.
     """
     if not re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", source):
         raise ValueError("the release source is not a full commit")
+    if subprocess.run(["git", "merge-base", "--is-ancestor", source, DESKTOP_HISTORICAL_TIP]).returncode == 0:
+        return []
     present = subprocess.check_output(
         ["git", "ls-tree", "--full-tree", "--name-only", source, "--", DESKTOP_WORKFLOW, DESKTOP_TABLE_SOURCE],
         text=True).splitlines()
-    # A complete clone that lacks the policy's first commit holds only sources that do not descend from it.
-    if subprocess.run(["git", "cat-file", "-e", DESKTOP_POLICY_INTRODUCED], stderr=subprocess.DEVNULL).returncode:
-        shallow = subprocess.check_output(["git", "rev-parse", "--is-shallow-repository"], text=True).strip()
-        older = DESKTOP_WORKFLOW not in present and shallow == "false"
-    else:
-        older = subprocess.run(["git", "merge-base", "--is-ancestor", DESKTOP_POLICY_INTRODUCED, source]).returncode == 1
-    if older:
-        return []
     for name in (DESKTOP_WORKFLOW, DESKTOP_TABLE_SOURCE):
         if name not in present:
             raise ValueError(f"the release source has no {name}")
@@ -285,21 +281,8 @@ def check_desktop_run(run: object, pages: object, *, run_id: int, tag: str, sour
     for key, value in expected.items():
         if type(run.get(key)) is not type(value) or run[key] != value:
             raise ValueError(f"desktop producer run {key} differs from the release")
-    if not isinstance(pages, list) or not all(
-            isinstance(page, dict) and isinstance(page.get("jobs"), list)
-            and all(isinstance(row, dict) for row in page["jobs"]) for page in pages):
-        raise ValueError("invalid desktop producer jobs")
     for platform in platforms:
-        name = desktop_job(platform)
-        matches = [row for page in pages for row in page["jobs"] if row.get("name") == name]
-        if len(matches) != 1:
-            raise ValueError(f"{platform}: expected exactly one {name} job")
-        job = matches[0]
-        if (any(not positive_count(job.get(key)) for key in ("id", "run_id", "run_attempt"))
-                or job["run_id"] != run_id or job.get("head_sha") != source
-                or job.get("status") != "completed" or job.get("conclusion") != "success"
-                or job.get("labels") != [DESKTOP_RELEASE_LEGS[platform]["runner"]]):
-            raise ValueError(f"{platform}: {name} is not a successful producer job for the release source")
+        producer_attempt(pages, platform, run.get("run_attempt"), run_id, source)
 
 
 def verify_desktop_run(root: Path, repository: str, tag: str, source: str, platforms: list[str]) -> None:
@@ -312,9 +295,9 @@ def verify_desktop_run(root: Path, repository: str, tag: str, source: str, platf
     for platform in platforms:
         newest_job(attempts, platform, run_id, source)
         # The listing shows the newest attempt, which after a partial rerun holds a copy of the job that built the SDK.
-        current, newest = ([[row.get(key) for key in JOB_EVIDENCE] for page in listing for row in page["jobs"]
-                            if row["name"] == desktop_job(platform)] for listing in (pages, attempts[-1]))
-        if current != newest:
+        current, newest = (producer_attempt(listing, platform, len(attempts), run_id, source)
+                           for listing in (pages, attempts[-1]))
+        if job_evidence(current) != job_evidence(newest):
             raise ValueError(f"{platform}: the job listing is not the one of attempt {len(attempts)}")
     for name, value in (("desktop-run.json", run), ("desktop-run-jobs.json", pages),
                         ("desktop-run-attempts.json", attempts)):
@@ -851,9 +834,9 @@ APPLICATION_PROFILES = {
 
 IOS_PLATFORMS = ("ios-device-arm64", "ios-simulator-arm64")
 ANDROID_PLATFORMS = ("android-arm64-v8a", "android-x86_64")
-PLATFORM_RENDERER_DIGESTS = frozenset((*IOS_PLATFORMS, *ANDROID_PLATFORMS, *DESKTOP_RELEASE_LEGS))
 SOURCE_WORKFLOW_NAME = "Locked macOS GPU proof"
 TIMESTAMP = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"
+PLATFORM_RENDERER_DIGESTS = frozenset((*IOS_PLATFORMS, *ANDROID_PLATFORMS, *DESKTOP_RELEASE_LEGS))
 
 
 def validate_platform_pair(platforms: list[str]) -> None:
@@ -1204,7 +1187,25 @@ JOB_EVIDENCE = ("id", "run_id", "run_attempt", "head_sha", "workflow_name", "sta
                 "runner_id", "runner_name", "created_at", "started_at", "completed_at")
 
 
-def attempt_job(pages: object, name: str, attempt: int, run_id: int, source: str, workflow: str) -> dict:
+def job_evidence(job: dict) -> str:
+    """A job's evidence as JSON text, which keeps 1, 1.0 and true apart where Python's == does not."""
+    return json.dumps([job.get(key) for key in JOB_EVIDENCE])
+
+
+def producer_attempt(pages: object, platform: str, attempt: object, run_id: int, source: str) -> dict:
+    """The job a listing shows for a platform's SDK in this attempt. A desktop leg is held to its hosted runner too."""
+    desktop = DESKTOP_RELEASE_LEGS.get(platform)
+    try:
+        job = attempt_job(pages, producer_job(platform), attempt, run_id, source,
+                          DESKTOP_WORKFLOW_NAME if desktop else SOURCE_WORKFLOW_NAME)
+        if desktop and job.get("labels") != [desktop["runner"]]:
+            raise ValueError(f"attempt {attempt} did not build on the hosted runner {desktop['runner']}")
+    except ValueError as error:
+        raise ValueError(f"{platform}: {error}") from error
+    return job
+
+
+def attempt_job(pages: object, name: str, attempt: object, run_id: int, source: str, workflow: str) -> dict:
     """The one successful `name` job GitHub lists for this attempt of a producer run."""
     if (not isinstance(pages, list) or not all(
             isinstance(page, dict) and isinstance(page.get("jobs"), list)
@@ -1236,15 +1237,11 @@ def newest_job(attempts: object, platform: str, run_id: int, source: str) -> dic
     older success. Attempts before it do not matter.
     """
     name = producer_job(platform)
-    workflow = DESKTOP_WORKFLOW_NAME if platform in DESKTOP_RELEASE_LEGS else SOURCE_WORKFLOW_NAME
     if not isinstance(attempts, list) or not attempts:
         raise ValueError(f"{platform}: the producer run lists no attempt")
     newer = None
     for attempt in range(len(attempts), 0, -1):
-        try:
-            job = attempt_job(attempts[attempt - 1], name, attempt, run_id, source, workflow)
-        except ValueError as error:
-            raise ValueError(f"{platform}: {error}") from error
+        job = producer_attempt(attempts[attempt - 1], platform, attempt, run_id, source)
         if newer is not None and (job["id"] == newer["id"] or any(
                 job[key] != newer[key] for key in ("started_at", "completed_at", "runner_id", "runner_name"))):
             raise ValueError(f"{platform}: attempt {attempt + 1} copies a {name} job that attempt {attempt} does not list")
@@ -1299,9 +1296,9 @@ def verify_renderer_binding(root: Path, platform: str, source: str, lock_path: P
         raise ValueError(f"{platform}: renderer binding requires exactly one producer job")
     attempts = json.loads(Path(attempts_path).read_text(), object_pairs_hook=reject_duplicates)
     producer = newest_job(attempts, platform, producer_run_id(platform), str(source))
-    latest = attempt_job(attempts[-1], expected_name, len(attempts), producer["run_id"], str(source),
-                         producer["workflow_name"])
-    if any(latest.get(key) != matches[0].get(key) for key in JOB_EVIDENCE):
+    current, latest = (producer_attempt(listing, platform, len(attempts), producer["run_id"], str(source))
+                       for listing in (pages, attempts[-1]))
+    if job_evidence(current) != job_evidence(latest):
         raise ValueError(f"{platform}: the attempt listings differ from the latest job listing")
     if (value.get("schema") != "vellum.renderer-leg-binding.v1"
             or value.get("platform") != platform
