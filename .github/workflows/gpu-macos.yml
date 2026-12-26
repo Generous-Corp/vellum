@@ -2964,7 +2964,7 @@ jobs:
         if: always() && needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == '' && needs.gpu-macos-arm64.outputs.sterile_in_proof_vm != 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: vellum-sterile-consumer-evidence
+          name: vellum-sterile-consumer-evidence-attempt-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/sdk-installed-validation.json
             ${{ runner.temp }}/sdk-installed-validation.stdout.json

@@ -3714,6 +3714,26 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertRegex(sterile, r"(?m)^    needs: (gpu-macos-arm64$|\[.*\bgpu-macos-arm64\b)")
         self.assertNotIn("macos-arm64-evidence", sterile)
 
+    def test_sterile_consumer_retry_can_upload_after_a_failed_attempt(self) -> None:
+        workflow = load_workflow_strict((WORKFLOWS / "gpu-macos.yml").read_text())
+        steps = {step["name"]: step for step in workflow["jobs"]["sterile-consumer"]["steps"]
+                 if "name" in step}
+        download = steps["Download only the release-shaped inputs"]
+        self.assertEqual(download["with"]["name"], "${{ needs.gpu-macos-arm64.outputs.evidence_artifact }}")
+        upload = steps["Retain the source-free journey evidence"]
+        self.assertIn("always()", upload["if"])
+        self.assertIn("sdk-installed-validation.stdout.json", upload["with"]["path"])
+        self.assertFalse(upload["with"].get("overwrite", False))
+        artifacts = {}
+        for attempt, status in [(1, "failure"), (2, "success")]:
+            name = upload["with"]["name"].replace("${{ github.run_attempt }}", str(attempt))
+            self.assertNotIn(name, artifacts, "upload-artifact rejects a duplicate within the run")
+            artifacts[name] = status
+        self.assertEqual(artifacts, {
+            "vellum-sterile-consumer-evidence-attempt-1": "failure",
+            "vellum-sterile-consumer-evidence-attempt-2": "success",
+        })
+
     def test_release_selects_intel_from_the_tagged_source(self) -> None:
         finalizer = (WORKFLOWS / "sdk-release.yml").read_text()
         selector = run_block(finalizer, "Select release platforms")
