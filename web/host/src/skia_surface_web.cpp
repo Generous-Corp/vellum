@@ -4,7 +4,8 @@
 // shows the <canvas> once the current task returns, so end_frame() only
 // submits. WebGL2 has no timestamp query, so render timing is unavailable.
 //
-// A page may hold several surfaces, each with its own WebGL context, and Skia
+// One surface per canvas: a second one on the same canvas would share its WebGL
+// context. A page may hold several surfaces, each with its own context, and Skia
 // issues its calls to whichever is current. Everything that frees or creates
 // GPU objects therefore runs after make_current(); resize() and the raster
 // policy only record what the next begin_frame() must do.
