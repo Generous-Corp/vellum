@@ -1319,6 +1319,13 @@ public:
     // The refresh interval of the screen the editor is on, or of the main
     // screen while it has no window.
     std::chrono::nanoseconds refresh_interval() const {
+        std::uint32_t display = 0;
+        float interval = 0.0f;
+        if (g_display_resolver != nullptr && g_display_interval != nullptr &&
+            g_display_resolver((__bridge void*)view_.window, display) &&
+            g_display_interval(display, interval) && interval > 0.0f) {
+            return std::chrono::nanoseconds(static_cast<long long>(interval * 1e9));
+        }
         NSScreen* screen = view_.window.screen ?: [NSScreen mainScreen];
         NSInteger fps = screen ? screen.maximumFramesPerSecond : 0;
         if (fps <= 0) fps = 60;
