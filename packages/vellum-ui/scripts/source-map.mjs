@@ -1,6 +1,7 @@
+import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
-import { dirname, relative, resolve, sep } from 'node:path';
+import { basename, dirname, relative, resolve, sep } from 'node:path';
 
 export const SOURCE_MAP_SCHEMA = 'vellum.source-map.v1';
 
@@ -88,6 +89,34 @@ function uriPath(value) {
     return value.split(sep).map(encodeURIComponent).join('/');
 }
 
+function sourceMapPath(value) {
+    // Source-map producers are allowed to emit either platform separator.
+    // Normalize before resolving so a Windows map remains portable when it is
+    // inspected on macOS, and vice versa.
+    return value.replaceAll('\\', '/');
+}
+
+function isVirtualSource(value) {
+    // Esbuild namespaces such as `vellum-imported:@vellum/imported` are
+    // logical module identities, not filesystem paths. A drive-letter path
+    // remains a path even though it contains a colon.
+    return /^[A-Za-z][A-Za-z0-9+.-]*:/.test(value) && !/^[A-Za-z]:[\\/]/.test(value);
+}
+
+// Sources outside the application and SDK roots arrive from esbuild as paths
+// relative to the generated map. Keeping that spelling makes the URI depend
+// on the output directory depth, and retaining the resolved absolute path
+// would leak the author's checkout. Hash the project-relative identity after
+// resolving it against the map, then retain only the basename as a readable
+// diagnostic label. The project-relative identity distinguishes equal names
+// and equal contents in different external locations without exposing any
+// path component from the host filesystem.
+function externalSourceUri(projectRoot, absolute) {
+    const identity = relative(projectRoot, absolute).split(sep).join('/');
+    const digest = createHash('sha256').update(identity).digest('hex');
+    return `vellum://external/${digest}/${encodeURIComponent(basename(absolute))}`;
+}
+
 export function normalizeSourceMap(raw, {
     mapPath,
     projectRoot,
@@ -102,19 +131,22 @@ export function normalizeSourceMap(raw, {
     if (raw.sections !== undefined) throw new Error('indexed source maps are unsupported');
     projectRoot = canonicalPath(projectRoot);
     packageRoot = canonicalPath(packageRoot);
-    const sourceBase = resolve(dirname(mapPath), raw.sourceRoot ?? '.');
+    const sourceBase = resolve(dirname(mapPath), sourceMapPath(raw.sourceRoot ?? '.'));
     const sources = raw.sources.map((item) => {
         if (typeof item !== 'string' || item.length === 0 || item.includes('\0')) {
             throw new Error('source-map source must be a non-empty path');
         }
-        const absolute = canonicalPath(resolve(sourceBase, item));
+        if (isVirtualSource(item)) {
+            return `vellum://external/${encodeURIComponent(item)}`;
+        }
+        const absolute = canonicalPath(resolve(sourceBase, sourceMapPath(item)));
         if (within(projectRoot, absolute)) {
             return `vellum://app/${uriPath(relative(projectRoot, absolute))}`;
         }
         if (within(packageRoot, absolute)) {
             return `vellum://sdk/ui/${uriPath(relative(packageRoot, absolute))}`;
         }
-        return `vellum://external/${encodeURIComponent(item)}`;
+        return externalSourceUri(projectRoot, absolute);
     });
     const lines = decodeMappings(raw.mappings, sources.length, raw.names.length);
     return {
