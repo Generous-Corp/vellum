@@ -1,11 +1,84 @@
 // SPDX-License-Identifier: MIT
 #include <vellum/app_host/application_host.hpp>
 
+#import <QuartzCore/CADisplayLink.h>
 #import <QuartzCore/CAMetalLayer.h>
 
 #include <cmath>
 #include <iostream>
 #include <vector>
+
+// Exercise the visible-host scheduling decision without ordering a test
+// window onto the developer's desktop. A request is not proof of presentation.
+@interface VellumFrameTestWindow : NSWindow
+@property(nonatomic) BOOL hostVisible;
+@property(nonatomic) BOOL hostExposed;
+@end
+
+@implementation VellumFrameTestWindow
+- (BOOL)isVisible { return self.hostVisible; }
+- (NSWindowOcclusionState)occlusionState {
+    return self.hostExposed ? NSWindowOcclusionStateVisible : 0;
+}
+@end
+
+@interface VellumFrameTestLayer : CAMetalLayer
+@property(nonatomic) NSUInteger requests;
+@end
+
+@implementation VellumFrameTestLayer
+- (id<CAMetalDrawable>)nextDrawable {
+    self.requests += 1;
+    return [super nextDrawable];
+}
+@end
+
+@interface NSView (VellumFrameTestScheduling)
+- (void)startFramesAfterAttachment;
+@end
+
+// Inspect the actual tick source in the same turn as the queued wake. Waiting
+// for another drawable would miss a redundant tick that draws nothing.
+static bool tickSourceActive(NSView* view) {
+    if (@available(macOS 14.0, *)) {
+        CADisplayLink* link = [view valueForKey:@"displayLink"];
+        return link != nil && !link.paused;
+    }
+    NSTimer* timer = [view valueForKey:@"frameTimer"];
+    return timer.valid;
+}
+
+static bool checkFrameWakes(NSView* view, VellumFrameTestLayer* layer) {
+    __block bool delivered = false;
+    __block bool consumed = false;
+    __block bool pending = false;
+    // Drain AppKit's attachment notifications before isolating the geometry
+    // wake. A resize queues work, then attachment consumes it synchronously.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [view startFramesAfterAttachment];
+        const auto before = layer.requests;
+        [view setFrameSize:NSMakeSize(101, 60)];
+        [view startFramesAfterAttachment];
+        const bool paused = !tickSourceActive(view) && layer.requests == before + 1;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            consumed = paused && !tickSourceActive(view) && layer.requests == before + 1;
+            [view setFrameSize:NSMakeSize(102, 60)];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                pending = tickSourceActive(view);
+                delivered = true;
+            });
+        });
+    });
+    const auto deadline = CFAbsoluteTimeGetCurrent() + 2.0;
+    while (!delivered && CFAbsoluteTimeGetCurrent() < deadline)
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
+    if (!delivered || !consumed || !pending) {
+        std::cerr << "wake delivery " << delivered << ", idle after attachment " << consumed
+                  << ", active after resize " << pending << '\n';
+        return false;
+    }
+    return true;
+}
 
 int main() {
     @autoreleasepool {
@@ -134,6 +207,100 @@ int main() {
             }
         }
 
+        @autoreleasepool {
+            const auto frame = NSMakeRect(0, 0, 100, 60);
+            auto* host = [[VellumFrameTestWindow alloc]
+                initWithContentRect:frame styleMask:NSWindowStyleMaskBorderless
+                            backing:NSBackingStoreBuffered defer:NO];
+            host.releasedWhenClosed = NO;
+            NSView* container = [[NSView alloc] initWithFrame:frame];
+            host.contentView = container;
+            std::string failure;
+            NSView* replacement = vellum::app_host::create_application_view(
+                frame, path.fileSystemRepresentation, R"({"pressure":0.5})", {}, failure);
+            if (!replacement) {
+                std::cerr << "could not construct replacement view: " << failure << '\n';
+                return 1;
+            }
+            auto* original = static_cast<CAMetalLayer*>(replacement.layer);
+            auto* layer = [VellumFrameTestLayer layer];
+            layer.device = original.device;
+            layer.pixelFormat = original.pixelFormat;
+            layer.framebufferOnly = original.framebufferOnly;
+            replacement.layer = layer;
+            const auto deferred = [&](BOOL visible, BOOL exposed, BOOL hidden, NSRect bounds) {
+                host.hostVisible = visible;
+                host.hostExposed = exposed;
+                container.hidden = hidden;
+                replacement.frame = bounds;
+                [container addSubview:replacement];
+                const bool isDeferred = layer.requests == 0 && tickSourceActive(replacement) &&
+                                      NSIsEmptyRect(replacement.bounds) == NSIsEmptyRect(bounds);
+                if (!isDeferred)
+                    std::cerr << "bounds: " << replacement.bounds.size.width << "x"
+                              << replacement.bounds.size.height << ", requests: " << layer.requests
+                              << ", active: " << tickSourceActive(replacement) << '\n';
+                [replacement removeFromSuperview];
+                return isDeferred;
+            };
+            // The initializer stores its host mode in this flag. Exercise both
+            // branches on the same real view without activating an application.
+            if (![[replacement valueForKey:@"embedded"] boolValue]) return 1;
+            [replacement setValue:@NO forKey:@"embedded"];
+            if (!deferred(YES, YES, NO, frame)) {
+                std::cerr << "standalone attachment did not wait for a tick\n";
+                return 1;
+            }
+            [replacement setValue:@YES forKey:@"embedded"];
+            replacement.hidden = YES;
+            if (!deferred(YES, YES, NO, frame)) {
+                std::cerr << "a hidden editor did not defer the first frame\n";
+                return 1;
+            }
+            replacement.hidden = NO;
+            if (!deferred(NO, YES, NO, frame)) {
+                std::cerr << "an unordered host did not defer the first frame\n";
+                return 1;
+            }
+            if (!deferred(YES, NO, NO, frame)) {
+                std::cerr << "an occluded host did not defer the first frame\n";
+                return 1;
+            }
+            if (!deferred(YES, YES, YES, frame)) {
+                std::cerr << "a hidden ancestor did not defer the first frame\n";
+                return 1;
+            }
+            if (!deferred(YES, YES, NO, NSMakeRect(0, 0, 0, 60))) {
+                std::cerr << "empty bounds did not defer the first frame\n";
+                return 1;
+            }
+            replacement.frame = frame;
+            [container addSubview:replacement];
+            if (layer.requests != 1) {
+                std::cerr << "reattached view deferred its first drawable until a later tick\n";
+                return 1;
+            }
+            [replacement removeFromSuperview];
+            NSView* fresh = vellum::app_host::create_application_view(
+                frame, path.fileSystemRepresentation, R"({"pressure":0.7})", {}, failure);
+            if (!fresh) return 1;
+            auto* cold = [VellumFrameTestLayer layer];
+            cold.device = original.device;
+            cold.pixelFormat = original.pixelFormat;
+            cold.framebufferOnly = original.framebufferOnly;
+            fresh.layer = cold;
+            [container addSubview:fresh];
+            if (cold.requests != 1) {
+                std::cerr << "new view deferred its first drawable until a later tick\n";
+                return 1;
+            }
+            if (!checkFrameWakes(fresh, cold)) return 1;
+            host.hostVisible = NO;
+            host.hostExposed = NO;
+            [fresh removeFromSuperview];
+            [host close];
+        }
+
         std::vector<std::string> observed;
         std::string error;
         NSView* view = vellum::app_host::create_application_view(
@@ -206,7 +373,6 @@ int main() {
             return 1;
         }
 
-        [view removeFromSuperview];
         NSWindow* window = [[NSWindow alloc]
             initWithContentRect:NSMakeRect(0, 0, 100, 60)
                       styleMask:NSWindowStyleMaskBorderless
@@ -214,7 +380,44 @@ int main() {
                           defer:NO];
         // ARC owns the window; the AppKit default would release it again on close.
         window.releasedWhenClosed = NO;
-        [window setContentView:view];
+        [window setContentView:parent];
+        // A window that was never ordered in ignores sendEvent:. Check
+        // AppKit's activation decision on the hit view before replaying.
+        const auto hostMouse = [&](NSEventType type, CGFloat y) {
+            return [NSEvent mouseEventWithType:type
+                location:[view convertPoint:NSMakePoint(20, y) toView:nil]
+                modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+                windowNumber:window.windowNumber context:nil eventNumber:1
+                clickCount:1 pressure:type == NSEventTypeLeftMouseUp ? 0 : 1];
+        };
+        auto* firstPress = hostMouse(NSEventTypeLeftMouseDown, 20);
+        NSView* target = [parent hitTest:firstPress.locationInWindow];
+        if (window.isKeyWindow || window.isVisible || target != view ||
+            ![target acceptsFirstMouse:firstPress] || [parent acceptsFirstMouse:firstPress]) {
+            std::cerr << "embedded editor rejected the first press in a non-key window\n";
+            return 1;
+        }
+        auto* otherPress = hostMouse(NSEventTypeRightMouseDown, 20);
+        if ([target acceptsFirstMouse:otherPress] != [parent acceptsFirstMouse:otherPress]) {
+            std::cerr << "embedded editor intercepted a secondary activation press\n";
+            return 1;
+        }
+        [target setValue:@NO forKey:@"embedded"];
+        if ([target acceptsFirstMouse:firstPress] != [parent acceptsFirstMouse:firstPress] ||
+            [target acceptsFirstMouse:otherPress] != [parent acceptsFirstMouse:otherPress]) {
+            std::cerr << "standalone editor intercepted an activation press\n";
+            return 1;
+        }
+        [target setValue:@YES forKey:@"embedded"];
+        [target mouseDown:firstPress];
+        [target mouseDragged:hostMouse(NSEventTypeLeftMouseDragged, 25)];
+        [target mouseUp:hostMouse(NSEventTypeLeftMouseUp, 25)];
+        [target mouseDragged:hostMouse(NSEventTypeLeftMouseDragged, 35)];
+        if (observed.back() != R"({"pressure":1.35,"held":false,"cancelled":true})" ||
+            window.isVisible) {
+            std::cerr << "first drag did not reach the embedded editor: " << observed.back() << '\n';
+            return 1;
+        }
         [view setFrameSize:NSMakeSize(140, 80)];
         CAMetalLayer* layer = static_cast<CAMetalLayer*>(view.layer);
         const CGFloat scale = window.backingScaleFactor;
