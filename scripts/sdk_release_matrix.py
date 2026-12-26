@@ -56,6 +56,9 @@ DESKTOP_RELEASE_LEGS = {
     "windows-x64": {"enabled": False, "runner": "windows-2022"},
     "windows-arm64": {"enabled": False, "runner": "windows-11-arm"},
 }
+WEB_RELEASE_LEGS = {
+    "web-wasm32": {"enabled": False, "runner": "ubuntu-24.04"},
+}
 DESKTOP_TABLE_SOURCE = "scripts/sdk_target_profile.py"
 DESKTOP_WORKFLOW = ".github/workflows/sdk-desktop-release.yml"
 DESKTOP_WORKFLOW_NAME = "Desktop SDK producer"
@@ -150,6 +153,8 @@ def desktop_job(platform: str) -> str:
 def desktop_legs_from_table(text: str) -> list[tuple[str, str]]:
     """The enabled desktop legs a tagged sdk_target_profile.py declares, read without running it."""
     table = desktop_release_table(text)
+    if any(row["enabled"] for row in web_release_table(text).values()):
+        raise ValueError("web SDK publication requires a release validator for the web producer")
     missing = [platform for platform, row in DESKTOP_RELEASE_LEGS.items() if row["enabled"] and platform not in table]
     if missing:
         # Leaving a leg out takes an explicit disabled row in the tagged source.
@@ -160,14 +165,27 @@ def desktop_legs_from_table(text: str) -> list[tuple[str, str]]:
 
 
 def desktop_release_table(text: str) -> dict[str, dict[str, object]]:
-    """Read the one literal desktop policy used by both producer and finalizer."""
+    """Read the literal desktop policy used by producer and finalizer."""
+    return read_release_table(text, "DESKTOP_RELEASE_LEGS", DESKTOP_RELEASE_LEGS)
+
+
+def web_release_table(text: str, *, required: bool = False) -> dict[str, dict[str, object]]:
+    """Older tags predate the web producer."""
+    return read_release_table(text, "WEB_RELEASE_LEGS", WEB_RELEASE_LEGS, required=required)
+
+
+def read_release_table(text: str, name: str, known: dict[str, dict[str, object]], *,
+                       required: bool = True) -> dict[str, dict[str, object]]:
+    label = "desktop release" if name == "DESKTOP_RELEASE_LEGS" else "web release"
     try:
         module = ast.parse(text)
         values = [node.value for node in module.body
                   if isinstance(node, (ast.Assign, ast.AnnAssign))
-                  and any(isinstance(target, ast.Name) and target.id == "DESKTOP_RELEASE_LEGS"
+                  and any(isinstance(target, ast.Name) and target.id == name
                           for target in (node.targets if isinstance(node, ast.Assign) else [node.target]))]
-        names = [node for node in ast.walk(module) if isinstance(node, ast.Name) and node.id == "DESKTOP_RELEASE_LEGS"]
+        names = [node for node in ast.walk(module) if isinstance(node, ast.Name) and node.id == name]
+        if not names and not required:
+            return {}
         if len(values) != 1 or len(names) != 1 or not isinstance(values[0], ast.Dict):
             raise ValueError("expected one literal table that nothing else uses")
         for row in (values[0], *values[0].values):
@@ -176,15 +194,15 @@ def desktop_release_table(text: str) -> dict[str, dict[str, object]]:
                 raise ValueError("the table repeats a key")
         table = ast.literal_eval(values[0])
     except (SyntaxError, TypeError, ValueError) as error:
-        raise ValueError(f"the tagged desktop release table is unreadable: {error}") from error
+        raise ValueError(f"the tagged {label} table is unreadable: {error}") from error
     if not table:
-        raise ValueError("the tagged desktop release table is empty")
+        raise ValueError(f"the tagged {label} table is empty")
     for platform, row in table.items():
-        if platform not in DESKTOP_RELEASE_LEGS:
-            raise ValueError(f"the tagged desktop release table names an unknown platform {platform!r}")
+        if platform not in known:
+            raise ValueError(f"the tagged {label} table names an unknown platform {platform!r}")
         if (not isinstance(row, dict) or set(row) != {"enabled", "runner"} or type(row["enabled"]) is not bool
-                or row["runner"] != DESKTOP_RELEASE_LEGS[platform]["runner"]):
-            raise ValueError(f"the tagged desktop release table has a malformed {platform} row")
+                or row["runner"] != known[platform]["runner"]):
+            raise ValueError(f"the tagged {label} table has a malformed {platform} row")
     return table
 
 

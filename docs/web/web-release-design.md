@@ -1,0 +1,54 @@
+# Vellum WebAssembly SDK
+
+The Web SDK producer builds `vellum-sdk-<version>-web-wasm32.tar.gz`.
+Download the archive and its `SHA256SUMS` from the producer's CI artifact.
+Release tags leave this leg disabled. Distribution uses a direct download
+and requires no npm account, package or registry.
+
+## Archive layout
+
+- `web/` contains the prebuilt Vellum WebAssembly core, its JavaScript loader,
+  the Canvas2D shell template and the browser component adapter source.
+- `web/view/` contains the C++ headers, Emscripten static libraries, bundled
+  fonts and the relocatable `VellumWebView` CMake package. Editors built with
+  this package use Skia and WebGL2.
+- `example/` is a small C++ editor and its HTML page.
+- `web/manifest.json` records the Vellum commit, compiler and payload file hashes.
+- `LICENSE.md`, `NOTICE.md`, `DEPENDENCIES.md` and `licenses/` carry the
+  Vellum terms, third-party notices and dependency inventory. The notices
+  cover Skia, its text and codec dependencies, and the bundled fonts.
+  `licenses/` adds the supplied choc, Yoga, NanoSVG, Emscripten, musl,
+  libc++, libc++abi and compiler-rt texts.
+
+## Build an editor
+
+Verify the download with `sha256sum -c SHA256SUMS` and extract the archive
+into an empty directory. From that directory, with Emscripten 7.0.0
+activated and CMake 3.24 or later plus Ninja installed, run:
+
+```sh
+emcmake cmake -S example -B page -G Ninja -DVellumWebView_ROOT="$PWD/web/view"
+cmake --build page
+python3 -m http.server --bind 127.0.0.1 --directory page 8000
+```
+
+Visit `http://127.0.0.1:8000/`. For deployment, copy the page and its
+generated JavaScript and WebAssembly files together to an HTTP server that
+serves `.wasm` as `application/wasm`. Use `Vellum::WebView` and
+`vellum_add_web_editor` in another CMake project the same way as the example.
+
+## Qualification and size
+
+| Browser | Installed-consumer coverage |
+| --- | --- |
+| Chrome 151.0.7922.47 on Ubuntu 24.04 | The Web SDK producer loads the example built from the extracted archive, opens a WebGL2 window, waits for a paint and captures the frame. Coverage requires a passing run at the source commit. |
+| Chrome 95, Firefox 100, Safari 15.2 | Browser targets for the WebGL2 path. The producer does not qualify these versions. |
+
+The existing payload build also links and runs its C++ consumer in Node.
+The headless browser check covers the example. Native GPU performance,
+mobile browsers and the Canvas2D shell are outside this check.
+
+The producer records the compressed archive size, total file bytes before
+compression and core WebAssembly file size in `web-sdk-build.json`. The
+download includes C++ link libraries. A deployed editor serves only the
+files from its own page build.

@@ -81,6 +81,7 @@ EXPECTED_RUNNERS = {
     # Hosted runners only: one selection job, and the build job whose matrix
     # picks among four literal labels.
     "sdk-desktop-release.yml": ("__desktop__", "ubuntu-24.04"),
+    "sdk-web-release.yml": ("__hosted__", "ubuntu-24.04"),
     "sdk-release.yml": ("__mixed__", ""),
     "sdk-mobile-qualification.yml": ("__hosted__", "macos-15"),
     "sdk-linux-arm64.yml": (
