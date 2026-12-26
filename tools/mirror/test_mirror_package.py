@@ -3472,11 +3472,12 @@ class DependencyPreparationRefusalTest(unittest.TestCase):
         self.git(source, "add", ".")
         self.git(source, "commit", "-qm", "fixture")
         pin, count = self.git(source, "rev-parse", "HEAD"), Path(tmp) / "count"
+        real_git = shutil.which("git")
         (tools / "git").write_text(
             "#!/bin/sh\n"
             f'if [ "$1" = fetch ]; then echo x >> "{count}"\n'
             f'  if [ "$(wc -l < "{count}")" -le {faults} ]; then echo "{message}" >&2; exit 128; fi\n'
-            f'fi\nexec "{shutil.which("git")}" "$@"\n')
+            f'fi\nexec "{real_git}" "$@"\n')
         (tools / "git").chmod(0o755)
         waits: list[int] = []
         real_sleep = time.sleep  # subprocess polls with short sleeps of its own
