@@ -418,9 +418,7 @@ def _patch_ids_by_commit(repo: Path) -> dict[str, str | None]:
 
 # The line load_patch_ids puts before each commit. No line of a patch looks like
 # it: text lines start with "+", "-", " " or "\\", and base85 has no space.
-_PATCH_FRAME = re.compile(rb"^commit ([0-9a-f]{40})\n", re.MULTILINE)
 # What git patch-id reads as the start of another commit.
-_PATCH_ID_HEADER = re.compile(rb"^(?:commit |From |diff-tree )?[0-9A-Fa-f]{40}", re.MULTILINE)
 _BINARY_PATCH = re.compile(rb"^GIT binary patch$", re.MULTILINE)
 _MAX_PATCH_BATCH_BYTES = 8 * 1024 * 1024
 
@@ -435,6 +433,14 @@ def load_patch_ids(repo: Path, commits: Iterable[str]) -> None:
     """
     cached = _patch_ids_by_commit(repo)
     missing = [commit for commit in dict.fromkeys(commits) if commit not in cached]
+    widths = {len(commit) for commit in missing}
+    if widths and (len(widths) != 1 or next(iter(widths)) not in (40, 64)):
+        raise ObservatoryError(f"commit IDs have an unsupported width in {repo}")
+    width = next(iter(widths), 40)
+    patch_frame = re.compile(rb"^commit ([0-9a-f]{%d})\n" % width, re.MULTILINE)
+    patch_id_header = re.compile(
+        rb"^(?:commit |From |diff-tree )?[0-9A-Fa-f]{%d}" % width, re.MULTILINE
+    )
     for offset in range(0, len(missing), 256):
         batch = missing[offset:offset + 256]
         try:
@@ -449,13 +455,13 @@ def load_patch_ids(repo: Path, commits: Iterable[str]) -> None:
             for commit in batch:
                 cached[commit] = _read_patch_id(repo, commit)
             continue
-        before, *framed = _PATCH_FRAME.split(output if output.endswith(b"\n") else output + b"\n")
+        before, *framed = patch_frame.split(output if output.endswith(b"\n") else output + b"\n")
         names = [name.decode("ascii") for name in framed[::2]]
         if before.strip() or names != batch:
             raise ObservatoryError(f"git show returned an incomplete commit batch in {repo}")
         sent = {
             name: patch for name, patch in zip(names, framed[1::2])
-            if patch.strip() and not _BINARY_PATCH.search(patch) and not _PATCH_ID_HEADER.search(patch)
+            if patch.strip() and not _BINARY_PATCH.search(patch) and not patch_id_header.search(patch)
         }
         found = _framed_patch_ids(repo, sent) if sent else {}
         # A commit without an id is left to patch_id as well.
@@ -469,7 +475,7 @@ def _framed_patch_ids(repo: Path, patches: dict[str, bytes]) -> dict[str, str]:
     current = None
     for row in git(repo, "patch-id", "--stable", input_bytes=stream).splitlines():
         identifier, commit = row.split()
-        if commit == "0" * 40:
+        if commit == "0" * len(commit):
             # patch-id splits the combined diff of a merge at each file and
             # names the commit only for the first part. patch_id takes the
             # first part too.

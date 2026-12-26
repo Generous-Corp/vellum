@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import selectors
 import subprocess
 import tempfile
 from typing import Any
@@ -218,21 +219,41 @@ def git_bytes(
                         command, cwd=repo, stdin=requests, stdout=subprocess.PIPE,
                         stderr=subprocess.PIPE,
                     )
-                    assert process.stdout is not None
-                    output = process.stdout.read(max_output_bytes + 1)
-                    if len(output) > max_output_bytes:
-                        process.kill()
+                    assert process.stdout is not None and process.stderr is not None
+                    selector = selectors.DefaultSelector()
+                    selector.register(process.stdout, selectors.EVENT_READ, "stdout")
+                    selector.register(process.stderr, selectors.EVENT_READ, "stderr")
+                    output = bytearray()
+                    diagnostics = bytearray()
+                    exceeded = False
+                    while selector.get_map():
+                        for key, _ in selector.select():
+                            chunk = os.read(key.fileobj.fileno(), 65536)
+                            if not chunk:
+                                selector.unregister(key.fileobj)
+                                key.fileobj.close()
+                            elif key.data == "stdout":
+                                output.extend(chunk)
+                                if len(output) > max_output_bytes:
+                                    exceeded = True
+                                    process.kill()
+                            elif len(diagnostics) < 65536:
+                                diagnostics.extend(chunk[:65536 - len(diagnostics)])
+                        if exceeded:
+                            break
+                    selector.close()
+                    if exceeded:
                         process.communicate()
                         raise GitOutputLimitExceeded(
                             f"git {' '.join(args)} exceeded {max_output_bytes} output bytes in {repo}"
                         )
-                    stderr = process.communicate()[1]
+                    process.wait()
                     if process.returncode:
-                        detail = stderr.decode("utf-8", errors="replace").strip()
+                        detail = diagnostics.decode("utf-8", errors="replace").strip()
                         raise ObservatoryError(
                             f"git {' '.join(args)} failed in {repo}: {detail}"
                         )
-                    return output
+                    return bytes(output)
     except subprocess.CalledProcessError as error:
         detail = error.stderr.decode("utf-8", errors="replace").strip()
         raise ObservatoryError(f"git {' '.join(args)} failed in {repo}: {detail}") from error

@@ -322,6 +322,16 @@ class GitInputTests(unittest.TestCase):
             observatory_common.git_bytes(self.repo, *args, input_bytes=payload)
         self.assertEqual(str(file_input.exception), str(inherited.exception))
 
+    def test_capped_git_reader_drains_stdout_and_stderr_together(self) -> None:
+        tool = Path(self.repo.parent) / "git"
+        tool.write_text("#!/bin/sh\nhead -c 2097152 /dev/zero >&2\nhead -c 2097152 /dev/zero\n", encoding="utf-8")
+        tool.chmod(tool.stat().st_mode | stat.S_IXUSR)
+        with mock.patch.dict(os.environ, {"PATH": f"{tool.parent}:{os.environ['PATH']}"}):
+            with self.assertRaises(observatory_common.GitOutputLimitExceeded):
+                observatory_common.git_bytes(
+                    self.repo, "show", input_bytes=b"request\n", max_output_bytes=128
+                )
+
 
 class QueueBaseStepTests(unittest.TestCase):
     """provenance.yml's queue-base step, run for real against a stacked queue."""
@@ -1369,6 +1379,26 @@ class ObservatoryTests(unittest.TestCase):
             self.assertGreaterEqual(len(present), 9)
             self.assertEqual(len(present), len(set(present)))
 
+    def test_batched_patch_ids_support_sha256_commit_ids(self) -> None:
+        git_module = sys.modules[observatory.observation_for_commit.__module__]
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = Path(temporary) / "repo"
+            repo.mkdir()
+            run(repo, "git", "init", "--object-format=sha256", "-b", "main")
+            run(repo, "git", "config", "user.email", "observatory@example.invalid")
+            run(repo, "git", "config", "user.name", "Observatory Test")
+            write(repo / "graphics/render.cpp", "int value = 1;\n")
+            first = commit_all(repo, "base")
+            write(repo / "graphics/render.cpp", "int value = 2;\n")
+            second = commit_all(repo, "change")
+            self.assertEqual({len(first), len(second)}, {64})
+            git_module._patch_ids_by_commit.cache_clear()
+            git_module.load_patch_ids(repo, [first, second])
+            self.assertEqual(
+                git_module._patch_ids_by_commit(repo).get(second),
+                git_module._read_patch_id(repo, second),
+            )
+
     def test_a_binary_patch_cannot_name_the_commit_of_another_patch_id(self) -> None:
         git_module = sys.modules[observatory.observation_for_commit.__module__]
         with tempfile.TemporaryDirectory() as temporary:
@@ -1497,19 +1527,18 @@ class ObservatoryTests(unittest.TestCase):
             repo = Path(temporary) / "repo"
             commits = list(init_repo(repo, "graphics/render.cpp"))
             git_module._patch_ids_by_commit.cache_clear()
-            with mock.patch.object(
-                git_module, "git_bytes",
-                side_effect=git_module.GitOutputLimitExceeded("test output cap"),
-            ), mock.patch.object(
-                git_module, "_read_patch_id",
-                side_effect=["a" * 40, None],
-            ) as read_patch:
+            expected = {
+                commit: git_module._read_patch_id(repo, commit) for commit in commits
+            }
+            with mock.patch.object(git_module, "_MAX_PATCH_BATCH_BYTES", 1), mock.patch.object(
+                git_module, "git_bytes", wraps=git_module.git_bytes
+            ) as run_git:
                 git_module.load_patch_ids(repo, commits)
-            self.assertEqual(read_patch.call_args_list, [mock.call(repo, commit) for commit in commits])
-            self.assertEqual(git_module._patch_ids_by_commit(repo), {
-                commits[0]: "a" * 40,
-                commits[1]: None,
-            })
+            self.assertTrue(any(call.kwargs.get("max_output_bytes") == 1 for call in run_git.call_args_list))
+            self.assertEqual(
+                {commit: git_module._patch_ids_by_commit(repo).get(commit) for commit in commits},
+                expected,
+            )
 
     def test_a_merge_event_with_a_cursor_that_is_no_commit_fails(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
