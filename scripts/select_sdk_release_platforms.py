@@ -97,7 +97,9 @@ def required_legs(jobs, source_commit):
         selected.append(("darwin-x64", "vellum-gpu-macos-intel-evidence"))
         legacy_only = False
         if "sdk-android-release" in jobs:
-            if not trusted_producer(jobs["sdk-android-release"], "sdk-android-release", "ubuntu-latest"):
+            # An older tag's job says ubuntu-latest.
+            if not any(trusted_producer(jobs["sdk-android-release"], "sdk-android-release", runner)
+                       for runner in ("ubuntu-latest", "ubuntu-24.04")):
                 raise ValueError("sdk-android-release declaration is missing its runner or trusted steps")
             selected.extend(ANDROID_RELEASE_LEGS)
     ios = [key for key, family in zip(IOS_PLATFORMS, ("device", "simulator"))
