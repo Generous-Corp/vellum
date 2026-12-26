@@ -243,6 +243,21 @@ int main() {
                 [replacement removeFromSuperview];
                 return isDeferred;
             };
+            // The initializer stores its host mode in this flag. Exercise both
+            // branches on the same real view without activating an application.
+            if (![[replacement valueForKey:@"embedded"] boolValue]) return 1;
+            [replacement setValue:@NO forKey:@"embedded"];
+            if (!deferred(YES, YES, NO, frame)) {
+                std::cerr << "standalone attachment did not wait for a tick\n";
+                return 1;
+            }
+            [replacement setValue:@YES forKey:@"embedded"];
+            replacement.hidden = YES;
+            if (!deferred(YES, YES, NO, frame)) {
+                std::cerr << "a hidden editor did not defer the first frame\n";
+                return 1;
+            }
+            replacement.hidden = NO;
             if (!deferred(NO, YES, NO, frame)) {
                 std::cerr << "an unordered host did not defer the first frame\n";
                 return 1;
@@ -382,6 +397,18 @@ int main() {
             std::cerr << "embedded editor rejected the first press in a non-key window\n";
             return 1;
         }
+        auto* otherPress = hostMouse(NSEventTypeRightMouseDown, 20);
+        if ([target acceptsFirstMouse:otherPress] != [parent acceptsFirstMouse:otherPress]) {
+            std::cerr << "embedded editor intercepted a secondary activation press\n";
+            return 1;
+        }
+        [target setValue:@NO forKey:@"embedded"];
+        if ([target acceptsFirstMouse:firstPress] != [parent acceptsFirstMouse:firstPress] ||
+            [target acceptsFirstMouse:otherPress] != [parent acceptsFirstMouse:otherPress]) {
+            std::cerr << "standalone editor intercepted an activation press\n";
+            return 1;
+        }
+        [target setValue:@YES forKey:@"embedded"];
         [target mouseDown:firstPress];
         [target mouseDragged:hostMouse(NSEventTypeLeftMouseDragged, 25)];
         [target mouseUp:hostMouse(NSEventTypeLeftMouseUp, 25)];
