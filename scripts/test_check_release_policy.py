@@ -1620,6 +1620,24 @@ class RunAllowlist(unittest.TestCase):
         missing = {key: value for key, value in policy.RUN_ALLOWLIST.items() if key != (name, "sign-release-tag")}
         self.assert_unsupported(policy.run_body_problems(name, text, missing))
 
+    def test_tag_jobs_accept_the_pinned_runner(self) -> None:
+        name = policy.SIGNING_WORKFLOW
+        text = self.workflows[name]
+        line = "    runs-on: ubuntu-latest\n"
+        self.assertEqual(text.count(line), 6)
+        self.assertEqual(policy.run_body_problems(name, text), [])
+        pinned = text.replace(line, "    runs-on: ubuntu-24.04\n")
+        self.assertEqual(policy.run_body_problems(name, pinned), [])
+        expected = policy.allowlist_entries(name, pinned)
+        self.assertEqual(len(expected), 6)
+        for job, entry in expected.items():
+            with self.subTest(job=job):
+                variants = policy.RUN_ALLOWLIST[(name, job)]
+                self.assertEqual([v for v in variants if v[0]["job"]["runs-on"] == "ubuntu-24.04"],
+                                 [entry])
+        self.assert_unsupported(policy.run_body_problems(name, text.replace(
+            line, "    runs-on: ubuntu-26.04\n")))
+
     def test_only_the_two_api_steps_of_the_dry_run_gate_hold_the_read_only_token(self) -> None:
         name, job = policy.SIGNING_WORKFLOW, "dry-run-gate"
         text = self.workflows[name]
@@ -1635,9 +1653,8 @@ class RunAllowlist(unittest.TestCase):
         token = "          GH_TOKEN: ${{ github.token }}\n"
         self.assertEqual(text[start:end].count(token + gate), 1)
         without = text[:start] + text[start:end].replace(token + gate, gate) + text[end:]
-        # Only the committed shape passes.
-        only, = policy.RUN_ALLOWLIST[(name, job)]
-        self.assertEqual(only, policy.allowlist_entries(name, text)[job])
+        only = policy.allowlist_entries(name, text)[job]
+        self.assertIn(only, policy.RUN_ALLOWLIST[(name, job)])
         self.assertEqual([entry.get("env", {}).get("GH_TOKEN") for entry in only],
                          [None, None, "${{ github.token }}", "${{ github.token }}"])
         self.assertEqual(only[0]["job"]["permissions"], {"actions": "read", "contents": "read"})

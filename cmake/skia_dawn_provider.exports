@@ -21,10 +21,8 @@ _wgpu[A-Z]*
 # Type metadata of Vellum classes.
 __ZTIN6vellum*
 __ZTSN6vellum*
-__ZTVN6vellum*
 __ZTIN11gpu_runtime*
 __ZTSN11gpu_runtime*
-__ZTVN11gpu_runtime*
 
 # The public API the installed headers declare, and the symbols the
 # consumers bind or coalesce.
@@ -158,8 +156,6 @@ __ZTVN11gpu_runtime*
 [_]_ZN6vellum7runtime11UdevMonitorD0Ev
 [_]_ZN6vellum7runtime11XmlDocumentD0Ev
 [_]_ZN6vellum7runtime12CancelSourceD0Ev
-[_]_ZN6vellum7runtime12ed25519_impl25g_randombytes_inject_seedE
-[_]_ZN6vellum7runtime12ed25519_impl27g_randombytes_inject_activeE
 [_]_ZN6vellum7runtime13ScopedNoAllocD0Ev
 [_]_ZN6vellum7runtime13TemporaryFileD0Ev
 [_]_ZN6vellum7runtime14DynamicLibraryD0Ev
