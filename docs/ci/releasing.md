@@ -36,7 +36,9 @@ hosts, so both generate those files with the CMake `gpu-runtime/cmake-lock.json`
 pins (`scripts/pinned_cmake.py` fetches it and checks its SHA-256), not the one
 installed on the runner. To move to another CMake, change the version and
 digest in that lock; the next GPU run builds with it and the finalizer
-regenerates with it.
+regenerates with it. `scripts/build_sdk_artifact.py` builds both macOS SDKs with
+the same CMake: they come from different hosts, and the universal SDK needs
+their exported targets files to match.
 
 Only the bot's pull request can release: `release-tag.yml` re-derives the bump
 from main's history and tags nothing when the landed version differs from it in

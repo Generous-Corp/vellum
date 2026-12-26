@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-bd0e91613b810c00d0393252aa10e11dc9e73db1",
+  "kind": "resolution",
+  "created_at": "2026-12-24T21:17:18Z",
+  "resolves": "vellum-bd0e91613b810c00d0393252aa10e11dc9e73db1",
+  "disposition": "framework-only",
+  "rationale": "Test only: the HTML import geometry test paints distinct canvas rows, so a vertically flipped canvas fails. The commit adds no name of its own, so no name search supports this; Pulp main ab99588a75c76d390d4e1952c631beb8cdeeea3c has no apps/app-host folder. Classified framework-only by the Vellum lead under the owner's delegation of observatory rulings of 2026-12-18 (\"can you let yourself handle both of those and not require me\"). Any later resolution overrides it.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "bd0e91613b810c00d0393252aa10e11dc9e73db1"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 5
+}

@@ -273,6 +273,39 @@ class StagedNode(unittest.TestCase):
 
 
 class ProviderDsym(unittest.TestCase):
+    def test_dsymutil_is_serialized_for_reproducibility(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            install = root / "install"
+            provider = touch(install, "lib/libvellum-skia-dawn-provider.dylib")
+            outputs = []
+            invocation_count = 0
+
+            def fake_dsymutil(arguments):
+                nonlocal invocation_count
+                self.assertIn("--num-threads=1", arguments)
+                invocation_count += 1
+                dwarf = Path(arguments[-1]) / "Contents/Resources/DWARF" / provider.name
+                dwarf.parent.mkdir(parents=True, exist_ok=True)
+                if "--num-threads=1" in arguments:
+                    dwarf.write_bytes(b"worker-order-1")
+                else:
+                    dwarf.write_bytes(f"worker-order-{invocation_count}".encode())
+
+            def fake_tool_output(arguments):
+                if "--uuid" in arguments:
+                    return "UUID: 01234567-89AB-CDEF-0123-456789ABCDEF (x86_64)\n"
+                return "0x00000000: DW_TAG_compile_unit\n"
+
+            with mock.patch.object(builder.shutil, "which", return_value="dsymutil"), \
+                 mock.patch.object(builder, "run", side_effect=fake_dsymutil), \
+                 mock.patch.object(builder, "run_output", side_effect=fake_tool_output):
+                first = builder.emit_provider_dsym(install, root, "0.2.9", "darwin-x64")
+                second = builder.emit_provider_dsym(install, root, "0.2.9", "darwin-x64")
+
+            outputs.extend((first.read_bytes(), second.read_bytes()))
+            self.assertEqual(outputs[0], outputs[1], "serialized dsymutil output must be reproducible")
+
     def test_dsym_dwarf_paths_are_canonicalized_before_archiving(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -550,7 +583,10 @@ class ProviderDsym(unittest.TestCase):
     def test_intel_gpu_mirror_build_publishes_the_provider_dsym(self):
         self.check_darwin_sdk_publication("darwin-x64", fail_archive=False)
 
-    def check_darwin_sdk_publication(self, target, *, fail_archive):
+    def test_a_provider_with_weak_exports_is_not_published(self):
+        self.check_darwin_sdk_publication("darwin-x64", fail_archive=True, problems=["injected weak export"])
+
+    def check_darwin_sdk_publication(self, target, *, fail_archive, problems=()):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             output = root / "dist"
@@ -570,13 +606,14 @@ class ProviderDsym(unittest.TestCase):
             skia.write_bytes(b"skia")
 
             def fake_run(arguments):
-                if arguments[:2] == ["cmake", "-S"]:
+                self.assertNotEqual(arguments[0], "cmake", "the build used the CMake on PATH")
+                if arguments[:2] == ["/pinned/cmake", "-S"]:
                     build_dir = Path(arguments[arguments.index("-B") + 1])
                     build_dir.mkdir(parents=True, exist_ok=True)
                     (build_dir / "CMakeCache.txt").write_text(
                         f"CMAKE_PROJECT_VERSION:STATIC={builder.FRAMEWORK_VERSION}\n", encoding="utf-8"
                     )
-                elif arguments[:2] == ["cmake", "--install"]:
+                elif arguments[:2] == ["/pinned/cmake", "--install"]:
                     install_dir = Path(arguments[arguments.index("--prefix") + 1])
                     provider = install_dir / "lib/libvellum-skia-dawn-provider.dylib"
                     provider.parent.mkdir(parents=True, exist_ok=True)
@@ -601,6 +638,7 @@ class ProviderDsym(unittest.TestCase):
                  mock.patch.object(builder, "source_identity", return_value=("commit", True)), \
                  mock.patch.object(builder, "deterministic_build_flags", return_value={}), \
                  mock.patch.object(builder, "generator_options", return_value=[]), \
+                 mock.patch.object(builder.pinned_cmake, "provide", return_value=(Path("/pinned/cmake"), "4.3.3")), \
                  mock.patch.object(builder, "run", side_effect=fake_run), \
                  mock.patch.object(builder, "static_archives", return_value=[]), \
                  mock.patch.object(builder, "normalize_macho_dylibs"), \
@@ -610,10 +648,11 @@ class ProviderDsym(unittest.TestCase):
                      "capabilities": {"gpu_renderer": True, "targets": {"macos": {"commands": {}}}}
                  }), \
                  mock.patch.object(builder.shutil, "which", return_value="/usr/bin/strip"), \
+                 mock.patch.object(builder.provider_exports, "release_problems", return_value=list(problems)), \
                  mock.patch.object(builder, "emit_provider_dsym", side_effect=fake_sidecar) as emit_sidecar, \
                  mock.patch.object(builder, "write_archive", side_effect=fake_archive):
                 if fail_archive:
-                    with self.assertRaisesRegex(builder.ArtifactError, "injected"):
+                    with self.assertRaisesRegex(builder.ArtifactError, problems[0] if problems else "injected$"):
                         builder.build(args)
                 else:
                     builder.build(args)
@@ -1072,6 +1111,38 @@ class UpstreamLeaks(unittest.TestCase):
             touch(tree, "include/vellum/rmlui/session.hpp")
             touch(tree, "lib/libvellum-rmlui-core.0.1.dylib")
             self.assertEqual(builder.upstream_rmlui_leaks(tree), [])
+
+
+class PackageCMakeTests(unittest.TestCase):
+    PROFILE = object()
+
+    def test_both_published_macos_sdks_use_the_cmake_the_source_pins(self):
+        for target in ("darwin-arm64", "darwin-x64"):
+            with self.subTest(target=target), \
+                 mock.patch.object(builder.pinned_cmake, "provide",
+                                   return_value=(Path("/pinned/cmake"), "4.3.3")) as provide:
+                self.assertEqual(builder.package_cmake(builder.REPO, target, self.PROFILE, Path("/work")), "/pinned/cmake")
+                provide.assert_called_once_with(builder.REPO, Path("/work"))
+
+    def test_other_builds_use_the_cmake_on_path_and_fetch_nothing(self):
+        for target, profile in (("darwin-arm64", None), ("linux-x64", self.PROFILE),
+                                ("windows-x64", self.PROFILE), ("ios-device-arm64", self.PROFILE)):
+            with self.subTest(target=target), mock.patch.object(builder.pinned_cmake, "provide") as provide:
+                self.assertEqual(builder.package_cmake(builder.REPO, target, profile, Path("/work")), "cmake")
+                provide.assert_not_called()
+
+    def test_an_unavailable_pin_stops_the_build_instead_of_using_path(self):
+        for error in (builder.pinned_cmake.PinnedCMakeError("digest"), tarfile.ReadError("cut short"), EOFError()):
+            with self.subTest(error=error), \
+                 mock.patch.object(builder.pinned_cmake, "provide", side_effect=error), \
+                 self.assertRaisesRegex(builder.ArtifactError, "pinned CMake is unavailable"):
+                builder.package_cmake(builder.REPO, "darwin-x64", self.PROFILE, Path("/work"))
+
+    def test_the_component_install_uses_the_same_cmake(self):
+        with tempfile.TemporaryDirectory() as text, mock.patch.object(builder, "run") as run:
+            root = Path(text)
+            builder.remove_install_component(root / "build", root / "tree", "X", root / "scratch", "/pinned/cmake")
+            self.assertEqual(run.call_args.args[0][:2], ["/pinned/cmake", "--install"])
 
 
 class RemoveInstallComponent(unittest.TestCase):
@@ -1696,6 +1767,9 @@ class TargetProfiles(unittest.TestCase):
         source = inspect.getsource(builder.build)
         self.assertIn('if profile and target.startswith("darwin-"):', source)
         self.assertIn("normalize_darwin_binaries(install_tree, commit, target, profile)", source)
+        # The packaged file is judged, so after the last step that rewrites it.
+        self.assertLess(source.index("normalize_darwin_binaries("),
+                        source.index("provider_exports.release_problems(provider_binary)"))
 
     def test_a_gpu_mirror_darwin_sdk_normalizes_dylibs_and_the_installed_probe(self):
         with tempfile.TemporaryDirectory() as text, \
@@ -2021,7 +2095,13 @@ class ProfileInstallChecks(unittest.TestCase):
                                ("windows-arm64", (".dll", "bin", ""))):
             with self.subTest(target=target), tempfile.TemporaryDirectory() as text:
                 gpu_mirror_tree(Path(text), *layout)
+                provider = Path(text) / layout[1] / f"provider{layout[0]}"
+                provider.parent.mkdir(parents=True, exist_ok=True)
+                provider.write_bytes(b"\x7fELF __dispatch__")
                 builder.check_profile_install(Path(text), builder.sdk_profile(target), target)
+                provider.write_bytes(b"\x7fELF __dispatch__ PULP_SKP_CAPTURE_DIR")
+                with self.assertRaisesRegex(builder.ArtifactError, "carries the development hook PULP_SKP"):
+                    builder.check_profile_install(Path(text), builder.sdk_profile(target), target)
 
     def test_a_gpu_mirror_tree_without_a_unit_image_is_refused(self):
         with tempfile.TemporaryDirectory() as text:

@@ -85,6 +85,20 @@ PROFILES = {
 }
 
 
+# The Linux and Windows SDKs a release can carry, and the hosted runner that
+# builds each one. sdk-desktop-release.yml builds the enabled rows for a release
+# tag. No release reads this table yet, so an enabled row would be built and
+# left out: keep every row disabled until sdk-release.yml requires these legs.
+# sdk_release_matrix.py keeps an equal copy, because the release policy lets it
+# import only policy files; cli/tests/test_gpu_mirror_validation.py compares them.
+DESKTOP_RELEASE_LEGS = {
+    "linux-x64": {"enabled": False, "runner": "ubuntu-24.04"},
+    "linux-arm64": {"enabled": False, "runner": "ubuntu-24.04-arm"},
+    "windows-x64": {"enabled": False, "runner": "windows-2022"},
+    "windows-arm64": {"enabled": False, "runner": "windows-11-arm"},
+}
+
+
 # The renderer lock's WebAssembly rows. wasm32-simd is a renderer variant of
 # wasm32 (VELLUM_SKIA_WASM_SIMD), not another platform.
 WEBASSEMBLY_RENDERERS = ("wasm32", "wasm32-simd")
