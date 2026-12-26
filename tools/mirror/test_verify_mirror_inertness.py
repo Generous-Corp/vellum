@@ -192,6 +192,52 @@ class ElfFloorTest(unittest.TestCase):
         self.assertEqual(pulp["defined_any"](ELF_FLOOR_LISTING) - weak, ELF_FLOOR_STRONG)
 
 
+# What a Linux pulp-view-audio archive holds of DesignFrameView, a view-core
+# class: its inline members and the static inside one of them. OwnedWidget is
+# the archive's own.
+UNIQUE_LISTING = (
+    "libpulp-view-audio.a[keyboard.cpp.o]: _ZN4pulp4view11OwnedWidget5paintEv T 0 10\n"
+    "libpulp-view-audio.a[keyboard.cpp.o]: _ZNK4pulp4view15DesignFrameView15intrinsic_widthEv W 0 8\n"
+    "libpulp-view-audio.a[keyboard.cpp.o]: _ZGVZNK4pulp4view15DesignFrameView14element_actionB5cxx11EiE6kEmpty u 0 8\n"
+    "libpulp-view-audio.a[keyboard.cpp.o]: _ZZNK4pulp4view15DesignFrameView14element_actionB5cxx11EiE6kEmpty u 0 20\n"
+)
+DESIGN_FRAME_RTTI = ("typeinfo for vellum::view::DesignFrameView", "typeinfo name for vellum::view::DesignFrameView",
+                     "vtable for vellum::view::DesignFrameView")
+
+
+class UniqueSymbolOwnershipTest(unittest.TestCase):
+    """GNU unique is vague linkage: it owns no class, and is still a definition."""
+
+    def findings(self, listing: str, *names: str) -> list[str]:
+        return vi.symbol_report({"provider": list(names)}, view_unit_packaged=True,
+                                floor=vi.build_floor(listing), name_debts=vi.NAME_DEBTS)["audio"]
+
+    def test_an_inline_functions_static_does_not_own_design_frame_view(self) -> None:
+        self.assertEqual(self.findings(UNIQUE_LISTING, *DESIGN_FRAME_RTTI), [])
+        self.assertEqual(vi.build_floor(UNIQUE_LISTING).owned_classes, {"pulp::view::OwnedWidget"})
+        # Mach-O marks the same static weak, and gives the same answer.
+        weak = UNIQUE_LISTING.replace(" u 0 ", " V 0 ")
+        self.assertEqual(vi.build_floor(weak).owned_classes, {"pulp::view::OwnedWidget"})
+
+    def test_a_strong_method_vtable_or_typeinfo_still_owns_the_class(self) -> None:
+        for symbol in ("_ZN4pulp4view15DesignFrameView5paintEv T", "_ZTVN4pulp4view15DesignFrameViewE D",
+                       "_ZTIN4pulp4view15DesignFrameViewE R"):
+            with self.subTest(symbol=symbol):
+                listing = UNIQUE_LISTING + f"libpulp-view-audio.a[frame.cpp.o]: {symbol} 0 10\n"
+                self.assertEqual(self.findings(listing, *DESIGN_FRAME_RTTI),
+                                 [f"provider: {name}" for name in DESIGN_FRAME_RTTI])
+
+    def test_a_strong_copy_of_a_unique_symbol_still_owns(self) -> None:
+        line = UNIQUE_LISTING.splitlines()[-1]
+        self.assertIn("pulp::view::DesignFrameView",
+                      vi.build_floor(UNIQUE_LISTING + line.replace(" u ", " D ") + "\n").owned_classes)
+
+    def test_a_copy_of_the_unique_symbol_itself_still_fails(self) -> None:
+        names = ["vellum::view::DesignFrameView::element_action[abi:cxx11](int) const::kEmpty",
+                 "guard variable for vellum::view::DesignFrameView::element_action[abi:cxx11](int) const::kEmpty"]
+        self.assertEqual(self.findings(UNIQUE_LISTING, *names), [f"provider: {name}" for name in names])
+
+
 # `nm -g -P` and `nm -g -m` of one Mach-O archive. Apple's nm prints the weak
 # inline definition and the weak vtable with strong letters; only -m marks them.
 MACHO_P = (
@@ -269,6 +315,49 @@ class NameDebtTest(unittest.TestCase):
         self.assertEqual(report["audio"], ["provider: pulp::view::SpectrumAnalyzer::paint()",
                                            "provider: pulp::view::WaveformRecorderPanel::paint()"])
         self.assertEqual(sum(len(hits) for hits in report["debts"].values()), 0)
+
+    # What GNU nm demangles from a Linux provider for the one std::function
+    # WaveformRecorder::set_state builds.
+    RECORDER_CLOSURE = ("vellum::view::WaveformRecorder::set_state(vellum::view::WaveformRecorder::State, "
+                        "vellum::view::Notify)::{lambda()#1}")
+    RECORDER_INVOKE = f"std::_Function_handler<void (), {RECORDER_CLOSURE}>::_M_invoke(std::_Any_data const&)"
+    RECORDER_MANAGER = (f"std::_Function_handler<void (), {RECORDER_CLOSURE}>::_M_manager("
+                        "std::_Any_data&, std::_Any_data const&, std::_Manager_operation)")
+
+    def test_the_libstdcxx_wrapper_of_the_recorder_closure_is_the_same_debt(self) -> None:
+        names = [self.RECORDER_INVOKE, self.RECORDER_MANAGER]
+        names += [f"{name} [clone .cold]" for name in names]
+        names += [name.replace("vellum::", "pulp::") for name in names]
+        report = self.report(*names)
+        self.assertEqual(report["audio"], [])
+        self.assertEqual(sorted(report["debts"]["view-core-waveform-recorder"]),
+                         sorted(f"provider: {name}" for name in names))
+
+    def test_any_other_libstdcxx_wrapper_naming_the_recorder_fails(self) -> None:
+        invoke = self.RECORDER_INVOKE
+        refused = {
+            "another method": invoke.replace("::set_state(", "::set_level("),
+            "another overload": invoke.replace(", vellum::view::Notify)", ")"),
+            "another closure of the method": invoke.replace("#1}", "#2}"),
+            "another callable signature": invoke.replace("<void ()", "<void (float)"),
+            "another return type": invoke.replace("<void ()", "<bool ()"),
+            "another class": invoke.replace("::WaveformRecorder::set_state", "::WaveformView::set_state"),
+            "text before the wrapper": "vellum::view::Knob::paint() " + invoke,
+            "the wrapper as an argument": f"std::vector<{invoke[:invoke.index('::_M_')]} >::clear()",
+            "text after the wrapper": invoke + "::operator()",
+            "another member": invoke.replace("_M_invoke(std::_Any_data const&)", "_M_clone()"),
+            "another clone": invoke + " [clone .part.0]",
+            "text after the cold part": invoke + " [clone .cold]::operator()",
+            "the cold part of another method": invoke.replace("::set_state(", "::set_level(") + " [clone .cold]",
+            "another member signature": self.RECORDER_MANAGER.replace(", std::_Manager_operation", ""),
+        }
+        self.assertEqual(self.report(invoke)["audio"], [])
+        for change, name in refused.items():
+            with self.subTest(change=change):
+                self.assertNotEqual(name, invoke)
+                report = self.report(name)
+                self.assertEqual({*report["audio"], *report["forward"]}, {f"provider: {name}"})
+                self.assertEqual(report["debts"]["view-core-waveform-recorder"], [])
 
     def test_floor_symbol_fails_even_when_a_debt_names_it(self) -> None:
         floor = vi.ViewAudioFloor({"pulp::view::LevelDisplay::~LevelDisplay()"})
@@ -537,10 +626,28 @@ class VerifyTest(unittest.TestCase):
         size = "pulp::view::PluginViewHost::create(pulp::view::View&, pulp::view::PluginViewHost::Size)"
         self.symbols[self.provider] = [*self.symbols[self.provider],
                                        f"{options} (.cold.1)", f"{options} (.cold.2)",
-                                       f"{size} (.cold.1)"]
+                                       f"{size} (.cold.1)",
+                                       f"{options} [clone .cold]", f"{size} [clone .cold.3]"]
         proof = self.run_verify()
         self.assertTrue(proof["checks"]["no-pulp-kept-references"])
         self.assertTrue(proof["checks"]["plugin-view-host-exports"])
+
+    def test_the_cold_part_of_anything_else_is_not_an_export(self) -> None:
+        other = "pulp::view::PluginViewHost::create(pulp::view::View&, pulp::view::Size)"
+        options = "pulp::view::PluginViewHost::create(pulp::view::View&, pulp::view::PluginViewHost::Options const&)"
+        exports = self.symbols[self.provider]
+        for name in (f"{other} [clone .cold]", f"{options} [clone .part.0]", f"{options} [clone .cold]::x"):
+            with self.subTest(name=name):
+                self.symbols[self.provider] = [*exports, name]
+                self.assertFalse(self.run_verify()["checks"]["no-pulp-kept-references"])
+
+    def test_a_cold_part_does_not_stand_in_for_its_function(self) -> None:
+        exports = self.symbols[self.provider]
+        for part in ("(.cold.1)", "[clone .cold]"):
+            for missing in [name for name in exports if "PluginViewHost" in name]:
+                with self.subTest(part=part, missing=missing):
+                    self.symbols[self.provider] = [f"{name} {part}" if name == missing else name for name in exports]
+                    self.assertFalse(self.run_verify()["checks"]["plugin-view-host-exports"])
 
     def test_other_plugin_view_host_audio_symbols_are_still_judged(self) -> None:
         self.symbols[self.provider] = [*self.symbols[self.provider],
@@ -837,7 +944,11 @@ ROOT_CONTROLS = {
     "PACKAGE_INCLUDE": ["/opt/sdk/mirror/include/@include@/canvas/canvas.hpp"],
     "PACKAGE_SYMBOL": ["@namespace@::canvas::Canvas::save()"],
     "view-core-level-display": ["typeinfo for @namespace@::view::LevelDisplay"],
-    "view-core-waveform-recorder": ["@namespace@::view::WaveformRecorder::start()"],
+    "view-core-waveform-recorder": [
+        "@namespace@::view::WaveformRecorder::start()",
+        "std::_Function_handler<void (), @namespace@::view::WaveformRecorder::set_state("
+        "@namespace@::view::WaveformRecorder::State, @namespace@::view::Notify)::{lambda()#1}>::"
+        "_M_invoke(std::_Any_data const&)"],
     "view-core-paint-waveform": ["@namespace@::view::painters::paint_waveform(Canvas&)"],
     "design-import-level-display-binding": ["@namespace@::view::bind_imported_level_display(int)"],
     "design-import-deprecated-bind-virtuals": ["@namespace@::view::NativeImportBindingContext::bind_meter(int)"],
@@ -1079,6 +1190,28 @@ class WindowsInertnessTest(unittest.TestCase):
         self.assertIn(self.provider.name, proof["evidence"]["images"])
         self.assertTrue(self.run_verify(target=None)["inert"])
 
+    def test_each_windows_target_reads_only_its_own_machine(self):
+        def set_machine(machine):
+            for image in self.prefix.rglob("*.dll"):
+                self.set_image_machine(image, machine)
+            self.set_image_machine(self.consumer, machine)
+
+        with self.assertRaisesRegex(vi.EvidenceError, "expected a windows-arm64 PE32"):
+            self.run_verify(target="windows-arm64")
+        set_machine(0xAA64)
+        self.assertTrue(self.run_verify(target="windows-arm64")["inert"])
+        for target in ("windows-x64", None):
+            with self.subTest(target=target), self.assertRaisesRegex(vi.EvidenceError, "expected a windows-x64 PE32"):
+                self.run_verify(target=target)
+        with self.assertRaisesRegex(vi.EvidenceError, "unknown SDK target 'windows-arm64ec'"):
+            self.run_verify(target="windows-arm64ec")
+
+    @staticmethod
+    def set_image_machine(path, machine):
+        data = bytearray(path.read_bytes())
+        struct.pack_into("<H", data, 0x84, machine)
+        path.write_bytes(data)
+
     def test_wrong_target_and_missing_archive_are_refused(self):
         with self.assertRaisesRegex(vi.EvidenceError, "target and runtime image manifest disagree"):
             self.run_verify(target="linux-x64")
@@ -1140,8 +1273,91 @@ class WindowsInertnessTest(unittest.TestCase):
 
     def test_an_imported_ordinal_requires_a_known_export_name(self):
         self.consumer.write_bytes(pe_fixture(dll=False, imports=((self.canvas.name.encode(), (2,)),)))
-        with self.assertRaisesRegex(vi.EvidenceError, "unresolved ordinal 2"):
+        with self.assertRaisesRegex(vi.EvidenceError, "unresolved ordinals:.*ordinal 2"):
             self.run_verify()
+
+    def test_only_listed_windows_functions_may_be_imported_by_ordinal(self):
+        def consumer(library, *ordinals):
+            return pe_fixture(dll=False, imports=(
+                (self.canvas.name.encode(), (1,)), (library, ordinals)))
+        with mock.patch.dict(WINDOWS_SYMBOLS, {b"SysAllocString": "SysAllocString",
+                                               b"VariantClear": "VariantClear"}):
+            self.consumer.write_bytes(consumer(b"OLEAUT32.dll", 2, 9))
+            proof = self.run_verify()
+            self.assertTrue(all(proof["checks"].values()), proof["findings"])
+            for library, ordinal in ((b"OLEAUT32.dll", 9999), (b"unknown.dll", 9)):
+                with self.subTest(library=library, ordinal=ordinal):
+                    self.consumer.write_bytes(consumer(library, ordinal))
+                    with self.assertRaisesRegex(
+                            vi.EvidenceError,
+                            f"unresolved ordinals:.*ordinal {ordinal} in {library.decode().lower()}"):
+                        self.run_verify()
+
+    def test_a_packaged_dll_is_looked_up_even_under_a_windows_name(self):
+        # The packaged DLL's own exports decide, never the list of Windows functions.
+        packaged = vi.pe_symbols.PEImage(pe_fixture(exports=(b"own",)))
+        importer = vi.pe_symbols.PEImage(pe_fixture(dll=False, imports=((b"oleaut32.dll", (1,)),)))
+        self.assertEqual({b"own"}, importer.references({b"oleaut32.dll": packaged}))
+        importer = vi.pe_symbols.PEImage(pe_fixture(dll=False, imports=((b"oleaut32.dll", (9,)),)))
+        with self.assertRaisesRegex(vi.pe_symbols.WindowsSymbolError, "unresolved ordinals:.*ordinal 9"):
+            importer.references({b"oleaut32.dll": packaged})
+
+    def test_unknown_ordinals_are_reported_together(self):
+        self.consumer.write_bytes(pe_fixture(dll=False, imports=(
+            (b"oleaut32.dll", (999, 1000)), (b"comctl32.dll", (414,)))))
+        with self.assertRaisesRegex(
+                vi.EvidenceError,
+                r"unresolved ordinals:.*ordinal 414 in comctl32\.dll.*ordinal 999 in oleaut32\.dll.*ordinal 1000 in oleaut32\.dll"):
+            self.run_verify()
+
+    def write_sdk_ordinal_fixture(self, extra=(), named_hint=False):
+        library = b"comctl32.dll"
+        expected = {library: {410: b"SetWindowSubclass", 411: b"GetWindowSubclass"}}
+        path = self.build / "ComCtl32.Lib"
+
+        def member(machine, ordinal, name, dll, flags=0, export_name=b""):
+            payload = name + b"\0" + dll + b"\0" + export_name
+            record = struct.pack("<HHHHIIHH", 0, 0xffff, 0, machine, 0, len(payload), ordinal, flags)
+            record += payload
+            header = f"{'COMCTL32.dll/':16}{0:<12}{0:<6}{0:<6}{0:<8}{len(record):<10}`\n"
+            return header.encode("ascii") + record + b"\n" * (len(record) % 2)
+
+        data = b"!<arch>\n"
+        data += member(0xa641, 410, b"#SetWindowSubclass", b"COMCTL32.dll",
+                       export_name=b"SetWindowSubclass\0")
+        data += member(0xaa64, 411, b"GetWindowSubclass", b"COMCTL32.dll")
+        data += member(0xaa64, 410, b"SetWindowSubclass", b"COMCTL32.dll", flags=4 if named_hint else 0)
+        data += b"".join(member(*args) for args in extra)
+        path.write_bytes(data)
+        return path, expected
+
+    def test_sdk_import_libraries_reject_swapped_ordinal_names(self):
+        path, expected = self.write_sdk_ordinal_fixture()
+        library = b"comctl32.dll"
+        with mock.patch.object(vi.pe_symbols, "SYSTEM_ORDINALS", expected):
+            vi.pe_symbols.validate_system_ordinals({library: path}, "windows-arm64")
+            table = expected[library]
+            table[410], table[411] = table[411], table[410]
+            with self.assertRaisesRegex(
+                    vi.pe_symbols.WindowsSymbolError,
+                    r"comctl32\.dll ordinal 410 \(GetWindowSubclass\).*ordinal 411 \(SetWindowSubclass\)"):
+                vi.pe_symbols.validate_system_ordinals({library: path}, "windows-arm64")
+
+    def test_sdk_named_hint_does_not_prove_an_ordinal(self):
+        path, expected = self.write_sdk_ordinal_fixture(named_hint=True)
+        with mock.patch.object(vi.pe_symbols, "SYSTEM_ORDINALS", expected):
+            with self.assertRaisesRegex(
+                    vi.pe_symbols.WindowsSymbolError, r"ordinal 410 \(SetWindowSubclass\)"):
+                vi.pe_symbols.validate_system_ordinals({b"comctl32.dll": path}, "windows-arm64")
+
+    def test_sdk_ordinal_with_conflicting_names_is_ambiguous(self):
+        path, expected = self.write_sdk_ordinal_fixture(extra=(
+            (0xaa64, 410, b"OtherSetWindowSubclass", b"COMCTL32.dll"),
+        ))
+        with mock.patch.object(vi.pe_symbols, "SYSTEM_ORDINALS", expected):
+            with self.assertRaisesRegex(
+                    vi.pe_symbols.WindowsSymbolError, r"ordinal 410 \(SetWindowSubclass\)"):
+                vi.pe_symbols.validate_system_ordinals({b"comctl32.dll": path}, "windows-arm64")
 
     def test_malformed_pe_is_unusable(self):
         self.canvas.write_bytes(self.canvas.read_bytes()[:0x220])

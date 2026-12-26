@@ -42,7 +42,10 @@ concurrency:
 jobs:
   linux:
     name: Linux build (x64 mirror and GPU)
-    runs-on: ${{ fromJSON(vars.VELLUM_LINUX_RUNS_ON_JSON || '["ubuntu-latest"]') }}
+    # The image the linux-x64 platform record was exported on, whose system
+    # headers it names. Not the shared Linux variable: the label must not move
+    # without the record.
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - name: Check out
@@ -123,7 +126,10 @@ jobs:
       - name: Test GPU pixel readback
         run: |
           set -euo pipefail
-          ctest --test-dir build-linux --output-on-failure --no-tests=error \
+          # The hosted runners have no GPU, so Mesa's software adapter renders
+          # this frame. A pass proves the pixels on that adapter only, not on a
+          # Linux GPU. --verbose prints the adapter's name when the test passes.
+          ctest --test-dir build-linux --verbose --no-tests=error \
             -R '^vellum\.gpu\.frame_readback_has_pixels$' \
             | tee build-linux/gpu-pixel-readback-ctest.log
           skip_status=0
@@ -135,6 +141,10 @@ jobs:
           elif [[ "$skip_status" -ne 1 ]]; then
             echo "::error::could not inspect the GPU pixel readback CTest log" >&2
             exit "$skip_status"
+          fi
+          if ! grep -E 'adapter=.' build-linux/gpu-pixel-readback-ctest.log; then
+            echo "::error::the GPU pixel readback probe did not name its adapter" >&2
+            exit 1
           fi
 
       - name: Test Linux hosts
@@ -153,7 +163,9 @@ jobs:
 
   linux-arm64:
     name: Linux build (ARM64 mirror and GPU)
-    runs-on: ${{ fromJSON(vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON || '["ubuntu-24.04-arm"]') }}
+    # This record is bound to the hosted ARM64 image; a repository variable
+    # must not move the job to an unverified runner.
+    runs-on: ubuntu-24.04-arm
     # This native receipt is an advisory signal while the ARM64 lane is being
     # established. It is not part of branch protection.
     continue-on-error: true
@@ -209,6 +221,23 @@ jobs:
           printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
           printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$archive" >> "$GITHUB_ENV"
 
+      - name: Fetch and verify the pinned Pulp view-audio archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The SDK validation proves the mirror's view unit inert against
+          # this archive's symbols, so it has to be the Linux ARM64 build.
+          python3 -I tools/mirror/fetch_view_audio_archive.py \
+            --root "$GITHUB_WORKSPACE" \
+            --repository Generous-Corp/pulp \
+            --platform linux-arm64 \
+            --output-dir "$RUNNER_TEMP/pulp-view-audio" \
+            --json > "$RUNNER_TEMP/pulp-view-audio-archive.json"
+          printf 'VELLUM_VIEW_AUDIO_ARCHIVE=%s\n' \
+            "$RUNNER_TEMP/pulp-view-audio/libpulp-view-audio.a" >> "$GITHUB_ENV"
+
       - name: Build and validate the installed Linux ARM64 SDK smoke
         env:
           CCACHE_DISABLE: "1"
@@ -228,7 +257,8 @@ jobs:
           python3 scripts/verify_sdk_artifact.py \
             --archive "$archive" --checksums "$sdk_dir/SHA256SUMS" --json \
             > "$RUNNER_TEMP/linux-arm64-sdk-verification.json"
-          python3 - "$archive" "$RUNNER_TEMP/linux-arm64-sdk-verification.json" "$RUNNER_TEMP" "$GITHUB_WORKSPACE" <<'PY'
+          python3 - "$archive" "$RUNNER_TEMP/linux-arm64-sdk-verification.json" "$RUNNER_TEMP" "$GITHUB_WORKSPACE" \
+            "$VELLUM_VIEW_AUDIO_ARCHIVE" <<'PY'
           import json
           import platform
           import sys
@@ -248,7 +278,7 @@ jobs:
           root.mkdir()
           sdk_installed_consumer.validate_gpu_mirror_sdk(
               verification, archive, root, forbid_path=Path(sys.argv[4]),
-              require_release_claims=False,
+              require_release_claims=False, view_audio_archive=Path(sys.argv[5]),
           )
           PY
 
@@ -288,11 +318,26 @@ jobs:
             exit 1
           fi
 
-      - name: Test native Vulkan pixel readback
+      - name: Test GPU pixel readback
         run: |
           set -euo pipefail
-          ./build-linux-arm64/vellum-gpu-frame-readback-test 2>&1 | tee build-linux-arm64/vulkan-pixel-readback.log
-          if grep -Eiq 'software|llvmpipe|lavapipe|swiftshader' build-linux-arm64/vulkan-pixel-readback.log; then
-            echo "::error::software Vulkan adapter was used for the Linux ARM64 pixel proof" >&2
+          # The hosted runners have no GPU, so Mesa's software adapter renders
+          # this frame. A pass proves the pixels on that adapter only, not on a
+          # Linux GPU. --verbose prints the adapter's name when the test passes.
+          ctest --test-dir build-linux-arm64 --verbose --no-tests=error \
+            -R '^vellum\.gpu\.frame_readback_has_pixels$' \
+            | tee build-linux-arm64/gpu-pixel-readback-ctest.log
+          skip_status=0
+          grep -Eq 'Not Run|\*\*\*Skipped|tests did not run' \
+            build-linux-arm64/gpu-pixel-readback-ctest.log || skip_status=$?
+          if [[ "$skip_status" -eq 0 ]]; then
+            echo "::error::the GPU pixel readback probe was skipped; this lane requires it to pass" >&2
+            exit 1
+          elif [[ "$skip_status" -ne 1 ]]; then
+            echo "::error::could not inspect the GPU pixel readback CTest log" >&2
+            exit "$skip_status"
+          fi
+          if ! grep -E 'adapter=.' build-linux-arm64/gpu-pixel-readback-ctest.log; then
+            echo "::error::the GPU pixel readback probe did not name its adapter" >&2
             exit 1
           fi

@@ -258,9 +258,9 @@ if(APPLE)
     # The pre-link step completes the list from the rules: every strong
     # Vellum-owned definition of the provider's own objects and of the static
     # libraries it links is exported, so a function or method a consumer
-    # starts calling needs no list edit. Weak definitions stay as the
-    # committed list names them; each one exported costs a coalescing search
-    # when a plug-in loads. Added once every library is linked, at the end of
+    # starts calling needs no list edit. Weak definitions stay private: dyld
+    # would share one with a plug-in built on another Vellum version
+    # (scripts/provider_exports.py check refuses any). Added once every library is linked, at the end of
     # the top-level directory.
     cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL _vellum_provider_add_link_list)
 endif()
@@ -377,6 +377,16 @@ set(_vellum_provider_archives
     "${_vellum_skresources}"
     "${_vellum_skia_core}"
     "${_vellum_dawn_core}")
+if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
+    # Keeps the archives' std::runtime_error out of the image.
+    target_link_libraries(vellum-skia-dawn-provider PRIVATE
+        "$<TARGET_OBJECTS:gpu-runtime-windows-std-exceptions>")
+    # The map records which library each symbol was taken from.
+    set(VELLUM_WINDOWS_PROVIDER_MAP
+        "${CMAKE_BINARY_DIR}/vellum-skia-dawn-provider$<$<BOOL:$<CONFIG>>:-$<CONFIG>>.map")
+    target_link_options(vellum-skia-dawn-provider PRIVATE
+        "LINKER:/MAP:${VELLUM_WINDOWS_PROVIDER_MAP}")
+endif()
 target_link_libraries(vellum-skia-dawn-provider PRIVATE
     "$<LINK_LIBRARY:WHOLE_ARCHIVE,${_vellum_provider_archives}>"
     # ${_vellum_svg_name} bundles copies of Skia/resource objects. Its factory anchor
