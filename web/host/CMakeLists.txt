@@ -224,7 +224,8 @@ add_library(vellum-web-view STATIC
     ${_vellum_web_view_sources}
     src/clipboard_web.cpp
     src/render_loop_web.cpp
-    src/skia_surface_web.cpp)
+    src/skia_surface_web.cpp
+)
 foreach(_unit IN ITEMS platform runtime events simd state dataplane canvas render view)
     target_include_directories(vellum-web-view PUBLIC "${_vellum_web_framework}/core/${_unit}/include")
 endforeach()

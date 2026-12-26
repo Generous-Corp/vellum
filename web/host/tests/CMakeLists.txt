@@ -44,5 +44,7 @@ add_test(NAME vellum.web.skia-surface
         --root "${CMAKE_CURRENT_BINARY_DIR}/skia-surface" --page index.html)
 
 add_custom_target(vellum-web-view-tests DEPENDS
-    vellum-web-page-services-test vellum-web-view-tree-test
-    vellum-web-skia-surface-test)
+    vellum-web-page-services-test
+    vellum-web-view-tree-test
+    vellum-web-skia-surface-test
+)
