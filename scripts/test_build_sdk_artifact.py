@@ -2116,6 +2116,8 @@ class ProfileInstallChecks(unittest.TestCase):
                 gpu_mirror_tree(tree, *layout)
                 (tree / "bin/vellum-gpu-adapter-probe").unlink()
                 if target.startswith("windows-"):
+                    # The development hook check needs one native file to read.
+                    next((tree / "bin").glob("vellum-skia-dawn-provider-*")).write_bytes(b"MZ __dispatch__")
                     builder.check_profile_install(tree, builder.sdk_profile(target), target)
                     continue
                 with self.assertRaisesRegex(builder.ArtifactError, "did not install bin/vellum-gpu-adapter-probe"):
