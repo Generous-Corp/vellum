@@ -116,6 +116,23 @@ class PlatformBuildInfoVersionsTest(unittest.TestCase):
                 self.assertTrue(any(closure["generated_inputs"] for _, closure in headers))
                 mirror_package.prepare_generated(repo, build_receipt, headers, Path(generated))
 
+    def test_mobile_records_embed_only_fonts_this_repository_carries(self) -> None:
+        # Configure encodes every font a record embeds, and stops at one that is not in the tree.
+        repo = HERE.parent.parent
+        _, receipt = mirror_package.newest_receipt(repo)
+        for platform in ("ios-device-arm64", "ios-simulator-arm64", "android-arm64-v8a", "android-x86_64"):
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as generated:
+                record, units = mirror_package.platform_closures.load_record(repo, platform)
+                fonts = [
+                    (name, {**closure, "generated_inputs": [
+                        row for row in closure.get("generated_inputs", []) if "_data" in Path(row["path"]).name
+                    ]})
+                    for name, closure in units
+                ]
+                self.assertTrue(any(closure["generated_inputs"] for _, closure in fonts))
+                build_receipt = mirror_package.platform_build_receipt(receipt, record)
+                mirror_package.prepare_generated(repo, build_receipt, fonts, Path(generated))
+
     def test_every_version_is_a_dotted_triple_for_a_full_commit(self) -> None:
         for sha, version in mirror_package.PLATFORM_BUILD_INFO_VERSIONS.items():
             self.assertRegex(sha, r"^[0-9a-f]{40}$")
