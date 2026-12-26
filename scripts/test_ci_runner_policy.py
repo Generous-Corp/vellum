@@ -2049,46 +2049,84 @@ def _local_action_references(value: object) -> list[str]:
     return references
 
 
-def _linux_job_text(body: dict) -> str:
-    """Include referenced local actions and scripts in the job inventory."""
-    texts = [json.dumps(body, sort_keys=True)]
+_LOCAL_SCRIPT_REFERENCE = re.compile(r"(?<![\w/.-])(?:\./)?(scripts/[\w./-]+\.(?:py|sh|bash))(?![\w./-])")
+_LINUX_SCRIPT_TARGET = re.compile(
+    r"""(?i)(?:--(?:target|platform)(?:[ =]+|['"]\s*,\s*)|\b(?:target|platform)\s*[:=]\s*"""
+    r"""|provenance/framework/platforms/)['"]?(linux-(?:x64|arm64))(?![\w-])"""
+)
 
-    def script_references(text: str) -> list[str]:
-        scripts = []
-        for ref in re.findall(r"(?:^|[\"' ])(scripts/[A-Za-z0-9_./-]+)", text):
-            if any(token in ref.lower() for token in ("linux", "record")) and not Path(ref).name.startswith("test_"):
-                scripts.append(ref)
-        return scripts
 
-    pending = [(relative, True) for relative in _local_action_references(body)]
-    pending.extend((relative, False) for relative in script_references(texts[0]))
-    seen: set[str] = set()
-    while pending:
-        relative, is_local_action = pending.pop()
-        if relative in seen:
-            continue
-        seen.add(relative)
-        path = ROOT / relative
-        if path.is_dir():
-            candidates = [path / name for name in ("action.yml", "action.yaml")]
-            path = next((candidate for candidate in candidates if candidate.is_file()), path)
-        if not path.is_file():
-            if is_local_action:
-                raise FileNotFoundError(f"local action reference does not exist: ./{relative}")
-            continue
-        text = path.read_text(encoding="utf-8")
-        texts.append(text)
-        if relative.startswith(".github/"):
-            manifest = load_workflow_strict(text)
-            pending.extend((ref, True) for ref in _local_action_references(manifest))
-            pending.extend((ref, False) for ref in script_references(text))
-    return "\n".join(texts)
+def _linux_script_platforms(path: Path, text: str) -> set[str]:
+    if path.suffix != ".py":
+        return {match[1].lower() for line in text.splitlines() if not line.lstrip().startswith("#")
+                for match in _LINUX_SCRIPT_TARGET.finditer(line)}
+
+    try:
+        tree = ast.parse(text)
+    except SyntaxError as error:
+        raise ValueError(f"cannot parse local script: {path.relative_to(ROOT)}: {error.msg}") from error
+
+    platforms = set()
+    for node in ast.walk(tree):
+        match node:
+            case ast.Assign(targets=targets, value=ast.Constant(value=str(value))):
+                if any(isinstance(target, ast.Name) and target.id.lower() in ("target", "platform")
+                       for target in targets) and value in LINUX_RECORD_PLATFORMS:
+                    platforms.add(value)
+            case ast.List(elts=items) | ast.Tuple(elts=items):
+                for flag, value in zip(items, items[1:]):
+                    if (isinstance(flag, ast.Constant) and flag.value in ("--target", "--platform")
+                            and isinstance(value, ast.Constant) and value.value in LINUX_RECORD_PLATFORMS):
+                        platforms.add(value.value)
+            case ast.Constant(value=str(value)):
+                target = re.fullmatch(r"--(?:target|platform)=(linux-(?:x64|arm64))", value)
+                if target:
+                    platforms.add(target[1])
+    return platforms
 
 
 def _linux_job_platforms(body: dict) -> set[str]:
-    """Return Linux records named by a parsed job, including matrix selectors."""
-    serialized = _linux_job_text(body)
-    return {platform for platform in LINUX_RECORD_PLATFORMS if platform in serialized}
+    """Find Linux records named by a job, its local actions, and their scripts."""
+    root = ROOT.resolve()
+    seen: set[tuple[Path, bool]] = set()
+    pending: list[tuple[str, bool]] = []
+    platforms: set[str] = set()
+
+    def scan_document(document: dict) -> None:
+        text = json.dumps(document, sort_keys=True)
+        platforms.update(platform for platform in LINUX_RECORD_PLATFORMS if platform in text)
+        pending.extend((ref, True) for ref in _local_action_references(document))
+        pending.extend((ref, False) for ref in _LOCAL_SCRIPT_REFERENCE.findall(text)
+                       if not Path(ref).name.startswith("test_"))
+
+    scan_document(body)
+    while pending:
+        relative, is_action = pending.pop()
+        path = (root / relative).resolve()
+        if not path.is_relative_to(root):
+            raise ValueError(f"local reference escapes repository: {relative}")
+        if is_action and path.is_dir():
+            manifests = [path / name for name in ("action.yml", "action.yaml")]
+            path = next((manifest.resolve() for manifest in manifests if manifest.is_file()), path)
+        if not path.is_relative_to(root):
+            raise ValueError(f"local reference escapes repository: {relative}")
+        key = (path, is_action)
+        if key in seen:
+            continue
+        seen.add(key)
+        if is_action:
+            if not path.is_file():
+                raise FileNotFoundError(f"local action reference does not exist: ./{relative}")
+            document = load_workflow_strict(path.read_text(encoding="utf-8"))
+            if not isinstance(document, dict):
+                raise ValueError(f"local action reference is not a mapping: ./{relative}")
+            scan_document(document)
+        elif path.is_file():
+            text = path.read_text(encoding="utf-8")
+            platforms.update(_linux_script_platforms(path, text))
+            pending.extend((ref, False) for ref in _LOCAL_SCRIPT_REFERENCE.findall(text)
+                           if not Path(ref).name.startswith("test_"))
+    return platforms
 
 
 def linux_record_consumers(workflows: dict[str, str]) -> tuple[tuple[str, str, str], ...]:
@@ -2395,6 +2433,56 @@ jobs:
             nested.unlink(missing_ok=True)
             manifest.unlink(missing_ok=True)
             action.rmdir()
+
+    def test_a_repository_local_action_and_generic_script_are_followed(self) -> None:
+        workflow = """
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: ./ci/build
+"""
+        with tempfile.TemporaryDirectory(dir=ROOT) as directory, mock.patch(
+            __name__ + ".ROOT", Path(directory)
+        ):
+            action = ROOT / "ci" / "build"
+            action.mkdir(parents=True)
+            (action / "action.yml").write_text(
+                "name: build\nruns:\n  using: composite\n  steps:\n"
+                "    - shell: bash\n      run: bash ./scripts/build.sh\n", encoding="utf-8",
+            )
+            scripts = ROOT / "scripts"
+            scripts.mkdir()
+            (scripts / "build.sh").write_text(
+                "python3 scripts/build_artifact.py\n", encoding="utf-8",
+            )
+            (scripts / "build_artifact.py").write_text(
+                '\'\'\'Usage example: --target linux-x64.\'\'\'\n'
+                'import subprocess\n'
+                'subprocess.run(["sdk", "--target", "linux-arm64"], check=True)\n',
+                encoding="utf-8",
+            )
+            workflows = {"local-action.yml": workflow}
+            self.assertEqual(linux_record_consumers(workflows), (
+                ("local-action.yml", "build", "linux-arm64"),
+            ))
+            self.assertIn(
+                "local-action.yml: build: runs linux-arm64 on ubuntu-24.04, but its record "
+                f"was exported on {self.images['linux-arm64']}",
+                linux_image_errors(workflows, self.images, ()),
+            )
+
+    def test_a_local_action_manifest_cannot_point_outside_the_repository(self) -> None:
+        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
+            root = Path(directory) / "repo"
+            action = root / "ci" / "build"
+            action.mkdir(parents=True)
+            outside = Path(directory) / "action.yml"
+            outside.write_text("name: outside\n", encoding="utf-8")
+            (action / "action.yml").symlink_to(outside)
+            with mock.patch(__name__ + ".ROOT", root):
+                with self.assertRaisesRegex(ValueError, "local reference escapes repository"):
+                    _linux_job_platforms({"steps": [{"uses": "./ci/build"}]})
 
 
 class LinuxBuildPackagesTest(unittest.TestCase):
