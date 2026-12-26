@@ -48,6 +48,9 @@ MSVC_TOOLS = {"windows-x64": ("VC.Tools.x86.x64", "vcvars64.bat"), "windows-arm6
 MSVC_VARIABLES = ("INCLUDE", "LIB", "LIBPATH", "VCINSTALLDIR", "VCToolsInstallDir", "VCToolsVersion",
                   "VSINSTALLDIR", "WindowsSdkDir", "WindowsSDKVersion", "VSCMD_ARG_TGT_ARCH")
 
+# ELF, PE, and every byte order of thin and universal Mach-O.
+NATIVE_MAGICS = (b"\x7fELF", b"MZ", *(bytes.fromhex(magic)[::step] for step in (1, -1)
+                                     for magic in ("feedface", "feedfacf", "cafebabe", "cafebabf")))
 # Keep producer selection on the same strict literal parser as the finalizer.
 DESKTOP_RELEASE_LEGS = release.desktop_release_table((SCRIPT_DIR / "sdk_target_profile.py").read_text(encoding="utf-8"))
 
@@ -99,17 +102,16 @@ def sdk_archive(platform: str, directory: Path) -> Path:
 def check_architecture(platform: str, archive: Path) -> int:
     """Require every native image in the archive to be built for the platform's machine."""
     magic, check = ((b"MZ", check_pe_image) if platform.startswith("windows-") else (b"\x7fELF", check_elf_image))
-    foreign_magic, foreign_name = ((b"\x7fELF", "ELF") if platform.startswith("windows-") else (b"MZ", "PE"))
     count = 0
     with tarfile.open(archive, "r:gz") as package:
         for member in package:
             if not member.isfile():
                 continue
             with package.extractfile(member) as stream:
-                header = stream.read(max(len(magic), len(foreign_magic)))
-                if header.startswith(foreign_magic):
-                    raise ValueError(f"the {platform} SDK archive holds no native images for its target (foreign {foreign_name} image)")
+                header = stream.read(4)
                 if not header.startswith(magic):
+                    if header.startswith(NATIVE_MAGICS):
+                        raise ValueError(f"the {platform} SDK archive holds a foreign native image: {member.name}")
                     continue
                 stream.seek(0)
                 check(stream.read(), Path(member.name), platform)

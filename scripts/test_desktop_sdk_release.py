@@ -156,15 +156,20 @@ class Selection(unittest.TestCase):
         return release.legs(self.output.splitlines()[0].removeprefix("matrix="))
 
     def test_disabled_legs_leave_the_release_as_it_was_before_the_producer(self) -> None:
-        self.assertEqual(self.select(workflow=None, table=None).returncode, 0)
-        before = self.output
-        disabled = re.sub(r'"enabled": True', '"enabled": False', self.profile)
-        for changes in ({"table": disabled}, {"workflow": None, "table": "PROFILES = {}\n"},
-                        {"workflow": None, "table": disabled}):
-            with self.subTest(changes=list(changes)):
-                done = self.select(**changes)
-                self.assertEqual(done.returncode, 0, done.stderr)
-                self.assertEqual(self.output, before)
+        done = self.select(table=re.sub(r'"enabled": True', '"enabled": False', self.profile))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([name for name, _ in self.platforms()], ["darwin-arm64", "darwin-x64"])
+
+    def test_only_a_source_from_before_the_policy_may_lack_it(self) -> None:
+        self.select(workflow=None, table=None)
+        old = self.git("rev-parse", "HEAD")
+        self.select()
+        introduced = self.git("rev-parse", "HEAD")
+        self.select(workflow=None, table=None)
+        with mock.patch.object(release, "DESKTOP_POLICY_INTRODUCED", introduced), contextlib.chdir(self.root):
+            self.assertEqual(release.desktop_legs(old), [])
+            with self.assertRaisesRegex(ValueError, "has no"):
+                release.desktop_legs(self.git("rev-parse", "HEAD"))
 
     def test_each_enabled_leg_joins_the_release_matrix(self) -> None:
         for platforms in (*((name,) for name in PLATFORMS), PLATFORMS):
@@ -188,15 +193,19 @@ class Selection(unittest.TestCase):
     def test_an_unreadable_or_inconsistent_source_is_refused(self) -> None:
         enabled = self.enable("linux-x64")
         for name, changes, message in (
-                ("no producer", {"workflow": None, "table": enabled}, "enables desktop legs without"),
-                ("no table", {"table": "PROFILES = {}\n"}, "no desktop release table"),
-                ("no profile file", {"table": None}, "no desktop release table"),
+                ("no producer", {"workflow": None, "table": enabled}, "release source has no"),
+                ("no table", {"table": "PROFILES = {}\n"}, "unreadable"),
+                ("no profile file", {"table": None}, "release source has no"),
+                ("neither file", {"workflow": None, "table": None}, "release source has no"),
+                ("a changed table", {"table": enabled + '\nDESKTOP_RELEASE_LEGS["x"] = {}\n'}, "nothing else uses"),
+                ("a repeated field", {"table": enabled.replace('"enabled": True', '"enabled": False, "enabled": True')},
+                 "repeats a key"),
                 ("a computed table", {"table": 'DESKTOP_RELEASE_LEGS = dict(a=1)\n'}, "unreadable"),
                 ("a second table", {"table": enabled + "\nDESKTOP_RELEASE_LEGS = {}\n"}, "unreadable"),
                 ("an unknown platform", {"table": enabled.replace('"linux-x64": {"enabled"', '"beos-x64": {"enabled"')},
                  "unknown platform"),
                 ("a repeated platform",
-                 {"table": enabled.replace('"linux-arm64": {"enabled"', '"linux-x64": {"enabled"')}, "repeats"),
+                 {"table": enabled.replace('"linux-arm64": {"enabled"', '"linux-x64": {"enabled"')}, "repeats a key"),
                 ("another runner", {"table": enabled.replace('"runner": "ubuntu-24.04"}', '"runner": "mine"}')}, "malformed"),
                 ("a word for enabled", {"table": enabled.replace('"enabled": True', '"enabled": "True"', 1)}, "malformed")):
             with self.subTest(name):
@@ -275,7 +284,7 @@ class Waiting(unittest.TestCase):
         now = [0.0]
         queue = list(answers)
 
-        def answer(*_):
+        def answer(*_, timeout):
             value = queue.pop(0) if len(queue) > 1 else queue[0]
             if isinstance(value, Exception):
                 raise value
@@ -519,24 +528,23 @@ class ProducerHelper(unittest.TestCase):
                         producer.check_architecture(platform, self.archive(root, platform, self.image(platform))), 1)
                     with self.assertRaises(ArtifactError):
                         producer.check_architecture(platform, self.archive(root, platform, self.image(other)))
-            with self.assertRaisesRegex(ValueError, "no native images"):
+            with self.assertRaisesRegex(ValueError, "foreign native image"):
                 producer.check_architecture("windows-x64", self.archive(root, "windows-x64", self.image("linux-x64")))
 
     def test_mixed_native_formats_are_refused(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            archive = root / "vellum-sdk-0.2.13-linux-x64.tar.gz"
-            with tarfile.open(archive, "w:gz") as package:
-                for name, data in (("sdk/lib/elf", self.image("linux-x64")),
-                                   ("sdk/lib/pe", self.image("windows-x64"))):
-                    member = tarfile.TarInfo(name)
-                    member.size = len(data)
-                    package.addfile(member, io.BytesIO(data))
-            with self.assertRaisesRegex(ValueError, "foreign PE"):
-                producer.check_architecture("linux-x64", archive)
+            archive = Path(temp) / "vellum-sdk-0.2.13-linux-x64.tar.gz"
+            for foreign in (self.image("windows-x64"), bytes.fromhex("cffaedfe"), bytes.fromhex("cafebabe")):
+                with tarfile.open(archive, "w:gz") as package:
+                    for name, data in (("sdk/lib/elf", self.image("linux-x64")), ("sdk/lib/other", foreign)):
+                        member = tarfile.TarInfo(name)
+                        member.size = len(data)
+                        package.addfile(member, io.BytesIO(data))
+                with self.subTest(foreign[:4]), self.assertRaisesRegex(ValueError, "foreign native image: sdk/lib/other"):
+                    producer.check_architecture("linux-x64", archive)
 
     def test_archive_paths_reject_windows_aliases_before_extraction(self) -> None:
-        for members in (("CON.txt",), ("folder/name. ",), ("folder/a", "FOLDER/A")):
+        for members in (("CON.txt",), ("a/con .h",), ("COM\u00b9",), ("folder/name. ",), ("folder/a", "FOLDER/A")):
             with self.subTest(members=members), self.assertRaises(ValueError):
                 release.safe_archive_members(list(members))
 

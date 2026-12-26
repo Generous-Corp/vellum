@@ -88,11 +88,11 @@ def safe_archive_members(members: list[str]) -> None:
                     or any(char in '<>:"|?*' for char in part)
                     or part != part.rstrip(" .")):
                 raise ValueError("nonportable archive path component")
-            stem = part.split(".", 1)[0].upper()
-            if stem in {"CON", "PRN", "AUX", "NUL", *(f"COM{n}" for n in range(1, 10)),
-                        *(f"LPT{n}" for n in range(1, 10))}:
-                raise ValueError("reserved archive path component")
             normalized_parts.append(unicodedata.normalize("NFKC", part).casefold())
+            # Windows also reserves "CON .txt" and, by NFKC, a superscript port digit.
+            if re.fullmatch(r"con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9]",
+                            normalized_parts[-1].split(".", 1)[0].rstrip()):
+                raise ValueError("reserved archive path component")
         normalized = "/".join(normalized_parts)
         if normalized in canonical:
             raise ValueError("archive paths collide after normalization")
@@ -160,18 +160,23 @@ def desktop_legs_from_table(text: str) -> list[tuple[str, str]]:
 def desktop_release_table(text: str) -> dict[str, dict[str, object]]:
     """Read the one literal desktop policy used by both producer and finalizer."""
     try:
-        values = [node.value for node in ast.parse(text).body
+        module = ast.parse(text)
+        values = [node.value for node in module.body
                   if isinstance(node, (ast.Assign, ast.AnnAssign))
                   and any(isinstance(target, ast.Name) and target.id == "DESKTOP_RELEASE_LEGS"
                           for target in (node.targets if isinstance(node, ast.Assign) else [node.target]))]
-        if len(values) != 1 or not isinstance(values[0], ast.Dict):
-            raise ValueError("expected one literal table")
-        keys = [ast.literal_eval(key) for key in values[0].keys if key is not None]
+        names = [node for node in ast.walk(module) if isinstance(node, ast.Name) and node.id == "DESKTOP_RELEASE_LEGS"]
+        if len(values) != 1 or len(names) != 1 or not isinstance(values[0], ast.Dict):
+            raise ValueError("expected one literal table that nothing else uses")
+        for row in (values[0], *values[0].values):
+            keys = [ast.literal_eval(key) for key in getattr(row, "keys", ()) if key is not None]
+            if len(keys) != len(set(keys)):
+                raise ValueError("the table repeats a key")
         table = ast.literal_eval(values[0])
     except (SyntaxError, TypeError, ValueError) as error:
         raise ValueError(f"the tagged desktop release table is unreadable: {error}") from error
-    if not isinstance(table, dict) or not table or len(keys) != len(table):
-        raise ValueError("the tagged desktop release table is empty or repeats a platform")
+    if not table:
+        raise ValueError("the tagged desktop release table is empty")
     for platform, row in table.items():
         if platform not in DESKTOP_RELEASE_LEGS:
             raise ValueError(f"the tagged desktop release table names an unknown platform {platform!r}")
@@ -190,28 +195,19 @@ def desktop_legs(source: str) -> list[tuple[str, str]]:
     """
     if not re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", source):
         raise ValueError("the release source is not a full commit")
+    known = subprocess.run(["git", "cat-file", "-e", DESKTOP_POLICY_INTRODUCED], stderr=subprocess.DEVNULL)
+    if known.returncode == 0:  # A clone without that commit cannot show that a source is older, so it counts as newer.
+        older = subprocess.run(["git", "merge-base", "--is-ancestor", DESKTOP_POLICY_INTRODUCED, source])
+        if older.returncode == 1:
+            return []
+        older.check_returncode()
     present = subprocess.check_output(
         ["git", "ls-tree", "--name-only", source, "--", DESKTOP_WORKFLOW, DESKTOP_TABLE_SOURCE],
         text=True).splitlines()
-    boundary_exists = subprocess.run(["git", "cat-file", "-e", DESKTOP_POLICY_INTRODUCED],
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
-    ancestry = subprocess.run(["git", "merge-base", "--is-ancestor", DESKTOP_POLICY_INTRODUCED, source]) \
-        if boundary_exists else subprocess.CompletedProcess([], 0)
-    if ancestry.returncode not in (0, 1):
-        raise ValueError("could not establish the desktop policy ancestry")
-    if ancestry.returncode == 1:
-        return []
-    text = ""
-    if DESKTOP_TABLE_SOURCE in present:
-        text = subprocess.check_output(["git", "show", f"{source}:{DESKTOP_TABLE_SOURCE}"], text=True,
-                                       encoding="utf-8")
-    declares = "DESKTOP_RELEASE_LEGS" in text
-    if DESKTOP_WORKFLOW not in present:
-        if declares and desktop_legs_from_table(text):
-            raise ValueError(f"the release source enables desktop legs without {DESKTOP_WORKFLOW}")
-        return []
-    if not declares:
-        raise ValueError(f"the release source has {DESKTOP_WORKFLOW} but no desktop release table")
+    for name in (DESKTOP_WORKFLOW, DESKTOP_TABLE_SOURCE):
+        if name not in present:
+            raise ValueError(f"the release source has no {name}")
+    text = subprocess.check_output(["git", "show", f"{source}:{DESKTOP_TABLE_SOURCE}"], text=True, encoding="utf-8")
     return desktop_legs_from_table(text)
 
 
@@ -238,10 +234,7 @@ def find_desktop_run(repository: str, tag: str, source: str, *, timeout: float |
     query = ("--paginate", "--slurp",
              f"repos/{repository}/actions/workflows/{DESKTOP_WORKFLOW.rsplit('/', 1)[1]}/runs"
              f"?event=push&head_sha={source}&branch={quote(tag, safe='')}&per_page=100")
-    try:
-        pages = gh_json(*query, timeout=timeout)
-    except TypeError:
-        pages = gh_json(*query)
+    pages = gh_json(*query, timeout=timeout)
     if not isinstance(pages, list) or not all(
             isinstance(page, dict) and isinstance(page.get("workflow_runs"), list) for page in pages):
         raise ValueError("invalid desktop producer run listing")

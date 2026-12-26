@@ -2451,17 +2451,16 @@ class ObservatoryHealth(unittest.TestCase):
 class Wiring(unittest.TestCase):
     def test_production_and_rehearsal_share_the_release_matrix(self) -> None:
         script = step_script("sdk-release.yml", "Select release platforms")
-        # Use the parent policy fixture so enabling a documented leg at HEAD
-        # does not turn this disabled-matrix regression into a false failure.
-        source = dry.rr.git(ROOT, "rev-parse", "HEAD^")
+        source = dry.rr.git(ROOT, "rev-parse", "HEAD")
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp) / "output"
             subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=ROOT,
                            env={**os.environ, "GITHUB_OUTPUT": str(output), "GITHUB_WORKSPACE": str(ROOT),
                                 "SOURCE_COMMIT": source}, check=True)
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            enabled = [platform for platform, _ in matrix.desktop_legs(source)]  # As HEAD's own table says.
             self.assertEqual(json.loads(outputs["matrix"]),
-                             json.loads(release_matrix("darwin-arm64", "darwin-x64")))
+                             json.loads(release_matrix("darwin-arm64", "darwin-x64", *enabled)))
             self.assertEqual(outputs["legacy-only"], "false")
         validation = job_text("sdk-release.yml", "validate-sdk-artifacts")
         self.assertIn("matrix: ${{ fromJSON(needs.release-platforms.outputs.matrix) }}", validation)
