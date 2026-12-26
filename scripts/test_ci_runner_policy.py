@@ -2028,29 +2028,62 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
 
 
 class LinuxPinnedImagesTest(unittest.TestCase):
+    jobs = (
+        ("linux.yml", "linux", "linux-x64"),
+        ("linux.yml", "linux-arm64", "linux-arm64"),
+        ("sdk-linux-arm64.yml", "build-and-validate", "linux-arm64"),
+    )
+
+    def assert_runner(self, platform: str, job: dict) -> None:
+        record = json.loads((ROOT / "provenance/framework/platforms" / platform /
+                             "record.json").read_text(encoding="utf-8"))
+        self.assertEqual(record["platform"], platform)
+        image = record["runner_image"]["name"]
+        self.assertRegex(image, r"^ubuntu-[0-9]{2}\.[0-9]{2}$")
+        suffix = {"linux-x64": "", "linux-arm64": "-arm"}[platform]
+        self.assertEqual(job["runs-on"], image + suffix, "wrong hosted runner")
+
     def test_named_jobs_use_the_recorded_hosted_images(self) -> None:
-        for workflow, job, platform, suffix in (
-            ("linux.yml", "linux", "linux-x64", ""),
-            ("linux.yml", "linux-arm64", "linux-arm64", "-arm"),
-            ("sdk-linux-arm64.yml", "build-and-validate", "linux-arm64", "-arm"),
-        ):
+        for workflow, job, platform in self.jobs:
             with self.subTest(workflow=workflow, job=job):
-                record = json.loads((ROOT / "provenance/framework/platforms" / platform /
-                                     "record.json").read_text(encoding="utf-8"))
                 jobs = load_workflow_strict((WORKFLOWS / workflow).read_text(encoding="utf-8"))["jobs"]
-                self.assertEqual(jobs[job]["runs-on"], record["runner_image"]["name"] + suffix)
+                self.assert_runner(platform, jobs[job])
+
+    def test_named_jobs_refuse_moving_indirect_and_wrong_architecture_runners(self) -> None:
+        for workflow, job, platform in self.jobs:
+            jobs = load_workflow_strict((WORKFLOWS / workflow).read_text(encoding="utf-8"))["jobs"]
+            image = jobs[job]["runs-on"].removesuffix("-arm")
+            suffix = "-arm" if platform == "linux-arm64" else ""
+            other = image if suffix else image + "-arm"
+            for selector in ("ubuntu-latest" + suffix, "ubuntu-22.04" + suffix, other,
+                             "${{ matrix.runner }}", "${{ fromJSON(vars.VELLUM_LINUX_RUNS_ON_JSON) }}"):
+                with self.subTest(workflow=workflow, job=job, selector=selector):
+                    with self.assertRaisesRegex(AssertionError, "wrong hosted runner"):
+                        self.assert_runner(platform, {**jobs[job], "runs-on": selector})
+
+    def assert_archive(self, platform: str, archive: dict) -> None:
+        record_path = f"provenance/framework/platforms/{platform}/record.json"
+        record = json.loads((ROOT / record_path).read_text(encoding="utf-8"))
+        self.assertEqual(archive["platform_record"], record_path, "platform_record")
+        self.assertEqual(archive["platform"], platform, "platform")
+        for field in ("source_sha", "workflow_sha"):
+            self.assertEqual(archive[field], record["pulp_sha"], field)
 
     def test_linux_archive_sources_match_their_platform_records(self) -> None:
         for platform in ("linux-x64", "linux-arm64"):
             with self.subTest(platform=platform):
-                record_path = f"provenance/framework/platforms/{platform}/record.json"
-                record = json.loads((ROOT / record_path).read_text(encoding="utf-8"))
                 archive = json.loads((ROOT / "provenance/mirror" /
                                       f"pulp-view-audio-archive-{platform}.json").read_text(encoding="utf-8"))
-                self.assertEqual(archive["platform_record"], record_path)
-                self.assertEqual(archive["platform"], platform)
-                self.assertEqual(archive["source_sha"], record["pulp_sha"])
-                self.assertEqual(archive["workflow_sha"], record["pulp_sha"])
+                self.assert_archive(platform, archive)
+                other = "linux-arm64" if platform == "linux-x64" else "linux-x64"
+                for field, invalid in (
+                    ("platform", other),
+                    ("platform_record", f"provenance/framework/platforms/{other}/record.json"),
+                    ("source_sha", "0" * 40),
+                    ("workflow_sha", "0" * 40),
+                ):
+                    with self.subTest(field=field), self.assertRaisesRegex(AssertionError, field):
+                        self.assert_archive(platform, {**archive, field: invalid})
 
 
 class LinuxBuildPackagesTest(unittest.TestCase):
