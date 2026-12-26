@@ -645,14 +645,14 @@ FRAMEWORK_TEST(retired_native_detach_cannot_reenter_reload_or_destroy_its_bridge
 FRAMEWORK_TEST(rejected_candidate_focus_does_not_replace_another_editors_global_input) {
     Harness live, other;
     other.root.claim_input_focus();
-    CHECK(view::View::focused_input_ == &other.root);
+    CHECK(view::View::global_input_focus() == &other.root);
     {
         view::View candidate;
         WidgetBridgeReloadTestAccess::seed(live.bridge, candidate);
         candidate.claim_input_focus();
-        CHECK(view::View::focused_input_ == &other.root);
+        CHECK(view::View::global_input_focus() == &other.root);
     }
-    CHECK(view::View::focused_input_ == &other.root);
+    CHECK(view::View::global_input_focus() == &other.root);
     view::View accepted;
     WidgetBridgeReloadTestAccess::seed(live.bridge, accepted);
     view::ScriptEngine engine;
@@ -661,7 +661,7 @@ FRAMEWORK_TEST(rejected_candidate_focus_does_not_replace_another_editors_global_
     WidgetBridgeReloadTestAccess::prepare(bridge, live.root);
     live.bridge.clear_for_realm_replacement();
     WidgetBridgeReloadTestAccess::publish(bridge, live.root);
-    CHECK(view::View::focused_input_ == &live.root);
+    CHECK(view::View::global_input_focus() == &live.root);
 }
 
 FRAMEWORK_TEST(root_host_callbacks_and_gestures_survive_script_handler_replacement) {
@@ -1069,7 +1069,7 @@ FRAMEWORK_TEST(empty_candidate_focus_is_private_and_publishes_to_the_empty_root)
         CHECK(candidate.child_count() == 0);
         CHECK(candidate.interaction().focused_input == &candidate);
         CHECK(detached.interaction().focused_input == &detached);
-        CHECK(view::View::focused_input_ == &detached);
+        CHECK(view::View::global_input_focus() == &detached);
         if (accept) {
             WidgetBridgeReloadTestAccess::prepare(*bridge, live.root);
             live.bridge.clear_for_realm_replacement();
@@ -1077,7 +1077,7 @@ FRAMEWORK_TEST(empty_candidate_focus_is_private_and_publishes_to_the_empty_root)
             CHECK(live.root.child_count() == 0);
             CHECK(live.root.interaction().focused_input == &live.root);
             CHECK(view::focused_input_under_root(live.root) == &live.root);
-            CHECK(view::View::focused_input_ == &live.root);
+            CHECK(view::View::global_input_focus() == &live.root);
         }
     }
     CHECK(detached.interaction().focused_input == &detached);
@@ -1527,14 +1527,19 @@ FRAMEWORK_TEST(codegen_registers_a_font_beside_the_script_by_its_sealed_name) {
     CHECK(js.find("registerFont") == std::string::npos);
 
     // A face reachable only by an absolute path keeps the gated fallback.
+#ifdef _WIN32
+    const std::string face = "C:/design/pack/clash.ttf";  // Not absolute without a drive.
+#else
+    const std::string face = "/design/pack/clash.ttf";
+#endif
     auto absolute = ir;
-    absolute.asset_manifest.assets[0].local_path = "/design/pack/clash.ttf";
-    absolute.font_family_assets[0].resolved_path = "/design/pack/clash.ttf";
+    absolute.asset_manifest.assets[0].local_path = face;
+    absolute.font_family_assets[0].resolved_path = face;
     CHECK(view::sealed_font_asset_name(absolute, absolute.font_family_assets[0]).empty());
     const auto absolute_js = view::generate_pulp_js(absolute);
     CHECK(absolute_js.find("registerEmbeddedFont") == std::string::npos);
     CHECK(absolute_js.find("if (typeof registerFont === 'function') registerFont('Sealed "
-                           "Grotesk', '/design/pack/clash.ttf', 400, 700);") !=
+                           "Grotesk', '" + face + "', 400, 700);") !=
           std::string::npos);
 
     // Names that are not script-relative are never offered as sealed.
