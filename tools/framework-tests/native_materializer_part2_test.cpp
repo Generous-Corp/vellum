@@ -34,6 +34,86 @@ FRAMEWORK_TEST(captured_text_accepts_the_exact_optical_instance) {
 #endif
 }
 
+FRAMEWORK_TEST(browser_baselines_follow_the_grid_that_measured_the_text) {
+#if defined(__APPLE__)
+    // Whole CSS pixel captures rounded both 14.5 and 14.25 from the
+    // captured root. New captures keep the measured device precision.
+    DesignIR ir;
+    ir.root.type = "frame";
+    ir.root.style.width = 240;
+    ir.root.style.height = 120;
+    auto& node = ir.root.children.emplace_back();
+    node.type = "text";
+    node.name = "Caption";
+    node.text_content = "Brass";
+    node.style.width = 160;
+    node.style.height = 18;
+    node.style.font_family = "Helvetica Neue";
+    node.style.font_weight = 700;
+    node.style.font_size = 15;
+    node.text_line_boxes = {{0, 0, 160, 18, 0, 5}};
+    const auto face = vellum::canvas::resolved_face_identity(
+        "Helvetica Neue", 700, vellum::canvas::FontSlant::Normal, 15);
+    require(!face.empty());
+    node.text_layout_basis = IRTextLayoutBasis{160, face, LineMetrics{15, 3}};
+    const auto find_label = [](auto& self, View& tree) -> Label* {
+        if (auto* label = dynamic_cast<Label*>(&tree))
+            return label;
+        for (std::size_t i = 0; i < tree.child_count(); ++i)
+            if (auto* found = self(self, *tree.child_at(i)))
+                return found;
+        return nullptr;
+    };
+    const auto check = [&](bool snap) {
+        const auto paint = [&](View& tree) {
+            auto* label = find_label(find_label, tree);
+            require(label);
+            Label::reset_line_break_path_counts();
+            for (float top : {14.25f, 14.5f, 65.0f}) {
+                label->set_bounds({0, top, 160, 18});
+                vellum::canvas::RecordingCanvas canvas;
+                label->paint(canvas);
+                const auto paths = Label::line_break_path_counts();
+                require(paths.cached > 0 && paths.reflowed == 0 && paths.uncached == 0);
+                int runs = 0;
+                for (const auto& cmd : canvas.commands()) {
+                    if (cmd.type != vellum::canvas::DrawCommand::Type::fill_text)
+                        continue;
+                    ++runs;
+                    const float y = top + 15.0f;
+                    CHECK(top + cmd.f[1] == (snap ? std::floor(y + 0.5f) : y));
+                }
+                CHECK(runs == 1);
+            }
+        };
+        auto root = build_native_view_tree(ir, ir.asset_manifest, {});
+        require(root);
+        paint(*root);
+        View host;
+        host.set_bounds({0, 0, 240, 120});
+        ScriptEngine engine;
+        vellum::state::StateStore store;
+        WidgetBridge bridge(engine, host, store);
+        bridge.load_script(generate_pulp_js(ir, {}));
+        paint(host);
+        const auto source = generate_pulp_cpp(ir, ir.asset_manifest, {}).source;
+        const auto call = source.find("->set_cached_line_metrics(");
+        require(call != std::string::npos);
+        const auto setter = source.substr(call, source.find(';', call) - call);
+        CHECK(setter.ends_with("}, true)") == snap);
+    };
+    check(false);
+    node.attributes["browser_box_paint_dpr"] = "2.000000";
+    check(true);
+    for (const auto* scale : {"0", "-2", "nan", "2px", "1", "2"}) {
+        node.attributes["browser_text_metrics_dpr"] = scale;
+        check(std::string_view(scale) != "2");
+    }
+#else
+    SKIP("The captured Helvetica Neue face needs macOS.");
+#endif
+}
+
 namespace {
 // A trivial custom control used to prove the Tier-3 factory dispatch.
 struct TestCustomControl : vellum::view::View {};

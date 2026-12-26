@@ -336,9 +336,14 @@ void Label::set_cached_line_boxes(std::vector<CachedLineBox> boxes,
 }
 
 void Label::set_cached_line_metrics(LineMetrics metrics) {
+    set_cached_line_metrics(metrics, false);
+}
+
+void Label::set_cached_line_metrics(LineMetrics metrics, bool snap_to_css_grid) {
     if (cached_line_boxes_.empty() || !metrics.valid())
         return;
     cached_line_metrics_ = metrics;
+    snap_cached_baseline_to_css_grid_ = snap_to_css_grid;
 }
 
 /// Slice a UTF-8 string by a UTF-16 offset and length.
@@ -2255,10 +2260,9 @@ void Label::paint_text_(canvas::Canvas& canvas, Rect text_box) {
     float captured_root_y = 0.0f;
     float captured_offset = 0.0f;
     const auto captured_line_baseline = [&](float line_top) {
-        // Retain fractional CSS placement when the browser measured the
-        // run. Whole CSS pixel snapping loses a device pixel at DPR 2.
-        return cached_line_metrics_ ? line_top + captured_offset
-                                    : captured_baseline(line_top, captured_offset, captured_root_y);
+        if (cached_line_metrics_ && !snap_cached_baseline_to_css_grid_)
+            return line_top + captured_offset;
+        return captured_baseline(line_top, captured_offset, captured_root_y);
     };
     // Where a selection band sits relative to the baseline. A captured line
     // overrides both with the run rect Chromium reported, so the band covers
