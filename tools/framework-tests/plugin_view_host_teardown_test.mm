@@ -40,6 +40,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <pthread.h>
 #include <string>
 #include <thread>
 
@@ -183,7 +184,8 @@ void counting_add_presented_handler(id self, SEL cmd, id block) {
         __weak CALayer* open = open_transaction_on_this_thread();
         handler(drawable);
         g_handlers_run.fetch_add(1);
-        if (open != nil)
+        // On the main thread the run loop commits, and the handler must not.
+        if (open != nil && pthread_main_np() == 0)
             g_handlers_left_open.fetch_add(1);
     };
     reinterpret_cast<void (*)(id, SEL, id)>(g_add_presented_handler)(self, cmd, checked);

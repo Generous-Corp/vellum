@@ -42,7 +42,10 @@ concurrency:
 jobs:
   linux:
     name: Linux build (x64 mirror and GPU)
-    runs-on: ${{ fromJSON(vars.VELLUM_LINUX_RUNS_ON_JSON || '["ubuntu-latest"]') }}
+    # The image the linux-x64 platform record was exported on, whose system
+    # headers it names. Not the shared Linux variable: the label must not move
+    # without the record.
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - name: Check out
@@ -160,7 +163,9 @@ jobs:
 
   linux-arm64:
     name: Linux build (ARM64 mirror and GPU)
-    runs-on: ${{ fromJSON(vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON || '["ubuntu-24.04-arm"]') }}
+    # This record is bound to the hosted ARM64 image; a repository variable
+    # must not move the job to an unverified runner.
+    runs-on: ubuntu-24.04-arm
     # This native receipt is an advisory signal while the ARM64 lane is being
     # established. It is not part of branch protection.
     continue-on-error: true

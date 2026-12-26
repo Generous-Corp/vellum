@@ -1489,9 +1489,8 @@ View* find_wheel_scroll_view_at(View& root, Point root_point) {
 
 void ScrollView::on_mouse_event(const MouseEvent& event) {
     if (event.is_wheel) {
-        // macOS trackpad provides pixel-level deltas
-        float dx = event.scroll_delta_x;
-        float dy = event.scroll_delta_y;
+        float dx = event.scroll_pixels_x();
+        float dy = event.scroll_pixels_y();
         // Restrict to configured scroll direction
         if (direction_ == Direction::vertical) dx = 0;
         if (direction_ == Direction::horizontal) dy = 0;
@@ -1682,7 +1681,7 @@ void ListBox::on_mouse_event(const MouseEvent& event) {
     if (event.is_wheel) {
         float total_h = static_cast<float>(items_.size()) * row_height_;
         float max_scroll = std::max(0.0f, total_h - local_bounds().height);
-        scroll_offset_ = std::clamp(scroll_offset_ + event.scroll_delta_y, 0.0f, max_scroll);
+        scroll_offset_ = std::clamp(scroll_offset_ + event.scroll_pixels_y(), 0.0f, max_scroll);
         return;
     }
 
