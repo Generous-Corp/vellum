@@ -185,7 +185,6 @@ jobs:
             abort "iOS release jobs must be declared together" if present.length == 1
             puts present.length == names.length ? "both" : "none"
           ')"
-          # The Linux and Windows legs come from their own workflow, by the tagged source's table.
           desktop="$(python3 -I "$GITHUB_WORKSPACE/scripts/sdk_release_matrix.py" desktop-legs --source "$SOURCE_COMMIT")"
           matrix="$(INTEL_LEG="$intel" ANDROID_LEG="$android" IOS_LEG="$ios_jobs" DESKTOP_LEGS="$desktop" python3 - <<'PY'
           import json

@@ -180,8 +180,7 @@ def desktop_release_table(text: str) -> dict[str, dict[str, object]]:
     for platform, row in table.items():
         if platform not in DESKTOP_RELEASE_LEGS:
             raise ValueError(f"the tagged desktop release table names an unknown platform {platform!r}")
-        if (not isinstance(row, dict) or set(row) != {"enabled", "runner"}
-                or type(row["enabled"]) is not bool
+        if (not isinstance(row, dict) or set(row) != {"enabled", "runner"} or type(row["enabled"]) is not bool
                 or row["runner"] != DESKTOP_RELEASE_LEGS[platform]["runner"]):
             raise ValueError(f"the tagged desktop release table has a malformed {platform} row")
     return table
