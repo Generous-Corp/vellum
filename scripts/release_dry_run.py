@@ -103,6 +103,8 @@ RELEASE_PATHS = (
     "scripts/renderer_platform_evidence.py",
     "scripts/scan_sdk_builder_paths.py",
     "scripts/sdk_native_binaries.py",
+    "scripts/sdk_platform_differences.json",
+    "scripts/sdk_platform_differences.py",
     "scripts/sdk_target_profile.py",
     "scripts/verify_sdk_artifact.py",
     "scripts/verify_sdk_renderer_platform.sh",
