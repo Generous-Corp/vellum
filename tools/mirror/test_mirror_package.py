@@ -3462,6 +3462,50 @@ class DependencyPreparationRefusalTest(unittest.TestCase):
                 mp.fetch_git("fixture-dep", str(Path(tmp) / "no-such-repository"), "a" * 40,
                              Path(tmp) / "checkout", submodules=False)
 
+    def fetch_with_faults(self, tmp: str, faults: int, message: str) -> tuple[int, list[int]]:
+        """Fetch a real pin through a git whose first `faults` fetches fail."""
+        source, tools = Path(tmp) / "source", Path(tmp) / "bin"
+        source.mkdir()
+        tools.mkdir()
+        (source / "file").write_text("pinned\n")
+        self.git(source, "init", "-q")
+        self.git(source, "add", ".")
+        self.git(source, "commit", "-qm", "fixture")
+        pin, count = self.git(source, "rev-parse", "HEAD"), Path(tmp) / "count"
+        (tools / "git").write_text(
+            "#!/bin/sh\n"
+            f'if [ "$1" = fetch ]; then echo x >> "{count}"\n'
+            f'  if [ "$(wc -l < "{count}")" -le {faults} ]; then echo "{message}" >&2; exit 128; fi\n'
+            f'fi\nexec "{shutil.which("git")}" "$@"\n')
+        (tools / "git").chmod(0o755)
+        waits: list[int] = []
+        real_sleep = time.sleep  # subprocess polls with short sleeps of its own
+        try:
+            with mock.patch.dict(os.environ, {"PATH": f"{tools}:{os.environ['PATH']}"}), \
+                 mock.patch.object(mp.time, "sleep", lambda s: waits.append(s) if s >= 1 else real_sleep(s)):
+                mp.fetch_git("fixture-dep", str(source), pin, Path(tmp) / "checkout", submodules=False)
+        finally:
+            self.fetches = len(count.read_text().splitlines())
+        return self.fetches, waits
+
+    def test_a_fetch_is_retried_through_a_network_fault(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(self.fetch_with_faults(
+                tmp, 2, "fatal: unable to access 'https://x/': Could not resolve host: x"), (3, [5, 20]))
+            self.assertEqual((Path(tmp) / "checkout/file").read_text(), "pinned\n")
+
+    def test_a_lasting_network_fault_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, \
+             self.assertRaisesRegex(mp.PlanError, "(?s)fetching fixture-dep failed.*resolve host"):
+            self.fetch_with_faults(tmp, 99, "fatal: Could not resolve host: x")
+        self.assertEqual(self.fetches, 1 + len(mp.GIT_RETRY_DELAYS_SECONDS))
+
+    def test_a_missing_pin_is_not_retried(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, \
+             self.assertRaisesRegex(mp.PlanError, "not our ref"):
+            self.fetch_with_faults(tmp, 99, "fatal: remote error: upload-pack: not our ref")
+        self.assertEqual(self.fetches, 1)
+
     def test_a_fetch_that_stops_answering_is_refused(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tools = Path(tmp) / "bin"
