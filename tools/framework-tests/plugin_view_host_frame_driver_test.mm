@@ -32,6 +32,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -142,6 +143,7 @@ struct Editor {
     NSView* view = nil;
     ControlledWindow* window = nil;
     bool defer_presentation = false;
+    bool use_gpu = true;
 
     // A second window for the editor to move to.
     static ControlledWindow* make_window() {
@@ -157,12 +159,12 @@ struct Editor {
     bool open(View& root) {
         PluginViewHost::Options options;
         options.size = {static_cast<uint32_t>(kWidth), static_cast<uint32_t>(kHeight)};
-        options.use_gpu = true;
+        options.use_gpu = use_gpu;
         options.background_rgb = 0x05070A;
         options.defer_presentation = defer_presentation;
         host = PluginViewHost::create(root, options);
-        CHECK(host != nullptr && host->gpu_surface() != nullptr);
-        if (!host || !host->gpu_surface()) return false;
+        CHECK(host != nullptr && (host->gpu_surface() != nullptr) == use_gpu);
+        if (!host || (host->gpu_surface() != nullptr) != use_gpu) return false;
         // Never ordered in: nothing reaches the screen.
         window = make_window();
         view = (__bridge NSView*)host->native_handle();
@@ -302,55 +304,127 @@ public:
     std::vector<std::chrono::steady_clock::time_point> paints;
 };
 
-// A frame presented now (an open's frame) and a repaint asked for right after
-// it: the repaint waits for the next refresh instead of replacing that frame
-// within the same one.
-FRAMEWORK_TEST(a_repaint_right_after_a_frame_waits_for_the_next_refresh) {
-    // A display that reports no refresh is treated as 60 Hz, as the host
-    // treats it, so the threshold measures what the host does. Above 90 Hz a
-    // refresh can be shorter than a frame's own paint, so a repaint painted
-    // at once could also land a refresh later and the gap could not tell the
-    // two paths apart: fail rather than pass blind.
-    NSScreen* screen = [NSScreen mainScreen];
-    const NSInteger reported = screen ? screen.maximumFramesPerSecond : 0;
-    if (reported > 0)
-        std::printf("display reports %ld Hz\n", static_cast<long>(reported));
-    else
-        std::printf("display reports 0, treated as 60 Hz like the host\n");
-    CHECK(reported <= 90);
-    if (reported > 90) {
-        std::printf("cannot judge repaint spacing at %ld Hz\n", static_cast<long>(reported));
-        return;
+// The refresh rate the host is told its display has, so repaint spacing is
+// judged at rates this machine's screen does not run at.
+double g_injected_hz = 60;
+
+bool resolve_paced_display(void*, std::uint32_t& display) {
+    display = 0x7e57'0003;
+    return true;
+}
+
+bool paced_display_interval(std::uint32_t, float& nominal_dt) {
+    nominal_dt = static_cast<float>(1.0 / g_injected_hz);
+    return true;
+}
+
+struct InjectedRefresh {
+    InjectedRefresh() {
+        vellum::view::detail::set_plugin_editor_display_seam(&resolve_paced_display,
+                                                             &paced_display_interval);
     }
+    ~InjectedRefresh() {
+        vellum::view::detail::set_plugin_editor_display_seam(nullptr, nullptr);
+    }
+};
+
+// A frame presented now (an open's frame) and a repaint asked for right after
+// it: the repaint waits one refresh instead of replacing that frame within the
+// same one. Each rate in turn applies to the same open editor.
+//
+// The CPU editor is where a rate is judged: a repaint painted at once follows
+// in about a millisecond there. A GPU frame can also wait for the screen's next
+// drawable, so it is told apart only from a refresh longer than the screen's.
+void check_repaint_waits_a_refresh(std::initializer_list<int> rates, bool use_gpu = false) {
+    const InjectedRefresh seam;
+    g_injected_hz = *rates.begin();
     TimedRoot root;
     Editor editor;
+    editor.use_gpu = use_gpu;
     if (!editor.open(root)) return;
-    const double half_ms = 500.0 / display_fps();
-    constexpr int kCycles = 8;
-    double closest_ms = 1e9;
-    int pairs = 0;
-    for (int cycle = 0; cycle < kCycles; ++cycle) {
-        run_main_loop_for(0.25);
+    // How long after `ask` began the `expected`th paint did. Timed from the
+    // ask, not from the first paint: the host spaces from when a frame's paint
+    // started, and a loaded machine can put milliseconds between that and the
+    // paint() the test sees.
+    const auto paint_after = [&root](std::size_t expected, const std::function<void()>& ask) {
         root.paints.clear();
-        editor.host->present_first_frame();
-        root.request_repaint();
-        run_main_loop_for(0.1);
-        if (root.paints.size() >= 2) {
-            ++pairs;
-            closest_ms = std::min(
-                closest_ms,
-                std::chrono::duration<double, std::milli>(root.paints[1] - root.paints[0]).count());
+        const auto asked = std::chrono::steady_clock::now();
+        ask();
+        run_main_loop_for(0.08);
+        if (root.paints.size() < expected) return 1e9;
+        return std::chrono::duration<double, std::milli>(root.paints[expected - 1] - asked).count();
+    };
+    for (const int hz : rates) {
+        g_injected_hz = hz;
+        const double refresh_ms = 1000.0 / hz;
+        constexpr int kCycles = 5;
+        double closest_ms = 1e9;
+        double at_once_ms = 1e9;
+        int pairs = 0;
+        int judged = 0;
+        for (int cycle = 0; cycle < kCycles; ++cycle) {
+            // With no recent frame, a repaint paints at once.
+            run_main_loop_for(0.08);
+            at_once_ms = std::min(at_once_ms, paint_after(1, [&] { root.request_repaint(); }));
+            run_main_loop_for(0.08);
+            double asked_ms = 0;
+            const double gap = paint_after(2, [&] {
+                const framework_test::Stopwatch asking;
+                editor.host->present_first_frame();
+                root.request_repaint();
+                asked_ms = asking.seconds() * 1000.0;
+            });
+            if (gap < 1e9) ++pairs;
+            // Half a refresh after a frame the host rightly paints at once, so
+            // a machine that took that long to ask shows nothing either way.
+            if (asked_ms >= refresh_ms / 2) {
+                std::printf("at %d Hz: cycle %d not judged, the frame and the request took "
+                            "%.2f ms\n",
+                            hz, cycle, asked_ms);
+                continue;
+            }
+            ++judged;
+            closest_ms = std::min(closest_ms, gap);
         }
+        std::printf("at %d Hz (%s): %d of %d cycle(s) painted the frame and the repaint, %d judged; "
+                    "closest %.2f ms after the frame (a refresh %.2f ms); painted at once after "
+                    "%.2f ms\n",
+                    hz, use_gpu ? "GPU" : "CPU", pairs, kCycles, judged, closest_ms, refresh_ms,
+                    at_once_ms);
+        CHECK(pairs == kCycles);  // control: both frames were painted every cycle
+        CHECK(judged > 0);
+        // Control: painting at once is well short of a refresh, so the gap
+        // below can only come from waiting.
+        CHECK(at_once_ms < refresh_ms - 3.0);
+        CHECK(closest_ms >= refresh_ms - 2.0);
+        // Not a slower rate's refresh either: a host still using an earlier
+        // rate waits too long here.
+        CHECK(closest_ms <= refresh_ms + 4.0);
     }
-    std::printf("%d of %d cycle(s) painted the frame and the repaint; closest %.2f ms apart (half a "
-                "refresh %.2f ms)\n",
-                pairs, kCycles, closest_ms, half_ms);
-    CHECK(pairs == kCycles);  // control: both frames were painted every cycle
-    // The repaint waits for the next refresh, one refresh after the frame's
-    // paint began. Painted at once, it would follow as soon as that paint
-    // ended, which on any host whose paint fits in a refresh is sooner.
-    CHECK(closest_ms >= 2.0 * half_ms - 2.0);
     editor.close();
+}
+
+FRAMEWORK_TEST(a_repaint_right_after_a_frame_waits_for_the_next_refresh_at_60_hz) {
+    check_repaint_waits_a_refresh({60});
+}
+
+FRAMEWORK_TEST(a_repaint_right_after_a_frame_waits_for_the_next_refresh_at_90_hz) {
+    check_repaint_waits_a_refresh({90});
+}
+
+FRAMEWORK_TEST(a_repaint_right_after_a_frame_waits_for_the_next_refresh_at_120_hz) {
+    check_repaint_waits_a_refresh({120});
+}
+
+// A window moved between screens, or a screen whose rate is changed, while the
+// editor is open.
+FRAMEWORK_TEST(repaint_spacing_follows_a_refresh_rate_that_changes) {
+    check_repaint_waits_a_refresh({60, 120, 60, 90});
+}
+
+// The GPU frame path records its frames separately, so it is checked too.
+FRAMEWORK_TEST(a_gpu_repaint_right_after_a_frame_waits_for_the_next_refresh) {
+    check_repaint_waits_a_refresh({30}, true);
 }
 
 // An animating editor whose paint now and then holds the main thread for most

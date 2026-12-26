@@ -19,6 +19,8 @@ import unittest
 from unittest import mock
 from zipfile import ZipFile
 
+import yaml
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import desktop_sdk_producer as producer
 import sdk_release_matrix as release
@@ -156,15 +158,21 @@ class Selection(unittest.TestCase):
         return release.legs(self.output.splitlines()[0].removeprefix("matrix="))
 
     def test_disabled_legs_leave_the_release_as_it_was_before_the_producer(self) -> None:
-        self.assertEqual(self.select(workflow=None, table=None).returncode, 0)
-        before = self.output
-        disabled = re.sub(r'"enabled": True', '"enabled": False', self.profile)
-        for changes in ({"table": disabled}, {"workflow": None, "table": "PROFILES = {}\n"},
-                        {"workflow": None, "table": disabled}):
-            with self.subTest(changes=list(changes)):
-                done = self.select(**changes)
-                self.assertEqual(done.returncode, 0, done.stderr)
-                self.assertEqual(self.output, before)
+        done = self.select(table=re.sub(r'"enabled": True', '"enabled": False', self.profile))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([name for name, _ in self.platforms()], ["darwin-arm64", "darwin-x64"])
+
+    def test_only_a_source_from_before_the_policy_may_lack_it(self) -> None:
+        self.select(workflow=None, table=None)
+        old = self.git("rev-parse", "HEAD")
+        self.select()
+        introduced = self.git("rev-parse", "HEAD")
+        with mock.patch.object(release, "DESKTOP_POLICY_INTRODUCED", introduced), contextlib.chdir(self.root):
+            self.assertEqual(release.desktop_legs(old), [])
+            for changes in ({"workflow": None, "table": None}, {"workflow": None}, {"table": None}):
+                self.select(**changes)
+                with self.subTest(changes), self.assertRaisesRegex(ValueError, "release source has no"):
+                    release.desktop_legs(self.git("rev-parse", "HEAD"))
 
     def test_each_enabled_leg_joins_the_release_matrix(self) -> None:
         for platforms in (*((name,) for name in PLATFORMS), PLATFORMS):
@@ -188,15 +196,17 @@ class Selection(unittest.TestCase):
     def test_an_unreadable_or_inconsistent_source_is_refused(self) -> None:
         enabled = self.enable("linux-x64")
         for name, changes, message in (
-                ("no producer", {"workflow": None, "table": enabled}, "enables desktop legs without"),
-                ("no table", {"table": "PROFILES = {}\n"}, "no desktop release table"),
-                ("no profile file", {"table": None}, "no desktop release table"),
+                ("no table", {"table": "PROFILES = {}\n"}, "unreadable"),
+                ("no profile file", {"table": None}, "release source has no"),
+                ("a changed table", {"table": enabled + '\nDESKTOP_RELEASE_LEGS["x"] = {}\n'}, "nothing else uses"),
+                ("a repeated field", {"table": enabled.replace('"enabled": True', '"enabled": False, "enabled": True')},
+                 "repeats a key"),
                 ("a computed table", {"table": 'DESKTOP_RELEASE_LEGS = dict(a=1)\n'}, "unreadable"),
                 ("a second table", {"table": enabled + "\nDESKTOP_RELEASE_LEGS = {}\n"}, "unreadable"),
                 ("an unknown platform", {"table": enabled.replace('"linux-x64": {"enabled"', '"beos-x64": {"enabled"')},
                  "unknown platform"),
                 ("a repeated platform",
-                 {"table": enabled.replace('"linux-arm64": {"enabled"', '"linux-x64": {"enabled"')}, "repeats"),
+                 {"table": enabled.replace('"linux-arm64": {"enabled"', '"linux-x64": {"enabled"')}, "repeats a key"),
                 ("another runner", {"table": enabled.replace('"runner": "ubuntu-24.04"}', '"runner": "mine"}')}, "malformed"),
                 ("a word for enabled", {"table": enabled.replace('"enabled": True', '"enabled": "True"', 1)}, "malformed")):
             with self.subTest(name):
@@ -215,6 +225,16 @@ class ProducerRun(FakeApi):
         jobs = json.loads((self.temp / "desktop-run-jobs.json").read_text())
         self.assertEqual(len(jobs[0]["jobs"]), len(PLATFORMS))
         self.assertEqual(json.loads((self.temp / "desktop-run-attempts.json").read_text()), [jobs])
+
+    def test_a_partial_rerun_is_accepted_only_with_its_own_listing(self) -> None:
+        ran = producer_job("linux-x64")
+        copy = {**ran, "id": 60, "run_attempt": 2, "created_at": "2026-12-24T03:00:00Z"}
+        for listed, status in ((copy, 0), (ran, 1)):
+            with self.subTest(listed=listed["id"]):
+                self.answer_run(producer_run(run_attempt=2), ran)
+                self.answer(f"{RUNS}/jobs?per_page=100", [{"jobs": [listed]}])
+                self.answer(f"{RUNS}/attempts/2/jobs?per_page=100", [{"jobs": [copy]}])
+                self.assertEqual(self.command("verify-desktop-run", RELEASE_MATRIX=matrix_of("linux-x64")).returncode, status)
 
     def test_a_wrong_producer_is_refused_for_each_platform(self) -> None:
         for platform in PLATFORMS:
@@ -275,7 +295,7 @@ class Waiting(unittest.TestCase):
         now = [0.0]
         queue = list(answers)
 
-        def answer(*_):
+        def answer(*_, timeout):
             value = queue.pop(0) if len(queue) > 1 else queue[0]
             if isinstance(value, Exception):
                 raise value
@@ -303,6 +323,16 @@ class Waiting(unittest.TestCase):
                 ("two runs", [producer_run(), producer_run(id=42)], "more than one")):
             with self.subTest(name), self.assertRaisesRegex(ValueError, message):
                 self.wait(answer)
+
+    def test_success_arriving_at_deadline_is_refused(self) -> None:
+        now = [0.0]
+        def answer(*_args, **_kwargs):
+            now[0] = 5.0
+            return [{"workflow_runs": [producer_run()]}]
+        with mock.patch.object(release, "gh_json", side_effect=answer), \
+                mock.patch.object(release, "DESKTOP_RUN_TIMEOUT", 5), \
+                self.assertRaisesRegex(ValueError, "did not finish in time"):
+            release.await_desktop_run(REPOSITORY, TAG, SOURCE, clock=lambda: now[0], sleep=lambda _: None)
 
 
 class Artifacts(FakeApi):
@@ -600,12 +630,13 @@ class ProducerHelper(unittest.TestCase):
         struct.pack_into("<HH", data, 58, 64, 1)
         return bytes(data)
 
-    def archive(self, directory: Path, platform: str, data: bytes) -> Path:
+    def archive(self, directory: Path, platform: str, *images: bytes) -> Path:
         path = directory / f"vellum-sdk-0.2.13-{platform}.tar.gz"
         with tarfile.open(path, "w:gz") as package:
-            member = tarfile.TarInfo("sdk/lib/image")
-            member.size = len(data)
-            package.addfile(member, io.BytesIO(data))
+            for index, data in enumerate(images):
+                member = tarfile.TarInfo(f"sdk/lib/image{index}")
+                member.size = len(data)
+                package.addfile(member, io.BytesIO(data))
         return path
 
     def test_an_archive_for_another_machine_is_refused(self) -> None:
@@ -619,8 +650,20 @@ class ProducerHelper(unittest.TestCase):
                         producer.check_architecture(platform, self.archive(root, platform, self.image(platform))), 1)
                     with self.assertRaises(ArtifactError):
                         producer.check_architecture(platform, self.archive(root, platform, self.image(other)))
-            with self.assertRaisesRegex(ValueError, "no native images"):
+            with self.assertRaisesRegex(ValueError, "foreign native image"):
                 producer.check_architecture("windows-x64", self.archive(root, "windows-x64", self.image("linux-x64")))
+
+    def test_a_foreign_image_beside_a_right_one_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            for foreign in (self.image("windows-x64"), bytes.fromhex("cffaedfe"), bytes.fromhex("cafebabe")):
+                archive = self.archive(Path(temp), "linux-x64", self.image("linux-x64"), foreign)
+                with self.subTest(foreign[:4]), self.assertRaisesRegex(ValueError, "foreign native image"):
+                    producer.check_architecture("linux-x64", archive)
+
+    def test_archive_paths_reject_windows_aliases_before_extraction(self) -> None:
+        for members in (("CON.txt",), ("a/con .h",), ("COM\u00b9",), ("folder/name. ",), ("folder/a", "FOLDER/A")):
+            with self.subTest(members=members), self.assertRaises(ValueError):
+                release.safe_archive_members(list(members))
 
     def test_staged_checksums_are_the_ones_the_release_requires(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -892,6 +935,23 @@ class Workflows(unittest.TestCase):
         self.assertIn("sdk_release_matrix.py verify-desktop-run\n", source)
         download = step_script(FINALIZER, "Download the exact source-run GPU artifact")
         self.assertLess(download.index("verify-desktop-run"), download.index("download-source"))
+
+    def test_enabled_desktop_validation_prepares_dependencies_before_installed_validation(self) -> None:
+        steps = yaml.safe_load(FINALIZER.read_text())["jobs"]["validate-sdk-artifacts"]["steps"]
+        names = [step.get("name") for step in steps]
+        journey = names.index("Rebuild trusted controls and run the complete installed journey")
+        linux, windows = (f"startsWith(matrix.platform, '{system}-')" for system in ("linux", "windows"))
+        for name, condition, command in (
+                ("Prepare the Linux SDK check", linux, 'install_linux_sdk_deps.sh "$RELEASE_PLATFORM" --validate'),
+                ("Prepare the Windows SDK check", windows, 'export-msvc --platform "$RELEASE_PLATFORM"'),
+                ("Check the machine type of a desktop SDK", f"{linux} || {windows}", "producer.py check-architecture")):
+            with self.subTest(name):
+                step = steps[names.index(name, 0, journey)]
+                self.assertEqual((step.get("if"), step.get("continue-on-error")), (condition, None))
+                self.assertIn(command, step["run"])
+        self.assertNotIn("if", steps[journey])
+        self.assertRegex(steps[journey]["run"], r"linux-\*\|windows-\*\) python3 -I scripts/desktop_sdk_producer.py "
+                         r'check-machine --platform "\$RELEASE_PLATFORM" ;;[\s\S]*validate_installed_sdk')
 
 
 if __name__ == "__main__":
