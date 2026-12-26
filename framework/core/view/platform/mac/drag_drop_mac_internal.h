@@ -14,6 +14,7 @@
 
 #include <vellum/view/drag_drop.hpp>
 
+#include <memory>
 #include <string>
 #include <unordered_map>
 
@@ -47,11 +48,20 @@ static DropData extract_drop_data(id<NSDraggingInfo> info) {
     return data;
 }
 
-// Per-view hover state for an in-flight drag (one active pointer per window).
-// Keyed by the VellumMirrorView pointer; entries are tiny and bounded by window count.
-static DragSession& mac_drag_session(const void* view) {
-    static std::unordered_map<const void*, DragSession> sessions;
-    return sessions[view];
+// Per-view hover state for an in-flight drag (one active pointer per view),
+// keyed by the VellumMirrorView pointer. Shared ownership: a callback reached by
+// a dispatch may close the editor, which drops the view's entry while that
+// dispatch still reads its session.
+static std::unordered_map<const void*, std::shared_ptr<DragSession>>&
+mac_drag_sessions() {
+    static std::unordered_map<const void*, std::shared_ptr<DragSession>> sessions;
+    return sessions;
+}
+
+static std::shared_ptr<DragSession> mac_drag_session(const void* view) {
+    auto& session = mac_drag_sessions()[view];
+    if (!session) session = std::make_shared<DragSession>();
+    return session;
 }
 
 } // namespace vellum::view

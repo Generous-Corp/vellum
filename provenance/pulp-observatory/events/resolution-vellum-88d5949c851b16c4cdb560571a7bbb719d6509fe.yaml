@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-88d5949c851b16c4cdb560571a7bbb719d6509fe",
+  "kind": "resolution",
+  "created_at": "2026-12-25T09:02:48Z",
+  "resolves": "vellum-88d5949c851b16c4cdb560571a7bbb719d6509fe",
+  "disposition": "framework-only",
+  "rationale": "Lets a host that embeds Vellum's macOS application view dispatch a named application action to it. All changed files are in apps/app-host, Vellum's own application host. Pulp search on 2026-12-25 at main c80dd75db7bfc2c840e638b82491932277683f59 (git grep -lwF over the whole tree): dispatch_application_action, dispatchHostAction, VellumApplicationView return 0 files; control GpuSurface returns 185. Reason derived on 2026-12-25 from the commit and this search. Classified by the Vellum lead under the owner's general approval of 2026-12-25. Any later resolution overrides it.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "88d5949c851b16c4cdb560571a7bbb719d6509fe"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 5
+}

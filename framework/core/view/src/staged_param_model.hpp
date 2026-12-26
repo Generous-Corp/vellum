@@ -7,6 +7,7 @@
 #include <memory>
 #include <vector>
 #include <stdexcept>
+#include <utility>
 
 namespace vellum::view {
 
@@ -56,7 +57,10 @@ public:
         if (staging_) edits_.push_back({Kind::begin, p, 0}); else source_.begin(p);
     }
     void end(value::ParamHandle p) override {
-        if (staging_) edits_.push_back({Kind::end, p, 0}); else source_.end(p);
+        if (staging_) { edits_.push_back({Kind::end, p, 0}); return; }
+        if (const auto found = std::find(open_.begin(), open_.end(), p); found != open_.end())
+            open_.erase(found);
+        source_.end(p);
     }
     std::string display_text(value::ParamHandle p, double n) override { return source_.display_text(p, n); }
     int value_count(value::ParamHandle p) override { return source_.value_count(p); }
@@ -88,12 +92,14 @@ public:
 
     // ParamModel has no rollback protocol. Deliver accepted edits only after
     // publication; a host exception cannot turn acceptance into rejection.
+    // A host may close the editor in one of these calls; cut_off() then stops
+    // the rest.
     bool accept() noexcept {
         if (!staging_) return true;
         staging_ = false;
         auto edits = std::move(edits_);
         bool ok = true;
-        for (auto it = edits.begin(); it != edits.end(); ++it) {
+        for (auto it = edits.begin(); it != edits.end() && !cut_off_; ++it) {
             const auto& edit = *it;
             // The candidate has already observed its intermediate values.
             // Publish only its final value so delayed host notifications cannot
@@ -103,20 +109,37 @@ public:
                 continue;
             try {
                 if (edit.kind == Kind::write) source_.set_normalized(edit.param, edit.value);
-                else if (edit.kind == Kind::begin) source_.begin(edit.param);
-                else source_.end(edit.param);
+                else if (edit.kind == Kind::begin) {
+                    open_.push_back(edit.param);
+                    source_.begin(edit.param);
+                } else end(edit.param);
             } catch (...) { ok = false; }
         }
         const auto listener_count = listeners_.size();
-        for (std::size_t i = 0; i < listener_count; ++i) {
+        for (std::size_t i = 0; i < listener_count && !cut_off_; ++i) {
             auto listener = listeners_[i];
             auto pending = std::move(listener->pending);
             for (auto p : pending) {
+                if (cut_off_) break;
                 try { listener->deliver(p, source_.normalized(p)); }
                 catch (...) { ok = false; }
             }
         }
+        open_.clear();
         return ok;
+    }
+
+    // The editor is closed: use the source no more after this. A gesture that
+    // accept() opened and did not get to end is ended here.
+    void cut_off() noexcept {
+        cut_off_ = true;
+        for (const auto& p : std::exchange(open_, {})) {
+            try { source_.end(p); } catch (...) {}
+        }
+        for (const auto& listener : listeners_) {
+            listener->callback = {};
+            listener->source.reset();
+        }
     }
 private:
     enum class Kind { write, begin, end };
@@ -141,6 +164,8 @@ private:
     std::string error_;
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
     bool staging_ = true;
+    bool cut_off_ = false;
+    std::vector<value::ParamHandle> open_; // gestures accept() has begun
     std::vector<Edit> edits_;
     std::vector<std::shared_ptr<Registration>> listeners_;
 };

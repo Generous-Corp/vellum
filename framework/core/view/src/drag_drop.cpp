@@ -121,18 +121,26 @@ Point to_local(View& root, View* target, Point root_pos) {
     return point_to_local(root_pos, target, &root);
 }
 
+// The session dispatch_drag_exit() last ended on this thread. Compared by
+// address only: a drop handler that closes its editor ends the session, and on
+// some platforms frees it, before the handler returns.
+thread_local const DragSession* g_exited_session = nullptr;
+
 // Fire View::on_drop with the (type, data, x, y) string contract. A multi-file
 // drop fires once per path (matches the JS-bridge expectation of one callback
-// invocation per dropped item).
-void fire_view_on_drop(Point local,
+// invocation per dropped item), and stops when a handler ends the session.
+void fire_view_on_drop(const DragSession& session, Point local,
                        const std::function<void(const std::string&,
                                                 const std::string&, float,
                                                 float)>& handler,
                        const DropData& data) {
     switch (data.type) {
         case DropData::Type::files:
-            for (const auto& path : data.file_paths)
+            g_exited_session = nullptr;
+            for (const auto& path : data.file_paths) {
                 handler("file", path, local.x, local.y);
+                if (g_exited_session == &session) break;
+            }
             break;
         case DropData::Type::text:
             handler("text", data.text, local.x, local.y);
@@ -301,6 +309,7 @@ void dispatch_drag_move(View& root, DragSession& session, const DropData& data,
 }
 
 void dispatch_drag_exit(View& root, DragSession& session) {
+    g_exited_session = &session;
     detail::DragSessionAccess::bump_generation(session);
     clear_hover(root, session);
 }
@@ -333,7 +342,7 @@ bool dispatch_drop(View& root, DragSession& session, const DropData& data,
         if (!v) continue;
         if (v->on_drop) {
             auto handler = v->on_drop;
-            fire_view_on_drop(entry.local, handler, data);
+            fire_view_on_drop(session, entry.local, handler, data);
             return true;
         }
     }
