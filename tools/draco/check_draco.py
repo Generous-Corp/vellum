@@ -27,8 +27,9 @@ from pathlib import Path
 MODULE = "cmake/VellumDraco.cmake"
 COMMIT = "554628821c3448319d7d4ae48db170b8c63e1aaf"
 OPTION = "VELLUM_ENABLE_DRACO"
-PROVIDER_GLOB = "libvellum-skia-dawn-provider*.dylib"
-UNIT_GLOB = "libvellum-mirror-*.dylib"
+PROVIDER_STEM = "libvellum-skia-dawn-provider"
+UNIT_STEM = "libvellum-mirror-"
+LIBRARY_SUFFIXES = (".dylib", ".so")
 
 
 def pins(repo: Path) -> dict[str, str]:
@@ -133,9 +134,11 @@ class InspectionError(RuntimeError):
 def defined_symbols(library: Path) -> list[str]:
     if not library.exists():
         raise InspectionError(f"{library} does not exist, so it cannot be inspected")
-    result = subprocess.run(["nm", "-U", str(library)], capture_output=True, text=True)
+    # GNU nm spells "defined symbols only" out; its -U takes a Unicode mode.
+    defined = "-U" if sys.platform == "darwin" else "--defined-only"
+    result = subprocess.run(["nm", defined, str(library)], capture_output=True, text=True)
     if result.returncode != 0:
-        raise InspectionError(f"nm -U {library} failed ({result.returncode}): {result.stderr.strip()}")
+        raise InspectionError(f"nm {defined} {library} failed ({result.returncode}): {result.stderr.strip()}")
     symbols = []
     for line in result.stdout.splitlines():
         parts = line.split(None, 2)
@@ -199,14 +202,15 @@ def build_errors(build: Path, expect: str, provider_maps: list[Path] | None = No
         value = configured.group(1) if configured else "OFF"
         if (value == "ON") != (expect == "on"):
             return [f"expected a draco-{expect} build, but {OPTION}={value}"]
-    providers = sorted(build.glob(PROVIDER_GLOB), key=lambda path: path.stat().st_mtime)
+    providers = sorted((path for suffix in LIBRARY_SUFFIXES for path in build.glob(f"{PROVIDER_STEM}*{suffix}")),
+                       key=lambda path: path.stat().st_mtime)
     if not providers:
         return [f"no provider library in {build}"]
     # A reused build tree can hold providers of earlier identities; the newest
     # is the one the build just produced, and its units share its identity.
     provider = providers[-1]
-    identity = provider.name[len("libvellum-skia-dawn-provider"):]
-    units = sorted(build.glob(UNIT_GLOB.replace("*.dylib", "*" + identity)))
+    identity = provider.name[len(PROVIDER_STEM):]
+    units = sorted(build.glob(f"{UNIT_STEM}*{identity}"))
     errors: list[str] = []
     provider_symbols = (provider_map_symbols(provider, provider_maps)
                         if provider_maps else set(defined_symbols(provider)))

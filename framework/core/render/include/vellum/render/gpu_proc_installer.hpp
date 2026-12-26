@@ -8,9 +8,11 @@
 //
 // By default the installer is Pulp's own: it installs Dawn's native procs once
 // per process. A build configured with VELLUM_DAWN_PROCS_HOST_OWNED has no
-// default: ensure_dawn_procs() fails until a host registers an installer. An embedding host that owns the table instead (because it
-// authenticates the Dawn build, shares the table with other code, or installs
-// it itself) registers its installer with set_dawn_proc_installer() before any
+// installer of its own. It uses the table a registered Dawn bootstrap
+// installed, and ensure_dawn_procs() fails until there is one. A host that
+// manages the table some other way (because it authenticates the Dawn build,
+// shares the table with other code, or installs it itself) registers its own
+// installer with set_dawn_proc_installer() before any
 // GpuSurface or GpuCompute is created. An installer may install the table, or
 // only verify that the host already did and report failure otherwise; Pulp
 // treats both the same way and creates no Dawn object until one returns true.
@@ -72,6 +74,14 @@ struct DawnProcInstaller {
 /// running it again. A failed attempt is not latched: the next call retries,
 /// so a verify-only host can finish its own installation first. Thread-safe.
 [[nodiscard]] bool ensure_dawn_procs(std::string* error = nullptr);
+
+/// ensure_dawn_procs() for a plug-in editor, which has no host code of its own
+/// to bootstrap Dawn. A host's installer, an existing bootstrap and a refused
+/// bootstrap are all left to decide; only when nobody has claimed the table
+/// does this register the native bootstrap, with its Dawn revision check, in
+/// this image. It does so for editors only: a GpuSurface or GpuCompute created
+/// without one is still refused. Thread-safe.
+[[nodiscard]] bool ensure_editor_dawn_procs(std::string* error = nullptr);
 
 } // namespace vellum::render
 

@@ -67,6 +67,12 @@ class DawnProcInstallerRegistry {
         return true;
     }
 
+    /// Whether the host registered an installer of its own.
+    bool has_host_installer() const {
+        std::lock_guard lock(mutex_);
+        return registered_.install != nullptr;
+    }
+
     /// How many times an installer (registered or default) has run.
     std::uint64_t install_calls() const {
         std::lock_guard lock(mutex_);

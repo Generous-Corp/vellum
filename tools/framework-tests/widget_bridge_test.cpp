@@ -1527,14 +1527,19 @@ FRAMEWORK_TEST(codegen_registers_a_font_beside_the_script_by_its_sealed_name) {
     CHECK(js.find("registerFont") == std::string::npos);
 
     // A face reachable only by an absolute path keeps the gated fallback.
+#ifdef _WIN32
+    const std::string face = "C:/design/pack/clash.ttf";  // Not absolute without a drive.
+#else
+    const std::string face = "/design/pack/clash.ttf";
+#endif
     auto absolute = ir;
-    absolute.asset_manifest.assets[0].local_path = "/design/pack/clash.ttf";
-    absolute.font_family_assets[0].resolved_path = "/design/pack/clash.ttf";
+    absolute.asset_manifest.assets[0].local_path = face;
+    absolute.font_family_assets[0].resolved_path = face;
     CHECK(view::sealed_font_asset_name(absolute, absolute.font_family_assets[0]).empty());
     const auto absolute_js = view::generate_pulp_js(absolute);
     CHECK(absolute_js.find("registerEmbeddedFont") == std::string::npos);
     CHECK(absolute_js.find("if (typeof registerFont === 'function') registerFont('Sealed "
-                           "Grotesk', '/design/pack/clash.ttf', 400, 700);") !=
+                           "Grotesk', '" + face + "', 400, 700);") !=
           std::string::npos);
 
     // Names that are not script-relative are never offered as sealed.

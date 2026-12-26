@@ -341,6 +341,7 @@ endif()
 set(_pvh_dir "${_work}/plugin-view-host")
 file(MAKE_DIRECTORY "${_pvh_dir}")
 file(COPY "${VELLUM_SOURCE_DIR}/tools/mirror/consumer/plugin_view_host_main.mm"
+    "${VELLUM_SOURCE_DIR}/tools/mirror/consumer/older_provider_vtable.cpp"
     DESTINATION "${_pvh_dir}")
 file(WRITE "${_pvh_dir}/CMakeLists.txt" [=[
 cmake_minimum_required(VERSION 3.24)
@@ -355,6 +356,12 @@ get_target_property(_defs vellum-plugin-view-host-consumer COMPILE_DEFINITIONS)
 if(_defs MATCHES "VELLUM_MIRROR_BUILD")
     message(FATAL_ERROR "the plug-in view host consumer must not define VELLUM_MIRROR_BUILD")
 endif()
+# The same editor in a process that already holds another Vellum version's
+# SkiaSurfaceImpl vtable (older_provider_vtable.cpp).
+add_executable(vellum-plugin-view-host-beside-older plugin_view_host_main.mm older_provider_vtable.cpp)
+target_link_options(vellum-plugin-view-host-beside-older PRIVATE "LINKER:-export_dynamic")
+target_link_libraries(vellum-plugin-view-host-beside-older PRIVATE Vellum::MirrorView_core
+    "-framework AppKit")
 ]=])
 _run("plug-in view host consumer configure" "${CMAKE_COMMAND}"
     -S "${_pvh_dir}" -B "${_pvh_dir}/build" ${_generator} -DCMAKE_BUILD_TYPE=Release
@@ -368,6 +375,16 @@ if(_run_live_gpu)
 endif()
 _run("plug-in view host consumer run" "${_pvh_dir}/build/vellum-plugin-view-host-consumer" ${_pvh_args})
 message(STATUS "${_last_stdout}")
+# A DAW loads plug-ins built on different Vellum versions into one process. The
+# provider must run its own vtables there, not the ones already loaded. Without
+# a GPU the run cannot tell, so the vtable the process exports is checked first.
+_run("older-provider host symbol table" "${_nm}" -m "${_pvh_dir}/build/vellum-plugin-view-host-beside-older")
+if(NOT _last_stdout MATCHES "weak external __ZTVN6vellum6render15SkiaSurfaceImplE")
+    message(FATAL_ERROR "the older-provider host does not export its conflicting vtable")
+endif()
+_run("plug-in view host beside an older provider"
+    "${_pvh_dir}/build/vellum-plugin-view-host-beside-older" ${_pvh_args})
+message(STATUS "plug-in view host beside an older provider: ok")
 
 # A native plug-in editor keeps its editor translation units on the installed
 # mirror and names GPU types only through gpu_fwd.hpp. A separate translation

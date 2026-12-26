@@ -539,6 +539,27 @@ class RespelledDefinitionsTest(unittest.TestCase):
         self.assertIn("VELLUM_DAWN_PROCS_HOST_OWNED=1",
                       mp.with_respelled_definitions(["PULP_DAWN_PROCS_HOST_OWNED=1"]))
 
+    def test_a_release_definition_wins_over_the_recorded_value(self) -> None:
+        for recorded in ("PULP_BRIDGE_EXEC_ENABLED=1", "PULP_BRIDGE_EXEC_ENABLED=0", "PULP_BRIDGE_EXEC_ENABLED"):
+            self.assertEqual(mp.with_respelled_definitions([recorded, "OTHER=2"]),
+                             ["OTHER=2", "PULP_BRIDGE_EXEC_ENABLED=0"])
+
+    def test_every_platform_compiles_with_the_release_definitions(self) -> None:
+        recorded: dict[str, set[str]] = {}
+        for platform, closure in loaded_closures(REPO):
+            for row in (closure, *closure["targets"]):
+                definitions = row.get("compile_definitions", [])
+                compiled = mp.with_respelled_definitions(definitions)
+                for name, value in mp.RELEASE_DEFINITIONS.items():
+                    given = {entry for entry in definitions if entry.partition("=")[0] == name}
+                    self.assertEqual({entry for entry in compiled if entry.partition("=")[0] == name},
+                                     {f"{name}={value}"} if given else set(), platform)
+                    if given:
+                        recorded.setdefault(platform, set()).update(given)
+        self.assertEqual(set(recorded), recorded_platforms(REPO))
+        # The records themselves say 1, so the equality above proves the override.
+        self.assertIn("PULP_BRIDGE_EXEC_ENABLED=1", recorded["macos-arm64"])
+
     def test_every_respelling_maps_a_pulp_name_to_its_vellum_name(self) -> None:
         for pulp, vellum in mp.DEFINITION_RESPELLINGS.items():
             self.assertTrue(pulp.startswith("PULP_"), pulp)

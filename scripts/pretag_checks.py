@@ -24,7 +24,9 @@ them (GITHUB_REF=refs/tags/<tag>, GITHUB_SHA=<commit>):
 Steps that only verify the tag's signature or bind its object id are left
 to the signing job, which verifies the signed tag before pushing it. Steps
 that read the artifacts or jobs of the tag's own GPU run (the renderer leg
-bindings, for one) are left to that run, which does not exist yet. The promotion
+bindings, for one) are left to that run, which does not exist yet; for those the
+selector's replay ends by requiring a green release dry run of the same source
+(release_dry_run.require_green). The promotion
 evidence step reads the tag message, so a local tag carrying the attestation
 release_request.py builds is signed with a throwaway key in this checkout and
 deleted afterwards; it is never pushed.
@@ -481,6 +483,19 @@ class Runner:
         return 0
 
 
+def require_dry_run(root: Path, tag: str, commit: str) -> None:
+    """Refuse the tag unless a release dry run of the same source passed every leg."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import release_dry_run  # noqa: PLC0415
+
+    try:
+        green = release_dry_run.require_green(root, commit, tag[1:], int(os.environ.get("GITHUB_RUN_ID", 0)),
+                                              int(os.environ.get("GITHUB_RUN_ATTEMPT", 0)))
+    except release_dry_run.DryRunError as error:
+        raise PretagError(f"{tag} has no green release dry run: {error}") from error
+    print(f"{green} passed every release leg on source equivalent to {commit}", flush=True)
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--tag", required=True)
@@ -505,9 +520,13 @@ def main(argv: list[str]) -> int:
         parser.error("the snapshot and release-bump output paths must differ")
     try:
         with tempfile.TemporaryDirectory(prefix="pretag-") as temporary:
-            return Runner(args.root.resolve(), args.tag, args.commit, Path(temporary), args.check_runs_commit,
-                          args.snapshot_output.resolve() if args.snapshot_output else None,
-                          args.bump_evidence_output.resolve() if args.bump_evidence_output else None).main()
+            result = Runner(args.root.resolve(), args.tag, args.commit, Path(temporary), args.check_runs_commit,
+                            args.snapshot_output.resolve() if args.snapshot_output else None,
+                            args.bump_evidence_output.resolve() if args.bump_evidence_output else None).main()
+        # The dry run's own signing job may replay these checks too; it cannot wait for itself.
+        if result == 0 and args.pretag_replay and os.environ.get("GITHUB_JOB") != "sign-dry-run-tag":
+            require_dry_run(args.root.resolve(), args.tag, args.commit)
+        return result
     except (OSError, subprocess.CalledProcessError, PretagError) as error:
         print(f"pretag checks refused: {error}", file=sys.stderr)
         return 1

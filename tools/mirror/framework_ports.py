@@ -639,6 +639,20 @@ def scopes(repo: Path, transferred: set[str]) -> tuple[dict[str, frozenset[str]]
     return scoped, errors
 
 
+def lost_platforms(rows: list[dict[str, Any]], scoped: dict[str, frozenset[str]]) -> dict[str, list[str]]:
+    """{path: platforms} an adding or scoped row once gave a source that its scope in force leaves out.
+
+    A scoped row replaces the scope, so a row written from an older list would
+    silently stop the source compiling on the platforms added since. Removing
+    the path and adding it again does not reset this. `scoped` is replay's.
+    """
+    given: dict[str, set[str]] = {}
+    for row in rows:
+        if row["change"] in ("added", "scoped") and row["framework_path"] in scoped:
+            given.setdefault(row["framework_path"], set()).update(platforms_of(row))
+    return {path: sorted(seen - scoped[path]) for path, seen in sorted(given.items()) if seen - scoped[path]}
+
+
 def platform_targets(rows: list[dict[str, Any]]) -> dict[str, dict[str, str]]:
     """The per-platform targets in force, by path, for rows that replayed without errors.
 
