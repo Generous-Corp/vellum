@@ -207,7 +207,10 @@ is untagged, or the oldest uncovered landing is `COALESCE_MAX_LAG_MINUTES` old
 observations are not a trigger: a coalesce clears none, and each waits for a
 disposition. A dispatched replay and any Pulp-side gap still reconcile at once,
 and the watchdog treats a deferred landing as covered, so it neither retries nor
-flags it. The PR title and body name the
+flags it. While the evidence PR is in the merge queue GitHub refuses pushes to
+its branch. A run that meets that refusal passes and says it waits, because the
+PR's landing runs the receiver again; any other refused push fails the run. The
+PR title and body name the
 commits recorded, the cursor movement and the pending change. A pull request that still ends with its own
 reconcile commit remains valid: an exactly reconciled evidence tail passes
 under either policy.

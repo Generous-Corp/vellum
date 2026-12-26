@@ -371,8 +371,10 @@ static ShapedLayout layout_from_segments(const std::vector<ShapedSegment>& segme
                 // heuristics for this case.
                 const float remain = max_width - current_width;
                 const int cps = utf8_codepoint_count(seg.text);
-                if (cps > 0 && remain > 0) {
-                    const float per_cp = seg.width / static_cast<float>(cps);
+                const float per_cp = cps > 0 ? seg.width / static_cast<float>(cps) : 0.0f;
+                // When not even one codepoint fits after the text already on
+                // the line, break before the segment instead.
+                if (cps > 0 && remain > 0 && (current_width == 0 || remain >= per_cp)) {
                     int fit_cps = static_cast<int>(remain / per_cp);
                     // Always advance at least one codepoint so an
                     // unconditional infinite loop is impossible (e.g.
@@ -453,7 +455,7 @@ static ShapedLayout layout_from_segments(const std::vector<ShapedSegment>& segme
                     last_break = -1;
                     continue;
                 }
-                // cps == 0 falls through to legacy whole-segment path
+                // Falls through to the segment-boundary break below.
             }
 
             // `normal`-mode behavior: break at last whitespace or segment
@@ -483,12 +485,12 @@ static ShapedLayout layout_from_segments(const std::vector<ShapedSegment>& segme
             for (int j = line_start; j <= i; ++j)
                 current_width += segments[j].width;
             last_break = -1;
-            // The soft break moved an over-wide token to the start of its own
+            // The break moved an over-wide token to the start of its own
             // line. The token may be several joined style segments, each of
             // which fits alone. break-word / anywhere still have to slice it,
             // so process it again from its first segment on an empty line; the
             // segment that overflows then takes the inside-segment split.
-            if (has_ws_break && current_width > max_width &&
+            if ((has_ws_break || (allow_inside_segment && max_width > 0)) && current_width > max_width &&
                 utf8_codepoint_count(seg.text) > 0 &&
                 (break_mode == BreakMode::break_word || break_mode == BreakMode::anywhere)) {
                 current_width = 0;

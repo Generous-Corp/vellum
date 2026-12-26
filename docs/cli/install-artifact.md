@@ -8,7 +8,7 @@ example. Choose another published, immutable SDK release from the
 `vMAJOR.MINOR.PATCH` tag and the required assets (`install.sh`, `install_core.py`,
 `SHA256SUMS`, and the target SDK archive). Use the full tag for `gh release`
 and the same version without the `v` for `install.sh --version`. The source
-tree identifies as `0.2.12`.
+tree identifies as `0.2.13`.
 The name `v0.1.7` is retired and is never reused; [`provenance/retired-release-tags.json`](../../provenance/retired-release-tags.json)
 records why, and `scripts/verify_release_tag.py` refuses any retired tag.
 `v0.1.8` and `v0.1.9` are retired too: their tags stay in place, frozen, but no
@@ -228,7 +228,7 @@ python3 scripts/build_sdk_artifact.py \
   --output-dir dist --json
 ```
 
-On `linux-x64` and `windows-x64` the same option composes the GPU + mirror SDK:
+On `linux-x64`, `linux-arm64`, `windows-x64` and `windows-arm64` the same option composes the GPU + mirror SDK:
 `Vellum::Gpu`, the Skia/Dawn provider and the mirror's units for CMake consumers,
 installed where `share/vellum/runtime-images.json` names them (`lib/` on Linux;
 `bin/` on Windows, with their import libraries in `lib/`). It carries no
@@ -238,6 +238,11 @@ with the command above, without the `--node-*` options, on a host of that
 target: `--skia-archive` names the verified pinned Skia/Dawn archive built for
 that target (`scripts/fetch_pinned_renderer.py` fetches the macOS one), and
 `VELLUM_MIRROR_DEPS_DIR` may name the mirror's prebuilt dependencies.
+
+A `windows-arm64` archive holds only ARM64 images and libraries. The builder
+refuses x64, ARM64EC and ARM64X ones. No SDK archive exists for `wasm32`, whose
+pinned renderer has no Dawn. The browser runtime is the `--web-payload` of a host
+SDK.
 
 `node-provenance.json` uses `vellum.node-runtime-provenance.v1` and contains
 exactly `schema`, `name` (`Node.js`), `version`, SDK `target`, HTTPS
@@ -354,10 +359,10 @@ Build and validate the artifact:
 ```sh
 python3 scripts/build_sdk_artifact.py --output-dir dist --json
 python3 scripts/verify_sdk_artifact.py \
-  --archive dist/vellum-sdk-0.2.12-darwin-arm64.tar.gz \
+  --archive dist/vellum-sdk-0.2.13-darwin-arm64.tar.gz \
   --checksums dist/SHA256SUMS --json
 python3 scripts/validate_installed_sdk.py \
-  --archive dist/vellum-sdk-0.2.12-darwin-arm64.tar.gz \
+  --archive dist/vellum-sdk-0.2.13-darwin-arm64.tar.gz \
   --checksums dist/SHA256SUMS \
   --output dist/installed-validation.json --json
 ```
@@ -434,7 +439,7 @@ release attestation is required and verified. See
 [Immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)
 and [GitHub security features](https://docs.github.com/en/code-security/getting-started/github-security-features#artifact-attestations).
 
-These are release gates, not claims that `v0.2.12` exists before the tag workflow
+These are release gates, not claims that `v0.2.13` exists before the tag workflow
 has completed. The local artifact flow exercises the same archive verification
 and transactional installation logic but cannot claim hosted release
 immutability or GitHub asset digests.

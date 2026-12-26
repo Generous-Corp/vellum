@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-6ecb5ee5c4f2e472e9a3c97113953776e989e7b3",
+  "kind": "resolution",
+  "created_at": "2026-12-25T09:02:48Z",
+  "resolves": "vellum-6ecb5ee5c4f2e472e9a3c97113953776e989e7b3",
+  "disposition": "framework-only",
+  "rationale": "Vellum's application host gets the option --capture-reference-content, so its content check accepts a sparse but correct capture of an imported design. Pulp has a check with the same name, passes_content_floor in core/view/include/pulp/view/screenshot_compare.hpp, but it is separate code whose callers already pass their own limits, so there is nothing to port. Pulp search on 2026-12-25 at main c80dd75db7bfc2c840e638b82491932277683f59 (git grep -lwF over the whole tree): analyze_capture_rgba, CaptureStats, capture_reference_content return 0 files; control GpuSurface returns 185. Reason derived on 2026-12-25 from the commit and this search. Classified by the Vellum lead under the owner's general approval of 2026-12-25. Any later resolution overrides it.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "6ecb5ee5c4f2e472e9a3c97113953776e989e7b3"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 5
+}
