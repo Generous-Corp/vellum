@@ -2107,67 +2107,50 @@ def linux_record_consumers(workflows: dict[str, str]) -> tuple[tuple[str, str, s
     return tuple(consumers)
 
 
-def _ubuntu_labels(selector: str) -> list[str]:
-    return list(dict.fromkeys(re.findall(r"ubuntu-[A-Za-z0-9.-]+", selector)))
-
-
-def _single_ubuntu_selector(selector: str) -> tuple[list[str], bool]:
-    """Read a static runs-on value only when it is exactly one hosted image."""
-    if not isinstance(selector, str) or not re.fullmatch(r"ubuntu-[A-Za-z0-9.-]+", selector.strip()):
+def _single_ubuntu_selector(selector: object) -> tuple[list[str], bool]:
+    """Accept exactly one hosted label, including a singleton label array."""
+    if isinstance(selector, list) and len(selector) == 1:
+        selector = selector[0]
+    if not isinstance(selector, str) or not re.fullmatch(r"ubuntu-[A-Za-z0-9.-]+", selector):
         return [], True
-    return [selector.strip()], False
+    return [selector], False
 
 
 def _linux_selector_labels(body: dict, platform: str) -> tuple[list[str], bool]:
-    """Resolve the labels selected for one platform row of a runs-on expression."""
-    raw_selector = body.get("runs-on", "")
-    selector = raw_selector if isinstance(raw_selector, str) else ""
-    labels: list[str] = []
-    unresolved = False
-    clauses = selector.split("||")
-    matching_clause: int | None = None
-    for index, clause in enumerate(clauses):
-        exact = re.search(r"matrix\.platform\s*==\s*['\"]([^'\"]+)['\"]", clause)
-        linux_prefix = re.search(r"startsWith\(matrix\.platform\s*,\s*['\"]linux-['\"]\)", clause)
-        if ((exact and exact.group(1) == platform)
-                or (linux_prefix and platform.startswith("linux-"))
-                or ("matrix.platform" in clause and platform in clause)):
-            if matching_clause is None:
-                matching_clause = index
-            clause_labels = _ubuntu_labels(clause)
-            labels.extend(clause_labels)
-            unresolved |= not clause_labels
-            unresolved |= bool(linux_prefix)
-
-    # `a || b` selects the first truthy branch. A broad Linux branch before an
-    # exact platform branch makes the exact branch dead and must be rejected.
-    if matching_clause is not None:
-        for clause in clauses[:matching_clause]:
-            if ("matrix.platform" in clause or "startsWith(matrix.platform" in clause) and not _ubuntu_labels(clause):
-                unresolved = True
-
-    # A matrix include supplies the effective selector only when the job's
-    # runs-on expression actually references that field. Metadata that the
-    # selector ignores must not override the job's selected runner.
-    matrix = ((body.get("strategy") or {}).get("matrix") or {})
-    matrix_runner_fields = tuple(field for field in ("runs-on", "runs_on", "runner")
-                                 if f"matrix.{field}" in selector)
-    if matrix_runner_fields:
-        for row in matrix.get("include", []) if isinstance(matrix, dict) else []:
-            if isinstance(row, dict) and row.get("platform") == platform:
-                runner = next((row.get(field) for field in matrix_runner_fields if field in row), "")
-                row_labels, row_unresolved = _single_ubuntu_selector(runner)
-                labels.extend(row_labels)
-                unresolved |= row_unresolved or "${{" in str(runner)
-        if not isinstance(matrix, dict) or not matrix.get("include"):
-            unresolved = True
-    if not labels and "matrix.platform" not in selector:
-        static_labels, static_unresolved = _single_ubuntu_selector(selector)
-        labels.extend(static_labels)
-        unresolved |= static_unresolved or "${{" in selector
-    if "${{" in selector and not ("matrix.platform" in selector or matrix_runner_fields):
-        unresolved = True
-    return list(dict.fromkeys(labels)), unresolved
+    """Resolve a complete supported selector; unknown syntax fails closed."""
+    selector = body.get("runs-on")
+    if not isinstance(selector, str) or "${{" not in selector:
+        return _single_ubuntu_selector(selector)
+    field = re.fullmatch(r"\$\{\{\s*matrix\.(runs-on|runs_on|runner)\s*\}\}", selector)
+    if field:
+        matrix = ((body.get("strategy") or {}).get("matrix") or {})
+        rows = matrix.get("include", []) if isinstance(matrix, dict) else []
+        matches = [row for row in rows if isinstance(row, dict) and row.get("platform") == platform]
+        if len(matches) != 1:
+            return [], True
+        return _single_ubuntu_selector(matches[0].get(field[1]))
+    expression = re.fullmatch(r"\$\{\{\s*fromJSON\((.*)\)\s*\}\}", selector)
+    if not expression:
+        return [], True
+    # Parse the entire conditional chain before choosing its first true branch.
+    condition = r"(?:matrix\.platform\s*==\s*'([^']+)'|startsWith\(matrix\.platform\s*,\s*'([^']+)'\))"
+    branch = re.compile(condition + r"\s*&&\s*'([^']+)'\s*\|\|\s*")
+    remaining = expression[1].strip()
+    selected = None
+    while match := branch.match(remaining):
+        exact, prefix, value = match.groups()
+        if prefix is not None and platform.startswith(prefix):
+            return [], True
+        if selected is None and platform == exact:
+            selected = value
+        remaining = remaining[match.end():]
+    fallback = re.fullmatch(r"'([^']+)'", remaining)
+    if not fallback:
+        return [], True
+    try:
+        return _single_ubuntu_selector(json.loads(selected if selected is not None else fallback[1]))
+    except (ValueError, TypeError):
+        return [], True
 
 
 def linux_image_errors(workflows: dict[str, str], images: dict[str, str],
@@ -2356,6 +2339,39 @@ jobs:
 """
         errors = linux_image_errors({"group.yml": workflow}, self.images)
         self.assertTrue(any("cannot resolve the effective runner" in error for error in errors), errors)
+
+    def test_complete_expression_labels_are_required(self) -> None:
+        for value in (
+            '["self-hosted", "ubuntu-24.04"]',
+            '["ubuntu-24.04", "extra"]',
+            '["group-ubuntu-24.04"]',
+            '{"group": "ubuntu-24.04"}',
+            '["ubuntu-24.04", "ubuntu-24.04"]',
+        ):
+            with self.subTest(value=value):
+                selector = "${{ fromJSON(matrix.platform == 'linux-x64' && '" + value + "' || '[\"macos-15\"]') }}"
+                self.assertEqual(_linux_selector_labels({"runs-on": selector}, "linux-x64"), ([], True))
+
+    def test_matrix_field_must_be_the_entire_expression(self) -> None:
+        for selector in (
+            "${{ matrix.runner || 'ubuntu-24.04' }}",
+            "${{ format('group-{0}', matrix.runner) }}",
+        ):
+            with self.subTest(selector=selector):
+                body = {"runs-on": selector, "strategy": {"matrix": {"include": [
+                    {"platform": "linux-x64", "runner": "ubuntu-24.04"}]}}}
+                self.assertEqual(_linux_selector_labels(body, "linux-x64"), ([], True))
+
+    def test_duplicate_platform_rows_are_ambiguous(self) -> None:
+        row = {"platform": "linux-x64", "runner": "ubuntu-24.04"}
+        body = {"runs-on": "${{ matrix.runner }}", "strategy": {"matrix": {"include": [row, row]}}}
+        self.assertEqual(_linux_selector_labels(body, "linux-x64"), ([], True))
+
+    def test_single_matrix_row_resolves_to_one_label(self) -> None:
+        for runner in ("ubuntu-24.04", ["ubuntu-24.04"]):
+            body = {"runs-on": "${{ matrix.runner }}", "strategy": {"matrix": {"include": [
+                {"platform": "linux-x64", "runner": runner}]}}}
+            self.assertEqual(_linux_selector_labels(body, "linux-x64"), (["ubuntu-24.04"], False))
 
     def test_a_nested_yaml_action_is_followed(self) -> None:
         action = ROOT / ".github" / "actions" / "_lane_nested_record_test"
