@@ -685,7 +685,10 @@ def emit_provider_dsym(install_tree: Path, output_dir: Path, version: str, targe
     archive = staging / archive_name
     partial = staging / f"{archive_name}.tmp"
     try:
-        run([dsymutil, str(providers[0]), "-o", str(temporary)])
+        # dsymutil can emit debug sections in worker-completion order. The
+        # provider sidecar is compared byte-for-byte between builds, so keep
+        # its producer single-threaded as well as its ZIP writer deterministic.
+        run([dsymutil, "--num-threads=1", str(providers[0]), "-o", str(temporary)])
         dwarf = temporary / "Contents" / "Resources" / "DWARF" / providers[0].name
         if not dwarf.is_file() or dwarf.stat().st_size == 0:
             raise ArtifactError("dsymutil produced no usable DWARF for the provider")
