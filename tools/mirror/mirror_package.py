@@ -782,7 +782,8 @@ GIT_RETRY_DELAYS_SECONDS = (5, 20, 60)
 GIT_TRANSIENT_FAULT = re.compile(
     r"could not resolve (?:host|proxy)|failed to connect|connection (?:timed out|reset|refused)|"
     r"operation timed out|early eof|unexpected disconnect|the remote end hung up|"
-    r"RPC failed; (?:curl|HTTP (?:5\d\d|429))|requested URL returned error: (?:5\d\d|429)",
+    # curl 22 is any HTTP error; only its status says whether waiting can help.
+    r"RPC failed; (?:curl (?!22\b)\d+|HTTP (?:5\d\d|429))|requested URL returned error: (?:5\d\d|429)\b",
     re.IGNORECASE)
 
 

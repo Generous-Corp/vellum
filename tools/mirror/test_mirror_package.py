@@ -3500,11 +3500,16 @@ class DependencyPreparationRefusalTest(unittest.TestCase):
             self.fetch_with_faults(tmp, 99, "fatal: Could not resolve host: x")
         self.assertEqual(self.fetches, 1 + len(mp.GIT_RETRY_DELAYS_SECONDS))
 
-    def test_a_missing_pin_is_not_retried(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp, \
-             self.assertRaisesRegex(mp.PlanError, "not our ref"):
-            self.fetch_with_faults(tmp, 99, "fatal: remote error: upload-pack: not our ref")
-        self.assertEqual(self.fetches, 1)
+    def test_only_a_transient_status_is_retried(self) -> None:
+        curl = "error: RPC failed; curl 22 The requested URL returned error: "
+        for message, attempts in (("fatal: remote error: upload-pack: not our ref", 1),
+                                  (curl + "403", 1), (curl + "404", 1),
+                                  (curl + "503", 4), (curl + "429", 4),
+                                  ("error: RPC failed; curl 56 Recv failure: Connection was aborted", 4)):
+            with self.subTest(message=message), tempfile.TemporaryDirectory() as tmp:
+                with self.assertRaisesRegex(mp.PlanError, "fetching fixture-dep failed"):
+                    self.fetch_with_faults(tmp, 99, message)
+                self.assertEqual(self.fetches, attempts)
 
     def test_a_fetch_that_stops_answering_is_refused(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
