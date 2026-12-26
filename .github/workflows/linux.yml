@@ -44,7 +44,7 @@ jobs:
     name: Linux build (x64 mirror and GPU)
     # The image the linux-x64 platform record was exported on, whose system
     # headers it names. Not the shared Linux variable: the label must not move
-    # without the record (scripts/test_ci_runner_policy.py).
+    # without the record.
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
