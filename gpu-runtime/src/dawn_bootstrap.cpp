@@ -1,5 +1,7 @@
 #include <gpu_runtime/dawn_bootstrap.hpp>
 
+#include "detail/editor_dawn_procs.hpp"
+
 #include <exception>
 #include <mutex>
 #include <string>
@@ -17,6 +19,8 @@ struct BootstrapState final {
     std::mutex mutex;
     Phase phase = Phase::idle;
     DawnBootstrapRecord record;
+    // Why the last callback did not leave the table ready; empty once one does.
+    std::string refusal;
 };
 
 BootstrapState& bootstrap_state() {
@@ -58,6 +62,15 @@ struct ResetInitializingOnFailure final {
     BootstrapState& state;
     bool active = true;
 };
+
+// Records a callback's refusal, so that no default installs a table behind it.
+bool refuse(BootstrapState& state, std::string* error, std::string reason) {
+    {
+        std::lock_guard lock(state.mutex);
+        state.refusal = reason;
+    }
+    return fail(error, std::move(reason));
+}
 
 bool register_impl(std::string_view bundle, std::string_view version,
                    const DawnBootstrap& bootstrap, std::string_view expected_dawn_revision,
@@ -105,20 +118,21 @@ bool register_impl(std::string_view bundle, std::string_view version,
         .expected_dawn_revision = expected_dawn_revision,
     };
     DawnBootstrapResult result;
+    std::string callback_error;
     try {
-        result = bootstrap.callback(request, bootstrap.context, error);
+        result = bootstrap.callback(request, bootstrap.context, &callback_error);
     } catch (const std::exception& exception) {
-        return fail(error, std::string("host Dawn bootstrap threw: ") + exception.what());
+        return refuse(state, error, std::string("host Dawn bootstrap threw: ") + exception.what());
     } catch (...) {
-        return fail(error, "host Dawn bootstrap threw an unknown exception");
+        return refuse(state, error, "host Dawn bootstrap threw an unknown exception");
     }
     if (result != DawnBootstrapResult::ready) {
-        if (error != nullptr && error->empty()) {
-            *error = result == DawnBootstrapResult::identity_mismatch
-                         ? "Dawn provider identity mismatch"
-                         : "host Dawn bootstrap failed";
+        if (callback_error.empty()) {
+            callback_error = result == DawnBootstrapResult::identity_mismatch
+                                 ? "Dawn provider identity mismatch"
+                                 : "host Dawn bootstrap failed";
         }
-        return false;
+        return refuse(state, error, std::move(callback_error));
     }
     {
         std::lock_guard lock(state.mutex);
@@ -126,6 +140,7 @@ bool register_impl(std::string_view bundle, std::string_view version,
         state.record.bundle.assign(bundle);
         state.record.runtime_version.assign(version);
         state.record.accepted_registrations = 1;
+        state.refusal.clear();
         state.phase = BootstrapState::Phase::ready;
     }
     reset_on_failure.active = false;
@@ -159,6 +174,16 @@ bool dawn_bootstrap_is_registered(std::string* error) {
     if (state.phase == BootstrapState::Phase::ready)
         return true;
     return fail(error, "host must register a Dawn bootstrap before creating a GPU surface");
+}
+
+bool dawn_bootstrap_was_refused(std::string* reason) {
+    auto& state = bootstrap_state();
+    std::lock_guard lock(state.mutex);
+    if (state.phase == BootstrapState::Phase::ready || state.refusal.empty())
+        return false;
+    if (reason != nullptr)
+        *reason = state.refusal;
+    return true;
 }
 
 std::optional<DawnBootstrapRecord> dawn_bootstrap_record() {

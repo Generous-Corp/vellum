@@ -36,10 +36,7 @@ EXPECTED_RUNNERS = {
         '["macos-15"]',
     ),
     "ios.yml": ("__hosted__", "macos-15"),
-    "linux.yml": (
-        "VELLUM_LINUX_RUNS_ON_JSON",
-        '["ubuntu-latest"]',
-    ),
+    "linux.yml": ("__mixed__", ""),
     "observatory-overdue-issue.yml": ("__hosted__", "ubuntu-latest"),
     "offgate-heartbeat.yml": ("__hosted__", "ubuntu-latest"),
     "offgate-report.yml": ("__hosted__", "ubuntu-latest"),
@@ -84,11 +81,14 @@ EXPECTED_RUNNERS = {
         "VELLUM_MACOS_RUNS_ON_JSON",
         '["macos-15"]',
     ),
+    # Hosted runners only: one selection job, and the build job whose matrix
+    # picks among four literal labels.
+    "sdk-desktop-release.yml": ("__desktop__", "ubuntu-24.04"),
     "sdk-release.yml": ("__mixed__", ""),
     "sdk-mobile-qualification.yml": ("__hosted__", "macos-15"),
     "sdk-linux-arm64.yml": (
-        "VELLUM_LINUX_ARM64_SDK_RUNS_ON_JSON",
-        '["ubuntu-24.04-arm"]',
+        "__hosted__",
+        "ubuntu-24.04-arm",
     ),
     "version-at-land.yml": ("__hosted__", "ubuntu-latest"),
     "windows.yml": ("__hosted__", "windows-2022"),
@@ -133,8 +133,12 @@ BROWSER_JOBS = {
 # runs take the merge-group class variable when it is set, and everything else
 # (push included, so a main re-proof never queues ahead of a merge-queue entry)
 # is the reviewed local variable with a hosted fallback.
+# A class of its own counts only while the local selector names the fleet.
+# Shipyard moves an unhealthy lane by writing the hosted value there, so that
+# one variable must move every class with it.
+ON_FLEET = "contains(vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON, 'vellum-build-macos')"
 GPU_RUNS_ON = (
-    "runs-on: ${{ fromJSON((github.event_name == 'merge_group' && "
+    "runs-on: ${{ fromJSON((github.event_name == 'merge_group' && " + ON_FLEET + " && "
     "vars.VELLUM_LOCAL_MACOS_MERGE_GROUP_RUNS_ON_JSON) "
     "|| vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON || '[\"macos-15\"]') }}"
 )
@@ -162,7 +166,7 @@ GPU_JOB_RUNS_ON = (
 # VELLUM_LOCAL_MACOS_STERILE_RUNS_ON_JSON when that is set, for every event;
 # unset, exactly the GPU selector.
 STERILE_CLASS_WHEN = (
-    "(vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON != '' && "
+    "(" + ON_FLEET + " && "
     "vars.VELLUM_LOCAL_MACOS_STERILE_RUNS_ON_JSON)"
 )
 STERILE_HOSTED_WHEN = (
@@ -325,12 +329,13 @@ def evaluate_actions_expression(expression: str, context: dict[str, str]) -> str
     """Evaluate the GitHub Actions expression subset a runs-on selector uses.
 
     Strings, `github.event_name`, `vars.NAME` and `needs.JOB.outputs.NAME`
-    (unset reads as ''), `==`, `!=`, `&&`, `||` and parentheses, with the
+    (unset reads as ''), `==`, `!=`, `&&`, `||`, parentheses and `contains` of
+    two strings (case-insensitive), with the
     documented semantics: `a && b` is `a` when `a` is falsy, else `b`;
     `a || b` is `a` when `a` is truthy, else `b`; the empty string is falsy;
     `==` and `!=` yield 'true' or ''.
     """
-    tokens = re.findall(r"'(?:[^']|'')*'|==|!=|&&|\|\||[()]|[A-Za-z_][A-Za-z0-9_.-]*", expression)
+    tokens = re.findall(r"'(?:[^']|'')*'|==|!=|&&|\|\||[(),]|[A-Za-z_][A-Za-z0-9_.-]*", expression)
     if "".join(tokens) != re.sub(r"\s+", "", expression):
         raise ValueError(f"unsupported expression: {expression}")
     position = 0
@@ -350,6 +355,16 @@ def evaluate_actions_expression(expression: str, context: dict[str, str]) -> str
             if take() != ")":
                 raise ValueError("unbalanced parentheses")
             return value
+        if token == "contains":
+            if take() != "(":
+                raise ValueError("contains needs arguments")
+            text = disjunction()
+            if take() != ",":
+                raise ValueError("contains needs two arguments")
+            wanted = disjunction()
+            if take() != ")":
+                raise ValueError("contains needs two arguments")
+            return "true" if wanted.lower() in text.lower() else ""
         if token.startswith("'"):
             return token[1:-1].replace("''", "'")
         if token == "github.event_name":
@@ -499,9 +514,16 @@ PULP_VIEW_AUDIO_FETCH = """      - name: Fetch and verify the pinned Pulp view-a
 PULP_VIEW_AUDIO_RELEASE_FETCH = PULP_VIEW_AUDIO_FETCH.replace(
     '--root "$GITHUB_WORKSPACE"', '--root "$RUNNER_TEMP/release-source-pin"', 1
 )
+# A workflow added since the isolation lint runs the fetch without this
+# directory on sys.path, names the platform whose archive it pins, and leaves
+# the archive's path to the receipt, because its name differs on Windows.
+PULP_VIEW_AUDIO_DESKTOP_FETCH = PULP_VIEW_AUDIO_FETCH.replace("python3 tools/", "python3 -I tools/", 1).replace(
+    "Generous-Corp/pulp \\\n", 'Generous-Corp/pulp \\\n            --platform "$SDK_PLATFORM" \\\n', 1).split(
+        "\n          printf ", 1)[0]
 PULP_VIEW_AUDIO_FETCHES = {
     PULP_VIEW_AUDIO_FETCH_WORKFLOW: PULP_VIEW_AUDIO_FETCH,
     "sdk-release.yml": PULP_VIEW_AUDIO_RELEASE_FETCH,
+    "sdk-desktop-release.yml": PULP_VIEW_AUDIO_DESKTOP_FETCH,
 }
 # The iOS SDK legs run as independent jobs, so each materializes the same
 # attested archive in its own output directory. Keep both forms byte-for-byte
@@ -1051,6 +1073,12 @@ INTEL_CONDITIONAL_RUNS_ON = {
 }
 
 
+DESKTOP_RUNS_ON = (
+        "${{ fromJSON(matrix.platform == 'linux-x64' && '[\"ubuntu-24.04\"]' || "
+        "matrix.platform == 'linux-arm64' && '[\"ubuntu-24.04-arm\"]' || "
+        "matrix.platform == 'windows-x64' && '[\"windows-2022\"]' || '[\"windows-11-arm\"]') }}")
+
+
 def intel_runner_scope_errors(workflows: dict[str, str]) -> list[str]:
     """Return every place the Intel runner appears outside INTEL_RUNNER_SCOPE.
 
@@ -1404,6 +1432,7 @@ REUSABLE_WORKFLOW_CALLERS: dict[tuple[str, str], str] = {
 # Dynamic job names are allowed only when their complete template is reviewed.
 REVIEWED_JOB_NAME_TEMPLATES = {
     ("sdk-release.yml", "validate-sdk-artifacts"): "validate-sdk-artifacts (${{ matrix.platform }})",
+    ("sdk-desktop-release.yml", "build"): "sdk-${{ matrix.platform }}-release",
     ("windows.yml", "windows"): "Windows MSVC (${{ matrix.arch }})",
     ("rmlui.yml", "rmlui-cpu"): "rmlui CPU renderer (${{ matrix.name }})",
 }
@@ -1859,13 +1888,19 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
         legacy = {f"{self.records.ROOT}/{key}" for key in ("linux-x64", "windows-x64")}
         platform_dirs = {f"{self.records.ROOT}/{key}" for key in self.records.IDENTITIES
                          if key != self.records.RECEIPT_PLATFORM}
-        self.assertEqual(set(dirs), platform_dirs - legacy)
+        # Ledger rows are declared only to be counted: a new row file must not read as a planted one.
+        ledger = "provenance/framework/ports.d"
+        self.assertEqual(set(dirs), (platform_dirs - legacy) | {ledger})
+        self.assertEqual(dirs[ledger]["exclude"], ["*"])
         self.assertEqual({str(Path(entry["path"]).parent) for entry in paths}, legacy)
-        self.assertEqual(self.review["generated_index_inputs"], [self.records.INDEX])
+        self.assertEqual(self.review["generated_index_inputs"],
+                         [self.records.INDEX, "provenance/framework/ports.d-manifest.json"])
         reference = {name: paths[0][name] for name in ("proof_check", "proof_step", "proof_inputs")}
         for entry in self.declared:
             with self.subTest(entry=entry.get("dir", entry.get("path"))):
                 self.assertEqual({name: entry[name] for name in reference}, reference)
+                if entry.get("dir") == ledger:
+                    continue
                 if "dir" in entry:
                     self.assertEqual(entry["exclude"], ["record.json"])
                 elif entry in paths:
@@ -1916,10 +1951,10 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
                 template["unit"] = path.stem
                 if key == "windows-arm64":
                     template["configure"]["identity"] = {
-                        **template["configure"]["identity"], "processor": "ARM64", "system": "Windows"
+                        **template["configure"]["identity"], "processor": "arm64", "system": "Windows"
                     }
                     template["configure"]["options"]["CMAKE_SYSTEM_NAME"] = "Windows"
-                    template["configure"]["options"]["CMAKE_SYSTEM_PROCESSOR"] = "ARM64"
+                    template["configure"]["options"]["CMAKE_SYSTEM_PROCESSOR"] = "arm64"
                 path.write_text(json.dumps(template))
                 self.assertIn(f"{path.relative_to(root)}: no indexed Pulp export covers this manifest",
                               self.proof_errors(root))
@@ -1966,9 +2001,8 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
             row.parent.mkdir(parents=True)
             row.write_bytes(b"{}\n")
             manifest.write_text(json.dumps({
-                "schema": "vellum.framework-ports-d-manifest.v1",
-                "rows": [{"file": row.relative_to(root).as_posix(),
-                          "sha256": hashlib.sha256(row.read_bytes()).hexdigest()}],
+                "schema": "vellum.framework-ports-d-manifest.v2",
+                "rows": {row.relative_to(root).as_posix(): hashlib.sha256(row.read_bytes()).hexdigest()},
             }), encoding="utf-8")
             row.write_bytes(row.read_bytes() + b"\n")
             errors = verifier.ports_manifest_errors(root)
@@ -2008,6 +2042,65 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
                 self.assertEqual(sorted(needed - set(entry["proof_inputs"])), [])
                 for path in entry["proof_inputs"]:
                     self.assertTrue((ROOT / path).is_file(), path)
+
+
+class LinuxPinnedImagesTest(unittest.TestCase):
+    jobs = (
+        ("linux.yml", "linux", "linux-x64"),
+        ("linux.yml", "linux-arm64", "linux-arm64"),
+        ("sdk-linux-arm64.yml", "build-and-validate", "linux-arm64"),
+    )
+
+    def assert_runner(self, platform: str, job: dict) -> None:
+        record = json.loads((ROOT / "provenance/framework/platforms" / platform /
+                             "record.json").read_text(encoding="utf-8"))
+        self.assertEqual(record["platform"], platform)
+        image = record["runner_image"]["name"]
+        self.assertRegex(image, r"^ubuntu-[0-9]{2}\.[0-9]{2}$")
+        suffix = {"linux-x64": "", "linux-arm64": "-arm"}[platform]
+        self.assertEqual(job["runs-on"], image + suffix, "wrong hosted runner")
+
+    def test_named_jobs_use_the_recorded_hosted_images(self) -> None:
+        for workflow, job, platform in self.jobs:
+            with self.subTest(workflow=workflow, job=job):
+                jobs = load_workflow_strict((WORKFLOWS / workflow).read_text(encoding="utf-8"))["jobs"]
+                self.assert_runner(platform, jobs[job])
+
+    def test_named_jobs_refuse_moving_indirect_and_wrong_architecture_runners(self) -> None:
+        for workflow, job, platform in self.jobs:
+            jobs = load_workflow_strict((WORKFLOWS / workflow).read_text(encoding="utf-8"))["jobs"]
+            image = jobs[job]["runs-on"].removesuffix("-arm")
+            suffix = "-arm" if platform == "linux-arm64" else ""
+            other = image if suffix else image + "-arm"
+            for selector in ("ubuntu-latest" + suffix, "ubuntu-22.04" + suffix, other,
+                             "${{ matrix.runner }}", "${{ fromJSON(vars.VELLUM_LINUX_RUNS_ON_JSON) }}"):
+                with self.subTest(workflow=workflow, job=job, selector=selector):
+                    with self.assertRaisesRegex(AssertionError, "wrong hosted runner"):
+                        self.assert_runner(platform, {**jobs[job], "runs-on": selector})
+
+    def assert_archive(self, platform: str, archive: dict) -> None:
+        record_path = f"provenance/framework/platforms/{platform}/record.json"
+        record = json.loads((ROOT / record_path).read_text(encoding="utf-8"))
+        self.assertEqual(archive["platform_record"], record_path, "platform_record")
+        self.assertEqual(archive["platform"], platform, "platform")
+        for field in ("source_sha", "workflow_sha"):
+            self.assertEqual(archive[field], record["pulp_sha"], field)
+
+    def test_linux_archive_sources_match_their_platform_records(self) -> None:
+        for platform in ("linux-x64", "linux-arm64"):
+            with self.subTest(platform=platform):
+                archive = json.loads((ROOT / "provenance/mirror" /
+                                      f"pulp-view-audio-archive-{platform}.json").read_text(encoding="utf-8"))
+                self.assert_archive(platform, archive)
+                other = "linux-arm64" if platform == "linux-x64" else "linux-x64"
+                for field, invalid in (
+                    ("platform", other),
+                    ("platform_record", f"provenance/framework/platforms/{other}/record.json"),
+                    ("source_sha", "0" * 40),
+                    ("workflow_sha", "0" * 40),
+                ):
+                    with self.subTest(field=field), self.assertRaisesRegex(AssertionError, field):
+                        self.assert_archive(platform, {**archive, field: invalid})
 
 
 class LinuxBuildPackagesTest(unittest.TestCase):
@@ -2519,7 +2612,7 @@ class RunnerPolicyTests(unittest.TestCase):
         linux = (WORKFLOWS / "linux.yml").read_text(encoding="utf-8")
         job = workflow_jobs(linux)["linux-arm64"]
         self.assertIn(
-            "runs-on: ${{ fromJSON(vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON || '[\"ubuntu-24.04-arm\"]') }}",
+            "runs-on: ubuntu-24.04-arm",
             job,
         )
         self.assertIn("continue-on-error: true", job)
@@ -2541,7 +2634,7 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn("--platform linux-arm64 ", job[fetch:smoke])
         self.assertIn('"$VELLUM_VIEW_AUDIO_ARCHIVE" <<\'PY\'', job[smoke:])
         self.assertIn("view_audio_archive=Path(sys.argv[5])", job[smoke:])
-        self.assertIn("software Vulkan adapter", job)
+        self.assertIn("frame_readback_has_pixels", job)
         self.assertIn("-L linux-host --no-tests=error", job)
         index = json.loads(
             (ROOT / "provenance/framework/platforms/index.json").read_text(encoding="utf-8")
@@ -2828,17 +2921,18 @@ class RunnerPolicyTests(unittest.TestCase):
             self.assertTrue(runs_on_lines, path.name)
             if path.name == "linux.yml":
                 self.assertEqual(set(runs_on_lines), {
-                    "runs-on: ${{ fromJSON(vars.VELLUM_LINUX_RUNS_ON_JSON || '[\"ubuntu-latest\"]') }}",
-                    "runs-on: ${{ fromJSON(vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON || '[\"ubuntu-24.04-arm\"]') }}",
+                    "runs-on: ubuntu-24.04",
+                    "runs-on: ubuntu-24.04-arm",
                 })
+                continue
+            if variable == "__desktop__":
+                self.assertEqual(runs_on_lines, [f"runs-on: {fallback}", f"runs-on: {DESKTOP_RUNS_ON}"])
                 continue
             if variable == "__mixed__":
                 self.assertEqual(
                     set(runs_on_lines),
                     {
-                        "runs-on: ${{ fromJSON(startsWith(matrix.platform, 'android-') && '[\"ubuntu-latest\"]' || "
-                        "matrix.platform == 'darwin-x64' && '[\"macos-15-intel\"]' || "
-                        "vars.VELLUM_MACOS_RUNS_ON_JSON || '[\"macos-15\"]') }}",
+                        "runs-on: " + INTEL_CONDITIONAL_RUNS_ON[("sdk-release.yml", "validate-sdk-artifacts")],
                         "runs-on: ${{ fromJSON(vars.VELLUM_AUTHORITY_RUNS_ON_JSON || "
                         "'[\"ubuntu-latest\"]') }}",
                     },
@@ -3060,7 +3154,7 @@ class RunnerPolicyTests(unittest.TestCase):
                     self.assertEqual(evaluate_actions_expression(expression, context),
                                      evaluate_actions_expression(before, context))
                     context["vars.VELLUM_LOCAL_MACOS_MERGE_GROUP_RUNS_ON_JSON"] = merge
-                    expected = (merge if event == "merge_group"
+                    expected = (merge if event == "merge_group" and local_value
                                 else evaluate_actions_expression(before, context))
                     self.assertEqual(evaluate_actions_expression(expression, context), expected)
         # Control: the evaluator is not reading every selector as the fallback.
@@ -3069,6 +3163,29 @@ class RunnerPolicyTests(unittest.TestCase):
             evaluate_actions_expression(before, {"event_name": "push",
                                                  "vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON": local}),
             local)
+
+    def test_the_local_selector_alone_moves_every_class_to_hosted_runners(self) -> None:
+        gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
+        fleet = '["self-hosted","macOS","ARM64","%s"]'
+        classes = {"vars.VELLUM_LOCAL_MACOS_MERGE_GROUP_RUNS_ON_JSON": fleet % "vellum-build-macos-merge-group",
+                   "vars.VELLUM_LOCAL_MACOS_STERILE_RUNS_ON_JSON": fleet % "vellum-sterile-consumer"}
+        for job in ("gpu-macos-arm64", "sterile-consumer"):
+            (line,) = [line.strip() for line in workflow_jobs(gpu)[job].splitlines()
+                       if line.strip().startswith("runs-on:")]
+            expression = line[len("runs-on: ${{ fromJSON("):-len(") }}")]
+            for event in ("pull_request", "merge_group", "push", "schedule", "workflow_dispatch"):
+                context = {"event_name": event, **classes}
+                # Cleared, or the hosted value Shipyard restores for an unhealthy lane.
+                for value in ("", '["macos-15"]'):
+                    with self.subTest(job=job, event=event, local=value):
+                        self.assertEqual(evaluate_actions_expression(
+                            expression, {**context, "vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON": value}), '["macos-15"]')
+                # Control: with the reviewed local value the classes are used.
+                chosen = evaluate_actions_expression(
+                    expression, {**context, "vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON": fleet % "vellum-build-macos"})
+                self.assertEqual(chosen, fleet % (
+                    "vellum-sterile-consumer" if job == "sterile-consumer" else
+                    "vellum-build-macos-merge-group" if event == "merge_group" else "vellum-build-macos"))
 
     def test_sterile_consumer_reports_a_reused_or_uncovered_proof_on_a_hosted_runner(self) -> None:
         gpu_expression = GPU_RUNS_ON[len("runs-on: ${{ fromJSON("):-len(") }}")]
@@ -3167,6 +3284,13 @@ class RunnerPolicyTests(unittest.TestCase):
                     if re.match(r"\s+(?:python3|tar|shasum|test -x)\b", line)
                     and "sterile_proof_vm.py\" exec" not in line]
         self.assertEqual(commands, [], "a journey command bypasses sterile_proof_vm.py exec")
+        # The browser's control socket lies in the journey's TMPDIR, and macOS
+        # allows 103 bytes for its path. The seal creates that directory with
+        # a short name outside RUNNER_TEMP, and the journey uses exactly it.
+        (template,) = re.findall(r'(?m)^          mktemp -d (\S+) > "\$stage/tmpdir"$', by_name[sealed[0]])
+        self.assertRegex(template, r"\A/tmp/[a-z]+\.X{6}\Z")
+        self.assertIn('journey_tmp="$(cat "$stage/tmpdir")"\n', journey)
+        self.assertEqual(re.findall(r'--tmpdir (\S+)', journey), ['"$journey_tmp"'])
         # The baseline holds runner tokens; nothing may upload it.
         self.assertNotIn("baseline.env", by_name["Retain the in-VM journey evidence"])
         # sterile-consumer's Mac journey steps all stand down only for a
@@ -4353,7 +4477,7 @@ class RunnerPolicyTests(unittest.TestCase):
         problems, reaching = pulp_reach_problems(filename, workflow)
         self.assertEqual(problems, [])
         self.assertGreaterEqual(reaching, 1)
-        tail = '"$RUNNER_TEMP/pulp-view-audio/libpulp-view-audio.a" >> "$GITHUB_ENV"'
+        tail = fetch.splitlines()[-1]
 
         def in_fetch(extra: str) -> str:
             return workflow.replace(fetch, fetch.replace(tail, tail + "\n" + extra), 1)
@@ -4852,7 +4976,8 @@ class NonInteractiveGitTests(unittest.TestCase):
     """A git call that is refused credentials fails at once, and a hung build step
     fails within its own timeout rather than the job's."""
 
-    BUILD_WORKFLOWS = ("gpu-macos.yml", "rmlui.yml", "linux.yml", "windows.yml", "android.yml")
+    BUILD_WORKFLOWS = ("gpu-macos.yml", "rmlui.yml", "linux.yml", "windows.yml", "android.yml",
+                       "sdk-desktop-release.yml")
     GIT_ENV = (
         '  GIT_TERMINAL_PROMPT: "0"\n',
         "  GIT_ASKPASS: /usr/bin/false\n",
