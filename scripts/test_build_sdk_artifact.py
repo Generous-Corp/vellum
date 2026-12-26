@@ -271,6 +271,39 @@ class StagedNode(unittest.TestCase):
 
 
 class ProviderDsym(unittest.TestCase):
+    def test_dsymutil_is_serialized_for_reproducibility(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            install = root / "install"
+            provider = touch(install, "lib/libvellum-skia-dawn-provider.dylib")
+            outputs = []
+            invocation_count = 0
+
+            def fake_dsymutil(arguments):
+                nonlocal invocation_count
+                self.assertIn("--num-threads=1", arguments)
+                invocation_count += 1
+                dwarf = Path(arguments[-1]) / "Contents/Resources/DWARF" / provider.name
+                dwarf.parent.mkdir(parents=True, exist_ok=True)
+                if "--num-threads=1" in arguments:
+                    dwarf.write_bytes(b"worker-order-1")
+                else:
+                    dwarf.write_bytes(f"worker-order-{invocation_count}".encode())
+
+            def fake_tool_output(arguments):
+                if "--uuid" in arguments:
+                    return "UUID: 01234567-89AB-CDEF-0123-456789ABCDEF (x86_64)\n"
+                return "0x00000000: DW_TAG_compile_unit\n"
+
+            with mock.patch.object(builder.shutil, "which", return_value="dsymutil"), \
+                 mock.patch.object(builder, "run", side_effect=fake_dsymutil), \
+                 mock.patch.object(builder, "run_output", side_effect=fake_tool_output):
+                first = builder.emit_provider_dsym(install, root, "0.2.9", "darwin-x64")
+                second = builder.emit_provider_dsym(install, root, "0.2.9", "darwin-x64")
+
+            outputs.extend((first.read_bytes(), second.read_bytes()))
+            self.assertEqual(outputs[0], outputs[1], "serialized dsymutil output must be reproducible")
+
     def test_dsym_dwarf_paths_are_canonicalized_before_archiving(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -2060,7 +2093,13 @@ class ProfileInstallChecks(unittest.TestCase):
                                ("windows-arm64", (".dll", "bin", ""))):
             with self.subTest(target=target), tempfile.TemporaryDirectory() as text:
                 gpu_mirror_tree(Path(text), *layout)
+                provider = Path(text) / layout[1] / f"provider{layout[0]}"
+                provider.parent.mkdir(parents=True, exist_ok=True)
+                provider.write_bytes(b"\x7fELF __dispatch__")
                 builder.check_profile_install(Path(text), builder.sdk_profile(target), target)
+                provider.write_bytes(b"\x7fELF __dispatch__ PULP_SKP_CAPTURE_DIR")
+                with self.assertRaisesRegex(builder.ArtifactError, "carries the development hook PULP_SKP"):
+                    builder.check_profile_install(Path(text), builder.sdk_profile(target), target)
 
     def test_a_gpu_mirror_tree_without_a_unit_image_is_refused(self):
         with tempfile.TemporaryDirectory() as text:

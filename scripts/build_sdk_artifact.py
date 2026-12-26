@@ -41,6 +41,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import check_release_hooks  # noqa: E402
 import pinned_cmake  # noqa: E402
 import provider_exports  # noqa: E402
 from install_core import (  # noqa: E402
@@ -59,7 +60,7 @@ from sdk_native_binaries import (  # noqa: E402,F401  (re-exported for the tests
 
 
 REPO = SCRIPT_DIR.parent
-FRAMEWORK_VERSION = "0.2.12"
+FRAMEWORK_VERSION = "0.2.13"
 CLI_VERSION = FRAMEWORK_VERSION
 CLI_API = 1
 METADATA_SCHEMA = "vellum.sdk-artifact.v1"
@@ -426,6 +427,7 @@ def check_profile_install(install_tree: Path, profile: SdkProfile, target: str) 
     Every profile installs the GPU renderer and the landed mirror's units and
     carries none of RmlUi's own files; the native application profile also
     installs the authoring runtime, the app host and the VellumRmlUi package.
+    No native file may carry a development hook.
     """
 
     images = installed_runtime_images(install_tree, target)
@@ -454,6 +456,8 @@ def check_profile_install(install_tree: Path, profile: SdkProfile, target: str) 
         raise ArtifactError(
             "--skia-archive build did not install the VellumRmlUi package: " + ", ".join(missing)
         )
+    if problems := check_release_hooks.problems([install_tree]):
+        raise ArtifactError("SDK is not fit for release: " + "; ".join(problems))
 
 
 def copy_web_payload(source: Path, destination: Path, commit: str) -> None:
@@ -681,7 +685,10 @@ def emit_provider_dsym(install_tree: Path, output_dir: Path, version: str, targe
     archive = staging / archive_name
     partial = staging / f"{archive_name}.tmp"
     try:
-        run([dsymutil, str(providers[0]), "-o", str(temporary)])
+        # dsymutil can emit debug sections in worker-completion order. The
+        # provider sidecar is compared byte-for-byte between builds, so keep
+        # its producer single-threaded as well as its ZIP writer deterministic.
+        run([dsymutil, "--num-threads=1", str(providers[0]), "-o", str(temporary)])
         dwarf = temporary / "Contents" / "Resources" / "DWARF" / providers[0].name
         if not dwarf.is_file() or dwarf.stat().st_size == 0:
             raise ArtifactError("dsymutil produced no usable DWARF for the provider")

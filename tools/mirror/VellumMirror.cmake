@@ -373,6 +373,10 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
         # installed choke headers is lifted (gpu_surface_guard.py). PRIVATE,
         # so it never reaches an installed consumer.
         target_compile_definitions("${_vellum_mirror_target}" PRIVATE VELLUM_MIRROR_BUILD=1)
+        # Environment switches for debugging Vellum itself (frame capture,
+        # partial repaint, synthetic pointer drags). A release never reads them.
+        target_compile_definitions("${_vellum_mirror_target}" PRIVATE
+            VELLUM_DEV_HOOKS=$<BOOL:${VELLUM_ENABLE_DEV_HOOKS}>)
         # The frame trace bridge is Vellum-owned and therefore is not part of
         # the Pulp closure's source list. Keep its emitters beside the GPU
         # device archive so traced renderer objects resolve them from the one

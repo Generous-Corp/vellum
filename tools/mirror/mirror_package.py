@@ -185,11 +185,21 @@ NEVER_DEFINED_SWITCHES = {
 }
 
 
+# Switches a Vellum build sets itself, whatever value the closure recorded. The
+# records describe Pulp's development build; an SDK is built for release.
+RELEASE_DEFINITIONS = {
+    "PULP_BRIDGE_EXEC_ENABLED": "0",
+}
+
+
 def with_respelled_definitions(definitions) -> list[str]:
-    """The definitions, plus the Vellum spelling of each one DEFINITION_RESPELLINGS lists, same value."""
-    result = set(definitions)
+    """The definitions with RELEASE_DEFINITIONS' values, plus each DEFINITION_RESPELLINGS spelling, same value."""
+    result = set()
     for definition in definitions:
         name, separator, value = definition.partition("=")
+        if name in RELEASE_DEFINITIONS:
+            definition = f"{name}={RELEASE_DEFINITIONS[name]}"
+        result.add(definition)
         if name in DEFINITION_RESPELLINGS:
             result.add(DEFINITION_RESPELLINGS[name] + separator + value)
     return sorted(result)
@@ -369,6 +379,7 @@ PLATFORM_BUILD_INFO_VERSIONS = {
     "988e9e695747c9f73643becae6269f01e02af212": "1.299.0",
     "5f4faf4d03d91e7c6f99989c49330a5f411eb877": "1.299.0",
     "b6e63c404d49778cae843cee5ad4ab2adc3091a4": "1.300.0",
+    "e9b2c57acc5d21190b28fb6f4cc9841e48f634bf": "1.307.0",
 }
 
 # Exports that chose a GPU runtime commit. Pulp writes that commit into two

@@ -36,10 +36,7 @@ EXPECTED_RUNNERS = {
         '["macos-15"]',
     ),
     "ios.yml": ("__hosted__", "macos-15"),
-    "linux.yml": (
-        "VELLUM_LINUX_RUNS_ON_JSON",
-        '["ubuntu-latest"]',
-    ),
+    "linux.yml": ("__mixed__", ""),
     "observatory-overdue-issue.yml": ("__hosted__", "ubuntu-latest"),
     "offgate-heartbeat.yml": ("__hosted__", "ubuntu-latest"),
     "offgate-report.yml": ("__hosted__", "ubuntu-latest"),
@@ -84,11 +81,14 @@ EXPECTED_RUNNERS = {
         "VELLUM_MACOS_RUNS_ON_JSON",
         '["macos-15"]',
     ),
+    # Hosted runners only: one selection job, and the build job whose matrix
+    # picks among four literal labels.
+    "sdk-desktop-release.yml": ("__desktop__", "ubuntu-24.04"),
     "sdk-release.yml": ("__mixed__", ""),
     "sdk-mobile-qualification.yml": ("__hosted__", "macos-15"),
     "sdk-linux-arm64.yml": (
-        "VELLUM_LINUX_ARM64_SDK_RUNS_ON_JSON",
-        '["ubuntu-24.04-arm"]',
+        "__hosted__",
+        "ubuntu-24.04-arm",
     ),
     "version-at-land.yml": ("__hosted__", "ubuntu-latest"),
     "windows.yml": ("__hosted__", "windows-2022"),
@@ -514,9 +514,16 @@ PULP_VIEW_AUDIO_FETCH = """      - name: Fetch and verify the pinned Pulp view-a
 PULP_VIEW_AUDIO_RELEASE_FETCH = PULP_VIEW_AUDIO_FETCH.replace(
     '--root "$GITHUB_WORKSPACE"', '--root "$RUNNER_TEMP/release-source-pin"', 1
 )
+# A workflow added since the isolation lint runs the fetch without this
+# directory on sys.path, names the platform whose archive it pins, and leaves
+# the archive's path to the receipt, because its name differs on Windows.
+PULP_VIEW_AUDIO_DESKTOP_FETCH = PULP_VIEW_AUDIO_FETCH.replace("python3 tools/", "python3 -I tools/", 1).replace(
+    "Generous-Corp/pulp \\\n", 'Generous-Corp/pulp \\\n            --platform "$SDK_PLATFORM" \\\n', 1).split(
+        "\n          printf ", 1)[0]
 PULP_VIEW_AUDIO_FETCHES = {
     PULP_VIEW_AUDIO_FETCH_WORKFLOW: PULP_VIEW_AUDIO_FETCH,
     "sdk-release.yml": PULP_VIEW_AUDIO_RELEASE_FETCH,
+    "sdk-desktop-release.yml": PULP_VIEW_AUDIO_DESKTOP_FETCH,
 }
 # The iOS SDK legs run as independent jobs, so each materializes the same
 # attested archive in its own output directory. Keep both forms byte-for-byte
@@ -1066,6 +1073,12 @@ INTEL_CONDITIONAL_RUNS_ON = {
 }
 
 
+DESKTOP_RUNS_ON = (
+        "${{ fromJSON(matrix.platform == 'linux-x64' && '[\"ubuntu-24.04\"]' || "
+        "matrix.platform == 'linux-arm64' && '[\"ubuntu-24.04-arm\"]' || "
+        "matrix.platform == 'windows-x64' && '[\"windows-2022\"]' || '[\"windows-11-arm\"]') }}")
+
+
 def intel_runner_scope_errors(workflows: dict[str, str]) -> list[str]:
     """Return every place the Intel runner appears outside INTEL_RUNNER_SCOPE.
 
@@ -1419,6 +1432,7 @@ REUSABLE_WORKFLOW_CALLERS: dict[tuple[str, str], str] = {
 # Dynamic job names are allowed only when their complete template is reviewed.
 REVIEWED_JOB_NAME_TEMPLATES = {
     ("sdk-release.yml", "validate-sdk-artifacts"): "validate-sdk-artifacts (${{ matrix.platform }})",
+    ("sdk-desktop-release.yml", "build"): "sdk-${{ matrix.platform }}-release",
     ("windows.yml", "windows"): "Windows MSVC (${{ matrix.arch }})",
     ("rmlui.yml", "rmlui-cpu"): "rmlui CPU renderer (${{ matrix.name }})",
 }
@@ -1937,10 +1951,10 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
                 template["unit"] = path.stem
                 if key == "windows-arm64":
                     template["configure"]["identity"] = {
-                        **template["configure"]["identity"], "processor": "ARM64", "system": "Windows"
+                        **template["configure"]["identity"], "processor": "arm64", "system": "Windows"
                     }
                     template["configure"]["options"]["CMAKE_SYSTEM_NAME"] = "Windows"
-                    template["configure"]["options"]["CMAKE_SYSTEM_PROCESSOR"] = "ARM64"
+                    template["configure"]["options"]["CMAKE_SYSTEM_PROCESSOR"] = "arm64"
                 path.write_text(json.dumps(template))
                 self.assertIn(f"{path.relative_to(root)}: no indexed Pulp export covers this manifest",
                               self.proof_errors(root))
@@ -2028,6 +2042,65 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
                 self.assertEqual(sorted(needed - set(entry["proof_inputs"])), [])
                 for path in entry["proof_inputs"]:
                     self.assertTrue((ROOT / path).is_file(), path)
+
+
+class LinuxPinnedImagesTest(unittest.TestCase):
+    jobs = (
+        ("linux.yml", "linux", "linux-x64"),
+        ("linux.yml", "linux-arm64", "linux-arm64"),
+        ("sdk-linux-arm64.yml", "build-and-validate", "linux-arm64"),
+    )
+
+    def assert_runner(self, platform: str, job: dict) -> None:
+        record = json.loads((ROOT / "provenance/framework/platforms" / platform /
+                             "record.json").read_text(encoding="utf-8"))
+        self.assertEqual(record["platform"], platform)
+        image = record["runner_image"]["name"]
+        self.assertRegex(image, r"^ubuntu-[0-9]{2}\.[0-9]{2}$")
+        suffix = {"linux-x64": "", "linux-arm64": "-arm"}[platform]
+        self.assertEqual(job["runs-on"], image + suffix, "wrong hosted runner")
+
+    def test_named_jobs_use_the_recorded_hosted_images(self) -> None:
+        for workflow, job, platform in self.jobs:
+            with self.subTest(workflow=workflow, job=job):
+                jobs = load_workflow_strict((WORKFLOWS / workflow).read_text(encoding="utf-8"))["jobs"]
+                self.assert_runner(platform, jobs[job])
+
+    def test_named_jobs_refuse_moving_indirect_and_wrong_architecture_runners(self) -> None:
+        for workflow, job, platform in self.jobs:
+            jobs = load_workflow_strict((WORKFLOWS / workflow).read_text(encoding="utf-8"))["jobs"]
+            image = jobs[job]["runs-on"].removesuffix("-arm")
+            suffix = "-arm" if platform == "linux-arm64" else ""
+            other = image if suffix else image + "-arm"
+            for selector in ("ubuntu-latest" + suffix, "ubuntu-22.04" + suffix, other,
+                             "${{ matrix.runner }}", "${{ fromJSON(vars.VELLUM_LINUX_RUNS_ON_JSON) }}"):
+                with self.subTest(workflow=workflow, job=job, selector=selector):
+                    with self.assertRaisesRegex(AssertionError, "wrong hosted runner"):
+                        self.assert_runner(platform, {**jobs[job], "runs-on": selector})
+
+    def assert_archive(self, platform: str, archive: dict) -> None:
+        record_path = f"provenance/framework/platforms/{platform}/record.json"
+        record = json.loads((ROOT / record_path).read_text(encoding="utf-8"))
+        self.assertEqual(archive["platform_record"], record_path, "platform_record")
+        self.assertEqual(archive["platform"], platform, "platform")
+        for field in ("source_sha", "workflow_sha"):
+            self.assertEqual(archive[field], record["pulp_sha"], field)
+
+    def test_linux_archive_sources_match_their_platform_records(self) -> None:
+        for platform in ("linux-x64", "linux-arm64"):
+            with self.subTest(platform=platform):
+                archive = json.loads((ROOT / "provenance/mirror" /
+                                      f"pulp-view-audio-archive-{platform}.json").read_text(encoding="utf-8"))
+                self.assert_archive(platform, archive)
+                other = "linux-arm64" if platform == "linux-x64" else "linux-x64"
+                for field, invalid in (
+                    ("platform", other),
+                    ("platform_record", f"provenance/framework/platforms/{other}/record.json"),
+                    ("source_sha", "0" * 40),
+                    ("workflow_sha", "0" * 40),
+                ):
+                    with self.subTest(field=field), self.assertRaisesRegex(AssertionError, field):
+                        self.assert_archive(platform, {**archive, field: invalid})
 
 
 class LinuxBuildPackagesTest(unittest.TestCase):
@@ -2539,7 +2612,7 @@ class RunnerPolicyTests(unittest.TestCase):
         linux = (WORKFLOWS / "linux.yml").read_text(encoding="utf-8")
         job = workflow_jobs(linux)["linux-arm64"]
         self.assertIn(
-            "runs-on: ${{ fromJSON(vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON || '[\"ubuntu-24.04-arm\"]') }}",
+            "runs-on: ubuntu-24.04-arm",
             job,
         )
         self.assertIn("continue-on-error: true", job)
@@ -2848,17 +2921,18 @@ class RunnerPolicyTests(unittest.TestCase):
             self.assertTrue(runs_on_lines, path.name)
             if path.name == "linux.yml":
                 self.assertEqual(set(runs_on_lines), {
-                    "runs-on: ${{ fromJSON(vars.VELLUM_LINUX_RUNS_ON_JSON || '[\"ubuntu-latest\"]') }}",
-                    "runs-on: ${{ fromJSON(vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON || '[\"ubuntu-24.04-arm\"]') }}",
+                    "runs-on: ubuntu-24.04",
+                    "runs-on: ubuntu-24.04-arm",
                 })
+                continue
+            if variable == "__desktop__":
+                self.assertEqual(runs_on_lines, [f"runs-on: {fallback}", f"runs-on: {DESKTOP_RUNS_ON}"])
                 continue
             if variable == "__mixed__":
                 self.assertEqual(
                     set(runs_on_lines),
                     {
-                        "runs-on: ${{ fromJSON(startsWith(matrix.platform, 'android-') && '[\"ubuntu-latest\"]' || "
-                        "matrix.platform == 'darwin-x64' && '[\"macos-15-intel\"]' || "
-                        "vars.VELLUM_MACOS_RUNS_ON_JSON || '[\"macos-15\"]') }}",
+                        "runs-on: " + INTEL_CONDITIONAL_RUNS_ON[("sdk-release.yml", "validate-sdk-artifacts")],
                         "runs-on: ${{ fromJSON(vars.VELLUM_AUTHORITY_RUNS_ON_JSON || "
                         "'[\"ubuntu-latest\"]') }}",
                     },
@@ -4403,7 +4477,7 @@ class RunnerPolicyTests(unittest.TestCase):
         problems, reaching = pulp_reach_problems(filename, workflow)
         self.assertEqual(problems, [])
         self.assertGreaterEqual(reaching, 1)
-        tail = '"$RUNNER_TEMP/pulp-view-audio/libpulp-view-audio.a" >> "$GITHUB_ENV"'
+        tail = fetch.splitlines()[-1]
 
         def in_fetch(extra: str) -> str:
             return workflow.replace(fetch, fetch.replace(tail, tail + "\n" + extra), 1)
@@ -4902,7 +4976,8 @@ class NonInteractiveGitTests(unittest.TestCase):
     """A git call that is refused credentials fails at once, and a hung build step
     fails within its own timeout rather than the job's."""
 
-    BUILD_WORKFLOWS = ("gpu-macos.yml", "rmlui.yml", "linux.yml", "windows.yml", "android.yml")
+    BUILD_WORKFLOWS = ("gpu-macos.yml", "rmlui.yml", "linux.yml", "windows.yml", "android.yml",
+                       "sdk-desktop-release.yml")
     GIT_ENV = (
         '  GIT_TERMINAL_PROMPT: "0"\n',
         "  GIT_ASKPASS: /usr/bin/false\n",
