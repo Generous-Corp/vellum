@@ -793,11 +793,12 @@ FRAMEWORK_TEST(a_rejection_during_another_devices_submission_stays_on_its_device
             rejected_instance = nullptr;
         }
     } reset;
-    SkiaSurface::set_insert_outcome_hook_for_testing(+[](bool accepted) {
+    const auto reject_on_other_device = [](bool accepted) {
         rejected_device.InjectError(error_type, "device-local rejection test");
         rejected_instance.ProcessEvents();
         return accepted;
-    });
+    };
+    SkiaSurface::set_insert_outcome_hook_for_testing(reject_on_other_device);
     const auto draw = [](GpuSurface& gpu, SkiaSurface& skia) {
         REQUIRE(gpu.begin_frame());
         auto* canvas = skia.begin_frame();
