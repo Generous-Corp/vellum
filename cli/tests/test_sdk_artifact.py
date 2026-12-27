@@ -124,7 +124,7 @@ class SdkArtifactTests(unittest.TestCase):
         module = runpy.run_path(str(REPO / "scripts/install_core.py"))
         self.assertEqual(module["runtime_images"](None, "darwin-arm64")["provider"],
                          "lib/libvellum-skia-dawn-provider.dylib")
-        for target in ("linux-x64", "windows-x64"):
+        for target in ("linux-x64", "windows-x64", "android-arm64-v8a", "android-x86_64"):
             with self.subTest(target=target), \
                     self.assertRaisesRegex(module["InstallError"], "must carry its runtime image manifest"):
                 module["runtime_images"](None, target)
@@ -174,7 +174,7 @@ class SdkArtifactTests(unittest.TestCase):
         missing = {target for target in produced if "gpu_renderer" not in capabilities.get(target, ())}
         # The mobile archives are refused until their rows are added. This is an
         # exact list: adding a row fails here until its name is removed.
-        self.assertEqual(missing, {"android-arm64-v8a", "android-x86_64", "ios-device-arm64", "ios-simulator-arm64"})
+        self.assertEqual(missing, {"ios-device-arm64", "ios-simulator-arm64"})
 
     def test_installed_backend_inspection_does_not_write_bytecode(self) -> None:
         module = runpy.run_path(str(VALIDATOR))
