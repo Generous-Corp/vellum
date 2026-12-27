@@ -384,18 +384,15 @@ struct AtspiProvider {
 
     // ── org.a11y.atspi.Component (per-widget objects) ─────────────────────────
     //
-    // The View's rectangle in root-view space: the parent chain's bounds summed
-    // (mirrors the mac accessibilityFrame loop and the Windows view_to_screen_rect
-    // loop), then the View's own width and height.
+    // Where the View is painted in root-view space, as on macOS and Windows.
     void root_rect(View* v, float& x, float& y, float& w, float& h) {
         x = y = w = h = 0;
         if (!v) return;
-        for (View* cur = v; cur; cur = cur->parent()) {
-            x += cur->bounds().x;
-            y += cur->bounds().y;
-        }
-        w = v->bounds().width;
-        h = v->bounds().height;
+        const auto painted = v->painted_bounds_in_root();
+        x = painted.x;
+        y = painted.y;
+        w = painted.width;
+        h = painted.height;
     }
 
     atspi::PixelRect extents_in(View* v, uint32_t coord_type) {
