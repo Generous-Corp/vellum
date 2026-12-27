@@ -604,6 +604,67 @@ FRAMEWORK_TEST(captured_knob_art_inside_the_design_loads_as_bytes_read_once) {
     }
 }
 
+#ifdef _WIN32
+// `C:art\disc.png` depends on that drive's current directory. Appended to the
+// design's directory it would name a real file, so only the refusal keeps it out.
+FRAMEWORK_TEST(captured_knob_art_named_relative_to_a_drive_is_never_read) {
+    ContainmentFixture fixture;
+    const auto disc = write_asset_file(fixture.design / "art" / "disc.png");
+    std::unique_ptr<View> root;
+    auto* knob = materialized_knob(
+        root, captured_knob(disc.root_name().string() + "art\\disc.png"), fixture.design);
+    require(knob != nullptr);
+    CHECK(!knob->sprite_strip());
+}
+
+// A directory junction needs no privilege to create, and `is_symlink()` does not
+// count it as a link.
+FRAMEWORK_TEST(captured_knob_art_through_a_directory_junction_stays_inside_the_design) {
+    ContainmentFixture fixture;
+    const auto disc = write_asset_file(fixture.design / "art" / "disc.png");
+    const auto elsewhere = fixture.tmp.path / "elsewhere";
+    write_asset_file(elsewhere / "disc.png");
+    const auto run = [](const std::string& command, const fs::path& link) {
+        require(std::system((command + " > nul").c_str()) == 0);
+        require(fs::symlink_status(link).type() == fs::file_type::junction);
+    };
+    const auto junction = [&](const fs::path& link, const fs::path& target) {
+        run("mklink /J \"" + link.string() + "\" \"" + target.string() + "\"", link);
+    };
+    junction(fixture.design / "alias", fixture.design / "art");
+    // PowerShell stores only the kernel's form of the target, `\??\C:\...`.
+    const auto bare = fixture.design / "bare";
+    run("powershell -NoProfile -Command New-Item -ItemType Junction -Path '" + bare.string() +
+            "' -Target '" + (fixture.design / "art").string() + "'", bare);
+    junction(fixture.design / "out", elsewhere);
+    junction(fixture.design / "first", fixture.design / "second" / "third");
+    fs::create_directories(fixture.design / "second" / "third");
+    junction(fixture.design / "second" / "third" / "out", elsewhere);
+    const auto opened = fixture.tmp.path / "opened";
+    junction(opened, fixture.design);
+
+    const auto loads = [&](const std::string& path, const fs::path& base) {
+        std::unique_ptr<View> root;
+        return knob_holds_bytes(materialized_knob(root, captured_knob(path), base),
+                                file_bytes(disc));
+    };
+    // Each is named relative to the design and by its absolute path.
+    for (const fs::path leads_out : {"out/disc.png", "first/out/disc.png"}) {
+        CHECK(!loads(leads_out.string(), fixture.design));
+        CHECK(!loads((fixture.design / leads_out).string(), fixture.design));
+    }
+    // A junction that stays inside still works, and so does a design that is
+    // itself opened through one.
+    CHECK(loads("alias/disc.png", fixture.design));
+    // PowerShell stores long names, while the temporary directory may be spelled
+    // with short ones (RUNNER~1), so the design is opened by its long name.
+    CHECK(loads("bare/disc.png", fs::canonical(fixture.design)));
+    CHECK(loads((fixture.design / "alias" / "disc.png").string(), fixture.design));
+    CHECK(loads("art/disc.png", opened));
+    CHECK(!loads("out/disc.png", opened));
+}
+#endif
+
 #ifndef _WIN32  // drives the cache location through HOME via setenv
 FRAMEWORK_TEST(captured_knob_art_in_the_host_cache_loads_only_under_its_digest) {
     ContainmentFixture fixture;

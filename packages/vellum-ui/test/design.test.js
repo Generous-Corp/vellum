@@ -79,6 +79,22 @@ test('materializes imported design with stable ids, tokens, viewport, and behavi
     assert.equal(JSON.parse(bridge.snapshotStateJSON()).state.model.presses, 1);
 });
 
+test('imported SVG labels keep their paint and pointer policy', () => {
+    const document = fixture();
+    const label = {
+        id: 'main/label', kind: 'text', text: 'One',
+        properties: { computedStyles: { 'pointer-events': 'none' }, text: { color: '#112233' } },
+        children: [],
+    };
+    document.root.children.push(label, { ...label, id: 'main/ordinary', properties: {} });
+    const bridge = mount(createApp({ render: () => materializeDesign(document) }));
+    const [, overlay, ordinary] = JSON.parse(bridge.renderJSON()).tree.children;
+    assert.equal(overlay.style.pointerEvents, 'none');
+    assert.equal(overlay.style.color, '#112233');
+    assert.equal(overlay.text, 'One');
+    assert.equal(ordinary.style.pointerEvents, undefined);
+});
+
 test('the rendered tree carries settled form state with the control identity', () => {
     const document = fixture();
     document.root.children.push({

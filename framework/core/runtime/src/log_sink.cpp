@@ -1,4 +1,5 @@
 #include <vellum/runtime/log_sink.hpp>
+#include <vellum/runtime/safe_relative_path.hpp>
 
 #if !defined(VELLUM_RUNTIME_LOG_SHARED_STATE)
 #error "the runtime library defines the shared log registry; build it with VELLUM_RUNTIME_LOG_SHARED_STATE"
@@ -329,15 +330,7 @@ namespace {
 bool is_link(const fs::path& p) {
     std::error_code ec;
     const auto status = fs::symlink_status(p, ec);
-    if (ec)
-        return false;
-    if (status.type() == fs::file_type::symlink)
-        return true;
-#if defined(_WIN32)
-    if (status.type() == fs::file_type::junction)
-        return true;
-#endif
-    return false;
+    return !ec && is_filesystem_link(status);
 }
 
 } // namespace

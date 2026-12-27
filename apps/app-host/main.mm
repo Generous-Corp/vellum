@@ -641,7 +641,11 @@ std::optional<std::string> pick_pointer_target(
     const RenderedApplication& rendered, vellum::graphics::Point point, PointerTarget target) {
     const auto ids = interactive_nodes(rendered, target);
     if (ids.empty()) return std::nullopt;
-    return vellum::graphics::pick(rendered.scene, point, {.interactive = &ids});
+    const auto& ignored = rendered.pointer_transparent_nodes;
+    return vellum::graphics::pick(rendered.scene, point, {
+        .interactive = &ids,
+        .ignore_subtrees = ignored.empty() ? nullptr : &ignored,
+    });
 }
 
 bool drag_node(JsApplication& application, RenderedApplication& rendered,

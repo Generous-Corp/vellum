@@ -19,6 +19,7 @@ WINDOWS_EXPORT_SHA = "f3f5ad76870cfc2fa7e03181c969f9e3395d68b6"  # Pulp closure 
 ANDROID_EXPORT_SHA = "5f4faf4d03d91e7c6f99989c49330a5f411eb877"
 ANDROID_X86_EXPORT_SHA = "b6e63c404d49778cae843cee5ad4ab2adc3091a4"
 LINUX_EXPORT_SHA = "c7de27c5224eaa47fce71ec8cdb49b636b593318"
+MOBILE_EXPORT_SHA = "b104a6d518524813fc22565af31a4cbf8484cd9e"
 MACOS_EXPORT_SHA = "1a5a21161cc746a9b67f67b3ff438ead0602dbc6"  # Pulp closure run 51228238004
 
 
@@ -53,15 +54,17 @@ class PlatformBuildInfoVersionsTest(unittest.TestCase):
                 self.assertRaisesRegex(mirror_package.PlanError, "does not match the closure digest"):
             mirror_package.prepare_generated(repo, build_receipt, headers, Path(generated))
 
-    def test_linux_m161_records_reproduce_the_exported_build_info(self) -> None:
+    def test_indexed_m161_records_reproduce_the_exported_build_info(self) -> None:
         repo = HERE.parent.parent
         _, receipt = mirror_package.newest_receipt(repo)
-        for platform in ("linux-x64", "linux-arm64"):
+        for platform in ("linux-x64", "linux-arm64", "windows-x64", "windows-arm64"):
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as generated:
                 record, units = mirror_package.platform_closures.load_record(repo, platform)
                 build_receipt = mirror_package.platform_build_receipt(receipt, record)
-                self.assertEqual(build_receipt["pulp_sha"], LINUX_EXPORT_SHA)
-                self.assertEqual(build_receipt["build_info_version"], "1.307.0")
+                expected = ("e9b2c57acc5d21190b28fb6f4cc9841e48f634bf"
+                            if platform.startswith("windows-") else LINUX_EXPORT_SHA)
+                self.assertEqual((build_receipt["pulp_sha"], build_receipt["build_info_version"]),
+                                 (expected, "1.307.0"))
                 headers = [
                     (name, {**closure, "generated_inputs": [
                         row for row in closure.get("generated_inputs", []) if "build_info.hpp" in row["path"]
@@ -75,6 +78,9 @@ class PlatformBuildInfoVersionsTest(unittest.TestCase):
 
     def test_the_linux_export_commit_has_its_sdk_version(self) -> None:
         self.assertEqual(mirror_package.PLATFORM_BUILD_INFO_VERSIONS.get(LINUX_EXPORT_SHA), "1.307.0")
+
+    def test_the_mobile_export_commit_has_its_sdk_version(self) -> None:
+        self.assertEqual(mirror_package.PLATFORM_BUILD_INFO_VERSIONS.get(MOBILE_EXPORT_SHA), "1.306.0")
 
     def test_the_windows_x64_export_commit_has_its_sdk_version(self) -> None:
         self.assertEqual(mirror_package.PLATFORM_BUILD_INFO_VERSIONS.get(WINDOWS_EXPORT_SHA), "1.294.6")

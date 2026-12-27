@@ -1,0 +1,182 @@
+name: Browser payload on Linux
+
+# Builds the browser payload and runs its Node and headless Chrome tests on a
+# hosted Linux runner. gpu-macos.yml builds the payload too, but proves only the
+# text pages with it. The other browser tests run nowhere else.
+#
+# Chrome draws in software here. vellum.web.vector-canvas-oracle stays on the
+# Mac, because the program that prints its plans builds only there. The test
+# vellum.web.vector-canvas-core-oracle checks the same pixels here, with the
+# plans of the WebAssembly core.
+#
+# Advisory: not a required check. It never runs on merge groups.
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('vellum-web-linux-pr-{0}', github.ref) || format('vellum-web-linux-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  VELLUM_UNLISTED_TEST_POLICY: ${{ github.event_name == 'pull_request' && 'fail' || 'gpu' }}
+  # No git call may wait for a person; see gpu-macos.yml.
+  GIT_TERMINAL_PROMPT: "0"
+  GIT_ASKPASS: /usr/bin/false
+  SSH_ASKPASS: /usr/bin/false
+  GCM_INTERACTIVE: never
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: credential.helper
+  GIT_CONFIG_VALUE_0: ""
+  # What the payload and its tests are made from. The build step fails if the
+  # compiler read a file of this repository that is not listed. One line: the
+  # release policy check reads no folded values.
+  WEB_INPUTS: CMakeLists.txt cmake foundation graphics runtime web authoring/src/rendered_tree_materializer.mm components/wasm fixtures/authoring-phase3 fixtures/vector-assets packages/vellum-design-ir packages/vellum-ui cli/vellum_browser.py cli/vellum_cdp.py cli/vellum_cdp_client.py cli/vellum_interaction.py scripts/build_web_payload.py scripts/create_browser_provenance.py scripts/ctest_classes.json scripts/extract_workflow_step.py .github/workflows/gpu-macos.yml .github/workflows/web-linux.yml
+
+jobs:
+  web-linux:
+    name: web-linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          # The pull request's merge commit and its first parent, the base.
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: See whether the change reaches the browser payload
+        id: scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          read -ra inputs <<< "$WEB_INPUTS"
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] &&
+             git diff --quiet --no-renames "$GITHUB_SHA^1" "$GITHUB_SHA" -- "${inputs[@]}"; then
+            echo "::notice::This change does not reach the browser payload; nothing to run"
+            exit 0
+          fi
+          echo "affected=true" >> "$GITHUB_OUTPUT"
+          # Runs a step of the Mac job as written there, so that both use the
+          # same tools and commands.
+          cat > "$RUNNER_TEMP/run-proof-step.sh" <<'SH'
+          #!/bin/bash
+          set -euo pipefail
+          script="$(mktemp "$RUNNER_TEMP/proof-step.XXXXXX")"
+          python3 -I scripts/extract_workflow_step.py --workflow .github/workflows/gpu-macos.yml \
+            --job gpu-macos-arm64 --step "$1" --output "$script"
+          bash --noprofile --norc -e -o pipefail "$script"
+          SH
+          chmod +x "$RUNNER_TEMP/run-proof-step.sh"
+
+      - name: Set up Node.js
+        if: steps.scope.outputs.affected == 'true'
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: packages/vellum-ui/package-lock.json
+
+      - name: Build the installed TypeScript and JSX Phase 3 fixture
+        if: steps.scope.outputs.affected == 'true'
+        shell: bash
+        run: |
+          "$RUNNER_TEMP/run-proof-step.sh" "Build the installed TypeScript and JSX Phase 3 fixture"
+
+      - name: Install the pinned Emscripten SDK
+        if: steps.scope.outputs.affected == 'true'
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          "$RUNNER_TEMP/run-proof-step.sh" "Install the pinned Emscripten SDK"
+
+      - name: Install the pinned Chrome browser
+        if: steps.scope.outputs.affected == 'true'
+        id: setup-chrome
+        uses: browser-actions/setup-chrome@2e1d749697dd1612b833dba4a722266286fbefcd
+        with:
+          chrome-version: 151.0.7922.47
+
+      # Ubuntu 24.04 denies user namespaces to programs it does not know, and
+      # Chrome's sandbox needs them. The sandbox stays on.
+      - name: Let the pinned browser use its sandbox
+        if: steps.scope.outputs.affected == 'true'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Export the pinned Chrome browser path
+        if: steps.scope.outputs.affected == 'true'
+        shell: bash
+        env:
+          CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+        run: |
+          "$RUNNER_TEMP/run-proof-step.sh" "Export the pinned Chrome browser path"
+
+      - name: Record exact Chrome browser provenance
+        if: steps.scope.outputs.affected == 'true'
+        shell: bash
+        env:
+          CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+        run: |
+          "$RUNNER_TEMP/run-proof-step.sh" "Record exact Chrome browser provenance"
+
+      - name: Build the source-matched browser payload
+        if: steps.scope.outputs.affected == 'true'
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          "$RUNNER_TEMP/run-proof-step.sh" "Build the source-matched browser payload"
+
+      - name: Build the browser tests
+        if: steps.scope.outputs.affected == 'true'
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          export EMSDK_QUIET=1
+          source "$VELLUM_EMSDK/emsdk_env.sh"
+          build="$RUNNER_TEMP/web-build"
+          emcmake cmake -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DVELLUM_ENABLE_WEB=ON -DVELLUM_ENABLE_GPU=OFF -DVELLUM_ENABLE_AUTHORING=OFF \
+            -DVELLUM_BUILD_SMOKE_NATIVE=OFF -DVELLUM_BUILD_TESTS=ON
+          cmake --build "$build" --target vellum-web-core vellum-web-canvas-shell-lowering-test
+          # Both files are the payload's: the tests below prove what ships.
+          cmp "$build/web-dist/vellum_web_core.js" "$RUNNER_TEMP/web-payload/vellum_web_core.js"
+          cmp "$build/web-dist/vellum_web_core.wasm" "$RUNNER_TEMP/web-payload/vellum_web_core.wasm"
+          read -ra inputs <<< "$WEB_INPUTS"
+          git ls-files -- "${inputs[@]}" | sort -u > "$RUNNER_TEMP/listed"
+          ninja -C "$build" -t deps | sed -n "s#^ *$GITHUB_WORKSPACE/##p" | sort -u > "$RUNNER_TEMP/read"
+          test -s "$RUNNER_TEMP/read"
+          unlisted="$(comm -13 "$RUNNER_TEMP/listed" "$RUNNER_TEMP/read")"
+          if [ -n "$unlisted" ]; then
+            echo "::error::the build reads files that WEB_INPUTS does not list: $unlisted"
+            exit 1
+          fi
+
+      - name: Run the Node and browser tests
+        if: steps.scope.outputs.affected == 'true'
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/web-ctest.log"
+          ctest --test-dir "$RUNNER_TEMP/web-build" -R '^vellum\.web\.' --no-tests=error \
+            --output-on-failure | tee "$log"
+          # ctest passes a skipped test.
+          if grep -Eq 'Not Run|\*\*\*Skipped|tests did not run' "$log"; then
+            echo "::error::a browser test was skipped" >&2
+            exit 1
+          fi
+
+      - name: Keep the payload's digests
+        if: steps.scope.outputs.affected == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: web-payload-linux
+          path: ${{ runner.temp }}/web-payload.json
+          if-no-files-found: error
+          retention-days: 14

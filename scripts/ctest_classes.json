@@ -15,6 +15,7 @@
       "gpu-runtime.graphite-host-checker-unit",
       "gpu-runtime.graphite-host-platform",
       "gpu-runtime.renderer-lock-reader",
+      "gpu-runtime.windows-std-exceptions",
       "vellum-notices-manifest",
       "vellum.animation",
       "vellum.authoring",
@@ -208,6 +209,8 @@
       "vellum.legacy-config-caller",
       "vellum.limits-drift",
       "vellum.limits-production-drift",
+      "vellum.linux-unique-symbols",
+      "vellum.linux-unique-symbols-control",
       "vellum.mirror-export-targets",
       "vellum.mirror-export-unit",
       "vellum.mirror-js-bytecode-collision",
@@ -305,6 +308,7 @@
       "vellum.vector-asset",
       "vellum.web.backdrop-backend",
       "vellum.web.backend-capability",
+      "vellum.web.bench-unit",
       "vellum.web.browser-process-cleanup",
       "vellum.web.browser-proof-wait",
       "vellum.web.canvas-shell-lowering",
@@ -457,6 +461,7 @@
       "vellum.provider-dead-strip",
       "vellum.provider-exports-in-tree",
       "vellum.provider-release-symbols",
+      "vellum.provider-std-exceptions",
       "vellum.release-hooks-in-tree",
       "vellum.rmlui.cpu-blend-control",
       "vellum.rmlui.cpu-vs-metal",
@@ -519,6 +524,7 @@
       "vellum.web.superconvolver-view-move-control",
       "vellum.web.superconvolver-view-swap-control",
       "vellum.web.text-ime-accessibility",
+      "vellum.web.vector-canvas-core-oracle",
       "vellum.web.window-host"
     ]
   },
@@ -1109,6 +1115,10 @@
       "cmake/VellumSkiaDawn.cmake",
       "graphics/tests/test_provider_release_symbols.py"
     ],
+    "vellum.provider-std-exceptions": [
+      "gpu-runtime/src/windows_std_exceptions.cpp",
+      "gpu-runtime/tests/check_windows_std_exceptions.cmake"
+    ],
     "vellum.release-hooks-in-tree": [
       "framework/core/render/src/skp_capture.cpp",
       "framework/core/view/src/widget_bridge.cpp",
@@ -1297,6 +1307,12 @@
     ],
     "vellum.web.text-ime-accessibility": [
       "web/tests/run_text_semantics_browser.py"
+    ],
+    "vellum.web.vector-canvas-core-oracle": [
+      "fixtures/vector-assets/**",
+      "web/session/**",
+      "web/shell/**",
+      "web/tests/run_vector_canvas_oracle.py"
     ],
     "vellum.web.vector-canvas-oracle": [
       "graphics/tests/support/scene_capture_harness.hpp",

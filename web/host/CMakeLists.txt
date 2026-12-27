@@ -59,15 +59,18 @@ target_compile_definitions(vellum-web-skia INTERFACE
 include(FetchContent)
 find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
 # Both at the commits the framework closures pin, and choc with the mirror's
-# patches to its JSON parser, which limit how deep a document nests.
+# patches to its JSON parser, which limit how deep a document nests. A server
+# that goes silent for a minute fails the download.
 FetchContent_Declare(choc
     GIT_REPOSITORY https://github.com/danielraffel/choc.git
     GIT_TAG b586f33d1c9e8bee98c2b420a5b20bf525c3c7be
+    GIT_CONFIG http.lowSpeedLimit=1 http.lowSpeedTime=60
     PATCH_COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patch_choc.py" <SOURCE_DIR>
     SOURCE_SUBDIR headers-only)
 FetchContent_Declare(yoga
     GIT_REPOSITORY https://github.com/facebook/yoga.git
     GIT_TAG 042f5013152eb81c1552dec945b88f7b95ca350f
+    GIT_CONFIG http.lowSpeedLimit=1 http.lowSpeedTime=60
     SOURCE_SUBDIR yoga
     EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(choc yoga)

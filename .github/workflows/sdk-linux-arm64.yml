@@ -39,7 +39,8 @@ jobs:
         run: echo "SOURCE_COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
 
       - name: Install Linux ARM64 SDK dependencies
-        run: bash scripts/install_linux_sdk_deps.sh linux-arm64
+        # The SDK check runs the installed adapter probe, which needs a Vulkan driver.
+        run: bash scripts/install_linux_sdk_deps.sh linux-arm64 --validate
 
       - name: Download and verify the locked renderer
         shell: bash
