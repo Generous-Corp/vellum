@@ -229,6 +229,9 @@ if(VELLUM_BUILD_TESTS)
         add_test(NAME vellum.limits-drift
             COMMAND "${VELLUM_NODE_EXECUTABLE}" --test
                 "${CMAKE_CURRENT_SOURCE_DIR}/tools/limits/test/limits.test.mjs")
+        add_test(NAME vellum.web.vector-canvas-builder
+            COMMAND "${VELLUM_NODE_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/web/tests/vector_canvas_builder_test.mjs")
         add_test(NAME vellum.web.editor-gesture
             COMMAND "${VELLUM_NODE_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/web/tests/editor_gesture_test.mjs")
