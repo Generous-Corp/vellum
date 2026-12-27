@@ -44,6 +44,8 @@ function(vellum_test_elf_unique_symbols)
         target_compile_options(vellum-elf-unique-control PRIVATE -fgnu-unique)
         add_test(NAME vellum.linux-unique-symbols-control
             COMMAND ${_check} "$<TARGET_FILE:vellum-elf-unique-control>")
+        # The checker exits 1 here. CTest ignores the exit status once PASS_REGULAR_EXPRESSION is set;
+        # WILL_FAIL would invert the match and fail this test.
         set_tests_properties(vellum.linux-unique-symbols-control PROPERTIES
             PASS_REGULAR_EXPRESSION "planted_unique.*shared across the process")
     endif()
