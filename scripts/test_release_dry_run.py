@@ -28,6 +28,18 @@ import verify_release_tag as vrt  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github/workflows"
+
+
+def add_desktop_policy(root: Path) -> None:
+    """Stage the desktop producer, with every leg disabled, in a fixture repository newer than that policy."""
+    names = (matrix.DESKTOP_WORKFLOW, matrix.DESKTOP_TABLE_SOURCE)
+    for name in names:
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text((ROOT / name).read_text().replace('"enabled": True', '"enabled": False'))
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    subprocess.run(["git", "add", *names], cwd=root, check=True)
+
+
 REPOSITORY = "Generous-Corp/vellum"
 DRY_TAG = "dry-run/v0.1.10/41-1"
 TAG_OBJECT = "c" * 40
@@ -1797,6 +1809,7 @@ class GreenRehearsal(unittest.TestCase):
         import test_release_request as trr  # noqa: PLC0415
         self.history = trr.History(self)
         self.legacy = self.history.land(self.history.reconcile(self.workflow("jobs:\n  gpu-macos-arm64:\n")))
+        add_desktop_policy(self.history.root)
         self.workflow(self.GPU)
         self.commit = self.history.land(self.history.reconcile(self.history.bump()))
         boundary = mock.patch.object(dry, "LEGACY_BOUNDARY", self.legacy)
@@ -2259,6 +2272,7 @@ class GreenRehearsal(unittest.TestCase):
             root, output = Path(directory), Path(directory) / "output"
             (root / GPU_RUN).parent.mkdir(parents=True)
             (root / GPU_RUN).write_text((ROOT / GPU_RUN).read_text())
+            add_desktop_policy(root)
             for command in (["init", "-q"], ["add", "."], ["-c", "user.name=T", "-c", "user.email=t@example.invalid",
                                                            "commit", "-qm", "x"]):
                 subprocess.run(["git", *command], cwd=root, check=True)
