@@ -413,17 +413,32 @@ class ElfTopologyProbe(unittest.TestCase):
             self.check_stripped_provider({bootstrap}, frozenset({bootstrap}))
 
     def test_one_file_in_two_roles_is_refused(self):
-        host, gpu, provider = map(Path, ("host.so", "gpu.so", "provider.so"))
-        for arguments, name in (((provider, gpu, provider, []), "provider.so"),
-                                ((host, provider, provider, []), "provider.so"),
-                                ((host, gpu, provider, [Path("lib/../provider.so")]), "provider.so"),
-                                ((host, gpu, provider, [gpu]), "gpu.so")):
-            with (
-                self.subTest(arguments=arguments),
-                mock.patch.object(self.probe, "has_symbol_table", return_value=False),
-                self.assertRaisesRegex(SystemExit, f"one image is given in several roles: {name}"),
-            ):
-                self.probe.elf_main(*arguments)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            names = ("host.so", "gpu.so", "provider.so", "canvas.so")
+            host, gpu, provider, canvas = images = [root / name for name in names]
+            for image in images:
+                image.write_bytes(b"same bytes")
+            symlink, hard_link = root / "symlink.so", root / "hard-link.so"
+            symlink.symlink_to(provider)
+            os.link(gpu, hard_link)
+
+            def check(*arguments: Path) -> list[Path]:
+                judged: list[Path] = []
+                with (
+                    mock.patch.object(sys, "argv", ["probe", *map(str, arguments)]),
+                    mock.patch.object(sys, "platform", "linux"),
+                    mock.patch.object(self.probe, "elf_main", side_effect=lambda *roles: judged.extend(roles[:3]) or 0),
+                ):
+                    self.assertEqual(self.probe.main(), 0)
+                return judged
+
+            self.assertEqual(check(*images), [host, gpu, provider])
+            for arguments in ((provider, gpu, provider), (host, provider, provider), (host, gpu, provider, gpu),
+                              (host, symlink, provider), (hard_link, gpu, provider, canvas)):
+                with self.subTest(arguments=[path.name for path in arguments]), self.assertRaisesRegex(
+                        SystemExit, "one image is given in several roles"):
+                    check(*arguments)
 
     def test_an_import_of_two_versions_is_refused(self):
         host, gpu, provider = map(Path, ("host.so", "gpu.so", "provider.so"))
