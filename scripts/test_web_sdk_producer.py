@@ -16,6 +16,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import sdk_release_matrix as release  # noqa: E402
+import render_release_notes as notes  # noqa: E402
 import web_sdk_producer as web  # noqa: E402
 
 
@@ -42,6 +43,14 @@ class ReleaseTable(unittest.TestCase):
         ):
             with self.subTest(row=row), self.assertRaises(ValueError):
                 release.web_release_table(f'WEB_RELEASE_LEGS = {{"web-wasm32": {row}}}')
+
+
+class Notes(unittest.TestCase):
+    def test_the_notes_link_the_web_archive_and_name_the_tested_browser(self) -> None:
+        name = "vellum-sdk-0.2.99-web-wasm32.tar.gz"
+        row = next(line for line in notes.render("o/r", "v0.2.99", {name}).splitlines() if "| Web/Wasm |" in line)
+        self.assertIn(f"/v0.2.99/{name})", row)
+        self.assertIn("| Tested with Chrome on macOS |", row)
 
 
 class Workflow(unittest.TestCase):

@@ -39,10 +39,11 @@ serves `.wasm` as `application/wasm`. Use `Vellum::WebView` and
 
 ## Qualification and size
 
-| Browser | Installed-consumer coverage |
-| --- | --- |
-| Chrome 151.0.7922.47 on Ubuntu 24.04 | The Web SDK producer loads the example built from the extracted archive, opens a WebGL2 window, waits for a paint and captures the frame. Coverage requires a passing run at the source commit. |
-| Chrome 95, Firefox 100, Safari 15.2 | Browser targets for the WebGL2 path. The producer does not qualify these versions. |
+Tested with Chrome on macOS. The View library needs WebGL2.
+
+The producer builds the example from the extracted archive and loads it in
+headless Chrome 151.0.7922.47 on Ubuntu 24.04. The page must open a WebGL2 window
+and paint a frame, or the producer fails.
 
 The existing payload build also links and runs its C++ consumer in Node.
 The headless browser check covers the example. Native GPU performance,

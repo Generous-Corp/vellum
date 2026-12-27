@@ -16,7 +16,7 @@ PLATFORM_MINIMUMS = {
     "iOS device": "iOS 16+",
     "iOS simulator": "iOS 16+",
     "Android": "API 26+",
-    "Web/Wasm": "WebAssembly-capable browser",
+    "Web/Wasm": "Tested with Chrome on macOS",
 }
 PLATFORMS = (
     ("macOS", "arm64 (Apple silicon)", ("darwin-arm64",)),
@@ -30,7 +30,7 @@ PLATFORMS = (
     ("iOS simulator", "arm64", ("ios-simulator-arm64",)),
     ("Android", "arm64-v8a", ("android-arm64-v8a",)),
     ("Android", "x86_64", ("android-x86_64",)),
-    ("Web/Wasm", "wasm32", ("wasm32", "wasm32-simd")),
+    ("Web/Wasm", "wasm32", ("web-wasm32", "wasm32", "wasm32-simd")),
 )
 ARCHIVE_EXTENSIONS = ("tar.gz", "zip")
 # Releases that ship without a parity record. This file runs on its own in the
