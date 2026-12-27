@@ -26,6 +26,9 @@ struct PickOptions final {
     /// it. A node in the set is hittable even when it paints nothing. When
     /// null, the result is the topmost node that paints something.
     const std::unordered_set<NodeId>* interactive = nullptr;
+    /// Skip these subtrees when picking, as if the paint were transparent to
+    /// the pointer. Borrowed for the call. Mask coverage still uses all paint.
+    const std::unordered_set<NodeId>* ignore_subtrees = nullptr;
 };
 
 /// The node under `point`, given in frame (logical pixel) coordinates, the

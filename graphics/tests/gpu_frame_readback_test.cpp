@@ -4,7 +4,10 @@
 // rectangle.
 #include <vellum/graphics/dawn_native_bootstrap.hpp>
 #include <vellum/graphics/skia_dawn_surface.hpp>
+#include "../src/skia_dawn_surface_testing.hpp"
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <iostream>
 #include <string>
@@ -27,6 +30,18 @@ bool expect(const std::vector<std::uint8_t>& rgba, std::uint32_t width, std::uin
 }  // namespace
 
 int main() {
+    std::atomic_bool finished{false};
+    std::size_t sleeps = 0;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    const bool completed = vellum::graphics::testing::wait_for_readback(
+        finished, deadline,
+        [&] { finished.store(true, std::memory_order_release); },
+        [&] { ++sleeps; });
+    if (!completed || sleeps != 0) {
+        std::cerr << "readback completion slept after the pump completed\n";
+        return 1;
+    }
+
     std::string error;
     if (!vellum::app_host::register_native_dawn_bootstrap(&error)) {
         std::cerr << error << '\n';

@@ -280,7 +280,7 @@ def main() -> int:
             with tempfile.TemporaryDirectory(prefix="vellum-text-chrome-") as profile:
                 progress = ProofProgress()
                 process = subprocess.Popen([
-                    chrome, *headless_mode_arguments(chrome), "--disable-gpu-sandbox",
+                    chrome, *headless_mode_arguments(chrome),
                     "--no-first-run",
                     "--disable-background-networking", f"--user-data-dir={profile}",
                     f"http://127.0.0.1:{server.server_port}/index.html"
