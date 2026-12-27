@@ -5288,6 +5288,8 @@ class SterileProofVmWiringTests(unittest.TestCase):
                 ("no record", "true", b"compared", None, True),
                 ("an empty record", "true", b"compared", [], True),
                 ("a record without one of them", "true", b"compared", rows[1:], True),
+                ("a damaged digest", "true", b"other", [rows[0][1:], *rows[1:]], True),
+                ("a digest that is no digest", "true", b"other", ["x" + rows[0][1:], *rows[1:]], True),
                 ("nothing was compared", "", b"other", None, False)):
             with self.subTest(case), tempfile.TemporaryDirectory() as directory:
                 stage = Path(directory) / "vellum-sterile-vm"
