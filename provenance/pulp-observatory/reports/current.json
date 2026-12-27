@@ -15791,7 +15791,7 @@
       "class": "rendering",
       "deadline": "2026-12-30T06:50:07Z",
       "direction": "framework-to-Pulp",
-      "disposition": "pending",
+      "disposition": "port-required",
       "event_id": "vellum-360efc32815427a1ef01540f5fcb1ce57b129c1c",
       "mapped_contracts": [
         "canvas-kernel"
@@ -15839,7 +15839,7 @@
       "class": "rendering",
       "deadline": "2026-12-30T08:09:18Z",
       "direction": "framework-to-Pulp",
-      "disposition": "pending",
+      "disposition": "not-applicable",
       "event_id": "vellum-3752c33a91711c45c3f488cb188adbee5a72a755",
       "mapped_contracts": [
         "canvas-kernel"
@@ -15933,6 +15933,18 @@
       "source_repository": "Generous-Corp/vellum"
     },
     {
+      "class": "rendering",
+      "deadline": "2026-12-30T13:42:21Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "framework-only",
+      "event_id": "vellum-4763e9aa7b4ae476fd4066faecace95aa2606395",
+      "mapped_contracts": [
+        "canvas-kernel"
+      ],
+      "source_commit": "4763e9aa7b4ae476fd4066faecace95aa2606395",
+      "source_repository": "Generous-Corp/vellum"
+    },
+    {
       "class": "importer",
       "deadline": "2026-12-30T13:50:35Z",
       "direction": "framework-to-Pulp",
@@ -15980,14 +15992,26 @@
       ],
       "source_commit": "def5acbe6145dabb4b8d5e66e69d33a173e1b2ce",
       "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "rendering",
+      "deadline": "2026-12-30T16:40:52Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "not-applicable",
+      "event_id": "vellum-6c78d3dbca357902518de245942ecbf79ee1b700",
+      "mapped_contracts": [
+        "canvas-kernel"
+      ],
+      "source_commit": "6c78d3dbca357902518de245942ecbf79ee1b700",
+      "source_repository": "Generous-Corp/vellum"
     }
   ],
-  "generated_at": "2026-12-27T18:50:34Z",
+  "generated_at": "2026-12-27T22:50:56Z",
   "health": "pass",
-  "maximum_pending_age_days": 0.851,
+  "maximum_pending_age_days": 1.018,
   "observatory_effort_percent": 0.0,
   "overdue": 0,
-  "pending": 9,
+  "pending": 7,
   "release_blockers": [],
   "repeated_generic_fixes": {},
   "schema_version": 2,
