@@ -7215,7 +7215,9 @@ class WebLinuxTests(unittest.TestCase):
         needed = [f"framework/core/{source}" for source in sources]
         needed += ["framework/external/fonts/Inter-Regular.ttf", "framework/tools/cmake/PulpEmbedData.cmake",
                    "gpu-runtime/renderer-lock.json", "gpu-runtime/cmake/GpuRuntimeRendererLock.cmake",
-                   "tools/mirror/mirror_package.py", "scripts/fetch_pinned_renderer.py"]
+                   "tools/mirror/mirror_package.py", "scripts/fetch_pinned_renderer.py", "NOTICE.md",
+                   "gpu-runtime/CMakeLists.txt", "tools/gpu-diagnostics/CMakeLists.txt",
+                   "scripts/build_notices_manifest.py", "provenance/third-party-lock.json"]
         self.assertEqual([path for path in needed if not (ROOT / path).is_file()], [])
         self.assertEqual([path for path in needed
                           if not any(path == entry or path.startswith(entry + "/") for entry in self.inputs)], [])
