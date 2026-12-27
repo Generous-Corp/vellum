@@ -250,16 +250,22 @@ class Outside:
         found: dict[str, list[str]] = {"new": [], "changed": [], "ambiguous": [], "system": [],
                                        "hidden": [path for path in taken["hidden"]  # type: ignore[attr-defined]
                                                   if not self.listed(path, SYSTEM_FILES)]}
-        inside: set[str] = set()
+        inside: dict[str, str] = {}  # what lies in a new directory, with that directory's kind
         for path in sorted(now, key=lambda path: path.split(os.sep)):
-            if os.path.dirname(path) in inside:
-                inside.add(path)
-                continue
+            kind = inside.get(os.path.dirname(path))
             try:
+                if kind is not None:
+                    inside[path] = kind
+                    if kind == "new":  # it would move with the directory, so it must be the job's too
+                        status = os.lstat(path)
+                        if self.shared(path, status) and (
+                                status.st_uid != os.getuid() or not self.listed(path, JOB_FILES)):
+                            found["ambiguous"].append(path)
+                    continue
                 if path not in self.before:
                     if any(within(spared, Path(path)) for spared in self.spare):
                         continue  # it holds a spared path; what lies beside that is judged by itself
-                    inside.add(path)
+                    inside[path] = ""
                     if born(path) >= cutoff:
                         continue
                     kind = "new"
@@ -277,6 +283,8 @@ class Outside:
                     elif status.st_uid != os.getuid() or not self.listed(path, JOB_FILES):
                         kind = "ambiguous"
                 found[kind].append(path)
+                if path in inside:
+                    inside[path] = kind
             except FileNotFoundError:
                 continue
         return found
