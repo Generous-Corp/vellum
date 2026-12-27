@@ -300,13 +300,17 @@ class Outside:
                     inside[path] = kind
             except FileNotFoundError:
                 continue
+        # What lies in a directory that cannot be listed may be another's, so nothing around it moves.
+        found["ambiguous"] += [path for path in taken["unreadable"]  # type: ignore[attr-defined]
+                               if inside.get(path) == "new" and path not in found["ambiguous"]]
         return found
 
 
 def outside_links(root: Path) -> dict[str, object]:
-    """Files below `root` that another path outside it also names."""
+    """Files below `root` that another path outside it also names, or may."""
     seen: dict[tuple[int, int], list[object]] = {}
-    for directory, _directories, files in os.walk(root):
+    closed: list[str] = []
+    for directory, _directories, files in os.walk(root, onerror=lambda error: closed.append(str(error.filename))):
         for name in files:
             path = os.path.join(directory, name)
             try:
@@ -318,6 +322,7 @@ def outside_links(root: Path) -> dict[str, object]:
                 entry[0] += 1  # type: ignore[operator]
     linked = sorted(os.path.relpath(str(path), root)
                     for count, links, path in seen.values() if count < links)  # type: ignore[operator]
+    linked += sorted(os.path.relpath(path, root) for path in closed)
     return {"files": len(linked), "sample": linked[:20]}
 
 
@@ -616,7 +621,7 @@ def seal(args: argparse.Namespace) -> int:
         raise SterileError("; ".join(refused))
     receipt["linked_outside"] = linked = outside_links(quarantine)
     if linked["files"]:
-        raise SterileError(f"moved files are still reachable by another name: {linked['sample']}")
+        raise SterileError(f"moved files are, or may be, reachable by another name: {linked['sample']}")
     if leftovers := leftover_processes([*trees, str(quarantine)], processes, sealed_at):
         raise SterileError(f"the job left processes running: {', '.join(leftovers)}")
     # A fresh job has an empty workspace directory, and steps need a cwd.
