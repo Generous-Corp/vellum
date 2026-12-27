@@ -2,7 +2,9 @@ name: Browser payload on Linux
 
 # Builds the browser payload and runs its Node and headless Chrome tests on a
 # hosted Linux runner. gpu-macos.yml builds the payload too, but proves only the
-# text pages with it. The other browser tests run nowhere else.
+# text pages with it. The other browser tests run nowhere else. The View library
+# is part of the payload, so a framework change that breaks it for browsers shows
+# here on the pull request and not first in the merge queue.
 #
 # Chrome draws in software here. vellum.web.vector-canvas-oracle stays on the
 # Mac, because the program that prints its plans builds only there. The test
