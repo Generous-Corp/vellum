@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-da5ece3f923f5ce4bfabc20bfd0272e609dff250",
+  "kind": "resolution",
+  "created_at": "2026-12-27T13:04:56Z",
+  "resolves": "vellum-da5ece3f923f5ce4bfabc20bfd0272e609dff250",
+  "disposition": "framework-only",
+  "rationale": "Tests deferred attachment and pending and consumed wakes with the tick source of Vellum's embedded application view. Pulp main da5d07ff7bbb38aece8b771fb18bb7d7a00ca661. File counts from git grep -IlwF: VellumFrameTestLayer (0), checkFrameWakes (0), tickSourceActive (0). Control GpuSurface (185).",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "da5ece3f923f5ce4bfabc20bfd0272e609dff250"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}
