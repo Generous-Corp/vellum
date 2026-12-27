@@ -45,11 +45,11 @@ class WindowsExportsTest(unittest.TestCase):
 
     def test_the_def_lists_functions_by_name_and_data_with_the_data_keyword(self) -> None:
         functions, data = we.parse_symbols(LISTING)
-        text = we.render_def("unit-image", functions, data)
+        text = we.render_def("unit-image", functions, data, budget=we.EXPORT_LIMIT)
         self.assertTrue(text.startswith("LIBRARY unit-image\nEXPORTS\n"))
         self.assertIn("    ?counter@detail@sample@@3HA DATA\n", text)
         self.assertIn("    ?run@Child@platform@sample@@QEAAXXZ\n", text)
-        self.assertEqual(text, we.render_def("unit-image", functions, data))
+        self.assertEqual(text, we.render_def("unit-image", functions, data, budget=we.EXPORT_LIMIT))
 
     def test_a_unit_over_the_export_limit_is_refused_not_truncated(self) -> None:
         names = {f"?f{index}@@YAXXZ" for index in range(we.EXPORT_LIMIT + 1)}
@@ -58,12 +58,12 @@ class WindowsExportsTest(unittest.TestCase):
         we.render_def("fits", set(list(names)[:we.EXPORT_LIMIT]), set(), budget=we.EXPORT_LIMIT)
 
     def test_an_image_over_the_budget_is_refused_with_its_count(self) -> None:
-        names = {f"?f{index}@@YAXXZ" for index in range(we.EXPORT_BUDGET + 1)}
+        names = {f"?f{index}@@YAXXZ" for index in range(60001)}
         with self.assertRaisesRegex(ValueError, "big: 60001 exports exceed the budget of 60000"):
-            we.render_def("big", names, set())
+            we.render_def("big", names, set(), budget=60000)
         # Control: one fewer passes.
         names.pop()
-        we.render_def("fits", names, set())
+        we.render_def("fits", names, set(), budget=60000)
 
     def test_a_unit_image_holds_one_slot_for_its_anchor_and_the_provider_does_not(self) -> None:
         names = {f"?f{index}@@YAXXZ" for index in range(we.EXPORT_LIMIT)}
@@ -88,7 +88,7 @@ class WindowsExportsTest(unittest.TestCase):
 
     def test_a_c_api_archive_without_a_prefix_is_refused(self) -> None:
         with self.assertRaises(ValueError):
-            we.main(["--dumpbin", "x", "--library", "l", "--output", "/dev/null", "--c-api-archive", "a.lib"])
+            we.main(["--dumpbin", "x", "--library", "l", "--budget", "9", "--output", "/dev/null", "--c-api-archive", "a.lib"])
 
     def test_only_names_vellum_owns_are_kept(self) -> None:
         # Name-only undecorations as dbghelp prints them.
@@ -125,7 +125,7 @@ class WindowsExportsTest(unittest.TestCase):
         fake.write_text("#!/bin/sh\necho '       61000 number of functions'\n")
         fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
         with self.assertRaisesRegex(ValueError, "x.dll: 61000 exports exceed the budget of 60000"):
-            we.check_dll(str(fake), "x.dll", we.EXPORT_BUDGET)
+            we.check_dll(str(fake), "x.dll", 60000)
         # Control: the same DLL under a higher budget passes.
         self.assertEqual(we.check_dll(str(fake), "x.dll", 62000), 61000)
 
@@ -145,7 +145,7 @@ class WindowsExportsTest(unittest.TestCase):
         output = tmp / "image.def"
         result = subprocess.run(
             [sys.executable, "-I", str(HERE / "windows_exports.py"), "--dumpbin", str(wrapper),
-             "--library", "unit-image", "--output", str(output), "--reserve", "1",
+             "--library", "unit-image", "--budget", "65535", "--output", str(output), "--reserve", "1",
              *(["--c-api-prefix", "wgpu", "--c-api-archive", str(tmp / "dawn.lib")] if c_api else []),
              str(tmp / "a.lib")],
             capture_output=True, text=True, check=False)

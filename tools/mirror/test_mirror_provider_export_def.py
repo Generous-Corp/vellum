@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,7 +14,8 @@ MIRROR = Path(__file__).resolve().parent
 FUNCTIONS = (MIRROR / "VellumWindowsExports.cmake").as_posix()
 
 
-def configure(body: str, extra: str = "") -> tuple[subprocess.CompletedProcess, str]:
+def configure(body: str, extra: str = "", before: str = "",
+              lines_with: str = "--reserve") -> tuple[subprocess.CompletedProcess, str]:
     """Configure a scratch project that runs `body`; return the result and the export generator's command lines."""
     root = Path(tempfile.mkdtemp(prefix="provider-def-"))
     try:
@@ -22,7 +25,7 @@ def configure(body: str, extra: str = "") -> tuple[subprocess.CompletedProcess, 
         header = (
             "cmake_minimum_required(VERSION 3.25)\nproject(t CXX)\n"
             "include(\"" + FUNCTIONS + "\")\n"
-            "set(Python3_EXECUTABLE python3)\nset(VELLUM_DUMPBIN dumpbin CACHE FILEPATH \"\")\n"
+            "set(Python3_EXECUTABLE python3)\nset(VELLUM_DUMPBIN dumpbin CACHE FILEPATH \"\")\n" + before +
             "foreach(n unit_a_only unit_b_only shared)\n  add_library(${n} STATIC a.cpp)\nendforeach()\n"
             "add_library(provider SHARED a.cpp)\n" + extra)
         (root / "CMakeLists.txt").write_text(header + body, encoding="utf-8")
@@ -30,7 +33,7 @@ def configure(body: str, extra: str = "") -> tuple[subprocess.CompletedProcess, 
                                 capture_output=True, text=True, check=False)
         # Only the export generator's command lines: they name the archives it scans.
         generated = "\n".join(line for path in (root / "out").rglob("build.make") if path.is_file()
-                              for line in path.read_text(errors="replace").splitlines() if "--reserve" in line)
+                              for line in path.read_text(errors="replace").splitlines() if lines_with in line)
         # The provider's archives are named in the list file its command reads.
         generated += "\n" + "\n".join(path.read_text() for path in (root / "out").glob("*.inputs"))
         return result, generated
@@ -106,6 +109,60 @@ class ProviderExportDefTest(unittest.TestCase):
             "vellum_mirror_windows_export_def(provider provider 0 unit_b_only)\n")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("already has a custom rule", result.stderr)
+
+    def test_the_provider_rule_passes_its_budget_to_the_list_and_the_dll_check(self) -> None:
+        _, generated = configure(UNIT_ONE + EXPORT, lines_with="windows_exports.py")
+        commands = [line for line in generated.splitlines() if "--dumpbin" in line]
+        self.assertEqual([("--check-dll" in line, line.count("--budget 60000")) for line in commands],
+                         [(False, 1), (True, 1)])
+
+    def test_the_provider_ignores_a_global_export_all(self) -> None:
+        show = "get_target_property(all {} WINDOWS_EXPORT_ALL_SYMBOLS)\nmessage(STATUS \"{} exports all: ${{all}}\")\n"
+        body = (UNIT_ONE + EXPORT + "add_library(other SHARED a.cpp)\n"
+                + show.format("provider", "provider") + show.format("other", "other"))
+        result, _ = configure(body, before="set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("provider exports all: OFF", result.stdout)
+        # Control: the global setting reaches a library without the rule.
+        self.assertIn("other exports all: ON", result.stdout)
+
+
+@unittest.skipUnless(shutil.which("cmake") and os.name != "nt", "needs cmake; the fake dumpbin is a script")
+class UnitExportBudgetTest(unittest.TestCase):
+    def build_def(self, count: int) -> tuple[subprocess.CompletedProcess, bool]:
+        """Run the unit rule's own generated command over an archive that defines `count` symbols."""
+        with tempfile.TemporaryDirectory(prefix="unit-def-") as directory:
+            root = Path(directory)
+            (root / "tools" / "mirror").mkdir(parents=True)
+            shutil.copy(MIRROR / "windows_exports.py", root / "tools" / "mirror")
+            (root / "a.cpp").write_text("int a() { return 1; }\n", encoding="utf-8")
+            dumpbin = root / "dumpbin"
+            dumpbin.write_text(f"#!{sys.executable}\nfor i in range({count}):\n"
+                               "    print(f'007 00000000 SECT3  notype ()    External     | ?f{i}@@YAXXZ')\n",
+                               encoding="utf-8")
+            dumpbin.chmod(0o755)
+            (root / "CMakeLists.txt").write_text(
+                "cmake_minimum_required(VERSION 3.25)\nproject(t CXX)\n"
+                f'include("{FUNCTIONS}")\nset(Python3_EXECUTABLE "{sys.executable}")\n'
+                "add_library(unit STATIC a.cpp)\nadd_library(image SHARED a.cpp)\n"
+                "vellum_mirror_windows_export_def(image image 1 unit)\n"
+                'add_custom_target(list DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/image.def")\n', encoding="utf-8")
+            subprocess.run(["cmake", "-G", "Unix Makefiles", "-S", str(root), "-B", str(root / "out"),
+                            f"-DVELLUM_DUMPBIN={dumpbin}"], capture_output=True, text=True, check=True)
+            result = subprocess.run(["cmake", "--build", str(root / "out"), "--target", "list"],
+                                    capture_output=True, text=True, check=False)
+            return result, (root / "out" / "image.def").is_file()
+
+    def test_a_unit_may_fill_the_dll_limit_but_for_its_anchor(self) -> None:
+        result, written = self.build_def(65534)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(written)
+
+    def test_a_unit_that_leaves_no_slot_for_its_anchor_is_refused(self) -> None:
+        result, written = self.build_def(65535)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("image: 65535 exports exceed the budget of 65534", result.stdout + result.stderr)
+        self.assertFalse(written)
 
 
 if __name__ == "__main__":

@@ -9,6 +9,10 @@
 # <reserved> export slots are held back for symbols the image exports outside
 # the list: 1 for a unit image (its dllexport anchor), 0 for the Skia provider.
 #
+# Each rule names its own export budget. A unit image may fill the DLL limit of
+# 65535. The provider stops at 60000, so that its growth is noticed before the
+# linker fails.
+#
 # The Skia provider takes the archives of every Skia unit, so each unit adds
 # its archives with vellum_mirror_windows_provider_collect, and the list is
 # made once with vellum_mirror_windows_provider_export_def.
@@ -25,7 +29,8 @@ endfunction()
 #
 # The provider compiles objects of its own, so its list is written just before
 # the link, from those objects and the collected archives, and is the DLL's
-# whole export list: what windows_exports.py counts is what the DLL holds. With
+# whole export list: what windows_exports.py counts is what the DLL holds, so
+# CMake's export-everything option is turned off for it. With
 # OWN_NAMESPACES only Vellum's names are kept (see windows_exports.py). The
 # linked DLL is then read back against the same budget.
 function(vellum_mirror_windows_provider_export_def image library_name reserved)
@@ -50,18 +55,21 @@ function(vellum_mirror_windows_provider_export_def image library_name reserved)
         list(PREPEND c_api_args --c-api-prefix "${ARG_C_API_PREFIX}")
     endif()
     _vellum_mirror_windows_dumpbin()
+    set(budget 60000)
+    set_target_properties("${image}" PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS OFF)
     set(export_def "${CMAKE_CURRENT_BINARY_DIR}/${image}.def")
     set(script "${PROJECT_SOURCE_DIR}/tools/mirror/windows_exports.py")
     add_custom_command(TARGET "${image}" PRE_LINK
         COMMAND "${Python3_EXECUTABLE}" -I "${script}"
             --dumpbin "${VELLUM_DUMPBIN}" --library "${library_name}"
-            --output "${export_def}" --reserve ${reserved} ${filter_args} ${c_api_args}
+            --output "${export_def}" --budget ${budget} --reserve ${reserved}
+            ${filter_args} ${c_api_args}
             --inputs "${inputs_file}" --report "${export_def}.report"
         COMMENT "Listing the exports of ${image}"
         VERBATIM)
     add_custom_command(TARGET "${image}" POST_BUILD
         COMMAND "${Python3_EXECUTABLE}" -I "${script}"
-            --dumpbin "${VELLUM_DUMPBIN}" --check-dll "$<TARGET_FILE:${image}>"
+            --dumpbin "${VELLUM_DUMPBIN}" --budget ${budget} --check-dll "$<TARGET_FILE:${image}>"
         COMMENT "Counting the exports of ${image}"
         VERBATIM)
     target_link_options("${image}" PRIVATE "LINKER:/DEF:${export_def}")
@@ -113,7 +121,8 @@ function(vellum_mirror_windows_export_def image library_name reserved)
     add_custom_command(OUTPUT "${export_def}"
         COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/mirror/windows_exports.py"
             --dumpbin "${VELLUM_DUMPBIN}" --library "${library_name}"
-            --output "${export_def}" --reserve ${reserved} ${c_api_args} ${archives}
+            --output "${export_def}" --budget 65535 --reserve ${reserved}
+            ${c_api_args} ${archives}
         DEPENDS ${ARG_UNPARSED_ARGUMENTS} "${PROJECT_SOURCE_DIR}/tools/mirror/windows_exports.py"
         COMMENT "Listing the exports of ${image}"
         VERBATIM)

@@ -7,17 +7,16 @@ CMake's WINDOWS_EXPORT_ALL_SYMBOLS does not scan. This tool lists the external
 symbols the archives define (`dumpbin /symbols`) and writes them as exports, so
 the image has the import library its dependents link.
 
-  windows_exports.py --dumpbin <dumpbin.exe> --library <name> --output <x.def> <archive>...
+  windows_exports.py --dumpbin <dumpbin.exe> --library <name> --budget <count> --output <x.def> <archive>...
 
 Functions are exported by name. Data symbols are exported with DATA, so the
 import library carries them; a consumer reads one only through a declaration
 marked dllimport. A DLL holds at most 65535 exports; an image over the budget
-(60000, so that it is heard of before the linker fails) is refused, not
-truncated.
+its build rule passes is refused, not truncated.
 
 With --own-namespace, only Vellum's own names are exported, the rule the Linux
 libraries follow: a C++ symbol whose outermost namespace is one of those given,
-and the C names vellum_* and wgpu*. A std template instantiated on a Vellum type
+and the C names vellum_* and wgpu followed by an uppercase letter. A std template instantiated on a Vellum type
 belongs to std and is left out; each module instantiates its own.
 
 --check-dll reads a linked DLL's export table and refuses one over the budget,
@@ -33,12 +32,11 @@ import sys
 from pathlib import Path
 
 EXPORT_LIMIT = 65535
-EXPORT_BUDGET = 60000
 
 # UnDecorateSymbolName's flag for "the qualified name, nothing else".
 UNDNAME_NAME_ONLY = 0x1000
 
-# Vellum's C entry points, the two C prefixes the Linux version script keeps.
+# Vellum's C entry points and Dawn's (wgpuCreateInstance), not other names starting with wgpu.
 OWNED_C_NAME = re.compile(r"vellum_|wgpu[A-Z]")
 
 # Scalar and vector deleting destructors: a module emits its own for the vtables it has.
@@ -127,8 +125,8 @@ def check_dll(dumpbin: str, dll: str, budget: int) -> int:
     return total
 
 
-def render_def(library: str, functions: set[str], data: set[str], reserved: int = 0,
-               budget: int = EXPORT_BUDGET) -> str:
+def render_def(library: str, functions: set[str], data: set[str], reserved: int = 0, *,
+               budget: int) -> str:
     """The .def text: sorted, so the file is a pure function of the symbols.
 
     `reserved` export slots are held back for symbols the image exports outside
@@ -155,7 +153,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--library")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--check-dll", help="count a linked DLL's exports instead of writing a .def")
-    parser.add_argument("--budget", type=int, default=EXPORT_BUDGET)
+    parser.add_argument("--budget", type=int, required=True, help="the most exports this DLL may hold")
     parser.add_argument("--inputs", type=Path, help="a file naming one archive or object per line")
     parser.add_argument("--own-namespace", action="append", default=[],
                         help="export only Vellum's names, this outermost namespace among them (repeatable)")
@@ -207,7 +205,7 @@ def main(argv: list[str]) -> int:
         data &= kept
         if not kept:
             raise RuntimeError(f"{args.library}: none of the symbols is in {sorted(namespaces)}")
-    text = render_def(args.library, functions, data, args.reserve, args.budget)
+    text = render_def(args.library, functions, data, args.reserve, budget=args.budget)
     with args.output.open("w", encoding="utf-8", newline="\n") as handle:
         handle.write(text)
     print(f"{args.library}: {len(functions)} functions, {len(data - functions)} data exports")
