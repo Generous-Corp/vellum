@@ -773,6 +773,46 @@ FRAMEWORK_TEST(editor_frame_recreates_graphite_after_dawn_device_loss) {
     REQUIRE(width == 32 && height == 32);
     REQUIRE(pixel_is(pixels, width, 16, 16, 255, 0, 0));
 }
+FRAMEWORK_TEST(a_rejection_during_another_devices_submission_stays_on_its_device) {
+    auto bad = GpuSurface::create_dawn();
+    auto good = GpuSurface::create_dawn();
+    REQUIRE(bad && good && bad->initialize({.width = 32, .height = 24}) &&
+            good->initialize({.width = 32, .height = 24}));
+    auto bad_skia = SkiaSurface::create(*bad, {.width = 32, .height = 24});
+    auto good_skia = SkiaSurface::create(*good, {.width = 32, .height = 24});
+    REQUIRE(bad_skia && good_skia);
+    static wgpu::Device rejected_device;
+    static wgpu::Instance rejected_instance;
+    static wgpu::ErrorType error_type;
+    rejected_device = *static_cast<wgpu::Device*>(bad->dawn_device_handle());
+    rejected_instance = *static_cast<wgpu::Instance*>(bad->dawn_instance_handle());
+    struct Reset {
+        ~Reset() {
+            SkiaSurface::set_insert_outcome_hook_for_testing(nullptr);
+            rejected_device = nullptr;
+            rejected_instance = nullptr;
+        }
+    } reset;
+    SkiaSurface::set_insert_outcome_hook_for_testing(+[](bool accepted) {
+        rejected_device.InjectError(error_type, "device-local rejection test");
+        rejected_instance.ProcessEvents();
+        return accepted;
+    });
+    const auto draw = [](GpuSurface& gpu, SkiaSurface& skia) {
+        REQUIRE(gpu.begin_frame());
+        auto* canvas = skia.begin_frame();
+        REQUIRE(canvas);
+        canvas->set_fill_color(vellum::canvas::Color::rgba8(255, 0, 0));
+        canvas->fill_rect(0, 0, 32, 24);
+        return skia.present_frame(gpu, skia.end_frame());
+    };
+    for (auto type : {wgpu::ErrorType::Validation, wgpu::ErrorType::Internal}) {
+        error_type = type;
+        CHECK(draw(*good, *good_skia) == vellum::render::FrameOutcome::offscreen);
+        CHECK(draw(*bad, *bad_skia) == vellum::render::FrameOutcome::failed);
+    }
+}
+
 FRAMEWORK_TEST(two_installed_editors_recover_without_cross_device_stale_frames) {
     auto first_gpu = GpuSurface::create_dawn();
     auto second_gpu = GpuSurface::create_dawn();

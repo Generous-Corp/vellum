@@ -40,8 +40,7 @@ namespace vellum::render {
 
 namespace {
 
-// The errors every device made here reports. They are never destroyed, since a
-// device can outlive its surface and report while the process exits.
+// Rejections and log throttling belong to the device that reports them.
 struct DeviceErrors {
     std::atomic<std::uint64_t> rejected{0};
     gpu_runtime::detail::LogLimiter limiter;
@@ -487,6 +486,14 @@ public:
         return true;  // offscreen always ready
     }
 
+    void discard_frame() override {
+        current_texture_ = nullptr;
+        if (surface_) {
+            surface_.Unconfigure();
+            swapchain_.invalidate();
+        }
+    }
+
     void end_frame() override {
         // Present the acquired surface texture , the GPU-present stage of the
         // frame pipeline.
@@ -750,8 +757,8 @@ public:
     DeviceErrors errors_;
 };
 
-// Read by SkiaSurface around each submission. It counts for every device made
-// here, and an error elsewhere only makes that frame draw again.
+// Read by SkiaSurface around each submission. Errors on another device do not
+// change this surface's rejection count.
 std::uint64_t rejected_gpu_work(const GpuSurface& surface) {
     const auto* dawn = dynamic_cast<const DawnGpuSurface*>(&surface);
     return dawn ? dawn->rejected_errors() : 0;

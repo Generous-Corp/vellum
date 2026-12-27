@@ -144,6 +144,7 @@ std::atomic<std::uint32_t> losing_frames{0U};
 #if SK_MILESTONE >= 160
 std::atomic<std::uint32_t> ooming_submits{0U};
 std::atomic<std::uint32_t> rejected_submits{0U};
+std::atomic<void (*)()> before_submit_check{nullptr};
 std::atomic<std::uint32_t> ooming_effect_layers{0U};
 #endif
 std::atomic<testing::RecoveryClock> recovery_clock{nullptr};
@@ -4127,6 +4128,7 @@ private:
 #endif
         context_->submit(sync);
 #if SK_MILESTONE >= 160
+        if (auto hook = before_submit_check.exchange(nullptr)) hook();
         if (take_injection(ooming_submits))
             device_.InjectError(wgpu::ErrorType::OutOfMemory, "Vellum submit pressure test");
         if (take_injection(rejected_submits))
@@ -4591,6 +4593,8 @@ void lose_device_during_frames(std::uint32_t count) noexcept { losing_frames = c
 void oom_during_submits(std::uint32_t count) noexcept { ooming_submits = count; }
 
 void reject_submits(std::uint32_t count) noexcept { rejected_submits = count; }
+
+void on_next_submit(void (*hook)()) noexcept { before_submit_check = hook; }
 
 void oom_during_effect_allocations(std::uint32_t count) noexcept {
     ooming_effect_layers = count;

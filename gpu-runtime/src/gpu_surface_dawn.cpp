@@ -1010,8 +1010,9 @@ bool recreate_dawn_surface_device(GpuSurface& surface) {
 
 bool present_dawn_surface_frame(GpuSurface& surface, bool ready) {
     if (auto* dawn = dynamic_cast<DawnGpuSurface*>(&surface)) return dawn->present_frame(ready);
-    surface.end_frame();
-    return true;
+    if (ready) surface.end_frame();
+    else discard_dawn_surface_frame(surface);
+    return ready;
 }
 
 } // namespace detail

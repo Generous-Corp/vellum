@@ -8,6 +8,7 @@ namespace vellum::graphics::testing {
 void oom_during_submits(std::uint32_t count) noexcept;
 void oom_during_effect_allocations(std::uint32_t count) noexcept;
 void reject_submits(std::uint32_t count) noexcept;
+void on_next_submit(void (*hook)()) noexcept;
 }
 #endif
 #include "support/scene_capture_harness.hpp"
@@ -684,6 +685,33 @@ void a_rejected_submission_fails_its_frame() {
            "a rejected submission keeps the device", describe(device->recovery_stats()));
 }
 
+void rejection_on_one_device_does_not_fail_another_devices_submission() {
+    auto bad_device = make_device();
+    auto good_device = make_device();
+    auto bad = bad_device ? make_surface(bad_device) : nullptr;
+    auto good = good_device ? make_surface(good_device) : nullptr;
+    const Scene scene = base_scene();
+    if (!bad || !good) return;
+    static SkiaDawnSurface* rejected_surface = nullptr;
+    rejected_surface = bad.get();
+    static bool injected = false;
+    injected = false;
+    hooks::on_next_submit(+[] {
+        injected = true;
+        hooks::reject_submits(1);
+        std::string error;
+        expect(!rejected_surface->render_incremental(base_scene(), &error) &&
+                   error.find("Dawn rejected") != std::string::npos,
+               "only the nested device's submission is rejected", error);
+        hooks::reject_submits(0);
+    });
+    render(*good, scene, "another device's rejection does not fail the in-flight healthy frame");
+    hooks::on_next_submit(nullptr);
+    expect(injected, "the rejection ran during the healthy submission");
+    rejected_surface = nullptr;
+    render(*bad, scene, "the rejected device can render again");
+}
+
 void effect_allocation_failure_retries_through_dawn_pressure() {
     auto device = make_device();
     auto surface = device ? make_surface(device) : nullptr;
@@ -799,6 +827,7 @@ int main() {
 #if SK_MILESTONE >= 160
         oom_retries_once_and_preserves_output_size();
         a_rejected_submission_fails_its_frame();
+        rejection_on_one_device_does_not_fail_another_devices_submission();
         effect_allocation_failure_retries_through_dawn_pressure();
         two_editors_keep_distinct_devices_and_drop_stale_readback();
 #endif

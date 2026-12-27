@@ -26,10 +26,12 @@ template<class Surface> std::uint64_t dawn_surface_rejected(const Surface& surfa
     return rejected_gpu_work(surface);
 }
 template<class Surface> bool dawn_surface_device_lost(const Surface&) { return false; }
-template<class Surface> void discard_dawn_surface_frame(Surface&) {}
+template<class Surface> void discard_dawn_surface_frame(Surface& surface) {
+    if constexpr (requires { surface.discard_frame(); }) surface.discard_frame();
+}
 template<class Surface> bool recreate_dawn_surface_device(Surface&) { return false; }
 template<class Surface> bool present_dawn_surface_frame(Surface& surface, bool ready) {
-    if (ready) if (ready) surface.end_frame();
+    if (ready) surface.end_frame();
     else discard_dawn_surface_frame(surface);
     return ready;
 }

@@ -4,7 +4,7 @@
 // window's close callback has run it paints nothing more until its loop runs
 // again. A frame that Dawn always rejects is tried a few times, not for ever.
 //
-// The window is created hidden and never ordered in. Its frames come from the
+// The window starts hidden. Except for the show test, its frames come from the
 // hidden-window frame timer, which drives the same frame callback the display
 // link does.
 
@@ -213,6 +213,32 @@ FRAMEWORK_TEST(a_frame_that_is_always_rejected_is_tried_a_few_times_only) {
     host->repaint();
     CHECK(paints_during(0.5, *host, root) == 1);
     CHECK(host->last_frame_gpu_submission_observed());
+    host.reset();
+}
+
+FRAMEWORK_TEST(show_restarts_exhausted_retries_on_an_initially_hidden_window) {
+    [NSApplication sharedApplication];
+    Animator root;
+    auto host = make_hidden_host(root);
+    CHECK(host != nullptr && host->is_gpu_backed());
+    if (!host || !host->is_gpu_backed()) return;
+    root.set_bounds({0, 0, 200, 100});
+    start_rejecting(*host);
+    host->repaint();
+    CHECK(paints_during(2.0, *host, root) ==
+          1 + static_cast<int>(vellum::render::FrameRetry::limit));
+    CHECK(paints_during(0.5, *host, root) == 0);
+    CHECK(!host->last_frame_gpu_submission_observed());
+
+    // Reject the first frame after show too, so success needs a fresh retry budget.
+    rejections_left = 1;
+    const int before = root.paints;
+    host->show();
+    paints_during(1.0, *host, root);
+    CHECK(rejections_left == 0);
+    CHECK(root.paints >= before + 2);
+    CHECK(host->last_frame_gpu_submission_observed());
+    stop_rejecting();
     host.reset();
 }
 
