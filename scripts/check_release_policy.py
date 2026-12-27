@@ -3178,6 +3178,12 @@ fi'''),
         )}]],
 
 }
+# release-policy.yml may set a time limit. The base's copy judges the change
+# that sets it, so the limit is listed here one change ahead.
+RUN_ALLOWLIST["release-policy.yml", "release-policy"] += [
+    [{**context, "job": {**context["job"], "timeout-minutes": "20"}}, *steps]
+    for context, *steps in RUN_ALLOWLIST["release-policy.yml", "release-policy"]]
+
 
 def run_body_problems(name: str, workflow: str, allowlist: dict | None = None) -> list[str]:
     """Credential-holding jobs of release workflows run only allowlisted steps,
