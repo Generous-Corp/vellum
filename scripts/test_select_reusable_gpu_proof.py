@@ -69,6 +69,7 @@ class FakeGitHub:
             "conclusion": "success",
             "run_started_at": "2026-11-04T10:00:00Z",
         }]
+        self.total_count = None
         self.queries: list[str] = []
         self.jobs = {RUN_ID: [
             {"name": name, "conclusion": "success", "run_attempt": ATTEMPT}
@@ -88,7 +89,8 @@ class FakeGitHub:
             # GitHub would drop the failed and unfinished runs that must block reuse.
             assert "status=" not in path, path
             page = int(re.search(r"[?&]page=(\d+)", path).group(1))
-            return {"workflow_runs": self.runs[(page - 1) * 100:page * 100]}
+            return {"workflow_runs": self.runs[(page - 1) * 100:page * 100],
+                    "total_count": self.total_count or len(self.runs)}
         match = re.search(r"/actions/runs/(\d+)/(jobs|artifacts)\?", path)
         assert match, path
         run_id = int(match.group(1))
@@ -119,28 +121,6 @@ class SelectorTests(unittest.TestCase):
 
     def test_reuses_a_successful_same_tree_pull_request_proof(self) -> None:
         self.assertEqual(FakeGitHub().select(), RUN_ID)
-
-    def test_a_deferred_run_blocks_reuse_even_with_a_usable_older_receipt(self) -> None:
-        github = FakeGitHub()
-        latest = RUN_ID + 1
-        github.runs.insert(0, dict(github.runs[0], id=latest))
-        github.jobs[latest] = [dict(job, steps=[
-            {"name": "Report deferred Mac proof", "conclusion": "success"},
-        ]) for job in github.jobs[RUN_ID]]
-        self.assert_declines(github, "deferred Mac proof")
-        self.assertFalse(any("/artifacts?" in query for query in github.queries))
-
-    def test_a_later_deferred_rerun_blocks_a_higher_run_id(self) -> None:
-        for start in ("2026-11-04T10:01:00Z", "2026-11-04T10:00:00Z"):
-            with self.subTest(start=start):
-                github = FakeGitHub()
-                rerun = RUN_ID - 1
-                github.runs.append(dict(github.runs[0], id=rerun, run_attempt=3,
-                                        run_started_at=start))
-                github.jobs[rerun] = [dict(job, run_attempt=3, steps=[
-                    {"name": "Report deferred Mac proof", "conclusion": "success"},
-                ]) for job in github.jobs[RUN_ID]]
-                self.assert_declines(github, "deferred Mac proof")
 
     def test_telemetry_records_acceptance_and_each_declined_candidate(self) -> None:
         accepted = []
@@ -206,19 +186,34 @@ class SelectorTests(unittest.TestCase):
         github.archives[7] = buffer.getvalue()
         self.assert_declines(github, "receipt artifact holds")
 
-    def test_a_newer_run_that_did_not_succeed_blocks_an_older_success(self) -> None:
-        for state in (("completed", "failure"), ("completed", "cancelled"), ("in_progress", None), ("queued", None)):
+    def test_a_newer_run_that_proved_nothing_blocks_an_older_success(self) -> None:
+        for status, conclusion, reason in (
+            ("completed", "failure", "completed/failure"), ("completed", "cancelled", "completed/cancelled"),
+            ("in_progress", None, "in_progress/None"), ("completed", "success", "deferred Mac proof"),
+        ):
+            # A rerun keeps its lower ID, and GitHub reports start times in whole seconds.
             for start in ("2026-11-04T11:00:00Z", "2026-11-04T10:00:00Z"):
                 for run_id in (RUN_ID - 1, RUN_ID + 1):
-                    with self.subTest(state=state, start=start, run_id=run_id):
+                    with self.subTest(reason=reason, start=start, run_id=run_id):
                         github = FakeGitHub()
-                        newer = dict(github.runs[0], id=run_id, status=state[0], conclusion=state[1],
+                        newer = dict(github.runs[0], id=run_id, status=status, conclusion=conclusion,
                                      run_started_at=start)
                         github.runs.append(newer)
-                        self.assert_declines(github, "/".join(map(str, state)))
+                        github.jobs[run_id] = [dict(job, steps=[
+                            {"name": "Report deferred Mac proof", "conclusion": "success"}]) for job in github.jobs[RUN_ID]]
+                        self.assert_declines(github, reason)
+                        self.assertNotIn(f"/runs/{run_id}/artifacts", "".join(github.queries))
                         # Another repository's run on the same commit says nothing about ours.
                         newer["head_repository"] = {"full_name": "fork/vellum"}
                         self.assertEqual(github.select(), RUN_ID)
+                        # One that names no repository may be ours.
+                        newer["head_repository"] = None
+                        self.assert_declines(github, "outside")
+
+    def test_a_listing_that_is_missing_a_run_blocks_reuse(self) -> None:
+        github = FakeGitHub()
+        github.total_count = 2
+        self.assert_declines(github, "did not list every run")
 
     def test_the_newest_matching_run_wins_and_older_failures_do_not_block(self) -> None:
         github = FakeGitHub()
@@ -735,7 +730,7 @@ class ReasonCodeTests(unittest.TestCase):
         # Every code the source can emit is exercised by a case here or in the
         # tests named below; a new or renamed code fails this until it is tested.
         elsewhere = {
-            "api_error", "api_shape", "git_error", "head_mismatch", "invalid_merge_group_sha",
+            "api_error", "api_shape", "git_error", "head_mismatch", "invalid_merge_group_sha", "incomplete_listing",
             "malformed_object_id", "no_reusable_proof", "too_many_candidates",
             "wrong_parent_count",
         }
@@ -746,7 +741,7 @@ class ReasonCodeTests(unittest.TestCase):
         emitted |= set(re.findall(r'code="([a-z_]+)"', source))
         self.assertEqual(emitted - elsewhere, set(cases))
         self.assertEqual(elsewhere, QUEUE_CODES | {
-            "api_error", "api_shape", "no_reusable_proof", "too_many_candidates"})
+            "api_error", "api_shape", "incomplete_listing", "no_reusable_proof", "too_many_candidates"})
 
     def test_a_malformed_api_response_keeps_the_candidate_and_is_not_an_api_error(self) -> None:
         for name, mutate, operation in (

@@ -114,8 +114,7 @@ jobs:
       unaffected: ${{ steps.classify.outputs.unaffected }}
       reused_run: ${{ steps.reuse.outputs.run_id }}
     steps:
-      # Actions can schedule decide for a case variant. Check the raw value
-      # before checkout or classification.
+      # An Actions `if:` ignores case, so check the raw value before anything else.
       - name: Check the exact Mac deferral mode
         id: mac-mode
         shell: bash
@@ -140,6 +139,7 @@ jobs:
         shell: bash
         env:
           MAC_SKIP: ${{ vars.VELLUM_PR_MAC_SKIP }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           set -uo pipefail
           # A deferred pull request leaves the full proof to the queue.
@@ -157,6 +157,9 @@ jobs:
             base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
               [ "$base" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
               git merge-base --is-ancestor "$base" "$GITHUB_SHA" || base=""
+          # A pull request's base must have landed on main before its code may run.
+          elif [ "${BASE_REF:-}" != main ] || ! git merge-base --is-ancestor "$base" refs/remotes/origin/main; then
+            base=""
           fi
           classifier="$RUNNER_TEMP/base-classify-gpu-proof.py"
           verdict=""
@@ -273,10 +276,6 @@ jobs:
           PAYLOAD_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         run: |
           set -euo pipefail
-          case "$MAC_SKIP" in
-            on|all) ;;
-            *) exit 0 ;;
-          esac
           route=mac
           base="$GITHUB_SHA^1"
           labels="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels" --jq '.[].name')"
@@ -285,8 +284,7 @@ jobs:
             route=full
           elif [ "$BASE_REF" != main ] ||
                ! git merge-base --is-ancestor "$base" refs/remotes/origin/main; then
-            # Only main has the queue that runs a deferred proof, and only
-            # main's own rules may defer one.
+            # Only main has the queue that runs a deferred proof.
             route=full
           elif [ "$MAC_SKIP" = all ]; then
             route=skip
@@ -302,6 +300,7 @@ jobs:
           # The queue never runs "Stress the changed timing tests", so a change
           # that step would stress is not deferred. Any doubt counts as one.
           if [ "$route" = skip ] && ! {
+               git diff --quiet "$base" "$GITHUB_SHA" -- scripts/timing_tests.py &&
                git show "$base:scripts/timing_tests.py" > "$RUNNER_TEMP/base-timing-tests.py" &&
                git show "$base:scripts/ctest_classes.json" > "$RUNNER_TEMP/base-timing-classes.json" &&
                git diff --name-only --diff-filter=d -z --no-renames "$base" "$GITHUB_SHA" > "$RUNNER_TEMP/timing-paths" &&
@@ -560,6 +559,7 @@ jobs:
         shell: bash
         env:
           MAC_SKIP: ${{ vars.VELLUM_PR_MAC_SKIP }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           set -uo pipefail
           # A deferred pull request leaves the full proof to the queue.
@@ -577,6 +577,9 @@ jobs:
             base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
               [ "$base" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
               git merge-base --is-ancestor "$base" "$GITHUB_SHA" || base=""
+          # A pull request's base must have landed on main before its code may run.
+          elif [ "${BASE_REF:-}" != main ] || ! git merge-base --is-ancestor "$base" refs/remotes/origin/main; then
+            base=""
           fi
           classifier="$RUNNER_TEMP/base-classify-gpu-proof.py"
           verdict=""
@@ -617,6 +620,7 @@ jobs:
         env:
           NO_MAC: ${{ steps.pr-mac.outputs.skip }}
           MAC_ROUTE: ${{ needs.decide.outputs.pr_mac }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PAYLOAD_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
@@ -630,6 +634,12 @@ jobs:
           fi
           if [ "${MAC_ROUTE:-}" = full ]; then exit 0; fi
           reason=""
+          base="$GITHUB_SHA^1"
+          if [ "${BASE_REF:-}" != main ] || ! git merge-base --is-ancestor "$base" refs/remotes/origin/main; then
+            reason="the pull request's base has not landed on main"
+          elif ! git diff --quiet "$base" "$GITHUB_SHA" -- scripts/timing_tests.py; then
+            reason="the change edits the clock audit, so its own copy runs beside the full proof"
+          fi
           if [ "$PROOF_MODE" = full ]; then
             reason="VELLUM_PR_GPU_PROOF=full restores the pull-request GPU proof"
           fi
@@ -649,7 +659,6 @@ jobs:
             fi
           fi
           if [ -z "$reason" ]; then
-            base="$GITHUB_SHA^1"
             classifier="$RUNNER_TEMP/base-early-classify-gpu-proof.py"
             classes="$RUNNER_TEMP/base-ctest-classes.json"
             verdict=""
@@ -810,13 +819,26 @@ jobs:
       - name: Check changed tests that read a clock
         if: github.event_name == 'pull_request' && (steps.pr-mac.outputs.skip == 'true' || (steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''))
         timeout-minutes: 5
+        env:
+          CHEAP: ${{ steps.depth.outputs.cheap }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           set -uo pipefail
           base="$GITHUB_SHA^1"
+          # The audit comes from landed main. The change's own copy runs only
+          # beside the full proof: when it edits the audit, or has another base.
+          audit="$RUNNER_TEMP/base-timing-audit.py"
+          if [ "${BASE_REF:-}" != main ] || ! git merge-base --is-ancestor "$base" refs/remotes/origin/main ||
+               ! git diff --quiet "$base" "$GITHUB_SHA" -- scripts/timing_tests.py; then
+            [ "${CHEAP:-}" != true ] || { echo "::error::this change needs the full proof"; exit 1; }
+            audit=scripts/timing_tests.py
+          else
+            git show "$base:scripts/timing_tests.py" > "$audit" || exit 1
+          fi
           git diff --name-only --diff-filter=d -z --no-renames "$base" "$GITHUB_SHA" > "$RUNNER_TEMP/timing-paths" || exit 1
           git show "$base:scripts/ctest_classes.json" > "$RUNNER_TEMP/base-timing-classes.json" 2>/dev/null ||
             : > "$RUNNER_TEMP/base-timing-classes.json"
-          python3 -I scripts/timing_tests.py check --manifest scripts/ctest_classes.json \
+          python3 -I "$audit" check --manifest scripts/ctest_classes.json \
             --base-manifest "$RUNNER_TEMP/base-timing-classes.json" --files0-from "$RUNNER_TEMP/timing-paths"
 
       # The job owns its whole machine: a disposable fleet VM (3 to 6 cores and
@@ -1119,10 +1141,15 @@ jobs:
         shell: bash
         env:
           PR_GATING: ${{ vars.VELLUM_GPU_PR_GATING }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           set -euo pipefail
           if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
             echo "::error::a $GITHUB_EVENT_NAME run may not take the cheap lane"; exit 1
+          fi
+          base="$GITHUB_SHA^1"
+          if [ "${BASE_REF:-}" != main ] || ! git merge-base --is-ancestor "$base" refs/remotes/origin/main; then
+            echo "::error::a pull request whose base has not landed on main may not take the cheap lane"; exit 1
           fi
           if [ "${PR_GATING:-}" = merge-queue ]; then
             echo "VELLUM_GPU_PR_GATING=merge-queue: every pull request takes the cheap lane"; exit 0
@@ -2354,6 +2381,8 @@ jobs:
       - name: Prove a skipped proof was allowed
         if: always() && steps.pr-mac.outputs.skip != 'true' && steps.classify.outputs.unaffected == 'true'
         shell: bash
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           set -euo pipefail
           case "$GITHUB_EVENT_NAME" in pull_request|merge_group) ;; *)
@@ -2368,9 +2397,12 @@ jobs:
             base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
               [ "$base" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
               git merge-base --is-ancestor "$base" "$GITHUB_SHA" || base=""
+          # A pull request's base must have landed on main before its code may run.
+          elif [ "${BASE_REF:-}" != main ] || ! git merge-base --is-ancestor "$base" refs/remotes/origin/main; then
+            base=""
           fi
           if [ -z "$base" ]; then
-            echo "::error::a queue run without main's tip below it may not skip the proof"; exit 1
+            echo "::error::a run without landed main as its base may not skip the proof"; exit 1
           fi
           guard="$RUNNER_TEMP/guard-classify-gpu-proof.py"
           git show "$base:scripts/classify_gpu_proof.py" > "$guard"

@@ -268,7 +268,7 @@ def head_runs(api: Api, repository: str, head_sha: str) -> list[dict[str, Any]]:
         ))
 
         def read_page() -> list[dict[str, Any]]:
-            found = response.get("workflow_runs", [])
+            found = response["workflow_runs"]
             if not all(isinstance(run, dict) for run in found):
                 raise TypeError("workflow run entry is not an object")
             return found
@@ -276,6 +276,9 @@ def head_runs(api: Api, repository: str, head_sha: str) -> list[dict[str, Any]]:
         batch = guarded("list_runs", None, read_page, code="api_shape")
         runs.extend(batch)
         if len(batch) < 100:
+            # A run that moved between pages must not go missing unnoticed.
+            if len({run.get("id") for run in runs}) != response.get("total_count"):
+                raise decline("incomplete_listing", f"GitHub did not list every run on {head_sha}")
             return runs
     raise decline("too_many_candidates", f"more than 1000 runs on {head_sha}")
 
@@ -341,9 +344,9 @@ def select(
             reasons.append(str(reason))
             if on_reason:
                 on_reason(decline_record(reason.candidate, reason.code, reason.operation))
-            if (run.get("head_repository") or {}).get("full_name") == repository:
-                # Our newest run speaks for this head: an unfinished, failed or
-                # deferred one is never passed over for an older success.
+            if (run.get("head_repository") or {}).get("full_name") in (repository, None, ""):
+                # Our newest run (one that names no repository may be ours) is
+                # never passed over for an older success.
                 accepted = None
                 break
         except OperationFailed as failure:

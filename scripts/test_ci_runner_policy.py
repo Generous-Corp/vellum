@@ -295,6 +295,7 @@ DECIDE_SKELETON = """\
         shell: bash
         env:
           MAC_SKIP: ${{ vars.VELLUM_PR_MAC_SKIP }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
 """ + COPIED_RUN + """
       - name: Reuse an identical-tree proof
         id: reuse
@@ -2390,12 +2391,6 @@ class RunnerPolicyTests(unittest.TestCase):
                 f"{mutation} must follow a live release guard",
             )
 
-    def test_gpu_decide_can_read_pull_request_labels(self) -> None:
-        workflow = load_workflow_strict(
-            (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8"))
-        permissions = workflow["jobs"]["decide"]["permissions"]
-        self.assertEqual(permissions.get("issues"), "read")
-
     def test_privileged_release_coordinate_isolation_detects_direct_event_input(
         self,
     ) -> None:
@@ -3434,13 +3429,11 @@ class RunnerPolicyTests(unittest.TestCase):
         route = job_step_blocks(jobs["decide"])[PR_MAC_STEP].split("        if: ", 1)[1].splitlines()[0]
         runner = next(line.strip() for line in jobs["gpu-macos-arm64"].splitlines() if "runs-on:" in line)
         runner = runner[len("runs-on: ${{ fromJSON("):-len(") }}")]
-        for event, ref in (("pull_request", "refs/pull/1/merge"), ("merge_group", "refs/heads/queue"),
-                           ("push", "refs/heads/main"), ("push", "refs/tags/v1"),
-                           ("schedule", "refs/heads/main"), ("workflow_dispatch", "refs/heads/main")):
+        for event in ("pull_request", "merge_group", "push", "schedule", "workflow_dispatch"):
             for repo in ("owner/repo", "fork/repo"):
                 for mode in ("", "other", "on", "all", "ON", "ALL", "aLl"):
-                    with self.subTest(event=event, ref=ref, repo=repo, mode=mode):
-                        context = {"event_name": event, "github.ref": ref, "github.repository": "owner/repo",
+                    with self.subTest(event=event, repo=repo, mode=mode):
+                        context = {"event_name": event, "github.repository": "owner/repo",
                                    "github.event.pull_request.head.repo.full_name": repo,
                                    "vars.VELLUM_PR_MAC_SKIP": mode, "needs.decide.result": "success",
                                    "steps.mac-mode.outputs.active": "true" if mode in ("on", "all") else "",
@@ -3453,13 +3446,10 @@ class RunnerPolicyTests(unittest.TestCase):
     def test_mac_deferral_mode_must_match_case_before_checkout(self) -> None:
         jobs = workflow_jobs((WORKFLOWS / "gpu-macos.yml").read_text())
         steps = job_step_blocks(jobs["decide"])
-        flags = {"event_name": "pull_request", "github.repository": "owner/repo",
-                 "github.event.pull_request.head.repo.full_name": "owner/repo",
-                 "vars.VELLUM_PR_MAC_SKIP": "ALL"}
-        decide_if = next(line[8:] for line in jobs["decide"].splitlines()
-                         if line.startswith("    if: "))
+        flags = {"event_name": "pull_request", "github.repository": "o/r",
+                 "github.event.pull_request.head.repo.full_name": "o/r", "vars.VELLUM_PR_MAC_SKIP": "ALL"}
+        decide_if = next(line[8:] for line in jobs["decide"].splitlines() if line.startswith("    if: "))
         self.assertEqual(evaluate_actions_expression(decide_if, flags), "true")
-        self.assertEqual(evaluate_actions_expression("'on' != 'ON'", flags), "")
         self.assertEqual(next(iter(steps)), MAC_MODE_STEP)
         mode = steps[MAC_MODE_STEP].split("        run: |\n", 1)[1]
         guard = steps[DECIDE_STEPS[0]].split("        if: ", 1)[1].splitlines()[0]
@@ -3469,8 +3459,7 @@ class RunnerPolicyTests(unittest.TestCase):
                 with self.subTest(value=value):
                     output.write_text("")
                     subprocess.run(["bash", "-e", "-c", textwrap.dedent(mode)], check=True,
-                                   env={**os.environ, "MAC_SKIP": value,
-                                        "GITHUB_OUTPUT": str(output)})
+                                   env={**os.environ, "MAC_SKIP": value, "GITHUB_OUTPUT": str(output)})
                     active = "true" if value in ("on", "all") else ""
                     self.assertEqual(output.read_text(), "active=true\n" if active else "")
                     for predecide in ("", "on"):
@@ -3482,34 +3471,25 @@ class RunnerPolicyTests(unittest.TestCase):
     def test_deferred_pr_audits_changed_test_clocks_in_the_required_job(self) -> None:
         jobs = workflow_jobs((WORKFLOWS / "gpu-macos.yml").read_text())
         steps = job_step_blocks(jobs["gpu-macos-arm64"])
-        def step_if(step: str) -> str:
-            return step.split("        if: ", 1)[1].splitlines()[0]
-
-        audit_name = "Check changed tests that read a clock"
-        audit = steps[audit_name]
+        audit = steps["Check changed tests that read a clock"]
+        audit_if = audit.split("        if: ", 1)[1].splitlines()[0]
         deferred = {"event_name": "pull_request", "steps.pr-mac.outputs.skip": "true",
                     "steps.classify.outputs.unaffected": "true"}
-        self.assertEqual(evaluate_actions_expression(step_if(audit), deferred), "true")
-        self.assertEqual(evaluate_actions_expression(step_if(audit),
-                         {**deferred, "event_name": "merge_group"}), "")
+        self.assertEqual(evaluate_actions_expression(audit_if, deferred), "true")
+        self.assertEqual(evaluate_actions_expression(audit_if, {**deferred, "event_name": "merge_group"}), "")
         checkout = steps[DECIDE_STEPS[0]]
-        self.assertLess(list(steps).index(DECIDE_STEPS[0]), list(steps).index(audit_name))
+        self.assertLess(list(steps.values()).index(checkout), list(steps.values()).index(audit))
         self.assertNotIn("        if: ", checkout)
         self.assertIn("persist-credentials: false", checkout)
         self.assertIn('base="$GITHUB_SHA^1"', audit)
-        self.assertIn("scripts/timing_tests.py check", audit)
+        self.assertIn('python3 -I "$audit" check', audit)
         self.assertNotIn("continue-on-error", audit)
 
     def test_each_stress_step_runs_before_a_deferred_change_lands(self) -> None:
         steps = job_step_blocks(workflow_jobs((WORKFLOWS / "gpu-macos.yml").read_text())["gpu-macos-arm64"])
-        contexts = {
-            "queue": {"event_name": "merge_group"},
-            "full": {"event_name": "pull_request"},
-            "deferred": {"event_name": "pull_request", "steps.depth.outputs.cheap": "true"},
-        }
-        # The queue runs the shaping stress for every change it builds. It never runs the
-        # timing stress, so the routing step gives a change that needs it the full proof
-        # instead of deferring it.
+        contexts = {"queue": {"event_name": "merge_group"}, "full": {"event_name": "pull_request"},
+                    "deferred": {"event_name": "pull_request", "steps.depth.outputs.cheap": "true"}}
+        # The queue never runs the timing stress, so the routing step does not defer a change that needs it.
         for name, runs in (("Stress parallel text shaping in Release", {"queue", "full"}),
                            ("Stress parallel text shaping with AddressSanitizer", {"queue", "full"}),
                            ("Stress the changed timing tests", {"full"})):

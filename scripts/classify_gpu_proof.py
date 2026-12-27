@@ -15,10 +15,8 @@ for a test only the GPU lane runs, or the list is empty or malformed, and
 `cheap` otherwise. A base without this flag exits 2, which the workflow reads as
 `early`. The merge group runs the full proof whatever this says.
 
-With --pr-mac it prints `no-mac` or `mac` for a pull request on the cheap lane:
-`no-mac` only when every changed path is on NO_MAC, whose files no Mac-only
-part of that lane reads, and `mac` otherwise. A base without this flag exits
-2, which the workflow reads as `mac`. It never applies to a merge group.
+With --pr-mac it prints `no-mac` for a pull request whose every changed path is
+on NO_MAC, and `mac` otherwise. It never applies to a merge group.
 
 In every mode a malformed list (an unterminated or empty record, text that is
 not UTF-8, a path with a leading `/` or an empty, `.` or `..` component) gets
@@ -222,13 +220,9 @@ def early_proof(paths: list[str], classes_text: str | None) -> tuple[bool, str]:
     return False, f"none of the {len(paths)} changed paths needs a GPU adapter"
 
 
-# Paths whose change a pull request's Mac run is not needed for: their own tests
-# run in required Linux checks with no macOS case skipped, and no test that only
-# the Mac's cheap lane runs names them. Tests that only the merge group runs may.
-# The list is closed: a path that is not on it, a new directory included, takes
-# the Mac. test_classify_gpu_proof.py compares it with the CMake files, with
-# scripts/ci_lanes.json and with what the Mac-only test scripts import and name.
-# It does not follow indirect reads; the merge group's full proof covers those.
+# Paths whose own tests run in full in required Linux checks, and that no test only
+# the Mac's cheap lane runs names. The list is closed and kept by hand: any other
+# path takes the Mac, and the merge group's full proof covers indirect reads.
 NO_MAC = (
     # By file type: a Mac-only audit reads every C and C++ file in the checkout.
     re.compile(r"docs/.*\.(?:md|yaml)"),
@@ -237,19 +231,14 @@ NO_MAC = (
     re.compile(r"(?:AGENTS|CHANGELOG|README|RECONCILE)\.md"),
     re.compile(r"provenance/pulp-observatory/(?:cursor\.json|reports/[^/]+\.(?:json|md)|events/[^/]+\.yaml)"),
     re.compile(r"provenance/importers/[^/]+\.json"),
-    # No workflow and no shell script is here: vellum.ci-runner-policy, which the
-    # Mac and Linux both run, runs steps of many workflows with /bin/bash, and
-    # that is version 3.2 on a Mac.
-    # No file that asks which system it runs on is here, and nothing a test with
-    # cases for macOS alone imports: Linux skips those cases.
+    # No workflow or shell script (a Mac runs them with bash 3.2) and no file whose
+    # tests have cases for macOS alone is here.
     # Node-only capture and import code; its C++ and Python neighbours are not here.
     re.compile(r"authoring/chromium/(?!browser-discovery\.js$).*\.m?js"),
     re.compile(r"authoring/figma/.*\.m?js"),
     re.compile(r"authoring/adapters/[^/]+\.js"),
     re.compile(r"authoring/source-(?:detect|router)(?:\.test)?\.js"),
-    # Only the modules that neither the C++ generator nor the SwiftUI tests, which
-    # compile their output on a Mac, import; the package's fixtures, which native
-    # tests read, are not here either.
+    # Not the modules the C++ generator or the SwiftUI tests import, nor the fixtures.
     re.compile(r"packages/vellum-design-ir/package\.json"),
     re.compile(r"packages/vellum-design-ir/(?:bin|scripts)/[^/]+\.m?js"),
     re.compile(r"packages/vellum-design-ir/src/(?:(?:generate-js|jsx-lock|recognition-resolver)\.js|[^/]+\.d\.ts)"),
@@ -270,8 +259,7 @@ NO_MAC = (
 
 
 def pr_needs_mac(paths: list[str]) -> tuple[bool, str]:
-    """Return (needed, reason): whether a pull request on the cheap lane needs
-    a Mac at all. Every doubt needs one."""
+    """Return (needed, reason) for a pull request on the cheap lane. Every doubt needs a Mac."""
     if not paths:
         return True, "no changed paths were supplied"
     for path in paths:

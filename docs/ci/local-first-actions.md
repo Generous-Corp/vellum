@@ -337,18 +337,18 @@ Set the repository variable `VELLUM_PR_MAC_SKIP` to `all` to report
 With `on`, the skip is limited to the closed list in `scripts/classify_gpu_proof.py`
 and requires `VELLUM_GPU_PR_GATING=merge-queue` with `VELLUM_PR_GPU_PROOF` other
 than `full`. Add the `mac-proof` label and rerun the workflow to run the full
-Mac proof on that pull request. Forks keep their existing runner policy.
-The values `on` and `all` are case-sensitive. The required `gpu-macos-arm64`
-check still audits changed tests that read a clock when it reports from Linux.
-A pull request whose base is not `main` runs the full Mac proof in both modes.
-With `all`, so does one that changes a test on the `timing` list, because the
-merge queue does not run the 100x timing stress. With `on`, that change is not
-deferred and keeps its usual Mac lane.
+Mac proof on that pull request. Forks keep their existing runner policy, and
+the values are case-sensitive. The clock audit still runs, on Linux.
+With `all`, a change to a test on the `timing` list is not deferred, because the
+merge queue does not run the 100x timing stress.
 
-The merge queue runs the full proof on the merged tree after a deferred run.
-A Mac-only fault can first surface in the queue and eject its merge group.
-The measured baseline was 6 failed runs out of 151. Unset
-`VELLUM_PR_MAC_SKIP` to roll back.
+The rules that may skip or defer a proof, and the clock audit, always come from
+landed `main`. Whatever these variables say, a pull request runs the full proof
+when its base has not landed on `main`, or when it edits
+`scripts/timing_tests.py`: the new audit can only be run from the change itself.
+
+A Mac-only fault can then first surface in the queue and eject its merge group.
+Unset `VELLUM_PR_MAC_SKIP` to roll back.
 
 ### Roll back
 

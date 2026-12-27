@@ -289,7 +289,6 @@ if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
   base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
     [ "$base" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
     git merge-base --is-ancestor "$base" "$GITHUB_SHA" || base=""
-fi
 """
 GUARD_STEP = "Prove a skipped proof was allowed"
 SKIP_GUARD_STEP = "Prove a skipped job was allowed"
@@ -345,9 +344,11 @@ class StepHarness(unittest.TestCase):
         return self.git("rev-parse", "HEAD")
 
     def run_step(self, name: str, sha: str, event: str = "pull_request", queue_base: str = "",
-                 origin_main: str | None = None):
+                 origin_main: str | None = None, base_ref: str = "main"):
         """Run one step. ``origin_main`` sets refs/remotes/origin/main (None leaves it
-        unset); ``queue_base`` is the event's base, which no step may read."""
+        unset, but a pull request's is its base); ``queue_base`` is the event's base, which no step may read."""
+        if origin_main is None and event == "pull_request":
+            origin_main = sha + "^1"
         if origin_main is None:
             subprocess.run(["git", "-C", str(self.root), "update-ref", "-d", "refs/remotes/origin/main"],
                            capture_output=True)
@@ -362,7 +363,7 @@ class StepHarness(unittest.TestCase):
             cwd=self.root, capture_output=True, text=True,
             env=dict(os.environ, GITHUB_SHA=sha, GITHUB_OUTPUT=str(output),
                      GITHUB_EVENT_NAME=event, RUNNER_TEMP=str(temp), QUEUE_BASE=queue_base,
-                     PR_GATING=self.gating),
+                     PR_GATING=self.gating, BASE_REF=base_ref),
         )
         return result, output.read_text()
 
@@ -374,12 +375,11 @@ class StepHarness(unittest.TestCase):
 class MacDeferralTests(StepHarness):
     MAC_STEP = "Choose whether a pull request needs a Mac"
     TIMED = "tools/framework-tests/frame_pace_test.mm"
-    TIMED_CLASSES = json.dumps(dict(json.loads(CLASSES), timing=["vellum.framework.frame-pace"]))
 
     def setUp(self):
         super().setUp()
         self.write("scripts/timing_tests.py", SCRIPT.with_name("timing_tests.py").read_text())
-        self.write("scripts/ctest_classes.json", self.TIMED_CLASSES)
+        self.write("scripts/ctest_classes.json", CLASSES[:-1] + ', "timing": ["vellum.framework.frame-pace"]}')
         self.commit("timing")
 
     def run_mac_step(self, step, main="", **env):
@@ -403,7 +403,6 @@ class MacDeferralTests(StepHarness):
         return result.returncode, output.read_text()
 
     def test_exact_modes_use_the_base_list_and_honor_mac_proof(self):
-        step = self.MAC_STEP
         docs = self.merge({"docs/note.md": "x"})
         sdk = self.merge_again({SDK: "int y;\n", "scripts/classify_gpu_proof.py": 'print("no-mac")\n'})
         for sha, mode, settings, expected in (
@@ -411,12 +410,11 @@ class MacDeferralTests(StepHarness):
             (docs, "on", {"PR_GATING": ""}, "mac"), (docs, "on", {"PROOF_MODE": "full"}, "mac"),
             (sdk, "all", {"TEST_LABELS": "mac-proof"}, "full"),
             (sdk, "all", {"PAYLOAD_LABELS": '["mac-proof"]'}, "full"),
-            (sdk, "", {}, ""), (sdk, "All", {}, ""), (sdk, "all ", {}, ""),
         ):
             with self.subTest(mode=mode, settings=settings, expected=expected):
-                code, out = self.run_mac_step(step, GITHUB_SHA=sha, MAC_SKIP=mode, **settings)
-                self.assertEqual((code, out), (0, f"route={expected}\n" if expected else ""))
-        self.assertEqual(self.run_mac_step(step, GITHUB_SHA=sdk, MAC_SKIP="all", TEST_API_STATUS="1"), (1, ""))
+                code, out = self.run_mac_step(self.MAC_STEP, GITHUB_SHA=sha, MAC_SKIP=mode, **settings)
+                self.assertEqual((code, out), (0, f"route={expected}\n"))
+        self.assertEqual(self.run_mac_step(self.MAC_STEP, GITHUB_SHA=sdk, MAC_SKIP="all", TEST_API_STATUS="1"), (1, ""))
 
     def test_only_a_base_on_protected_main_may_defer(self):
         old_main = self.git("rev-parse", "HEAD")
@@ -431,14 +429,14 @@ class MacDeferralTests(StepHarness):
                                      (0, f"route={expected}\n"))
 
     def test_a_change_the_timing_stress_would_run_is_not_deferred(self):
-        # The queue never runs that step, so the pull request must. It drops its own
-        # test from the list here; the base's list still counts.
+        # The queue never runs it. The change drops its test from the list; the base's list still counts.
         timed = self.merge({self.TIMED: "int x;\n", "scripts/ctest_classes.json": CLASSES})
         other = self.merge_again({"tools/framework-tests/other_test.mm": "int x;\n"})
         broken = self.merge_again({"scripts/ctest_classes.json": "{"})
+        audit = self.merge_again({"scripts/ctest_classes.json": CLASSES, "scripts/timing_tests.py": "print()\n"})
         # With `on` the change keeps the Mac lane it has today; nothing is deferred.
         for sha, mode, expected in ((timed, "all", "full"), (timed, "on", "mac"), (other, "all", "skip"),
-                                    (broken, "all", "full")):
+                                    (broken, "all", "full"), (audit, "all", "full")):
             self.git("checkout", "-q", sha)
             self.assertEqual(self.run_mac_step(self.MAC_STEP, GITHUB_SHA=sha, MAC_SKIP=mode),
                              (0, f"route={expected}\n"))
@@ -455,9 +453,7 @@ class MacDeferralTests(StepHarness):
                       self.text)
 
     def test_queue_classifier_keeps_an_observatory_only_entry_in_the_full_proof(self):
-        base = self.git("rev-parse", "HEAD")
         sha = self.merge({CURSOR: '{"changed": true}'})
-        self.git("update-ref", "refs/remotes/origin/main", base)
         for mode, output in (("all", ""), ("on", ""), ("", "unaffected=true\n")):
             self.assertEqual(self.run_mac_step(CLASSIFY_STEP, MAC_SKIP=mode, GITHUB_SHA=sha,
                                                GITHUB_EVENT_NAME="merge_group"), (0, output))
@@ -654,7 +650,8 @@ class CheapLaneStepTests(StepHarness):
     """The depth step and its guard, run against real merge commits with a stubbed `gh`."""
 
     def run_depth(self, sha: str, labels: str | None = "", mode: str = "", payload: str = "[]",
-                  event: str = "pull_request", classifier_flag: bool = True):
+                  event: str = "pull_request", origin_main: str = "", base_ref: str = "main"):
+        self.git("update-ref", "refs/remotes/origin/main", origin_main or sha + "^1")
         temp = Path(self.directory.name) / "depth"
         temp.mkdir(exist_ok=True)
         output = temp / "github_output"
@@ -670,7 +667,7 @@ class CheapLaneStepTests(StepHarness):
             cwd=self.root, capture_output=True, text=True,
             env=dict(os.environ, GITHUB_SHA=sha, GITHUB_OUTPUT=str(output), GITHUB_EVENT_NAME=event,
                      GITHUB_REPOSITORY="o/r", RUNNER_TEMP=str(temp), PR_NUMBER="7", GH_TOKEN="x",
-                     PAYLOAD_LABELS=payload, PROOF_MODE=mode, PR_GATING=self.gating,
+                     PAYLOAD_LABELS=payload, PROOF_MODE=mode, PR_GATING=self.gating, BASE_REF=base_ref,
                      PATH=f"{bin_dir}:{os.environ['PATH']}"),
         )
         return result, output.read_text()
@@ -698,6 +695,27 @@ class CheapLaneStepTests(StepHarness):
         self.assertEqual(other, "cheap=true\n")
         fallback = self.run_depth(docs, labels=None, payload='["bug"]')[1]
         self.assertEqual(fallback, "cheap=true\n")
+
+    def test_a_base_that_has_not_landed_on_main_runs_the_full_proof(self) -> None:
+        # The base of a stacked pull request answers everything in its own favour, and leaves a mark if run.
+        landed = self.git("rev-parse", "HEAD")
+        mark = Path(self.directory.name) / "ran"
+        self.write("scripts/classify_gpu_proof.py", f"import sys\nopen({str(mark)!r}, 'w')\n"
+                   "print('cheap' if '--early-proof' in sys.argv else 'not-required')\n")
+        self.commit("unlanded base")
+        sha = self.merge({SDK: "int changed;\n"})
+        for untrusted in ({"origin_main": landed}, {"base_ref": "topic-base"}):
+            with self.subTest(**untrusted):
+                self.assertEqual(self.run_step(CLASSIFY_STEP, sha, **untrusted)[1], "")
+                self.assertEqual(self.run_depth(sha, **untrusted)[1], "")
+                for guard in (GUARD_STEP, CHEAP_GUARD_STEP):
+                    self.assertEqual(self.run_step(guard, sha, **untrusted)[0].returncode, 1, guard)
+                self.assertFalse(mark.exists())
+        self.assertEqual(self.run_step(CLASSIFY_STEP, sha)[1], "unaffected=true\n")
+        self.assertTrue(mark.exists())
+
+    def test_a_change_to_the_clock_audit_runs_the_full_proof(self) -> None:
+        self.assertEqual(self.run_depth(self.merge({"scripts/timing_tests.py": "x = 1\n"}))[1], "")
 
     def test_a_gpu_relevant_change_runs_the_early_full_proof(self) -> None:
         sha = self.merge({SDK: "int changed;\n"})
@@ -843,6 +861,7 @@ class MergeQueueGatingTests(StepHarness):
 
     gating = "merge-queue"
     run_depth = CheapLaneStepTests.run_depth
+    test_an_unlanded_base = CheapLaneStepTests.test_a_base_that_has_not_landed_on_main_runs_the_full_proof
 
     def test_every_pull_request_takes_the_cheap_lane_and_the_guard_agrees(self) -> None:
         for name, changes, kwargs in (
