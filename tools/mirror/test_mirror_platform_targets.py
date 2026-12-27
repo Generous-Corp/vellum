@@ -327,6 +327,36 @@ class MirrorPlatformTargetTests(unittest.TestCase):
                 foundation = props[("vellum-mirror-foundation", "LINK_LIBRARIES")].split(";")
                 self.assertIn("android", foundation)
                 self.assertIn("log", foundation)
+                self.assertIn("gpu-runtime-device-api",
+                              props[("pulp-render", "LINK_LIBRARIES")])
+
+    def test_android_provider_hides_jni_load_hook(self) -> None:
+        skia_dawn = (REPO / "cmake/VellumSkiaDawn.cmake").read_text(encoding="utf-8")
+        self.assertIn('include("${CMAKE_CURRENT_LIST_DIR}/VellumAndroidProvider.cmake")', skia_dawn)
+        self.assertIn("vellum_android_provider_link_rules(vellum-skia-dawn-provider)", skia_dawn)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "provider.c").write_text("int provider;\n", encoding="utf-8")
+            (root / "CMakeLists.txt").write_text(
+                f'''cmake_minimum_required(VERSION 3.24)
+project(android-provider-probe C)
+set(ANDROID TRUE)
+add_library(provider SHARED provider.c)
+include("{REPO / "cmake/VellumAndroidProvider.cmake"}")
+vellum_android_provider_link_rules(provider)
+get_target_property(options provider LINK_OPTIONS)
+get_target_property(depends provider LINK_DEPENDS)
+message(STATUS "PROVIDER_OPTIONS=${{options}}")
+message(STATUS "PROVIDER_DEPENDS=${{depends}}")
+''', encoding="utf-8")
+            result = subprocess.run(["cmake", "-S", str(root), "-B", str(root / "build")],
+                                    capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = result.stdout + result.stderr
+        self.assertIn("LINKER:--version-script=", output)
+        self.assertIn("skia_dawn_provider.android.version", output)
+        self.assertIn("local: JNI_On*;", (REPO / "cmake/skia_dawn_provider.android.version").read_text(
+            encoding="utf-8"))
 
     def runtime_images_as_installed(self, props, target: str) -> dict[str, str]:
         """The manifest the module generated, read by the installer that ships with it."""

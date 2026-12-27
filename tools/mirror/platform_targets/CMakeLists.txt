@@ -8,6 +8,12 @@ project(MirrorPlatformProbe LANGUAGES C CXX)
 if(PROBE_TARGET_SYSTEM)
     set(CMAKE_SYSTEM_NAME "${PROBE_TARGET_SYSTEM}")
     set(CMAKE_SYSTEM_PROCESSOR "${PROBE_TARGET_PROCESSOR}")
+    if(PROBE_TARGET_SYSTEM STREQUAL "Android")
+        # The probe bootstraps CMake as Linux because a real Android toolchain
+        # is unavailable here. Restore the platform feature variable as well
+        # so Android-only link rules are exercised by the configure probe.
+        set(ANDROID TRUE)
+    endif()
 endif()
 set(CMAKE_INSTALL_LIBDIR lib)
 set(CMAKE_INSTALL_BINDIR bin)
@@ -45,6 +51,9 @@ include("${PROBE_ROOT}/tools/mirror/VellumMirror.cmake")
 set(_report "")
 set(_targets vellum-mirror-foundation vellum-mirror-view-core vellum-mirror-view-script vellum-mirror-canvas
     pulp-view-core pulp-view-script vellum-skia-dawn-provider)
+if(TARGET pulp-render)
+    list(APPEND _targets pulp-render)
+endif()
 # On macOS a unit's installed file comes from its forwarding image target.
 foreach(_unit IN ITEMS view-core view-script canvas)
     if(TARGET vellum-mirror-${_unit}-image)

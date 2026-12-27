@@ -7,6 +7,7 @@ set(VELLUM_SKIA_DIR "" CACHE PATH
 # milestone and the skia-builder digests are written.
 include("${CMAKE_CURRENT_LIST_DIR}/../gpu-runtime/cmake/GpuRuntimeRendererLock.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/VellumSkiaDawnPlatform.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/VellumAndroidProvider.cmake")
 vellum_skia_dawn_platform_key("${CMAKE_SYSTEM_NAME}" "${CMAKE_SYSTEM_PROCESSOR}"
     "${ANDROID_ABI}" _vellum_platform QUIET)
 gpu_runtime_renderer_lock_has_platform("${_vellum_platform}" _vellum_platform_locked)
@@ -420,11 +421,7 @@ elseif(ANDROID)
     target_link_libraries(vellum-skia-dawn-provider PRIVATE vulkan log android)
     # Hide SDL's JNI load hook: the runtime would run it for an app library
     # that depends on this one and defines none.
-    set(_vellum_provider_version_script "${CMAKE_CURRENT_LIST_DIR}/skia_dawn_provider.android.version")
-    target_link_options(vellum-skia-dawn-provider PRIVATE
-        "LINKER:--version-script=${_vellum_provider_version_script}")
-    set_property(TARGET vellum-skia-dawn-provider APPEND PROPERTY LINK_DEPENDS
-        "${_vellum_provider_version_script}")
+    vellum_android_provider_link_rules(vellum-skia-dawn-provider)
 else()
     # The locked Skia archive's fontconfig font manager and its GLX context
     # lookups are undefined in the archive; the provider supplies them.

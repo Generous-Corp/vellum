@@ -32,7 +32,7 @@ def main() -> int:
         (generated / name).mkdir(parents=True, exist_ok=True)
     (generated / "guard/manifest.txt").write_text("", encoding="utf-8")
     sources = {}
-    for target in ("pulp-view-core", "pulp-view-script", "pulp-canvas", "pulp-runtime", "pulp-state"):
+    for target in ("pulp-view-core", "pulp-view-script", "pulp-canvas", "pulp-runtime", "pulp-state", "pulp-render"):
         source = generated / f"{target}.cpp"
         source.write_text("namespace { const int probe = 0; }\n", encoding="utf-8")
         sources[target] = source
@@ -52,14 +52,15 @@ def main() -> int:
         f'set(VELLUM_MIRROR_GPU_GUARD_CONFIG_DIR "{generated}/guard")',
         f'set(VELLUM_MIRROR_GPU_GUARD_MANIFEST "{generated}/guard/manifest.txt")',
         'set(VELLUM_MIRROR_GPU_GUARD_COUNT 0)',
-        'set(VELLUM_MIRROR_UNITS "foundation;state-core;view-core;view-script;canvas")',
+        'set(VELLUM_MIRROR_UNITS "foundation;state-core;view-core;view-script;canvas;render-2d")',
         'set(VELLUM_MIRROR_EXECUTABLES "")',
     ]
     units = {"foundation": ("pulp-runtime", False),
              "state-core": ("pulp-state", False),
              "view-core": ("pulp-view-core", False),
              "view-script": ("pulp-view-script", False),
-             "canvas": ("pulp-canvas", True)}
+             "canvas": ("pulp-canvas", True),
+             "render-2d": ("pulp-render", False)}
     for unit, (target, skia) in units.items():
         ukey = unit.upper().replace("-", "_")
         tkey = target.upper().replace("-", "_")
