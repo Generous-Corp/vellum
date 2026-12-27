@@ -995,6 +995,7 @@ def assert_reuse_wiring(test: unittest.TestCase, text: str) -> None:
     test.assertEqual([name for name, _ in steps[:len(STERILE_VM_LEADING_STEPS)]],
                      list(STERILE_VM_LEADING_STEPS))
     steps = steps[len(STERILE_VM_LEADING_STEPS):]
+    test.assertEqual(steps.pop(1), ("Take the rules from the commit of main decide used", "needs.decide.outputs.main_tip != ''"))
     names = [name for name, _ in steps]
     names = [name for name in names if name != TELEMETRY_STEP]
     reuse = names.index("Reuse an identical-tree proof")

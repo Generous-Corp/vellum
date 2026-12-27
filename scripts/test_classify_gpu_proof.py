@@ -410,8 +410,7 @@ class MacDeferralTests(StepHarness):
         for main, named, expected in ((sha, tip, (0, tip)), (tip, sha, (1, tip)), (tip, "no-commit", (128, tip))):
             self.assertEqual((self.run_mac_step(PIN_STEP, main=main, GITHUB_SHA=sha, MAIN_TIP=named)[0],
                               self.git("rev-parse", "refs/remotes/origin/main")), expected)
-        self.assertRegex(self.text, r"persist-credentials: false\n\n.*\n      - name: " + PIN_STEP + r"\n        if: needs\.decide\."
-                         r"outputs\.main_tip != ''\n        env:\n          MAIN_TIP: \$\{\{ needs\.decide\.outputs\.main_tip \}\}\n")
+        self.assertIn("          MAIN_TIP: ${{ needs.decide.outputs.main_tip }}\n", self.text)
 
     def test_exact_modes_use_the_base_list_and_honor_mac_proof(self):
         docs = self.merge({"docs/note.md": "x"})
