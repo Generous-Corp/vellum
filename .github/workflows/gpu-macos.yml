@@ -265,6 +265,7 @@ jobs:
         shell: bash
         env:
           MAC_SKIP: ${{ vars.VELLUM_PR_MAC_SKIP }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           PROOF_MODE: ${{ vars.VELLUM_PR_GPU_PROOF }}
           PR_GATING: ${{ vars.VELLUM_GPU_PR_GATING }}
           GH_TOKEN: ${{ github.token }}
@@ -277,14 +278,19 @@ jobs:
             *) exit 0 ;;
           esac
           route=mac
+          base="$GITHUB_SHA^1"
           labels="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels" --jq '.[].name')"
           if printf '%s\n' "$labels" | grep -qx mac-proof ||
                printf '%s' "$PAYLOAD_LABELS" | python3 -I -c 'import json,sys; sys.exit("mac-proof" not in json.load(sys.stdin))'; then
             route=full
+          elif [ "$BASE_REF" != main ] ||
+               ! git merge-base --is-ancestor "$base" refs/remotes/origin/main; then
+            # Only main has the queue that runs a deferred proof, and only
+            # main's own rules may defer one.
+            route=full
           elif [ "$MAC_SKIP" = all ]; then
             route=skip
           elif [ "$PROOF_MODE" != full ] && [ "$PR_GATING" = merge-queue ]; then
-            base="$GITHUB_SHA^1"
             classifier="$RUNNER_TEMP/base-mac-classify-gpu-proof.py"
             if git show "$base:scripts/classify_gpu_proof.py" > "$classifier" 2>/dev/null &&
                git diff --name-only -z --no-renames "$base" "$GITHUB_SHA" > "$RUNNER_TEMP/mac-paths" &&
@@ -292,6 +298,17 @@ jobs:
                [ "$verdict" = no-mac ]; then
               route=skip
             fi
+          fi
+          # The queue never runs "Stress the changed timing tests", so a change
+          # that step would stress is not deferred. Any doubt counts as one.
+          if [ "$route" = skip ] && ! {
+               git show "$base:scripts/timing_tests.py" > "$RUNNER_TEMP/base-timing-tests.py" &&
+               git show "$base:scripts/ctest_classes.json" > "$RUNNER_TEMP/base-timing-classes.json" &&
+               git diff --name-only --diff-filter=d -z --no-renames "$base" "$GITHUB_SHA" > "$RUNNER_TEMP/timing-paths" &&
+               timing="$(python3 -I "$RUNNER_TEMP/base-timing-tests.py" select --manifest scripts/ctest_classes.json \
+                 --base-manifest "$RUNNER_TEMP/base-timing-classes.json" --files0-from "$RUNNER_TEMP/timing-paths")" &&
+               [ -z "$timing" ]; }; then
+            route=full
           fi
           printf 'route=%s\n' "$route" >> "$GITHUB_OUTPUT"
 
@@ -499,14 +516,12 @@ jobs:
         run: echo "mode=$MODE" >> "$GITHUB_OUTPUT"
 
       - name: Check out full preserved Vellum history without credentials
-        if: steps.pr-mac.outputs.skip != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: false
 
       - name: Derive the release identity from CMakeLists.txt
-        if: steps.pr-mac.outputs.skip != 'true'
         id: release-identity
         shell: bash
         run: |
@@ -784,14 +799,6 @@ jobs:
           python3 -I tools/provenance/verify_extraction.py \
             --defer-mirror-identity \
             --output "$RUNNER_TEMP/provenance-report.json"
-
-      - name: Check out the deferred pull request merge commit and base
-        if: steps.pr-mac.outputs.skip == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 2
-          persist-credentials: false
 
       # A test whose result depends on how fast the machine runs must be on
       # the manifest's `timing` list, so the stress step below runs it, or

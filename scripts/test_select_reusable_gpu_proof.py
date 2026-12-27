@@ -83,9 +83,10 @@ class FakeGitHub:
     def api(self, path: str):
         self.queries.append(path)
         if "/actions/workflows/gpu-macos.yml/runs?" in path:
-            for required in (f"head_sha={HEAD}", "event=pull_request", "status=success",
-                             "per_page=100"):
+            for required in (f"head_sha={HEAD}", "event=pull_request", "per_page=100"):
                 assert required in path, path
+            # GitHub would drop the failed and unfinished runs that must block reuse.
+            assert "status=" not in path, path
             page = int(re.search(r"[?&]page=(\d+)", path).group(1))
             return {"workflow_runs": self.runs[(page - 1) * 100:page * 100]}
         match = re.search(r"/actions/runs/(\d+)/(jobs|artifacts)\?", path)
@@ -205,10 +206,24 @@ class SelectorTests(unittest.TestCase):
         github.archives[7] = buffer.getvalue()
         self.assert_declines(github, "receipt artifact holds")
 
+    def test_a_newer_run_that_did_not_succeed_blocks_an_older_success(self) -> None:
+        for state in (("completed", "failure"), ("completed", "cancelled"), ("in_progress", None), ("queued", None)):
+            for start in ("2026-11-04T11:00:00Z", "2026-11-04T10:00:00Z"):
+                for run_id in (RUN_ID - 1, RUN_ID + 1):
+                    with self.subTest(state=state, start=start, run_id=run_id):
+                        github = FakeGitHub()
+                        newer = dict(github.runs[0], id=run_id, status=state[0], conclusion=state[1],
+                                     run_started_at=start)
+                        github.runs.append(newer)
+                        self.assert_declines(github, "/".join(map(str, state)))
+                        # Another repository's run on the same commit says nothing about ours.
+                        newer["head_repository"] = {"full_name": "fork/vellum"}
+                        self.assertEqual(github.select(), RUN_ID)
+
     def test_the_newest_matching_run_wins_and_older_failures_do_not_block(self) -> None:
         github = FakeGitHub()
         older = copy.deepcopy(github.runs[0])
-        older.update(id=RUN_ID - 5, conclusion="failure")
+        older.update(id=RUN_ID - 5, conclusion="failure", run_started_at="2026-11-04T09:59:59Z")
         github.runs.insert(0, older)
         self.assertEqual(github.select(), RUN_ID)
 
@@ -925,7 +940,6 @@ CHEAP_ONLY_STEPS = {
     "Prove the cheap lane was allowed": "always() && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap == 'true'",
 }
 DEPTH_STEP = "Choose the pull-request proof depth"
-CLOCK_CHECKOUT = "Check out the deferred pull request merge commit and base"
 CLOCK_STEP = "Check changed tests that read a clock"
 # test_ci_runner_policy.py holds this step to a byte-exact canonical text
 # shared with the release finalizer, so it carries no condition. It only
@@ -996,6 +1010,9 @@ def assert_reuse_wiring(test: unittest.TestCase, text: str) -> None:
     )
     # Checkout, the release identity, the classifier and the proof depth precede the decision.
     test.assertEqual(reuse, 4)
+    # A deferred run checks out too, so the identity needs no guard the tag replay must model.
+    test.assertEqual(steps[:2], [("Check out full preserved Vellum history without credentials", ""),
+                                 ("Derive the release identity from CMakeLists.txt", "")])
     test.assertEqual(names[2], "Classify the change against the base's rules")
     test.assertEqual(names[3], DEPTH_STEP)
     for name, condition in steps[reuse + 1:]:
@@ -1037,9 +1054,6 @@ def assert_reuse_wiring(test: unittest.TestCase, text: str) -> None:
         if name == JOIN_STEP:
             # Joined once per lane: the cheap lane's join, then the full proof's.
             test.assertIn(condition, (f"{CHEAP_ONLY_STEPS['Build the cheap pull-request slice']} && {PR_MAC_GATE}", GPU_GATE), name)
-            continue
-        if name == CLOCK_CHECKOUT:
-            test.assertEqual(condition, "steps.pr-mac.outputs.skip == 'true'", name)
             continue
         if name == CLOCK_STEP:
             test.assertEqual(condition, "github.event_name == 'pull_request' && "

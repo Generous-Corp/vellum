@@ -322,6 +322,7 @@ DECIDE_SKELETON = """\
         shell: bash
         env:
           MAC_SKIP: ${{ vars.VELLUM_PR_MAC_SKIP }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           PROOF_MODE: ${{ vars.VELLUM_PR_GPU_PROOF }}
           PR_GATING: ${{ vars.VELLUM_GPU_PR_GATING }}
           GH_TOKEN: ${{ github.token }}
@@ -3491,18 +3492,32 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertEqual(evaluate_actions_expression(step_if(audit), deferred), "true")
         self.assertEqual(evaluate_actions_expression(step_if(audit),
                          {**deferred, "event_name": "merge_group"}), "")
-        checkout_name = "Check out the deferred pull request merge commit and base"
-        checkout = steps[checkout_name]
-        self.assertLess(list(steps).index(checkout_name), list(steps).index(audit_name))
-        self.assertEqual(evaluate_actions_expression(step_if(checkout), deferred), "true")
-        self.assertEqual(evaluate_actions_expression(step_if(checkout),
-                         {"event_name": "pull_request"}), "")
-        self.assertIn("ref: ${{ github.sha }}", checkout)
-        self.assertIn("fetch-depth: 2", checkout)
+        checkout = steps[DECIDE_STEPS[0]]
+        self.assertLess(list(steps).index(DECIDE_STEPS[0]), list(steps).index(audit_name))
+        self.assertNotIn("        if: ", checkout)
         self.assertIn("persist-credentials: false", checkout)
         self.assertIn('base="$GITHUB_SHA^1"', audit)
         self.assertIn("scripts/timing_tests.py check", audit)
         self.assertNotIn("continue-on-error", audit)
+
+    def test_each_stress_step_runs_before_a_deferred_change_lands(self) -> None:
+        steps = job_step_blocks(workflow_jobs((WORKFLOWS / "gpu-macos.yml").read_text())["gpu-macos-arm64"])
+        contexts = {
+            "queue": {"event_name": "merge_group"},
+            "full": {"event_name": "pull_request"},
+            "deferred": {"event_name": "pull_request", "steps.depth.outputs.cheap": "true"},
+        }
+        # The queue runs the shaping stress for every change it builds. It never runs the
+        # timing stress, so the routing step gives a change that needs it the full proof.
+        for name, runs in (("Stress parallel text shaping in Release", {"queue", "full"}),
+                           ("Stress parallel text shaping with AddressSanitizer", {"queue", "full"}),
+                           ("Stress the changed timing tests", {"full"})):
+            condition = steps[name].split("        if: ", 1)[1].splitlines()[0]
+            self.assertEqual({key for key, context in contexts.items()
+                              if evaluate_actions_expression(condition, context)}, runs, name)
+        depth = steps["Choose the pull-request proof depth"]
+        self.assertIn("        if: github.event_name == 'pull_request' && ", depth)
+        self.assertIn('if [ "${MAC_ROUTE:-}" = full ]; then exit 0; fi', depth)
 
     def test_release_evidence_rejects_a_successful_pull_request(self) -> None:
         jobs = workflow_jobs((WORKFLOWS / "sdk-release.yml").read_text())
@@ -3593,8 +3608,8 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertEqual(list(decide_steps), [MAC_MODE_STEP, *DECIDE_STEPS, ORDER_STEP, PR_MAC_STEP])
         for name in DECIDE_STEPS:
             with self.subTest(step=name):
-                expected = proof_steps[name].replace("        if: steps.pr-mac.outputs.skip != 'true'\n",
-                                                     f"        if: {DECIDE_CHECKOUT_GUARD}\n")
+                expected = proof_steps[name].replace("        uses: actions/checkout@",
+                                                     f"        if: {DECIDE_CHECKOUT_GUARD}\n        uses: actions/checkout@")
                 expected = expected.replace(
                     "(github.event_name == 'pull_request' || github.event_name == 'merge_group')"
                     " && steps.pr-mac.outputs.skip != 'true' && needs.decide.outputs.pr_mac != 'full'",

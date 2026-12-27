@@ -281,7 +281,6 @@ def step_script(text: str, name: str) -> str:
 
 
 CLASSIFY_STEP = "Classify the change against the base's rules"
-DEFERRED_CHECKOUT = "Check out the deferred pull request merge commit and base"
 # Every step that may skip work on a queue run derives its base this way, at
 # this indentation inside the step's script.
 QUEUE_MAIN_BASE = """\
@@ -373,7 +372,22 @@ class StepHarness(unittest.TestCase):
 
 
 class MacDeferralTests(StepHarness):
-    def run_mac_step(self, step, **env):
+    MAC_STEP = "Choose whether a pull request needs a Mac"
+    TIMED = "tools/framework-tests/frame_pace_test.mm"
+    TIMED_CLASSES = json.dumps(dict(json.loads(CLASSES), timing=["vellum.framework.frame-pace"]))
+
+    def setUp(self):
+        super().setUp()
+        self.write("scripts/timing_tests.py", SCRIPT.with_name("timing_tests.py").read_text())
+        self.write("scripts/ctest_classes.json", self.TIMED_CLASSES)
+        self.commit("timing")
+
+    def run_mac_step(self, step, main="", **env):
+        """Run a step with origin/main at ``main``: the merge's first parent, or None for no such ref."""
+        if main is None:
+            self.git("update-ref", "-d", "refs/remotes/origin/main")
+        elif "GITHUB_SHA" in env:
+            self.git("update-ref", "refs/remotes/origin/main", main or env["GITHUB_SHA"] + "^1")
         temp = Path(self.directory.name)
         output = temp / "mac-output"
         output.write_text("")
@@ -384,12 +398,12 @@ class MacDeferralTests(StepHarness):
             ["bash", "-e", "-c", step_script(self.text, step)], cwd=self.root, capture_output=True, text=True,
             env=dict(os.environ, PATH=f"{temp}:{os.environ['PATH']}", GITHUB_OUTPUT=str(output),
                      RUNNER_TEMP=str(temp), TEST_LABELS="", PROOF_MODE="", PR_GATING="merge-queue",
-                     GITHUB_REPOSITORY="owner/repo", PR_NUMBER="1", PAYLOAD_LABELS="[]") | env,
+                     BASE_REF="main", GITHUB_REPOSITORY="owner/repo", PR_NUMBER="1", PAYLOAD_LABELS="[]") | env,
         )
         return result.returncode, output.read_text()
 
     def test_exact_modes_use_the_base_list_and_honor_mac_proof(self):
-        step = "Choose whether a pull request needs a Mac"
+        step = self.MAC_STEP
         docs = self.merge({"docs/note.md": "x"})
         sdk = self.merge_again({SDK: "int y;\n", "scripts/classify_gpu_proof.py": 'print("no-mac")\n'})
         for sha, mode, settings, expected in (
@@ -404,6 +418,28 @@ class MacDeferralTests(StepHarness):
                 self.assertEqual((code, out), (0, f"route={expected}\n" if expected else ""))
         self.assertEqual(self.run_mac_step(step, GITHUB_SHA=sdk, MAC_SKIP="all", TEST_API_STATUS="1"), (1, ""))
 
+    def test_only_a_base_on_protected_main_may_defer(self):
+        old_main = self.git("rev-parse", "HEAD")
+        self.write("scripts/classify_gpu_proof.py", 'print("no-mac")\n')
+        self.commit("a base of its own whose classifier needs no Mac")
+        sha = self.merge({SDK: "int y;\n"})
+        for mode in ("on", "all"):
+            for settings, expected in (({}, "skip"), ({"main": old_main}, "full"), ({"main": None}, "full"),
+                                       ({"BASE_REF": "topic-base"}, "full"), ({"BASE_REF": ""}, "full")):
+                with self.subTest(mode=mode, settings=settings):
+                    self.assertEqual(self.run_mac_step(self.MAC_STEP, GITHUB_SHA=sha, MAC_SKIP=mode, **settings),
+                                     (0, f"route={expected}\n"))
+
+    def test_a_change_the_timing_stress_would_run_is_not_deferred(self):
+        # The queue never runs that step, so the pull request must. It drops its own
+        # test from the list here; the base's list still counts.
+        timed = self.merge({self.TIMED: "int x;\n", "scripts/ctest_classes.json": CLASSES})
+        other = self.merge_again({"tools/framework-tests/other_test.mm": "int x;\n"})
+        broken = self.merge_again({"scripts/ctest_classes.json": "{"})
+        for sha, expected in ((timed, "full"), (other, "skip"), (broken, "full")):
+            self.git("checkout", "-q", sha)
+            self.assertEqual(self.run_mac_step(self.MAC_STEP, GITHUB_SHA=sha, MAC_SKIP="all"),
+                             (0, f"route={expected}\n"))
 
     def test_no_valid_decision_fails_both_required_checks(self):
         step = "Validate the Mac routing decision"
@@ -586,9 +622,6 @@ class WorkflowStepTests(StepHarness):
                   "Re-check the external state a reused proof read",
                   "Agree with the early decision"}
         for name, condition in gpu[start:]:
-            if name == DEFERRED_CHECKOUT:
-                self.assertEqual(condition, "steps.pr-mac.outputs.skip == 'true'")
-                continue
             if name in exempt:
                 continue
             self.assertIn("steps.classify.outputs.unaffected", condition, name)
@@ -889,7 +922,7 @@ class CheapLaneWorkflowTests(unittest.TestCase):
     CHEAP_KEEPS = {
         "Validate the Mac routing decision", "Report deferred Mac proof",
         CLASSIFY_STEP, DEPTH_STEP, "Derive the release identity from CMakeLists.txt",
-        "Check changed tests that read a clock", DEFERRED_CHECKOUT,
+        "Check changed tests that read a clock",
         "Check out full preserved Vellum history without credentials",
         "Reuse an identical-tree proof", "Re-check the external state a reused proof read",
         "Agree with the early decision", "Refuse to build off a Mac",
@@ -919,7 +952,8 @@ class CheapLaneWorkflowTests(unittest.TestCase):
     def test_a_deferred_run_cannot_build_or_emit_receipts(self) -> None:
         steps = self.workflow["jobs"]["gpu-macos-arm64"]["steps"]
         report_steps = {"Validate the Mac routing decision", "Report deferred Mac proof", DEPTH_STEP,
-                        "Check changed tests that read a clock", DEFERRED_CHECKOUT}
+                        "Check changed tests that read a clock", "Derive the release identity from CMakeLists.txt",
+                        "Check out full preserved Vellum history without credentials"}
         for step in steps:
             if step["name"] in report_steps:
                 continue

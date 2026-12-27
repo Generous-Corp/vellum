@@ -45,8 +45,8 @@ def fixture_workflows(failing: str | None = None) -> dict[str, str]:
                            "Resolve the committed Pulp observatory cursor": "observatory-cursor",
                            "Select release platforms": "platforms"}.get(check.step)
                 lines += [f"      - name: {check.step}"]
-                if check.condition:
-                    lines += [f"        if: {check.condition}"]
+                if check.when:
+                    lines += [f"        if: {check.when[0]} == '{check.when[1]}'"]
                 if step_id:
                     lines += [f"        id: {step_id}"]
                 lines += ["        env:", "          SEEN_REF: ${{ github.ref }}", "        run: |",
@@ -305,7 +305,7 @@ class Coverage(unittest.TestCase):
                      for name in {check.workflow for check in pc.CHECKS}}
         pc.validate_replay(workflows)
         for check in pc.CHECKS:
-            if check.condition:
+            if check.when:
                 continue
             step = pc.read_step(workflows[check.workflow], check.job, check.step)
             self.assertIsNone(step.condition, check.step)
@@ -543,23 +543,6 @@ class Reader(unittest.TestCase):
         renderer = pc.read_step(sdk, "finalize-sdk-release",
                                 "Require renderer release eligibility at the release source")
         self.assertIn("--require-release-eligible", renderer.run)
-
-    def test_a_tag_run_cannot_skip_the_step_that_only_a_pull_request_defers(self) -> None:
-        gated = [check for check in pc.CHECKS if check.tag_always]
-        self.assertEqual([check.tag_always for check in gated], ["steps.pr-mac.outputs.skip != 'true'"])
-        workflows = self.real_workflows()
-        gpu = workflows["gpu-macos.yml"]
-        router = pc.read_step(gpu, gated[0].job, "Validate the Mac routing decision")
-        self.assertEqual(router.id, "pr-mac")
-        self.assertTrue(router.condition.startswith("github.event_name == 'pull_request' && "), router.condition)
-        self.assertNotIn("github.event_name", router.condition.partition("&&")[2])
-        gate = f"        if: {gated[0].tag_always}\n"
-        head = f"      - name: {gated[0].step}\n"
-        self.assertEqual(gpu.count(head + gate), 1)
-        for other in ("", "        if: github.event_name == 'pull_request'\n"):
-            changed = gpu.replace(head + gate, head + other)
-            with self.subTest(other=other), self.assertRaisesRegex(pc.PretagError, "condition differ"):
-                pc.validate_replay({**workflows, "gpu-macos.yml": changed})
 
     def test_the_reader_agrees_with_a_yaml_parser(self) -> None:
         try:

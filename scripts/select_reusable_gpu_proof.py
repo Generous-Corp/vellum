@@ -14,6 +14,8 @@ It prints one workflow run ID, and exits 0, only when every one of these holds:
   pull request's head.
 * A completed, successful ``pull_request`` run of this same workflow file, on
   that head, from this repository (never a fork), exists.
+* No newer run of this repository's own on that head failed, was cancelled,
+  is still going, or left its Mac proof to the queue.
 * In that run's latest attempt both proof jobs concluded ``success`` (not
   ``skipped``).
 * That attempt uploaded the tree receipt, and the receipt names this exact
@@ -254,14 +256,14 @@ def check_run(
     raise decline("receipt_missing", f"run {run_id} attempt {attempt} uploaded no tree receipt", candidate=run_id)
 
 
-def successful_runs(api: Api, repository: str, head_sha: str) -> list[dict[str, Any]]:
-    # Only successful runs can qualify, and every page is read, so other runs
-    # on the same head (a fork's, a failed attempt) cannot hide the real one.
+def head_runs(api: Api, repository: str, head_sha: str) -> list[dict[str, Any]]:
+    # Runs of every outcome, because a newer failure must stop reuse of an older
+    # success. Every page is read, so a fork's runs cannot hide the real one.
     runs: list[dict[str, Any]] = []
     for page in range(1, 11):
         response = guarded("list_runs", None, lambda: api(
             f"repos/{repository}/actions/workflows/gpu-macos.yml/runs"
-            f"?event=pull_request&status=success&head_sha={head_sha}"
+            f"?event=pull_request&head_sha={head_sha}"
             f"&per_page=100&page={page}"
         ))
 
@@ -291,7 +293,7 @@ def select(
     on_reason: Callable[[dict[str, Any]], None] | None = None,
 ) -> int:
     try:
-        runs = successful_runs(api, repository, head_sha)
+        runs = head_runs(api, repository, head_sha)
     except OperationFailed as failure:
         if on_reason:
             on_reason(decline_record(failure.candidate, failure.code, failure.operation))
@@ -339,8 +341,11 @@ def select(
             reasons.append(str(reason))
             if on_reason:
                 on_reason(decline_record(reason.candidate, reason.code, reason.operation))
-            if reason.code == "pr_mac_deferred":
-                raise
+            if (run.get("head_repository") or {}).get("full_name") == repository:
+                # Our newest run speaks for this head: an unfinished, failed or
+                # deferred one is never passed over for an older success.
+                accepted = None
+                break
         except OperationFailed as failure:
             # Same outcome as any other unexpected error (the whole selection
             # ends and the caller runs the full proof); the record only keeps

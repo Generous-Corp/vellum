@@ -203,13 +203,13 @@ def deferred_pr_for_group(api: Api, repository: str, queue_run: dict[str, Any]) 
     if not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", head):
         return False
     runs = api(f"repos/{repository}/actions/workflows/{WORKFLOW_FILE}/runs"
-               f"?event=pull_request&status=success&head_sha={head}&per_page=100").get("workflow_runs", [])
+               f"?event=pull_request&head_sha={head}&per_page=100").get("workflow_runs", [])
     if not isinstance(runs, list) or not all(isinstance(run, dict) for run in runs):
         return False
     matching = []
     for run in runs:
         if (run.get("event") != "pull_request" or run.get("head_sha") != head
-                or run.get("path") != WORKFLOW_PATH or run.get("conclusion") != "success"
+                or run.get("path") != WORKFLOW_PATH
                 or (run.get("head_repository") or {}).get("full_name") != repository):
             continue
         started = run.get("run_started_at")
@@ -226,10 +226,7 @@ def deferred_pr_for_group(api: Api, repository: str, queue_run: dict[str, Any]) 
         return False
     run = max(matching, key=lambda item: item[0])[1]
     run_id, attempt = run.get("id"), run.get("run_attempt")
-    if (run.get("event") != "pull_request" or run.get("head_sha") != head
-            or run.get("path") != WORKFLOW_PATH or run.get("conclusion") != "success"
-            or (run.get("head_repository") or {}).get("full_name") != repository
-            or type(run_id) is not int or run_id < 1 or type(attempt) is not int or attempt < 1):
+    if type(run_id) is not int or run_id < 1 or type(attempt) is not int or attempt < 1:
         return False
     jobs = api(f"repos/{repository}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100").get("jobs", [])
     return reported_no_mac(jobs)

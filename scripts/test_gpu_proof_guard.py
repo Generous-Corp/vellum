@@ -134,7 +134,7 @@ class AlarmTests(unittest.TestCase):
         replies = {
             f"repos/{REPO}/git/commits/{group}": {"parents": [{"sha": "c" * 40}, {"sha": head}]},
             f"repos/{REPO}/actions/workflows/{guard.WORKFLOW_FILE}/runs"
-            f"?event=pull_request&status=success&head_sha={head}&per_page=100": {"workflow_runs": [run]},
+            f"?event=pull_request&head_sha={head}&per_page=100": {"workflow_runs": [run]},
             f"repos/{REPO}/actions/runs/2/attempts/3/jobs?per_page=100": {"jobs": [
                 {"name": "gpu-macos-arm64", "steps": [{"name": "Report deferred Mac proof", "conclusion": "success"}]},
             ]},
@@ -157,12 +157,14 @@ class AlarmTests(unittest.TestCase):
         replies = {
             f"repos/{REPO}/git/commits/{group}": {"parents": [{"sha": "c" * 40}, {"sha": head}]},
             f"repos/{REPO}/actions/workflows/{guard.WORKFLOW_FILE}/runs"
-            f"?event=pull_request&status=success&head_sha={head}&per_page=100":
+            f"?event=pull_request&head_sha={head}&per_page=100":
                 {"workflow_runs": [deferred, current]},
             f"repos/{REPO}/actions/runs/2/attempts/1/jobs?per_page=100": {"jobs": [
                 {"name": "gpu-macos-arm64", "steps": [{"name": "Report deferred Mac proof", "conclusion": "success"}]},
             ]},
         }
+        self.assertTrue(guard.deferred_pr_for_group(replies.__getitem__, REPO, queue))
+        deferred["conclusion"] = "failure"  # Another job of a run that deferred its proof failed.
         self.assertTrue(guard.deferred_pr_for_group(replies.__getitem__, REPO, queue))
 
         queue["run_started_at"] = "2026-12-27T02:30:00Z"
