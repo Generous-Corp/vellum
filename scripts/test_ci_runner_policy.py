@@ -217,6 +217,8 @@ DECIDE_OUTPUTS = (
 )
 # The steps decide copies from gpu-macos-arm64, byte for byte, so its answer
 # is the answer the proof job itself reaches.
+MAC_MODE_STEP = "Check the exact Mac deferral mode"
+DECIDE_CHECKOUT_GUARD = "vars.VELLUM_GPU_PREDECIDE == 'on' || steps.mac-mode.outputs.active == 'true'"
 DECIDE_STEPS = (
     "Check out full preserved Vellum history without credentials",
     "Classify the change against the base's rules",
@@ -270,14 +272,24 @@ DECIDE_SKELETON = """\
     outputs:
 """ + DECIDE_OUTPUTS + """
     steps:
+      - name: """ + MAC_MODE_STEP + """
+        id: mac-mode
+        shell: bash
+        env:
+          MAC_SKIP: ${{ vars.VELLUM_PR_MAC_SKIP }}
+        run: |
+          case "$MAC_SKIP" in
+            on|all) echo "active=true" >> "$GITHUB_OUTPUT" ;;
+          esac
       - name: Check out full preserved Vellum history without credentials
+        if: """ + DECIDE_CHECKOUT_GUARD + """
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: false
       - name: Classify the change against the base's rules
         id: classify
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') && (""" + DECIDE_CHECKOUT_GUARD + """)
         timeout-minutes: 5
         shell: bash
         env:
@@ -304,7 +316,7 @@ DECIDE_SKELETON = """\
 """ + ORDER_RUN + """\
       - name: Choose whether a pull request needs a Mac
         id: mac
-        if: """ + MAC_SKIP_ACTIVE + """
+        if: """ + FIRST_PARTY_PR + """ && steps.mac-mode.outputs.active == 'true'
         timeout-minutes: 5
         shell: bash
         env:
@@ -356,8 +368,8 @@ def evaluate_actions_expression(expression: str, context: dict[str, str]) -> str
 
     Strings, `github.event_name`, `vars.NAME` and `needs.JOB.outputs.NAME`
     (unset reads as ''), `==`, `!=`, `&&`, `||`, parentheses and `contains` of
-    two strings (case-insensitive), with the
-    documented semantics: `a && b` is `a` when `a` is falsy, else `b`;
+    two strings, with case-insensitive string comparisons and the documented
+    semantics: `a && b` is `a` when `a` is falsy, else `b`;
     `a || b` is `a` when `a` is truthy, else `b`; the empty string is falsy;
     `==` and `!=` yield 'true' or ''.
     """
@@ -403,7 +415,7 @@ def evaluate_actions_expression(expression: str, context: dict[str, str]) -> str
         left = primary()
         while peek() in ("==", "!="):
             equal = take() == "=="
-            left = "true" if (left == primary()) == equal else ""
+            left = "true" if (left.lower() == primary().lower()) == equal else ""
         return left
 
     def conjunction() -> str:
@@ -3267,13 +3279,14 @@ class RunnerPolicyTests(unittest.TestCase):
                         context)
                     # Unset, shadow, and a failed or skipped in-VM journey: the
                     # Mac the job selected before this switch existed.
-                    for value in ("", "false", "success", "True"):
+                    for value in ("", "false", "success"):
                         self.assertEqual(evaluate_actions_expression(
                             sterile_expression, {**context, reported: value}), before)
                     self.assertNotEqual(before, '["ubuntu-24.04"]')
                     # Only a passing proof-VM journey moves it to the report runner.
-                    self.assertEqual(evaluate_actions_expression(
-                        sterile_expression, {**context, reported: "true"}), '["ubuntu-24.04"]')
+                    for value in ("true", "True"):
+                        self.assertEqual(evaluate_actions_expression(
+                            sterile_expression, {**context, reported: value}), '["ubuntu-24.04"]')
         # Control: without the output, the selector is the GPU one (no local
         # sterile class), so the comparison above is not vacuous.
         self.assertEqual(evaluate_actions_expression(sterile_expression, {"event_name": "push"}),
@@ -3362,12 +3375,12 @@ class RunnerPolicyTests(unittest.TestCase):
                 context = {"event_name": event, **variables}
                 fleet = evaluate_actions_expression(FLEET_EXPRESSION, context)
                 with self.subTest(event=event, variables=sorted(variables)):
-                    # Unset, or anything but exactly `on`: today's selector,
-                    # whatever decide's outputs say.
-                    for off in ({}, {switch: ""}, {switch: "off"}, {switch: "On"}, {switch: "true"}):
+                    # With early predecision off, its outputs cannot move the job.
+                    for off in ({}, {switch: ""}, {switch: "off"}, {switch: "true"}):
                         for answer in (*building, *reporting):
                             self.assertEqual(
-                                evaluate_actions_expression(expression, {**context, **off, **answer}),
+                                evaluate_actions_expression(expression, {**context, **off, **answer,
+                                                                         "needs.decide.result": "success"}),
                                 fleet)
                     on = {**context, switch: "on", "needs.decide.result": "success"}
                     # A decide that set an output but did not succeed routes nothing.
@@ -3400,16 +3413,72 @@ class RunnerPolicyTests(unittest.TestCase):
                            ("push", "refs/heads/main"), ("push", "refs/tags/v1"),
                            ("schedule", "refs/heads/main"), ("workflow_dispatch", "refs/heads/main")):
             for repo in ("owner/repo", "fork/repo"):
-                for mode in ("", "other", "on", "all"):
+                for mode in ("", "other", "on", "all", "ON", "ALL", "aLl"):
                     with self.subTest(event=event, ref=ref, repo=repo, mode=mode):
                         context = {"event_name": event, "github.ref": ref, "github.repository": "owner/repo",
                                    "github.event.pull_request.head.repo.full_name": repo,
                                    "vars.VELLUM_PR_MAC_SKIP": mode, "needs.decide.result": "success",
-                                   "needs.decide.outputs.pr_mac": "skip"}
+                                   "steps.mac-mode.outputs.active": "true" if mode in ("on", "all") else "",
+                                   "needs.decide.outputs.pr_mac": "skip" if mode in ("on", "all") else ""}
                         enabled = event == "pull_request" and repo == "owner/repo" and mode in ("on", "all")
                         self.assertEqual(bool(evaluate_actions_expression(route, context)), enabled)
                         expected = '["ubuntu-24.04"]' if enabled else '["macos-15"]'
                         self.assertEqual(evaluate_actions_expression(runner, context), expected)
+
+    def test_mac_deferral_mode_must_match_case_before_checkout(self) -> None:
+        jobs = workflow_jobs((WORKFLOWS / "gpu-macos.yml").read_text())
+        steps = job_step_blocks(jobs["decide"])
+        flags = {"event_name": "pull_request", "github.repository": "owner/repo",
+                 "github.event.pull_request.head.repo.full_name": "owner/repo",
+                 "vars.VELLUM_PR_MAC_SKIP": "ALL"}
+        decide_if = next(line[8:] for line in jobs["decide"].splitlines()
+                         if line.startswith("    if: "))
+        self.assertEqual(evaluate_actions_expression(decide_if, flags), "true")
+        self.assertEqual(evaluate_actions_expression("'on' != 'ON'", flags), "")
+        self.assertEqual(next(iter(steps)), MAC_MODE_STEP)
+        mode = steps[MAC_MODE_STEP].split("        run: |\n", 1)[1]
+        guard = steps[DECIDE_STEPS[0]].split("        if: ", 1)[1].splitlines()[0]
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "output"
+            for value in ("", "on", "all", "ON", "ALL", "aLl", "other"):
+                with self.subTest(value=value):
+                    output.write_text("")
+                    subprocess.run(["bash", "-e", "-c", textwrap.dedent(mode)], check=True,
+                                   env={**os.environ, "MAC_SKIP": value,
+                                        "GITHUB_OUTPUT": str(output)})
+                    active = "true" if value in ("on", "all") else ""
+                    self.assertEqual(output.read_text(), "active=true\n" if active else "")
+                    for predecide in ("", "on"):
+                        context = {**flags, "vars.VELLUM_GPU_PREDECIDE": predecide,
+                                   "steps.mac-mode.outputs.active": active}
+                        self.assertEqual(bool(evaluate_actions_expression(guard, context)),
+                                         bool(predecide or active))
+
+    def test_deferred_pr_audits_changed_test_clocks_in_the_required_job(self) -> None:
+        jobs = workflow_jobs((WORKFLOWS / "gpu-macos.yml").read_text())
+        steps = job_step_blocks(jobs["gpu-macos-arm64"])
+        def step_if(step: str) -> str:
+            return step.split("        if: ", 1)[1].splitlines()[0]
+
+        audit_name = "Check changed tests that read a clock"
+        audit = steps[audit_name]
+        deferred = {"event_name": "pull_request", "steps.pr-mac.outputs.skip": "true",
+                    "steps.classify.outputs.unaffected": "true"}
+        self.assertEqual(evaluate_actions_expression(step_if(audit), deferred), "true")
+        self.assertEqual(evaluate_actions_expression(step_if(audit),
+                         {**deferred, "event_name": "merge_group"}), "")
+        checkout_name = "Check out the deferred pull request merge commit and base"
+        checkout = steps[checkout_name]
+        self.assertLess(list(steps).index(checkout_name), list(steps).index(audit_name))
+        self.assertEqual(evaluate_actions_expression(step_if(checkout), deferred), "true")
+        self.assertEqual(evaluate_actions_expression(step_if(checkout),
+                         {"event_name": "pull_request"}), "")
+        self.assertIn("ref: ${{ github.sha }}", checkout)
+        self.assertIn("fetch-depth: 2", checkout)
+        self.assertIn("persist-credentials: false", checkout)
+        self.assertIn('base="$GITHUB_SHA^1"', audit)
+        self.assertIn("scripts/timing_tests.py check", audit)
+        self.assertNotIn("continue-on-error", audit)
 
     def test_release_evidence_rejects_a_successful_pull_request(self) -> None:
         jobs = workflow_jobs((WORKFLOWS / "sdk-release.yml").read_text())
@@ -3445,7 +3514,8 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertLess(names.index(AGREE_STEP), names.index("Size builds to this runner"))
         block = steps[AGREE_STEP]
         self.assertIn("        if: needs.decide.result == 'success' && steps.pr-mac.outputs.skip != 'true' "
-                      "&& needs.decide.outputs.pr_mac != 'full'\n", block)
+                      "&& needs.decide.outputs.pr_mac != 'full' && (vars.VELLUM_GPU_PREDECIDE == 'on' "
+                      "|| needs.decide.outputs.pr_mac != '')\n", block)
         # The backstop: whatever routed the job, it builds only on a Mac.
         self.assertEqual(names.index(OFF_MAC_STEP), names.index(AGREE_STEP) + 1)
         self.assertIn("        if: runner.os != 'macOS' && steps.classify.outputs.unaffected != 'true' "
@@ -3496,14 +3566,16 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertNotIn("write", decide)
         decide_steps = job_step_blocks(decide)
         proof_steps = job_step_blocks(jobs["gpu-macos-arm64"])
-        self.assertEqual(list(decide_steps), [*DECIDE_STEPS, ORDER_STEP, PR_MAC_STEP])
+        self.assertEqual(list(decide_steps), [MAC_MODE_STEP, *DECIDE_STEPS, ORDER_STEP, PR_MAC_STEP])
         for name in DECIDE_STEPS:
             with self.subTest(step=name):
-                expected = proof_steps[name].replace("        if: steps.pr-mac.outputs.skip != 'true'\n", "")
+                expected = proof_steps[name].replace("        if: steps.pr-mac.outputs.skip != 'true'\n",
+                                                     f"        if: {DECIDE_CHECKOUT_GUARD}\n")
                 expected = expected.replace(
                     "(github.event_name == 'pull_request' || github.event_name == 'merge_group')"
                     " && steps.pr-mac.outputs.skip != 'true' && needs.decide.outputs.pr_mac != 'full'",
-                    "github.event_name == 'pull_request' || github.event_name == 'merge_group'")
+                    "(github.event_name == 'pull_request' || github.event_name == 'merge_group')"
+                    f" && ({DECIDE_CHECKOUT_GUARD})")
                 self.assertEqual(decide_steps[name], expected)
         # A hung API read fails its step, not the job's timeout.
         for name in DECIDE_STEPS[1:]:

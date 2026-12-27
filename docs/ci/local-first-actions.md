@@ -338,6 +338,8 @@ With `on`, the skip is limited to the closed list in `scripts/classify_gpu_proof
 and requires `VELLUM_GPU_PR_GATING=merge-queue` with `VELLUM_PR_GPU_PROOF` other
 than `full`. Add the `mac-proof` label and rerun the workflow to run the full
 Mac proof on that pull request. Forks keep their existing runner policy.
+The values `on` and `all` are case-sensitive. The required `gpu-macos-arm64`
+check still audits changed tests that read a clock when it reports from Linux.
 
 The merge queue runs the full proof on the merged tree after a deferred run.
 A Mac-only fault can first surface in the queue and eject its merge group.

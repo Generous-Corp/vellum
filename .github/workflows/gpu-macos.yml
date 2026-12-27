@@ -113,7 +113,20 @@ jobs:
       unaffected: ${{ steps.classify.outputs.unaffected }}
       reused_run: ${{ steps.reuse.outputs.run_id }}
     steps:
+      # Actions can schedule decide for a case variant. Check the raw value
+      # before checkout or classification.
+      - name: Check the exact Mac deferral mode
+        id: mac-mode
+        shell: bash
+        env:
+          MAC_SKIP: ${{ vars.VELLUM_PR_MAC_SKIP }}
+        run: |
+          case "$MAC_SKIP" in
+            on|all) echo "active=true" >> "$GITHUB_OUTPUT" ;;
+          esac
+
       - name: Check out full preserved Vellum history without credentials
+        if: vars.VELLUM_GPU_PREDECIDE == 'on' || steps.mac-mode.outputs.active == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
@@ -121,7 +134,7 @@ jobs:
 
       - name: Classify the change against the base's rules
         id: classify
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') && (vars.VELLUM_GPU_PREDECIDE == 'on' || steps.mac-mode.outputs.active == 'true')
         timeout-minutes: 5
         shell: bash
         env:
@@ -246,7 +259,7 @@ jobs:
 
       - name: Choose whether a pull request needs a Mac
         id: mac
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (vars.VELLUM_PR_MAC_SKIP == 'on' || vars.VELLUM_PR_MAC_SKIP == 'all')
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && steps.mac-mode.outputs.active == 'true'
         timeout-minutes: 5
         shell: bash
         env:
@@ -733,7 +746,7 @@ jobs:
       # between can turn a build into a reuse on the usual Mac, or select a
       # newer proof of the same tree, and both are valid reports.
       - name: Agree with the early decision
-        if: needs.decide.result == 'success' && steps.pr-mac.outputs.skip != 'true' && needs.decide.outputs.pr_mac != 'full'
+        if: needs.decide.result == 'success' && steps.pr-mac.outputs.skip != 'true' && needs.decide.outputs.pr_mac != 'full' && (vars.VELLUM_GPU_PREDECIDE == 'on' || needs.decide.outputs.pr_mac != '')
         shell: bash
         env:
           DECIDED_UNAFFECTED: ${{ needs.decide.outputs.unaffected }}
@@ -771,15 +784,23 @@ jobs:
             --defer-mirror-identity \
             --output "$RUNNER_TEMP/provenance-report.json"
 
+      - name: Check out the deferred pull request merge commit and base
+        if: steps.pr-mac.outputs.skip == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+
       # A test whose result depends on how fast the machine runs must be on
       # the manifest's `timing` list, so the stress step below runs it, or
       # say in its source why the clock it reads cannot change its result.
       # The base's timing list counts too, so a pull request cannot drop its
       # own test from it. See scripts/timing_tests.py. The check reads only
-      # the change and the manifests, so it runs in the cheap lane too and
-      # every pull request meets it.
+      # the change and the manifests, so it also runs in the cheap lane and
+      # when the Mac proof is deferred.
       - name: Check changed tests that read a clock
-        if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == '' && github.event_name == 'pull_request' && steps.pr-mac.outputs.skip != 'true'
+        if: github.event_name == 'pull_request' && (steps.pr-mac.outputs.skip == 'true' || (steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''))
         timeout-minutes: 5
         run: |
           set -uo pipefail

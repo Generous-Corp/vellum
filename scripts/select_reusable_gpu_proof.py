@@ -158,7 +158,7 @@ def started_at(value: Any) -> datetime:
 
 def check_run(
     run: dict[str, Any], *, repository: str, head_sha: str, tree: str,
-    api: Api, download: Download, now: Clock,
+    api: Api, download: Download, age: timedelta,
 ) -> int:
     run_id = run.get("id")
     attempt = run.get("run_attempt")
@@ -166,10 +166,6 @@ def check_run(
         raise decline("invalid_run_id", "run has an invalid ID", candidate=run_id if type(run_id) is int else None)
     if not positive_int(attempt):
         raise decline("invalid_attempt", f"run {run_id} has an invalid attempt", candidate=run_id)
-    try:
-        age = now() - started_at(run.get("run_started_at"))
-    except Decline as reason:
-        raise decline(reason.code, reason.detail, candidate=run_id) from reason
     if not timedelta(0) <= age <= MAX_AGE:
         raise decline("age_out_of_range", f"run {run_id} started {age} ago, outside {MAX_AGE}", candidate=run_id)
     if run.get("event") != "pull_request":
@@ -311,20 +307,34 @@ def select(
         if on_reason:
             on_reason(decline_record(None, reason.code))
         raise reason
-    # Newest first: a later attempt or push of the same head is the one that
-    # describes the current merge ref.
-    for run in sorted(
-        runs, key=lambda value: value.get("id") if positive_int(value.get("id")) else 0,
-        reverse=True,
-    ):
+    # A rerun keeps its ID. Compare the start of each run's latest attempt.
+    dated_runs = []
+    for run in runs:
+        try:
+            started = started_at(run.get("run_started_at"))
+        except (Decline, ValueError) as error:
+            candidate = run.get("id")
+            if not positive_int(candidate):
+                candidate = None
+            if on_reason:
+                on_reason(decline_record(candidate, "invalid_start_time"))
+            raise decline("invalid_start_time", str(error), candidate=candidate) from error
+        dated_runs.append((started, run))
+
+    checked_at = now()
+    accepted: tuple[datetime, int] | None = None
+    for started, run in sorted(dated_runs, key=lambda item: item[0], reverse=True):
+        # GitHub reports seconds. A deferred attempt in the same second
+        # must also block reuse.
+        if accepted is not None and started < accepted[0]:
+            break
         try:
             run_id = check_run(
                 run, repository=repository, head_sha=head_sha, tree=tree,
-                api=api, download=download, now=now,
+                api=api, download=download, age=checked_at - started,
             )
-            if on_reason:
-                on_reason({"candidate": run_id, "decision": "accept", "reason_code": "reused"})
-            return run_id
+            if accepted is None:
+                accepted = started, run_id
         except Decline as reason:
             reasons.append(str(reason))
             if on_reason:
@@ -339,6 +349,11 @@ def select(
                 on_reason(decline_record(failure.candidate, failure.code, failure.operation))
             failure.recorded = True
             raise
+    if accepted is not None:
+        run_id = accepted[1]
+        if on_reason:
+            on_reason({"candidate": run_id, "decision": "accept", "reason_code": "reused"})
+        return run_id
     raise decline("no_reusable_proof", "; ".join(reasons) or f"no pull_request run on {head_sha}")
 
 

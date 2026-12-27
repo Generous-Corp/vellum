@@ -129,6 +129,18 @@ class SelectorTests(unittest.TestCase):
         self.assert_declines(github, "deferred Mac proof")
         self.assertFalse(any("/artifacts?" in query for query in github.queries))
 
+    def test_a_later_deferred_rerun_blocks_a_higher_run_id(self) -> None:
+        for start in ("2026-11-04T10:01:00Z", "2026-11-04T10:00:00Z"):
+            with self.subTest(start=start):
+                github = FakeGitHub()
+                rerun = RUN_ID - 1
+                github.runs.append(dict(github.runs[0], id=rerun, run_attempt=3,
+                                        run_started_at=start))
+                github.jobs[rerun] = [dict(job, run_attempt=3, steps=[
+                    {"name": "Report deferred Mac proof", "conclusion": "success"},
+                ]) for job in github.jobs[RUN_ID]]
+                self.assert_declines(github, "deferred Mac proof")
+
     def test_telemetry_records_acceptance_and_each_declined_candidate(self) -> None:
         accepted = []
         self.assertEqual(FakeGitHub().select(accepted.append), RUN_ID)
@@ -913,6 +925,7 @@ CHEAP_ONLY_STEPS = {
     "Prove the cheap lane was allowed": "always() && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap == 'true'",
 }
 DEPTH_STEP = "Choose the pull-request proof depth"
+CLOCK_CHECKOUT = "Check out the deferred pull request merge commit and base"
 CLOCK_STEP = "Check changed tests that read a clock"
 # test_ci_runner_policy.py holds this step to a byte-exact canonical text
 # shared with the release finalizer, so it carries no condition. It only
@@ -1007,7 +1020,8 @@ def assert_reuse_wiring(test: unittest.TestCase, text: str) -> None:
         if name == AGREE_STEP:
             # Compares the early decision with this job's; it proves nothing.
             test.assertEqual(condition, f"needs.decide.result == 'success' && {PR_MAC_GATE} "
-                             "&& needs.decide.outputs.pr_mac != 'full'", name)
+                             "&& needs.decide.outputs.pr_mac != 'full' && (vars.VELLUM_GPU_PREDECIDE == 'on' "
+                             "|| needs.decide.outputs.pr_mac != '')", name)
             continue
         if name in SKIP_RECEIPT_STEPS:
             test.assertEqual(condition, SKIP_RECEIPT_IF, name)
@@ -1024,9 +1038,12 @@ def assert_reuse_wiring(test: unittest.TestCase, text: str) -> None:
             # Joined once per lane: the cheap lane's join, then the full proof's.
             test.assertIn(condition, (f"{CHEAP_ONLY_STEPS['Build the cheap pull-request slice']} && {PR_MAC_GATE}", GPU_GATE), name)
             continue
+        if name == CLOCK_CHECKOUT:
+            test.assertEqual(condition, "steps.pr-mac.outputs.skip == 'true'", name)
+            continue
         if name == CLOCK_STEP:
-            # Pull requests only, cheap lane included, so every one meets the clock policy.
-            test.assertEqual(condition, f"{CHEAP_KEPT_GATE} && github.event_name == 'pull_request' && {PR_MAC_GATE}", name)
+            test.assertEqual(condition, "github.event_name == 'pull_request' && "
+                             f"(steps.pr-mac.outputs.skip == 'true' || ({CHEAP_KEPT_GATE}))", name)
             continue
         if name in CHEAP_KEPT_STEPS:
             test.assertEqual(condition, f"{CHEAP_KEPT_GATE} && {PR_MAC_GATE}", name)

@@ -281,6 +281,7 @@ def step_script(text: str, name: str) -> str:
 
 
 CLASSIFY_STEP = "Classify the change against the base's rules"
+DEFERRED_CHECKOUT = "Check out the deferred pull request merge commit and base"
 # Every step that may skip work on a queue run derives its base this way, at
 # this indentation inside the step's script.
 QUEUE_MAIN_BASE = """\
@@ -585,6 +586,9 @@ class WorkflowStepTests(StepHarness):
                   "Re-check the external state a reused proof read",
                   "Agree with the early decision"}
         for name, condition in gpu[start:]:
+            if name == DEFERRED_CHECKOUT:
+                self.assertEqual(condition, "steps.pr-mac.outputs.skip == 'true'")
+                continue
             if name in exempt:
                 continue
             self.assertIn("steps.classify.outputs.unaffected", condition, name)
@@ -596,7 +600,8 @@ class WorkflowStepTests(StepHarness):
     def test_the_steps_run_only_where_the_workflow_says(self) -> None:
         self.assertIn(
             f"      - name: {CLASSIFY_STEP}\n        id: classify\n"
-            "        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'\n",
+            "        if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') "
+            "&& steps.pr-mac.outputs.skip != 'true' && needs.decide.outputs.pr_mac != 'full'\n",
             self.text,
         )
         self.assertIn(
@@ -884,7 +889,7 @@ class CheapLaneWorkflowTests(unittest.TestCase):
     CHEAP_KEEPS = {
         "Validate the Mac routing decision", "Report deferred Mac proof",
         CLASSIFY_STEP, DEPTH_STEP, "Derive the release identity from CMakeLists.txt",
-        "Check changed tests that read a clock",
+        "Check changed tests that read a clock", DEFERRED_CHECKOUT,
         "Check out full preserved Vellum history without credentials",
         "Reuse an identical-tree proof", "Re-check the external state a reused proof read",
         "Agree with the early decision", "Refuse to build off a Mac",
@@ -913,7 +918,8 @@ class CheapLaneWorkflowTests(unittest.TestCase):
 
     def test_a_deferred_run_cannot_build_or_emit_receipts(self) -> None:
         steps = self.workflow["jobs"]["gpu-macos-arm64"]["steps"]
-        report_steps = {"Validate the Mac routing decision", "Report deferred Mac proof", DEPTH_STEP}
+        report_steps = {"Validate the Mac routing decision", "Report deferred Mac proof", DEPTH_STEP,
+                        "Check changed tests that read a clock", DEFERRED_CHECKOUT}
         for step in steps:
             if step["name"] in report_steps:
                 continue
