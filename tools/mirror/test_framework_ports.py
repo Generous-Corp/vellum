@@ -823,20 +823,22 @@ class PlatformScopeTest(unittest.TestCase):
         rows, errors = fp.load(HERE.parents[1])
         self.assertEqual(errors, [])
         prior_scopes = {
-            "file_drag.cpp": {"macos-arm64", "linux-arm64", "linux-x64", "windows-x64"},
-            "file_drag_stub.cpp": {"macos-arm64", "linux-arm64", "linux-x64", "windows-x64"},
-            "main_thread.cpp": {"macos-arm64", "linux-arm64", "linux-x64", "windows-x64"},
-            "popup_window_stub.cpp": {"macos-arm64", "linux-arm64", "linux-x64", "windows-x64"},
+            "file_drag.cpp": {"macos-arm64", "linux-x64", "windows-x64"},
+            "file_drag_stub.cpp": {"macos-arm64", "linux-x64", "windows-x64"},
+            "main_thread.cpp": {"macos-arm64", "linux-x64", "windows-x64"},
+            "popup_window_stub.cpp": {"macos-arm64", "linux-x64", "windows-x64"},
         }
         for name, prior_scope in prior_scopes.items():
             with self.subTest(name=name):
                 path = f"framework/core/platform/src/{name}"
                 history = [row for row in rows if row["framework_path"] == path
                            and not (IOS | ANDROID) & set(row.get("platforms", ()))]
-                _, _, prior_scopes_by_path, errors = fp.replay_scoped(history[:-1], set())
-                self.assertEqual(errors, [])
-                self.assertEqual(prior_scopes_by_path.get(path), prior_scope)
-                self.assertEqual(history[-1]["change"], "scoped")
+                # Linux ARM64 and then Windows ARM64 each extended the scope by one platform.
+                for back, expected in ((2, prior_scope), (1, prior_scope | {"linux-arm64"})):
+                    _, _, scopes_by_path, errors = fp.replay_scoped(history[:-back], set())
+                    self.assertEqual(errors, [])
+                    self.assertEqual(scopes_by_path.get(path), expected)
+                    self.assertEqual(history[-back]["change"], "scoped")
 
     def test_plugin_instance_hooks_are_compiled_where_pulp_compiles_them(self) -> None:
         # Pulp's core/runtime/CMakeLists.txt adds plugin_instance_hooks.cpp to
