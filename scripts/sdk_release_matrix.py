@@ -59,8 +59,8 @@ ANDROID_RELEASE_LEGS = (
 # cli/tests/test_gpu_mirror_validation.py holds the two equal. Whether a leg is
 # enabled is read from the tagged commit's table, never from this copy.
 DESKTOP_RELEASE_LEGS = {
-    "linux-x64": {"enabled": False, "runner": "ubuntu-24.04"},
-    "linux-arm64": {"enabled": False, "runner": "ubuntu-24.04-arm"},
+    "linux-x64": {"enabled": True, "runner": "ubuntu-24.04"},
+    "linux-arm64": {"enabled": True, "runner": "ubuntu-24.04-arm"},
     "windows-x64": {"enabled": False, "runner": "windows-2022"},
     "windows-arm64": {"enabled": False, "runner": "windows-11-arm"},
 }
@@ -517,7 +517,11 @@ def archives(version: str, platform: str) -> tuple[str, ...]:
 
 def sdk_assets(version: str, platform: str) -> tuple[str, ...]:
     sdk = archives(version, platform)[0]
-    return (sdk, sdk.removesuffix(".tar.gz") + "-provider.dSYM.zip") if platform.startswith("darwin-") else (sdk,)
+    if platform.startswith("darwin-"):
+        return sdk, sdk.removesuffix(".tar.gz") + "-provider.dSYM.zip"
+    if platform in ANDROID_PLATFORMS:
+        return sdk, sdk.removesuffix(".tar.gz") + "-symbols.zip"
+    return (sdk,)
 
 
 def validate_provider_dwarf(provider: Path, dwarf: Path, output=None) -> None:
@@ -546,7 +550,14 @@ def validate_provider_dwarf(provider: Path, dwarf: Path, output=None) -> None:
 
 
 def validate_provider_sidecar(archive: Path, sidecar: Path) -> dict:
-    """Validate the sidecar against the provider in the SDK checked by this job."""
+    """Validate the debug sidecar against the libraries of the SDK checked by this job."""
+    android = next((platform for platform in ANDROID_PLATFORMS
+                    if archive.name.endswith(f"-{platform}.tar.gz")), None)
+    if android:
+        from sdk_android_binaries import validate_symbols_archive
+        validate_symbols_archive(archive, sidecar, android)
+        return {"schema": "vellum.provider-debug.v1", "sdk_sha256": checksum_line(archive).split()[0],
+                "sidecar": sidecar.name, "sha256": checksum_line(sidecar).split()[0]}
     with tempfile.TemporaryDirectory(prefix="vellum-provider-debug-") as temporary:
         root = Path(temporary)
         with tarfile.open(archive, "r:gz") as sdk:

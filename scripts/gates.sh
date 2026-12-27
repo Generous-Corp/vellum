@@ -738,7 +738,7 @@ check_release_rehearsal() {
 # part of themselves on Linux. Pull requests take no Mac, so without this a
 # failure in that part first shows in the merge queue. Each runs when the change
 # touches a file it reads. The other such tests run in the product-quality lane.
-PLATFORM_SELECTION_RE='^(CMakeLists\.txt|(apps/gpu-adapter-probe|apps/gpu-native|graphics|graphics/tests)/CMakeLists\.txt|cmake/[^/]*[Ss]kia_?[Dd]awn[^/]*|gpu-runtime/.*|scripts/framework_test_architecture/.*|scripts/test_skia_dawn_[^/]*\.cmake|tools/framework-tests/.*|tools/mirror/VellumMirror\.cmake)$'
+PLATFORM_SELECTION_RE='^(CMakeLists\.txt|(apps/gpu-adapter-probe|apps/gpu-native|graphics|graphics/tests)/CMakeLists\.txt|cmake/[^/]*[Ss]kia_?[Dd]awn[^/]*|cmake/VellumIosStaticProvider\.cmake|gpu-runtime/.*|scripts/framework_test_architecture/.*|scripts/test_skia_dawn_[^/]*\.cmake|tools/framework-tests/.*|tools/mirror/VellumMirror\.cmake)$'
 MIRROR_MAC_RE='^(cmake/.*|gpu-runtime/.*|graphics/CMakeLists\.txt|integrations/.*|provenance/framework/platforms/.*|tools/framework-tests/.*|tools/mirror/.*|tools/provenance/mirror_edge_patterns\.json)$'
 DRACO_RE='^(CMakeLists\.txt|DEPENDENCIES\.md|provenance/third-party-lock\.json|tools/draco/.*)$'
 
