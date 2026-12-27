@@ -35,11 +35,17 @@ set(_config_args)
 if(DEFINED TEST_CONFIG AND NOT TEST_CONFIG STREQUAL "")
     list(APPEND _config_args --config "${TEST_CONFIG}")
 endif()
+# --parallel only runs Visual Studio projects side by side; each one still
+# compiles a file at a time. CL gives the compiler /MP, which compiles a
+# project's files in parallel too. Only Microsoft's compiler reads it.
+set(_cl "$ENV{CL}")
+set(ENV{CL} "/MP ${_cl}")
 execute_process(
     COMMAND "${CMAKE_COMMAND}" --build "${_build}" ${_config_args} --parallel 4
     RESULT_VARIABLE _build_result
     OUTPUT_VARIABLE _build_stdout
     ERROR_VARIABLE _build_stderr)
+set(ENV{CL} "${_cl}")
 if(NOT _build_result EQUAL 0)
     message(FATAL_ERROR
         "nested-layout build failed (${_build_result})\n"
