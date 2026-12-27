@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -15,6 +16,9 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
+from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlsplit
+from urllib.request import urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import run_bench  # noqa: E402
@@ -22,6 +26,7 @@ from verdict import control_is_valid, verdict  # noqa: E402
 
 REFERENCE = [4.0, 4.2, 3.9, 4.1]
 
+# Runs the real page.mjs against a made-up browser and prints what it posts.
 FAKE_BROWSER = r"""
 const [page, scene, mode] = process.argv.slice(2);
 const query = new URLSearchParams({ mode, delay: "0", warmup: "2", frames: "3", scene });
@@ -44,6 +49,8 @@ define("fetch", async (path, { body }) => {
 await import(page);
 """
 
+# `paints` decides from the call number whether a frame is painted. A skipped
+# frame keeps the old picture, or reads back cleared like a WebGL canvas.
 FAKE_SCENE = """
 export default async function prepare() {
     const pixels = new Uint8Array(8);
@@ -77,30 +84,23 @@ class PageTests(unittest.TestCase):
                 capture_output=True, text=True, timeout=60, check=True)
         return json.loads(done.stdout)
 
-    def assert_refused(self, post: dict, when: str) -> None:
-        self.assertIn(f"on every frame {when} measuring", post.get("refused", "accepted"))
-
     def test_a_scene_that_changes_every_frame_is_measured(self) -> None:
         for mode in run_bench.MODES:
             with self.subTest(mode=mode):
                 self.assertEqual(len(self.post_of("true", mode=mode)["times"]), 3)
 
-    def test_a_scene_that_stops_is_refused(self) -> None:
-        for mode in run_bench.MODES:
-            with self.subTest(mode=mode):
-                self.assert_refused(self.post_of("calls < 2", mode=mode), "before")
-
-    def test_a_scene_that_stops_while_measured_is_refused(self) -> None:
-        self.assert_refused(self.post_of("!globalThis.mark"), "after")
-
-    def test_painting_every_second_frame_is_refused(self) -> None:
-        self.assert_refused(self.post_of("calls % 2"), "before")
-
-    def test_painting_every_second_frame_of_a_cleared_canvas_is_refused(self) -> None:
-        self.assert_refused(self.post_of("calls % 2", cleared="true"), "before")
+    def test_a_scene_that_skips_frames_is_refused(self) -> None:
+        for paints, cleared, mode, when in (
+                ("calls < 2", "false", "steady", "before"), ("calls < 2", "false", "paced", "before"),
+                ("calls % 2", "false", "paced", "before"), ("calls % 2", "true", "paced", "before"),
+                ("!globalThis.mark", "false", "paced", "after")):
+            with self.subTest(paints=paints, cleared=cleared, mode=mode):
+                self.assertIn(f"on every frame {when} measuring",
+                              self.post_of(paints, cleared, mode).get("refused", "accepted"))
 
 
 class MeasureTests(unittest.TestCase):
+    """measure() with the browser and the machine replaced."""
 
     def setUp(self) -> None:
         folder = tempfile.TemporaryDirectory()
@@ -108,7 +108,7 @@ class MeasureTests(unittest.TestCase):
         self.folder = Path(folder.name)
         self.out = self.folder / "results.json"
         self.launches = 0
-        self.hashes = lambda number: "same"
+        self.real_launch = run_bench.launch
         for name, replacement in {
                 "launch": self.launch, "select_chrome": lambda: "chrome",
                 "command_output": lambda *command: "made up", "check_load": lambda limit: 1.0}.items():
@@ -121,14 +121,13 @@ class MeasureTests(unittest.TestCase):
         return {"times": [1.0 + variant["delay"]] * 3, "gpuTimes": [], "allocations": [],
                 "cpuSecondsTotal": 1, "cpuSecondsMeasured": 1, "shown": 3, "dropped": 0,
                 "collectedFrames": 0, "firstFrameMs": 9, "intervalMs": 16.7, "userAgent": "fake",
-                "adapter": {}, "crossOriginIsolated": True,
-                "files": {"assets/module.wasm": self.hashes(self.launches)}}
+                "adapter": {}, "crossOriginIsolated": True}
 
-    def measure(self, out: Path | None = None) -> int:
+    def measure(self, out: Path | None = None, *extra: str) -> int:
         args = run_bench.parse(["--build", str(self.folder), "--out", str(out or self.out),
-                                "--rounds", "5"])
-        with contextlib.redirect_stdout(io.StringIO()):
-            return run_bench.measure(args)
+                                "--rounds", "5", *extra])
+        with contextlib.redirect_stdout(io.StringIO()), tempfile.TemporaryDirectory() as copy:
+            return run_bench.measure(args, Path(copy).resolve())
 
     def test_only_steady_draw_time_is_judged(self) -> None:
         self.assertEqual(self.measure(), 0)
@@ -136,120 +135,117 @@ class MeasureTests(unittest.TestCase):
         self.assertEqual(list(results["verdicts"]), ["control steady"])
         self.assertIn("control paced", results["summary"])
 
-    def test_a_file_that_changes_during_the_run_fails_it(self) -> None:
-        for changed_at in (2, 11, 20):
-            self.launches = 0
-            self.hashes = lambda number: "new" if number >= changed_at else "old"
-            with self.subTest(changed_at=changed_at), self.assertRaisesRegex(SystemExit, "changed"):
-                self.measure()
-            self.assertFalse(self.out.exists())
-        self.hashes = lambda number: "changed during a launch"
-        with self.assertRaisesRegex(SystemExit, "changed during a launch"):
-            self.measure()
+    def test_unreported_values_are_never_zero(self) -> None:
+        launch = run_bench.summarize_launch(self.launch("", {"delay": 0}, "", None))
+        self.assertEqual(launch["gpuMs"], "not available")
+        self.assertEqual(run_bench.summarize_cell([launch, launch])["jsBytesPerFrame"], "not available")
 
-    def test_a_shared_file_change_between_variants_fails(self) -> None:
-        original = self.launch
-        def launch(*args: object) -> dict:
-            result = original(*args)
-            if args[1]["delay"]:
-                result["files"]["assets/module.wasm"] = "new"
-            return result
-        run_bench.launch.side_effect = launch
-        with self.assertRaisesRegex(SystemExit, "changed"):
-            self.measure()
+    def test_edits_during_the_run_reach_neither_the_browser_nor_the_digests(self) -> None:
+        root = self.folder.resolve() / "source"
+        sources = ["bench/page.html", "scene/a#b.mjs", "scene/shared.mjs", "assets/m.wasm", "other/m.wasm"]
+        for name in sources:
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(name)
+        (root / "scene/link.mjs").symlink_to(root / "other/m.wasm")
+        served = set()
 
-    def test_a_refusal_before_any_launch_leaves_no_old_results(self) -> None:
-        self.out.write_text("old")
-        run_bench.check_load.side_effect = run_bench.Refused("busy")
-        with self.assertRaises(run_bench.Refused):
-            self.measure()
-        self.assertFalse(self.out.exists())
-
-    def test_a_refused_launch_leaves_no_old_results(self) -> None:
-        self.out.write_text("old")
-        run_bench.launch.side_effect = run_bench.Refused("blank")
-        with self.assertRaises(run_bench.Refused):
-            self.measure()
-        self.assertFalse(self.out.exists())
-
-    def test_a_missing_output_folder_fails_before_any_launch(self) -> None:
-        try:
-            self.measure(self.folder / "missing" / "results.json")
-        except (SystemExit, OSError):
-            pass
-        else:
-            self.fail("the missing folder was accepted")
-        self.assertEqual(self.launches, 0)
-
-    def test_load_is_checked_after_the_last_launch(self) -> None:
-        def load(limit: float) -> float:
-            if self.launches == 20:
-                raise run_bench.Refused("busy")
+        def edit(limit: float) -> float:  # runs before every launch and after the last one
+            for name in sources if served else ():
+                (root / name).write_text("edited")
             return 1.0
 
-        run_bench.check_load.side_effect = load
-        with self.assertRaises(run_bench.Refused):
-            self.measure()
-        self.assertFalse(self.out.exists())
+        def browse(progress: object, process: mock.Mock, **unused: object) -> None:
+            page = urlsplit(process.url)
+            query = parse_qs(page.query)
+            def fetch(path: str, body: dict | None = None) -> str:
+                with urlopen(f"http://{page.netloc}{path}", body and json.dumps(body).encode()) as reply:
+                    return reply.read().decode()
+            for path in (page.path, query["scene"][0], "/scene/shared.mjs", "/assets/m.wasm"):
+                served.add((path, fetch(path)))
+            with self.assertRaises(HTTPError) as refused:
+                fetch("/scene/link.mjs")
+            refused.exception.close()
+            fetch("/mark", {"at": "start"})
+            fetch("/mark", {"at": "end"})
+            fetch("/result", self.launch("", {"delay": float(query["delay"][0])}, "", None))
+
+        run_bench.launch.side_effect = self.real_launch
+        run_bench.check_load.side_effect = edit
+        scene = str(root / "scene/a#b.mjs")
+        with mock.patch.multiple(
+                run_bench, HERE=root / "bench", wait_for_proof=browse, stop_browser=mock.DEFAULT,
+                tree_cpu_seconds=lambda pid: 1,
+                subprocess=mock.Mock(Popen=lambda command, **unused: mock.Mock(url=command[-1]))):
+            self.measure(None, "--scene", scene, "--build", str(root / "assets"),
+                         "--variant", "other", scene, str(root / "other"))
+        self.assertEqual({(root / name).read_text() for name in sources}, {"edited"})
+        self.assertEqual(served, {("/" + name.replace("#", "%23"), name) for name in sources[:4]}
+                         | {("/assets/m.wasm", "other/m.wasm")})
+        base = {name: hashlib.sha256(name.encode()).hexdigest() for name in sources[:4]}
+        other = {**base, "assets/m.wasm": hashlib.sha256(b"other/m.wasm").hexdigest()}
+        self.assertEqual(json.loads(self.out.read_text())["sha256"], {"base": base, "other": other})
+
+    def test_a_refusal_at_any_point_leaves_no_old_results(self) -> None:
+        def refuse(*unused: object) -> float:
+            if self.launches == refused_after:
+                raise run_bench.Refused("busy or blank")
+            return 1.0
+
+        # The load is checked before the first launch and again after the last of 20.
+        for name, refused_after in (("launch", 0), ("check_load", 20), ("check_load", 0)):
+            self.launches = 0
+            self.out.write_text("old")
+            with self.subTest(name=name, after=refused_after), \
+                    mock.patch.object(run_bench, name, refuse), self.assertRaises(run_bench.Refused):
+                self.measure()
+            self.assertFalse(self.out.exists())
+
+    def test_a_missing_output_folder_fails_before_any_launch(self) -> None:
+        with self.assertRaises((SystemExit, OSError)):
+            self.measure(self.folder / "missing" / "results.json")
+        self.assertEqual(self.launches, 0)
 
 
 class ArgumentTests(unittest.TestCase):
-    def assert_rejected(self, *extra: str) -> None:
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            run_bench.parse(["--build", "b", *extra])
-
-    def test_fewer_than_five_rounds_are_rejected(self) -> None:
-        self.assert_rejected("--rounds", "4")
+    def test_unusable_arguments_are_rejected(self) -> None:
+        for extra in ("--rounds 4", "--frames 1801", "--warmup 1801", "--variant a s b --variant a t c",
+                      "--variant base s b"):
+            with self.subTest(extra=extra), contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit):
+                run_bench.parse(["--build", "b", *extra.split()])
         self.assertEqual(run_bench.parse(["--build", "b", "--rounds", "5"]).rounds, 5)
         self.assertEqual(run_bench.parse(["--build", "b"]).rounds, 6)
-
-    def test_two_variants_with_one_name_are_rejected(self) -> None:
-        self.assert_rejected("--variant", "a", "s", "b", "--variant", "a", "t", "c")
-
-    def test_frame_counts_that_could_outlast_the_silence_limit_are_rejected(self) -> None:
-        self.assert_rejected("--frames", "1801")
-        self.assert_rejected("--warmup", "1801")
 
     @unittest.skipUnless(os.name == "posix", "needs POSIX signals")
     def test_sigterm_unwinds(self) -> None:
         self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+        # Ignored until main() installs its own, so a missing handler fails the test.
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         with mock.patch.object(run_bench, "parse"), mock.patch.object(
-                run_bench, "measure", lambda args: os.kill(os.getpid(), signal.SIGTERM)):
+                run_bench, "measure", lambda *args: os.kill(os.getpid(), signal.SIGTERM)):
             with self.assertRaises(SystemExit) as stopped:
                 run_bench.main()
         self.assertEqual(stopped.exception.code, 143)
 
 
 class VerdictTests(unittest.TestCase):
-    def test_difference_inside_the_spread_is_a_tie(self) -> None:
-        self.assertEqual(verdict(REFERENCE, [4.2, 4.3, 4.0, 4.25])["outcome"], "tie")
-
-    def test_difference_equal_to_the_spread_is_a_tie(self) -> None:
-        self.assertEqual(verdict([1.0, 2.0], [2.0, 3.0])["outcome"], "tie")
-
-    def test_lower_cost_wins_and_higher_cost_loses(self) -> None:
-        self.assertEqual(verdict(REFERENCE, [3.0, 3.1, 3.0, 3.2])["outcome"], "win")
-        self.assertEqual(verdict(REFERENCE, [5.0, 5.1, 5.0, 5.2])["outcome"], "loss")
-
-    def test_the_noisier_side_sets_the_spread(self) -> None:
-        self.assertEqual(verdict(REFERENCE, [5.0, 8.0, 3.0, 5.1])["outcome"], "tie")
+    def test_a_difference_must_exceed_the_wider_spread(self) -> None:
+        for reference, other, outcome in (
+                (REFERENCE, [3.0, 3.1, 3.0, 3.2], "win"), (REFERENCE, [5.0, 5.1, 5.0, 5.2], "loss"),
+                (REFERENCE, [4.2, 4.3, 4.0, 4.25], "tie"), ([1.0, 2.0], [2.0, 3.0], "tie"),
+                (REFERENCE, [5.0, 8.0, 3.0, 5.1], "tie")):
+            with self.subTest(reference=reference, other=other):
+                self.assertEqual(verdict(reference, other)["outcome"], outcome)
 
     def test_one_launch_cannot_be_judged(self) -> None:
         with self.assertRaises(ValueError):
             verdict([4.0], [5.0])
 
-
-class ControlTests(unittest.TestCase):
-    def test_the_delay_is_seen(self) -> None:
+    def test_the_control_must_show_its_delay_beyond_the_noise(self) -> None:
         self.assertTrue(control_is_valid(REFERENCE, [6.0, 6.2, 5.9, 6.1], 2.0))
-
-    def test_a_missing_or_misjudged_delay_is_invalid(self) -> None:
         self.assertFalse(control_is_valid(REFERENCE, REFERENCE, 2.0))
         self.assertFalse(control_is_valid(REFERENCE, [5.0, 5.1, 5.0, 5.2], 2.0))
         self.assertFalse(control_is_valid(REFERENCE, [8.0, 8.1, 8.0, 8.2], 2.0))
-
-    def test_a_delay_lost_in_noise_is_invalid(self) -> None:
         self.assertFalse(control_is_valid([2.0, 6.0], [4.0, 8.0], 2.0))
 
 
@@ -267,15 +263,6 @@ class RunnerTests(unittest.TestCase):
     def test_a_busy_machine_is_refused(self) -> None:
         with self.assertRaises(run_bench.Refused):
             run_bench.check_load(-1.0)
-
-    def test_unreported_values_are_never_zero(self) -> None:
-        raw = {"times": [1.0, 2.0], "gpuTimes": [], "allocations": [], "cpuSecondsTotal": 1,
-               "cpuSecondsMeasured": 1, "shown": 2, "dropped": 0, "collectedFrames": 2,
-               "firstFrameMs": 9, "intervalMs": 16.7}
-        launch = run_bench.summarize_launch(raw)
-        self.assertEqual(launch["gpuMs"], "not available")
-        cell = run_bench.summarize_cell([launch, launch])
-        self.assertEqual(cell["jsBytesPerFrame"], "not available")
 
 
 if __name__ == "__main__":

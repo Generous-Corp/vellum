@@ -9,9 +9,9 @@ python3 web/bench/run_bench.py --build /path/to/editor-build --out results.json
 
 `--build` is a folder with `PulpSuperConvolverUi.js` and `.wasm`. It is not in
 this repository. The runner works on macOS only (it asks Chrome for ANGLE on
-Metal). It needs Python 3.10 or later, `ps`, and the Chrome that
-the other browser proofs use (`VELLUM_CHROME_PATH` or an installed one). It
-serves on 127.0.0.1 only and gives each launch its own profile.
+Metal). It needs Python 3.10 or later, `ps`, and the Chrome that the other
+browser proofs use (`VELLUM_CHROME_PATH` or an installed one). It serves on
+127.0.0.1 only and gives each launch its own profile.
 
 ## Scenes and variants
 
@@ -26,7 +26,7 @@ after it and may return a promise. A scene must change its picture on every
 frame: the page reads four frames in a row before and after the measured ones,
 and refuses the run if one is a single colour or equals the one before. Frames
 during the measured part are not read. `--scene` names another module by path, inside this repository or not;
-its folder is served with it. `--variant NAME SCENE BUILD` adds a second scene
+its folder is copied and served with it. `--variant NAME SCENE BUILD` adds a second scene
 or build, run interleaved with the first and judged against it.
 
 ## Modes
@@ -55,16 +55,19 @@ to 1800 each. A launch is given up after 90 seconds of silence; 1800 frames take
 30 s at 60 Hz, and a much slower scene can still time out, which fails the run.
 
 Win, loss and tie are reported for steady `draw median` only. A difference no
-larger than the spread is a tie. Every run
-also launches the first variant with a 2 ms delay per frame. The run is valid
-only if that control reads slower by 2 ms, within 0.5 ms and beyond the spread.
+larger than the spread is a tie. Every run also launches the first variant with
+a 2 ms delay per frame. The run is valid only if that control reads slower by
+2 ms, within 0.5 ms and beyond the spread.
 
 Exit status: 0 measured, 1 failed or invalid control, 2 refused. A run is
 refused, with no results file, for a software graphics adapter, a scene that does
 not paint a new picture on every frame, or a 1-minute load above `--max-load`
-(default 28), checked before each launch and after the last. A run also fails if
-a served file changes while it runs. An older file at `--out` is deleted when the
-run starts.
+(default 28), checked before each launch and after the last. An older file at
+`--out` is deleted when the run starts.
+
+Before the first launch the runner copies its own folder and every scene and
+build folder to a private temporary one, and serves and hashes only that copy.
+Later edits do not affect the run. Only relative links within a folder work.
 
 ## Not measured
 

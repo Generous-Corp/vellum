@@ -17,6 +17,7 @@ import mimetypes
 import os
 from pathlib import Path
 import platform
+import shutil
 import signal
 from statistics import median
 import subprocess
@@ -36,6 +37,8 @@ from verdict import control_is_valid, spread, verdict  # noqa: E402
 MODES = ("steady", "paced")
 CONTROL_DELAY_MS = 2.0
 MIN_ROUNDS = 5
+# The page is silent while it warms up and while it measures, and a launch is
+# given up after 90 s of silence. This many frames take 30 s at 60 Hz.
 MAX_FRAMES = 1800
 BROWSER_FLAGS = [
     "--use-angle=metal", "--window-size=1400,900", "--force-device-scale-factor=1",
@@ -59,6 +62,7 @@ def check_load(limit: float) -> float:
 
 
 def cpu_seconds(text: str) -> float:
+    """Parse ps cputime: [[days-]hours:]minutes:seconds."""
     days, _, clock = text.rpartition("-")
     total = 0.0
     for part in clock.split(":"):
@@ -70,17 +74,16 @@ def tree_cpu_seconds(root: int) -> float:
     listing = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,pgid=,time="],
                              capture_output=True, text=True, check=True).stdout
     rows = [line.split() for line in listing.splitlines()]
+    # The group catches helpers that were re-parented, the parent links catch
+    # helpers that left the group.
     ours = {root} | {int(pid) for pid, _, group, _ in rows if int(group) == root}
-    while True:
-        children = {int(pid) for pid, parent, _, _ in rows if int(parent) in ours} - ours
-        if not children:
-            break
+    while children := {int(pid) for pid, parent, _, _ in rows if int(parent) in ours} - ours:
         ours |= children
     return sum(cpu_seconds(used) for pid, _, _, used in rows if int(pid) in ours)
 
 
 def launch_order(variants: list[str], rounds: int) -> list[tuple[int, str, str]]:
-    """Rotate and reverse variants between rounds."""
+    """Rotate and reverse each round, so no variant always follows the same one."""
     cells = [(name, mode) for mode in MODES for name in variants]
     order = []
     for index in range(rounds):
@@ -92,13 +95,31 @@ def launch_order(variants: list[str], rounds: int) -> list[tuple[int, str, str]]
     return order
 
 
+def copy_served_files(variants: dict, copy: Path) -> dict:
+    """Copy what each variant serves into a folder of its own, reading every source
+    folder once, and return the SHA-256 of the copies."""
+    copied: dict[Path, Path] = {}
+    digests = {}
+    for name, variant in variants.items():
+        root = variant["files"] = copy / str(len(digests))
+        for prefix, source in (("bench", HERE), ("scene", variant["scene"].parent),
+                               ("assets", variant["build"])):
+            # Links stay links, so nothing outside the copy can be served. The copy
+            # itself is left out in case it lies inside the source.
+            shutil.copytree(copied.get(source, source), root / prefix, symlinks=True,
+                            ignore=shutil.ignore_patterns(copy.name, "__pycache__"))
+            copied.setdefault(source, root / prefix)
+        digests[name] = {path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+                         for path in sorted(root.rglob("*"))
+                         if path.is_file() and path.resolve().is_relative_to(root)}
+    return digests
+
+
 def launch(chrome: str, variant: dict, mode: str, args: argparse.Namespace) -> dict:
-    """Run one fresh browser with its own profile."""
+    """One fresh browser with its own profile, one scene, one mode."""
     progress = ProofProgress()
     result: dict = {}
     marks: dict[str, float] = {}
-    served: dict[str, str] = {}
-    roots = {"bench": HERE, "scene": variant["scene"].parent, "assets": variant["build"]}
     process = None
 
     class Handler(BaseHTTPRequestHandler):
@@ -107,6 +128,7 @@ def launch(chrome: str, variant: dict, mode: str, args: argparse.Namespace) -> d
 
         def reply(self, status: int, body: bytes = b"", kind: str = "text/plain") -> None:
             self.send_response(status)
+            # Isolation is what gives the page a fine-grained clock.
             self.send_header("cross-origin-opener-policy", "same-origin")
             self.send_header("cross-origin-embedder-policy", "require-corp")
             self.send_header("content-type", kind)
@@ -116,22 +138,17 @@ def launch(chrome: str, variant: dict, mode: str, args: argparse.Namespace) -> d
 
         def do_GET(self) -> None:  # noqa: N802 - stdlib handler API
             progress.request(self.path)
-            prefix, _, name = unquote(urlsplit(self.path).path).lstrip("/").partition("/")
-            root = roots.get(prefix)
-            path = (root / name).resolve() if root else None
-            if path is None or not path.is_file() or not path.is_relative_to(root):
+            path = (variant["files"] / unquote(urlsplit(self.path).path).lstrip("/")).resolve()
+            if not path.is_file() or not path.is_relative_to(variant["files"]):
                 return self.reply(404)
-            data = path.read_bytes()
-            key, digest = str(path), hashlib.sha256(data).hexdigest()
-            if served.setdefault(key, digest) != digest:
-                served[key] = "changed during a launch"
             kind = {".mjs": "text/javascript", ".js": "text/javascript",
-                    ".wasm": "application/wasm"}.get(path.suffix)
-            self.reply(200, data, kind or mimetypes.guess_type(name)[0] or "application/octet-stream")
+                    ".wasm": "application/wasm"}.get(path.suffix) or mimetypes.guess_type(path)[0]
+            self.reply(200, path.read_bytes(), kind or "application/octet-stream")
 
         def do_POST(self) -> None:  # noqa: N802 - stdlib handler API
             progress.request(self.path)
             body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+            # Sampled before replying, while the page waits.
             if self.path == "/mark":
                 marks[body["at"]] = tree_cpu_seconds(process.pid)
             self.reply(204)
@@ -162,18 +179,12 @@ def launch(chrome: str, variant: dict, mode: str, args: argparse.Namespace) -> d
     finally:
         server.shutdown()
         server.server_close()
-    if "changed during a launch" in served.values():
-        raise SystemExit("a served file changed during a launch")
-    for path, digest in served.items():
-        if hashlib.sha256(Path(path).read_bytes()).hexdigest() != digest:
-            raise SystemExit(f"{path} changed after it was served")
     if "refused" in result:
         raise Refused(f"{result['refused']} (adapter {json.dumps(result['adapter'])})")
     if "error" in result:
         raise SystemExit(f"the page failed: {result['error']}")
     result["cpuSecondsTotal"] = total
     result["cpuSecondsMeasured"] = marks["end"] - marks["start"]
-    result["files"] = served
     return result
 
 
@@ -201,9 +212,7 @@ def summarize_cell(launches: list[dict]) -> dict:
     summary = {}
     columns = {f"draw {key}": [one["drawMs"][key] for one in launches]
                for key in ("median", "p95", "worst")}
-    for key in launches[0]:
-        if key != "drawMs":
-            columns[key] = [one[key] for one in launches]
+    columns |= {key: [one[key] for one in launches] for key in launches[0] if key != "drawMs"}
     for key, values in columns.items():
         numbers = [value for value in values if value != "not available"]
         summary[key] = ({"median": median(numbers), "spread": spread(numbers)}
@@ -214,6 +223,7 @@ def summarize_cell(launches: list[dict]) -> dict:
 def judge(trials: dict, names: list[str], control: str) -> tuple[dict, bool]:
     medians = {cell: [one["drawMs"]["median"] for one in launches]
                for cell, launches in trials.items()}
+    # Only steady mode holds the processor clock still enough to judge draw time.
     verdicts = {f"{name} steady": verdict(medians[names[0], "steady"], medians[name, "steady"])
                 for name in names[1:]}
     valid = control_is_valid(medians[names[0], "steady"], medians[control, "steady"],
@@ -226,7 +236,8 @@ def command_output(*command: str) -> str:
     return done.stdout.strip() if done.returncode == 0 else "not available"
 
 
-def measure(args: argparse.Namespace) -> int:
+def measure(args: argparse.Namespace, copy: Path) -> int:
+    # An older results file must not pass for this run's, however the run ends.
     if not args.out.parent.is_dir():
         raise SystemExit(f"--out: no such folder: {args.out.parent}")
     args.out.unlink(missing_ok=True)
@@ -237,28 +248,21 @@ def measure(args: argparse.Namespace) -> int:
         variants[name] = {"scene": Path(scene).resolve(), "build": Path(build).resolve(), "delay": 0}
         if not variants[name]["scene"].is_file() or not variants[name]["build"].is_dir():
             raise SystemExit(f"variant {name}: missing scene file or build folder")
+    files = copy_served_files(variants, copy)
     variants["control"] = {**variants["base"], "delay": CONTROL_DELAY_MS}
 
     trials: dict = {}
-    files: dict = {}
     order = launch_order(list(variants), args.rounds)
     for number, (index, name, mode) in enumerate(order, 1):
         load = check_load(args.max_load)
         raw = launch(chrome, variants[name], mode, args)
         trial = summarize_launch(raw)
         trials.setdefault((name, mode), []).append(trial)
-        recorded = files
-        for path, digest in raw["files"].items():
-            if digest == "changed during a launch":
-                raise SystemExit(f"variant {name}: {path} changed during a launch")
-            if recorded.setdefault(path, digest) != digest:
-                raise SystemExit(f"variant {name}: {path} changed during the run")
         print(f"{number}/{len(order)} round {index + 1} {name} {mode}: "
               f"draw {trial['drawMs']['median']:.3f} ms, load {load:.1f}", flush=True)
 
     load_after = check_load(args.max_load)
-    names = [name for name in variants if name != "control"] + ["control"]
-    verdicts, valid = judge(trials, names, "control")
+    verdicts, valid = judge(trials, list(variants), "control")
     results = {
         "valid": valid,
         "control": {"delayMs": CONTROL_DELAY_MS, **verdicts["control steady"]},
@@ -303,18 +307,20 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error(f"needs at least {MIN_ROUNDS} rounds, 1 measured frame and no negative warm-up")
     if max(args.frames, args.warmup) > MAX_FRAMES:
         parser.error(f"--frames and --warmup are limited to {MAX_FRAMES}")
-    names = [name for name, _, _ in args.variant]
-    if {"base", "control"} & set(names):
-        parser.error("the variant names base and control are taken")
+    names = ["base", "control", *(name for name, _, _ in args.variant)]
     if len(names) != len(set(names)):
-        parser.error("two variants have the same name")
+        parser.error("two variants have the same name (base and control are taken)")
     return args
 
 
 def main() -> int:
+    # Unwinding on SIGTERM runs the cleanup that stops the browser.
     signal.signal(signal.SIGTERM, lambda number, _: sys.exit(128 + number))
     try:
-        return measure(parse())
+        # Launches are served from this copy only, so an edit during the run
+        # changes neither what is measured nor the published digests.
+        with tempfile.TemporaryDirectory(prefix="vellum-bench-files-") as copy:
+            return measure(parse(), Path(copy).resolve())
     except Refused as refusal:
         print(f"refused: {refusal}", file=sys.stderr)
         return 2
