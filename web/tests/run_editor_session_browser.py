@@ -281,7 +281,7 @@ def run(chrome: str, core_root: Path, capture_dir: Path, negative_control: bool)
         os.chmod(profile, 0o700)
         mode = headless_mode_arguments(chrome)
         process = subprocess.Popen([
-            chrome, *mode, "--disable-gpu-sandbox", "--no-first-run",
+            chrome, *mode, "--no-first-run",
             "--disable-background-networking", "--disable-crash-reporter", "--mute-audio",
             *CdpAdmission.chrome_launch_arguments(), "--window-size=800,600",
             f"--user-data-dir={profile}", "about:blank",

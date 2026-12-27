@@ -3443,6 +3443,39 @@ class DependencyPreparationRefusalTest(unittest.TestCase):
                 with self.assertRaisesRegex(mp.PlanError, "does not match the closure digest"):
                     mp.prepare_dependencies({"choc": entry}, deps_dir, None, None)
 
+    def test_a_later_export_is_accepted_at_each_stage_of_the_json_bounds(self) -> None:
+        relative = mp.CHOC_JSON_HEADER
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "source"
+            header = ChocJsonInputBoundsTest().header(str(source))
+            quickjs = source / mp.CHOC_QUICKJS_HEADER
+            quickjs.parent.mkdir(parents=True)
+            quickjs.touch()
+            stages = {}
+            staged = Path(tmp) / "staged.h"
+            staged.write_bytes(header.read_bytes())
+            mp.apply_choc_closure_edits(staged, relative)
+            stages["today"] = staged.read_bytes()
+            mp.replay_choc_edits(staged, relative, mp.CHOC_JSON_BOUNDED_EDITS)
+            stages["length bound"] = staged.read_bytes()
+            mp.replay_choc_edits(staged, relative, mp.CHOC_JSON_NESTING_EDITS)
+            stages["both bounds"] = staged.read_bytes()
+            self.assertEqual(len(set(stages.values())), 3)
+            self.git(source, "init", "-q")
+            self.git(source, "add", ".")
+            self.git(source, "commit", "-qm", "JSON fixture")
+            entry = {"pin": self.git(source, "rev-parse", "HEAD"), "source": str(source), "files": {}}
+            recipe = {**mp.DEPENDENCIES["choc"], "patches": [], "post_patches": []}
+            with mock.patch.dict(mp.DEPENDENCIES, choc=recipe):
+                for stage, expected in stages.items():
+                    with self.subTest(stage=stage):
+                        entry["files"][relative] = hashlib.sha256(expected).hexdigest()
+                        roots = mp.prepare_dependencies({"choc": entry}, Path(tmp) / "deps", None, None)
+                        self.assertEqual((roots["choc"] / relative).read_bytes(), expected)
+                entry["files"][relative] = "0" * 64
+                with self.assertRaisesRegex(mp.PlanError, "does not match the closure digest"):
+                    mp.prepare_dependencies({"choc": entry}, Path(tmp) / "deps", None, None)
+
     def test_pinned_choc_matches_linux_records_and_darwin_receipt(self) -> None:
         source = os.environ.get("VELLUM_TEST_CHOC_ROOT")
         if not source:
@@ -4447,6 +4480,97 @@ class LfWritesOnWindowsTest(unittest.TestCase):
             mp.apply_patch("choc", "json-positive-exponent", root)
             self.assertIn(mp.CHOC_JSON_AFTER.encode(), header.read_bytes())
             self.assertNotIn(b"\r", header.read_bytes())
+
+
+class ChocJsonInputBoundsTest(unittest.TestCase):
+    """The JSON parser bounds, on the exact text the closure edits and post-patch rewrite."""
+
+    def header(self, temporary: str) -> Path:
+        header = Path(temporary) / mp.CHOC_JSON_HEADER
+        header.parent.mkdir(parents=True)
+        pieces = [before for before, _ in mp.CHOC_CLOSURE_EDITS[mp.CHOC_JSON_HEADER]]
+        pieces += [b"    if (auto error = text::findInvalidUTF8Data (text, numbytes))\n"
+                   b"        throwParseError (\"Illegal UTF8 data\", text::UTF8Pointer (text), text::UTF8Pointer (error));\n"
+                   b"\n"
+                   b"    return parse (text::UTF8Pointer (text), parseBareValue);"]
+        pieces += [before for before, _ in mp.CHOC_JSON_NESTING_EDITS if b"NumberTokenParser" not in before]
+        header.write_bytes(b"\n\n".join(pieces))
+        return header
+
+    def test_the_post_patch_bounds_length_and_depth(self) -> None:
+        self.assertIn("json-input-bounds", mp.DEPENDENCIES["choc"]["post_patches"])
+        with tempfile.TemporaryDirectory() as temporary:
+            header = self.header(temporary)
+            mp.apply_patch("choc", "json-input-bounds", Path(temporary))
+            patched = header.read_bytes()
+            for _, after in (*mp.CHOC_JSON_BOUNDED_EDITS, *mp.CHOC_JSON_NESTING_EDITS):
+                self.assertIn(after, patched)
+            mp.apply_patch("choc", "json-input-bounds", Path(temporary))
+            self.assertEqual(header.read_bytes(), patched)
+
+    def test_a_drifted_parser_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            header = self.header(temporary)
+            header.write_bytes(header.read_bytes().replace(b"parseArray()", b"parseList()"))
+            with self.assertRaises(mp.PlanError):
+                mp.apply_patch("choc", "json-input-bounds", Path(temporary))
+
+    def test_the_real_parser_enforces_input_length_and_nesting_bounds(self) -> None:
+        source_name = os.environ.get("VELLUM_TEST_CHOC_ROOT") or os.environ.get("VELLUM_CHOC_ROOT")
+        if not source_name or not shutil.which("c++"):
+            self.skipTest("requires the pinned CHOC checkout and a C++ compiler")
+        source = Path(source_name)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            shutil.copytree(source / "choc", root / "choc")
+            mp.apply_patch("choc", "json-input-bounds", root)
+            program = root / "json_bounds.cpp"
+            program.write_text(textwrap.dedent(r'''
+                #include <cassert>
+                #include <choc/text/choc_JSON.h>
+                #include <string>
+
+                static bool rejects (const std::string& text)
+                {
+                    try { (void) choc::json::parse (text); }
+                    catch (const choc::json::ParseError&) { return true; }
+                    return false;
+                }
+
+                static std::string nested (char open, char close, int depth)
+                {
+                    std::string result;
+                    for (int i = 0; i < depth; ++i)
+                        result += open == '[' ? "[" : "{\"key\":";
+                    result += '0';
+                    for (int i = 0; i < depth; ++i)
+                        result += close;
+                    return result;
+                }
+
+                int main()
+                {
+                    char bytes[] = { '[', ']', 'x', 'x' };
+                    auto array = choc::json::parse (std::string_view (bytes, 2));
+                    assert (array.isArray() && array.size() == 0);
+                    bool truncated = false;
+                    try { (void) choc::json::parse (std::string_view (bytes, 1)); }
+                    catch (const choc::json::ParseError&) { truncated = true; }
+                    assert (truncated);
+                    assert (! rejects (nested ('[', ']', 512)));
+                    assert (rejects (nested ('[', ']', 513)));
+                    assert (! rejects (nested ('{', '}', 512)));
+                    assert (rejects (nested ('{', '}', 513)));
+                }
+            '''), encoding="utf-8")
+            executable = root / "json_bounds"
+            compile = subprocess.run(
+                ["c++", "-std=c++17", "-I", str(root), str(program), "-o", str(executable)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(compile.returncode, 0, compile.stderr)
+            run = subprocess.run([str(executable)], capture_output=True, text=True, check=False)
+            self.assertEqual(run.returncode, 0, run.stderr)
 
 
 class CmakePathTest(unittest.TestCase):
