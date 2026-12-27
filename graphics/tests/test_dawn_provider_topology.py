@@ -151,8 +151,9 @@ def elf_main(host: Path, gpu: Path, provider: Path, mirror: list[Path]) -> int:
         if full or path != provider:
             require(owns_native == (path == provider),
                     f"{path.name} has incorrect dawn::native::GetProcs ownership")
-            require(owns_bootstrap == (path == provider),
-                    f"{path.name} has incorrect Dawn bootstrap coordinator ownership")
+        # Public, so a stripped provider still has to show it.
+        require(owns_bootstrap == (path == provider),
+                f"{path.name} has incorrect Dawn bootstrap coordinator ownership")
     # An ELF image records a version, not an owner, for each import. Two versions
     # of one name are the same fault: which one it gets is not fixed.
     imports = elf_imports(provider)
