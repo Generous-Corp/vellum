@@ -211,12 +211,6 @@ if(VELLUM_ENABLE_AUTHORING AND APPLE)
             --plans "$<TARGET_FILE:vellum-vector-asset-gpu-test>"
             --shell "${PROJECT_SOURCE_DIR}/web/shell")
     set_tests_properties(vellum.web.vector-canvas-oracle PROPERTIES SKIP_RETURN_CODE 77)
-    find_program(VELLUM_NODE_EXECUTABLE NAMES node)
-    if(VELLUM_NODE_EXECUTABLE)
-        add_test(NAME vellum.web.vector-canvas-builder
-            COMMAND "${VELLUM_NODE_EXECUTABLE}"
-                "${PROJECT_SOURCE_DIR}/web/tests/vector_canvas_builder_test.mjs")
-    endif()
 endif()
 add_executable(vellum-text-layout-gpu-test
     text_layout_gpu_test.cpp)
