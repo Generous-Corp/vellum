@@ -300,7 +300,7 @@ Vellum dependencies. Versions and licenses were cross-checked against Pulp's
 | cpp-httplib | vendored snapshot | MIT | `framework/external/cpp-httplib/` (`foundation` unit) | MIT-compatible |
 | Dawn and Tint | `34b40be8613254ef6e726db2c1f856707f9fbfb5` | BSD-3-Clause | `canvas` unit external input: headers inside the Skia build tree; bytes not mirrored | MIT-compatible; renderer notice exists |
 | Expat | `6154446fccefbf3ca644894f598969113b0c7bcd` | MIT | not mirrored; no landed unit consumes it yet (planned renderer units) | MIT-compatible; renderer notice exists |
-| Emscripten | `7.0.0` (`777e6e5d`) | MIT and University of Illinois/NCSA | not mirrored; runtime in `web/vellum_web_core.js` and `.wasm` | MIT-compatible; text in `NOTICE.md` |
+| Emscripten | `7.0.0` (`777e6e5d`) | MIT OR NCSA (University of Illinois) | not mirrored; runtime in `web/vellum_web_core.js` and `.wasm` | MIT-compatible; text in `NOTICE.md` |
 | HarfBuzz | `9cb1fee51069b206effb4736e443b038d230789d` | Old MIT | `canvas` unit external input through the Skia build (text shaping); bytes not mirrored | MIT-compatible; notice exists |
 | Highway | `1.4.0` (`2607d3b5`) | Apache-2.0 | `foundation` unit external input (`framework/core/simd/`); bytes not mirrored | MIT-compatible |
 | ICU | `d578f2e8b7bd5938e21cfb6bf15c079e0aa5b738` | Unicode-3.0 plus bundled notices | `canvas` unit external input through the Skia build (text shaping); bytes not mirrored | Permissive; notice exists |
