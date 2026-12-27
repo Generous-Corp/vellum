@@ -125,8 +125,9 @@ jobs:
           c++ --version
           log="$RUNNER_TEMP/choc-parser-test.log"
           python3 -m unittest tools.mirror.test_mirror_package.ChocJsonInputBoundsTest.test_the_real_parser_enforces_input_length_and_nesting_bounds 2>&1 | tee "$log"
-          if grep -q 'skipped=' "$log"; then
-            echo "::error::the CHOC parser regression was skipped" >&2
+          # A skip reads "OK (skipped=1)". A log that cannot be read is no proof either.
+          if ! grep -q '^Ran 1 test in ' "$log" || ! grep -qx 'OK' "$log"; then
+            echo "::error::the CHOC parser regression did not run and pass" >&2
             exit 1
           fi
 
