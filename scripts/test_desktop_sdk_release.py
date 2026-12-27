@@ -167,17 +167,30 @@ class Selection(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual([name for name, _ in self.platforms()], ["darwin-arm64", "darwin-x64"])
 
-    def test_only_a_source_from_before_the_policy_may_lack_it(self) -> None:
-        self.select(workflow=None, table=None)
-        old = self.git("rev-parse", "HEAD")
-        self.select()
-        introduced = self.git("rev-parse", "HEAD")
-        with mock.patch.object(release, "DESKTOP_POLICY_INTRODUCED", introduced), contextlib.chdir(self.root):
-            self.assertEqual(release.desktop_legs(old), [])
-            for changes in ({"workflow": None, "table": None}, {"workflow": None}, {"table": None}):
-                self.select(**changes)
-                with self.subTest(changes), self.assertRaisesRegex(ValueError, "release source has no"):
-                    release.desktop_legs(self.git("rev-parse", "HEAD"))
+    def test_only_a_source_proven_to_predate_the_policy_may_lack_it(self) -> None:
+        def commit(start: str | None = None, **changes: str | None) -> str:
+            if start:
+                self.git("checkout", "-qf", start)
+            self.select(**changes)
+            return self.git("rev-parse", "HEAD")
+
+        bare = {"workflow": None, "table": None}
+        base, tip = commit(**bare), commit(**bare)
+        with contextlib.chdir(self.root), mock.patch.object(release, "DESKTOP_HISTORICAL_TIP", tip):
+            self.assertEqual([release.desktop_legs(source) for source in (base, tip)], [[], []])
+            for start, anchor in ((tip, tip), (base, tip), (tip, "f" * 40)):  # Later, divergent, and a missing anchor.
+                with mock.patch.object(release, "DESKTOP_HISTORICAL_TIP", anchor):
+                    for changes in (bare, {"workflow": None}, {"table": None}):
+                        source = commit(start, **changes)
+                        with self.subTest(start=start, anchor=anchor, changes=changes), \
+                                self.assertRaisesRegex(ValueError, "release source has no"):
+                            release.desktop_legs(source)
+                    source = commit(start, table=self.enable("linux-x64"))
+                    self.assertEqual(release.desktop_legs(source), [("linux-x64", "vellum-gpu-linux-x64-evidence")])
+
+    def test_the_pinned_history_holds_the_releases_made_before_the_policy(self) -> None:
+        with contextlib.chdir(ROOT):  # v0.2.13, which was cut from a release branch.
+            self.assertEqual(release.desktop_legs("b3a316e926cab262e3c41890e8393b795f0bad4d"), [])
 
     def test_each_enabled_leg_joins_the_release_matrix(self) -> None:
         for platforms in (*((name,) for name in PLATFORMS), PLATFORMS):
@@ -234,12 +247,17 @@ class ProducerRun(FakeApi):
     def test_a_partial_rerun_is_accepted_only_with_its_own_listing(self) -> None:
         ran = producer_job("linux-x64")
         copy = {**ran, "id": 60, "run_attempt": 2, "created_at": "2026-12-24T03:00:00Z"}
-        for listed, status in ((copy, 0), (ran, 1), ({**copy, "runner_id": 8}, 1)):
-            with self.subTest(listed=listed):
-                self.answer_run(producer_run(run_attempt=2), ran)
+        for listed, first, message in (
+                (copy, ran, None), (ran, ran, "attempt 2 has no successful"), ({**copy, "runner_id": 8}, ran, "not the one of"),
+                ({**copy, "runner_id": 7.0}, ran, "attempt 2 has no successful"),
+                (copy, {**ran, "labels": ["self-hosted"]}, "attempt 1 did not build on the hosted runner")):
+            with self.subTest(listed=listed, first=first):
+                self.answer_run(producer_run(run_attempt=2), first)
                 self.answer(f"{RUNS}/jobs?per_page=100", [{"jobs": [listed]}])
                 self.answer(f"{RUNS}/attempts/2/jobs?per_page=100", [{"jobs": [copy]}])
-                self.assertEqual(self.command("verify-desktop-run", RELEASE_MATRIX=matrix_of("linux-x64")).returncode, status)
+                done = self.command("verify-desktop-run", RELEASE_MATRIX=matrix_of("linux-x64"))
+                self.assertRegex(done.stderr, message or r"\A\Z")
+                self.assertEqual(done.returncode == 0, message is None)
 
     def test_a_wrong_producer_is_refused_for_each_platform(self) -> None:
         for platform in PLATFORMS:
@@ -437,7 +455,8 @@ class Reruns(FakeApi):
         return {"name": self.name, "workflow_name": self.workflow, "run_id": self.run, "id": 100 + attempt,
                 "run_attempt": attempt, "head_sha": SOURCE, "status": "completed", "conclusion": "success",
                 "created_at": f"2026-12-24T{attempt:02}:00:00Z", "started_at": f"2026-12-24T{ran:02}:00:05Z",
-                "completed_at": f"2026-12-24T{ran:02}:30:00Z", "runner_id": ran, "runner_name": f"runner {ran}", **changes}
+                "completed_at": f"2026-12-24T{ran:02}:30:00Z", "runner_id": ran, "runner_name": f"runner {ran}",
+                "labels": [release.DESKTOP_RELEASE_LEGS.get(self.platform, {"runner": "macos"})["runner"]], **changes}
 
     def take(self, jobs: list[dict], suffixes: list[str], *extra: str, **changes) -> subprocess.CompletedProcess:
         """Offer one artifact per suffix, each holding its own suffix, and download the leg's."""
@@ -601,7 +620,11 @@ class RendererBinding(FakeApi):
             with self.subTest(platform=platform):
                 done = self.finalize(platform, value, copy, (ran,))
                 self.assertEqual(done.returncode, 0, done.stderr)
-                self.refused(self.finalize(platform, value, copy, (ran,), labels=["other"]), "listings differ")
+                for listed, first, message in (
+                        ({"runner_name": "other"}, ran, "listings differ"), ({"labels": ["other"]}, ran, "attempt 2 did not build"),
+                        ({"runner_id": 7.0}, ran, "attempt 2 has no successful"),
+                        ({}, {**ran, "labels": ["other"]}, "attempt 1 did not build")):
+                    self.refused(self.finalize(platform, value, copy, (first,), **listed), message)
                 rebuilt = {**value, "source_job_id": 60, "source_run_attempt": 2}
                 self.refused(self.finalize(platform, rebuilt, copy, (ran,)), "does not match the tagged source")
                 self.refused(self.finalize(platform, value, again, (ran,)), "does not match the tagged source")
@@ -613,13 +636,6 @@ class RendererBinding(FakeApi):
                 for changes in ({"run_id": GPU_RUN}, {"workflow_name": release.SOURCE_WORKFLOW_NAME}):
                     self.refused(self.finalize(platform, value, {**copy, **changes}, ({**ran, **changes},)),
                                  "attempt 2 has no successful")
-
-    def test_the_producer_refuses_a_renderer_outside_its_lock_row(self) -> None:
-        self.produce("linux-x64")
-        env = {"GITHUB_RUN_ID": str(RUN), "GITHUB_RUN_ATTEMPT": "1", "GITHUB_SHA": SOURCE, "GITHUB_REPOSITORY": REPOSITORY}
-        with mock.patch.object(release, "gh_json", return_value=[{"jobs": [producer_job("linux-x64")]}]), \
-                self.assertRaisesRegex(ValueError, "does not match its lock row"):
-            producer.bind("linux-x64", self.binding.parent, self.root / "renderer.zip", env)
 
 
 class ProducerHelper(unittest.TestCase):
@@ -767,6 +783,39 @@ class ProducerHelper(unittest.TestCase):
         self.assertEqual(set(variables), {"INCLUDE", "LIB", "VCToolsInstallDir"})
         with self.assertRaisesRegex(ValueError, "no compiler environment"):
             producer.developer_environment({}, r"Path=C:\Windows")
+
+
+class Binding(unittest.TestCase):
+    """The record a leg writes names its own job and only the locked renderer."""
+
+    def test_a_binding_needs_the_locked_renderer_and_exactly_one_job(self) -> None:
+        env = {"GITHUB_RUN_ID": "41", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_SHA": SOURCE,
+               "GITHUB_REPOSITORY": "Generous-Corp/vellum"}
+        for platform in PLATFORMS:
+            job = {"id": 52, "name": f"sdk-{platform}-release", "head_sha": SOURCE}
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                renderer, lock_path = root / "renderer.zip", root / "renderer-lock.json"
+                renderer.write_bytes(platform.encode())
+                lock = json.loads((ROOT / "gpu-runtime/renderer-lock.json").read_text())
+                lock["platforms"][platform]["sha256"] = producer.file_sha256(renderer)
+                lock_path.write_text(json.dumps(lock))
+
+                def bind(*jobs: dict) -> None:
+                    with mock.patch.object(release, "gh_json", return_value=[{"jobs": list(jobs)}]), \
+                            mock.patch.object(producer, "LOCK", lock_path):
+                        producer.bind(platform, root, renderer, env)
+
+                bind(job, {**job, "name": "another"})
+                value = json.loads((root / "renderer-binding.json").read_text())
+                self.assertEqual((value["platform"], value["source_job"], value["source_job_id"], value["source_commit"]),
+                                 (platform, job["name"], 52, SOURCE))
+                for jobs in ((), (job, job), ({**job, "head_sha": "b" * 40},), ({**job, "name": "gpu-macos-arm64"},)):
+                    with self.assertRaisesRegex(ValueError, "exactly one"):
+                        bind(*jobs)
+                renderer.write_bytes(b"other")
+                with self.assertRaisesRegex(ValueError, "does not match its lock row"):
+                    bind(job)
 
 
 class Receipts(unittest.TestCase):
