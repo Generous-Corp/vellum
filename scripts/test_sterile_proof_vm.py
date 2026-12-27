@@ -461,6 +461,25 @@ class SterileProofVmTest(unittest.TestCase):
         self.seal()
         self.assertFalse(foreign.exists())
 
+    def test_nothing_moves_around_a_directory_that_cannot_be_listed(self) -> None:
+        layout = self.layout
+        closed = layout.tools / "node/cache/closed"
+        closed.mkdir(parents=True)
+        closed.chmod(0)
+        built = layout.workspace / "build-gpu/closed"
+        try:
+            with mock.patch.object(tool, "JOB_FILES", (r"node",)):  # no name says what is in it
+                self.refused_seal(f"may be the job's or macOS's own: ['{closed}']")
+            self.assertFalse(layout.quarantine.exists())
+            closed.chmod(0o700)
+            built.mkdir()
+            built.chmod(0)
+            self.refused_seal("reachable by another name: ['workspace/build-gpu/closed']")
+            quiet(tool.main, ["restore", "--receipt", str(layout.receipt)])
+        finally:
+            closed.chmod(0o700)
+            built.chmod(0o700)
+
     def test_a_directory_that_hides_a_readable_file_is_refused(self) -> None:
         layout = self.layout
         hiding = layout.home / "hiding"
