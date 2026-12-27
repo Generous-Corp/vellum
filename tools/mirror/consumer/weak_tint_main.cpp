@@ -10,10 +10,15 @@
 #include <utility>
 
 // The locked Tint build stores this weak matcher in its WGSL intrinsic table.
-// A vector binary expression reaches it during shader-module validation.
+// A vector binary expression reaches it during shader-module validation. An ELF
+// build passes the provider's own name for it, which depends on the compiler.
+#ifndef VELLUM_TINT_MATCHER
+#define VELLUM_TINT_MATCHER \
+    "__ZN4tint4core9intrinsic19TemplateTypeMatcherILm0EE7matcherMUlRNS1_10MatchStateEPKNS0_4type4TypeEE_8__invokeES5_S9_"
+#endif
 extern "C" [[gnu::weak, gnu::used, gnu::visibility("default")]]
 void conflicting_tint_matcher()
-    asm("__ZN4tint4core9intrinsic19TemplateTypeMatcherILm0EE7matcherMUlRNS1_10MatchStateEPKNS0_4type4TypeEE_8__invokeES5_S9_");
+    asm(VELLUM_TINT_MATCHER);
 
 void conflicting_tint_matcher() {
     std::fputs("provider called the executable's weak Tint matcher\n", stderr);

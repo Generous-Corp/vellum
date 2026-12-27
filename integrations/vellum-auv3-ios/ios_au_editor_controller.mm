@@ -1,3 +1,4 @@
+#import <vellum/view/platform/ios_au_editor_controller.h>
 #import <integrations/vellum-auv3-ios/ios_au_editor_controller.h>
 
 #if TARGET_OS_IOS
@@ -88,3 +89,6 @@
 
 @end
 #endif
+
+// Named by the package's link options; see CMakeLists.txt.
+extern "C" void vellum_ios_auv3_anchor() {}
