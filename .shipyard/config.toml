@@ -57,6 +57,15 @@ read_repos = ["Generous-Corp/pulp"]
 merge_group_hold = "on"
 auto_jump = "on"
 
+[pr.size]
+# Trial, started 2026-12-27: accept pull requests of up to 1,500 counted lines
+# instead of Shipyard's default 1,000. Review it after 20 merged pull requests
+# above 1,000 lines or on 2027-01-10, whichever comes first. Remove this table
+# if those pull requests draw clearly more review findings per 1,000 lines than
+# smaller ones, or cause more fixes after merging. Shipyard still warns above
+# 400 lines.
+refuse_threshold = 1500
+
 [project]
 name = "vellum"
 type = "python"
