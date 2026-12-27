@@ -320,6 +320,62 @@ class ElfTopologyProbe(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "host.so defines a second dawnProcSetProcs"):
                 self.probe.elf_main(host, gpu, provider, [])
 
+    def check_stripped_provider(self, exports: set[str], host_symbols: frozenset[str] = frozenset()) -> int:
+        """Run the probe on a stripped provider whose ownership, import and GOT checks all pass."""
+        host, gpu, provider = map(Path, ("host.so", "gpu.so", "provider.so"))
+        definitions = {host: {"main", *host_symbols}, gpu: {"gpu_entry"}, provider: {"public_entry", *exports}}
+        with (
+            mock.patch.object(self.probe, "has_symbol_table", side_effect=lambda path: path != provider),
+            mock.patch.object(self.probe, "elf_defined_symbols", side_effect=lambda path, **_: definitions[path]),
+            mock.patch.object(self.probe, "elf_imports", return_value=["cos"]),
+            mock.patch.object(self.probe, "elf_duplicate_got_binds", return_value=[]),
+        ):
+            return self.probe.elf_main(host, gpu, provider, [])
+
+    def test_a_stripped_provider_is_the_one_that_exports_the_bootstrap(self):
+        bootstrap = self.probe.ELF_DAWN_BOOTSTRAP
+        self.assertEqual(self.check_stripped_provider({bootstrap}), 0)
+        similar = bootstrap.replace("23register_dawn_bootstrap", "34register_dawn_bootstrap_for_bundle")
+        self.assertNotEqual(similar, bootstrap)
+        for exports in (set(), {"register_dawn_bootstrap"}, {similar}):
+            with self.subTest(exports=exports), self.assertRaisesRegex(
+                    SystemExit, "provider.so has incorrect Dawn bootstrap coordinator ownership"):
+                self.check_stripped_provider(exports)
+        # A similar name does not make another image an owner. The real one does.
+        self.assertEqual(self.check_stripped_provider({bootstrap}, frozenset({similar})), 0)
+        with self.assertRaisesRegex(SystemExit, "host.so has incorrect Dawn bootstrap coordinator ownership"):
+            self.check_stripped_provider({bootstrap}, frozenset({bootstrap}))
+
+    def test_one_file_in_two_roles_is_refused(self):
+        host, gpu, provider = map(Path, ("host.so", "gpu.so", "provider.so"))
+        for arguments, name in (((provider, gpu, provider, []), "provider.so"),
+                                ((host, provider, provider, []), "provider.so"),
+                                ((host, gpu, provider, [Path("lib/../provider.so")]), "provider.so"),
+                                ((host, gpu, provider, [gpu]), "gpu.so")):
+            with (
+                self.subTest(arguments=arguments),
+                mock.patch.object(self.probe, "has_symbol_table", return_value=False),
+                self.assertRaisesRegex(SystemExit, f"one image is given in several roles: {name}"),
+            ):
+                self.probe.elf_main(*arguments)
+
+    def test_an_import_of_two_versions_is_refused(self):
+        host, gpu, provider = map(Path, ("host.so", "gpu.so", "provider.so"))
+        definitions = {host: set(), gpu: set(), provider: {self.probe.ELF_DAWN_BOOTSTRAP}}
+
+        def check(imports: str) -> int:
+            with (
+                mock.patch.object(self.probe, "has_symbol_table", side_effect=lambda path: path != provider),
+                mock.patch.object(self.probe, "elf_defined_symbols", side_effect=lambda path, **_: definitions[path]),
+                mock.patch.object(self.probe, "run_text", return_value=imports),
+                mock.patch.object(self.probe, "elf_duplicate_got_binds", return_value=[]),
+            ):
+                return self.probe.elf_main(host, gpu, provider, [])
+
+        self.assertEqual(check("                 U cos@GLIBC_2.17\n                 U puts@GLIBC_2.17\n"), 0)
+        with self.assertRaisesRegex(SystemExit, "provider.so imports two versions of: cos"):
+            check("                 U cos@GLIBC_2.17\n                 U cos@GLIBC_2.38\n")
+
     def test_unrelated_get_procs_symbol_does_not_prove_dawn_ownership(self):
         host, gpu, provider = map(Path, ("host.so", "gpu.so", "provider.so"))
         definitions = {
@@ -330,7 +386,7 @@ class ElfTopologyProbe(unittest.TestCase):
                 "dawnProcGetVersion",
                 "_ZN6SkFont7setSizeEf",
                 "SomeOtherGetProcs",
-                "register_dawn_bootstrap",
+                self.probe.ELF_DAWN_BOOTSTRAP,
             },
         }
         with (

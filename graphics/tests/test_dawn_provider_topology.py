@@ -120,6 +120,11 @@ def elf_imports(path: Path) -> list[str]:
 
 
 ELF_DAWN_NATIVE_GET_PROCS = "_ZN4dawn6native8GetProcsEv"
+# bool vellum::graphics::register_dawn_bootstrap(const DawnBootstrap&, std::string_view, std::string*)
+ELF_DAWN_BOOTSTRAP = (
+    "_ZN6vellum8graphics23register_dawn_bootstrapERKNS0_13DawnBootstrap"
+    "ESt17basic_string_viewIcSt11char_traitsIcEEPNSt7__cxx1112basic_stringIcS6_SaIcEEE"
+)
 
 
 def elf_duplicate_got_binds(path: Path) -> list[str]:
@@ -149,8 +154,12 @@ def elf_main(host: Path, gpu: Path, provider: Path, mirror: list[Path]) -> int:
     by its public symbols, like an installed Mac provider.
     """
 
-    full = has_symbol_table(provider)
     images = (host, gpu, *mirror)
+    # One file in two roles would be judged in only one of them.
+    repeated = sorted(path.name for path, count in
+                      Counter(path.resolve() for path in (*images, provider)).items() if count > 1)
+    require(not repeated, "one image is given in several roles: " + ", ".join(repeated))
+    full = has_symbol_table(provider)
     for path in images:
         require(has_symbol_table(path), f"{path.name} has no full symbol table")
     symbols = {path: elf_defined_symbols(path) for path in images}
@@ -163,7 +172,7 @@ def elf_main(host: Path, gpu: Path, provider: Path, mirror: list[Path]) -> int:
             else:
                 require(symbol not in definitions, f"{path.name} defines a second {symbol}")
         owns_native = ELF_DAWN_NATIVE_GET_PROCS in definitions
-        owns_bootstrap = any("register_dawn_bootstrap" in symbol for symbol in definitions)
+        owns_bootstrap = ELF_DAWN_BOOTSTRAP in definitions
         if full or path != provider:
             require(owns_native == (path == provider),
                     f"{path.name} has incorrect dawn::native::GetProcs ownership")
