@@ -1253,8 +1253,9 @@ if(TARGET VellumGpuRuntime::Dawn AND
             "${_vellum_render_src}/gpu_proc_installer.cpp"
             "${_vellum_render_src}/gpu_proc_installer_native.cpp"
             "${_vellum_render_src}/gpu_startup_report.cpp")
+        # Not LANGUAGE OBJCXX: a project that does not enable it reads this file too.
         set_source_files_properties(dawn_surface_errors_test.cpp PROPERTIES
-            LANGUAGE OBJCXX COMPILE_OPTIONS "-fobjc-arc")
+            COMPILE_OPTIONS "-xobjective-c++;-fobjc-arc")
         target_include_directories(vellum-framework-dawn-surface-errors-test PRIVATE
             "${CMAKE_CURRENT_SOURCE_DIR}" ${_vellum_framework_test_includes})
         target_compile_definitions(vellum-framework-dawn-surface-errors-test PRIVATE
@@ -1266,7 +1267,6 @@ if(TARGET VellumGpuRuntime::Dawn AND
             VellumGpuRuntime::Dawn "-framework QuartzCore")
         set_target_properties(vellum-framework-dawn-surface-errors-test PROPERTIES
             CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON
-            OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED ON
             MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
         if(TARGET vellum-tracing)
             target_link_libraries(vellum-framework-dawn-surface-errors-test PRIVATE vellum-tracing)
