@@ -194,8 +194,31 @@ class StressTestTest(unittest.TestCase):
         child.wait.assert_called_once_with()
 
     def test_a_failure_within_the_budget_still_reads_as_a_failure(self) -> None:
-        result = self.run_script(50, fail="1", extra=("--budget-seconds", "1"), sleep=0.3)
-        self.assertEqual(result.returncode, 1, result.stdout)
+        # On a clock of its own: a loaded host may start no run at all within a real second.
+        now = 0.0
+
+        def complete_run(*, timeout: float) -> tuple[str, str]:
+            nonlocal now
+            now += 0.3
+            child.returncode = 8 if now == 0.3 else 0
+            return "", ""
+
+        child = mock.Mock(communicate=mock.Mock(side_effect=complete_run))
+        ctest = SimpleNamespace(run=subprocess.run, Popen=mock.Mock(return_value=child),
+                                PIPE=subprocess.PIPE, TimeoutExpired=subprocess.TimeoutExpired)
+        stdout = io.StringIO()
+        with (mock.patch.dict(os.environ, FAKE_SELECTED="1"),
+              mock.patch.object(stress_test, "time", SimpleNamespace(monotonic=lambda: now)),
+              mock.patch.object(stress_test, "subprocess", ctest), redirect_stdout(stdout)):
+            status = stress_test.main([
+                "--build-dir", str(self.dir), "--regex", "foo", "--ctest", str(self.ctest),
+                "--load", "0", "--iterations", "50", "--budget-seconds", "1",
+            ])
+
+        output = stdout.getvalue()
+        self.assertEqual(status, 1, output)
+        self.assertIn("3 passed, 1 failed of 50 runs", output)
+        self.assertIn("stress budget exceeded: 4 of 50 runs", output)
 
     def test_a_budget_that_allows_the_minimum_runs_passes(self) -> None:
         now = 0.0

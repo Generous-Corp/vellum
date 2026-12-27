@@ -469,6 +469,7 @@ if(TARGET pulp-view-core AND APPLE)
         target_sources(pulp-view-core PRIVATE
             "${PROJECT_SOURCE_DIR}/framework/core/view/platform/ios/ios_accessibility_bridge.mm"
             "${PROJECT_SOURCE_DIR}/framework/core/view/platform/ios/ios_editor_surface_host.mm"
+            "${PROJECT_SOURCE_DIR}/framework/core/view/platform/ios/ios_touch_view.mm"
             "${PROJECT_SOURCE_DIR}/framework/core/view/platform/ios/ios_window_surface_host.mm")
     else()
         target_sources(pulp-view-core PRIVATE
@@ -498,6 +499,13 @@ if(TARGET pulp-view-core AND WIN32)
     target_include_directories(pulp-view-core PRIVATE
         "${PROJECT_SOURCE_DIR}/framework/core/view/include")
     target_link_libraries(pulp-view-core PRIVATE comctl32 uiautomationcore oleaut32)
+endif()
+
+# Lets Vellum's own tests force GPU and frame failures; never in a released SDK.
+if(TARGET pulp-view-core AND VELLUM_BUILD_TESTS)
+    target_sources(pulp-view-core PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/view/platform/host_test_faults.hpp")
+    target_compile_definitions(pulp-view-core PRIVATE VELLUM_HOST_TEST_FAULTS=1)
 endif()
 
 if(TARGET vellum-skia-dawn-provider)

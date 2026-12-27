@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-40a2f029789ed3b0be86a355b2676f35230e0c2b",
+  "kind": "resolution",
+  "created_at": "2026-12-27T13:20:00Z",
+  "resolves": "vellum-40a2f029789ed3b0be86a355b2676f35230e0c2b",
+  "disposition": "port-required",
+  "rationale": "Pulp's renderer has the fault that this commit repairs in Vellum. When Dawn's validation rejects submitted work, the error reaches only the uncaptured-error callback, which logs it, and the frame still counts as shown. Read at Pulp main 2d9521fe2c4630250445cf5938f70bfe6a4cb849: end_frame() in core/render/src/skia_surface.cpp judges a frame by the status Graphite returns for the recording, and the callback in core/render/src/gpu_surface_dawn.cpp changes no state that end_frame() reads. Both files are unchanged since d8441b6eaf0ef29e77f034f41aaeb2f1ca03c9b9, whose lines the Pulp issue names: https://github.com/Generous-Corp/pulp/issues/14078. This is from reading the code; the fault was not reproduced in Pulp. The change to Vellum's app host, its log limit and the source check for Dawn's function table are Vellum's own and need no port. The error of a rejected headless render and the limit on retries in the Mac window are not in this commit; the same Pulp issue covers them. Ruled by the Vellum lead under the owner's 2026-11-30 delegation (pulp-planning DECISIONS 57a5c147c); any later resolution overrides it.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "40a2f029789ed3b0be86a355b2676f35230e0c2b"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#1713"
+  ],
+  "contract_tests": [
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 10
+}

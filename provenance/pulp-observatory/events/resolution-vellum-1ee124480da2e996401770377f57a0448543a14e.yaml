@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-1ee124480da2e996401770377f57a0448543a14e",
+  "kind": "resolution",
+  "created_at": "2026-12-27T13:04:56Z",
+  "resolves": "vellum-1ee124480da2e996401770377f57a0448543a14e",
+  "disposition": "framework-only",
+  "rationale": "Packages and validates Vellum's GPU adapter probe in the Windows SDK. Pulp's PulpVellumAdapterProbe.cmake already selects the .exe from an installed SDK on Windows. Pulp main da5d07ff7bbb38aece8b771fb18bb7d7a00ca661. File counts from git grep -IlwF: PROBED_GPU_MIRROR_CHECKS (0), validate_diagnose_gpu (0), vellum-gpu-adapter-probe (11, SDK references). Control GpuSurface (185).",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "1ee124480da2e996401770377f57a0448543a14e"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}
