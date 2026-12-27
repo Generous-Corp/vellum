@@ -90,7 +90,7 @@ def native_capture(host: str, node: str, design: Path, work: Path, viewport: dic
     geometry.run([node, str(geometry.BUILD), str(entry), str(bundle), str(design)],
                  cwd=geometry.BUILD.parents[1])
     capture = work / "capture.png"
-    geometry.run([host, "--bundle", str(bundle), "--capture", str(capture),
+    geometry.run([host, "--bundle", str(bundle), "--no-window", "--capture", str(capture),
                   "--capture-scale", str(scale)])
     return geometry.read_png(capture)
 
@@ -141,7 +141,7 @@ def scored(name: str, reference: RgbaImage, actual: RgbaImage) -> tuple[dict, li
     return score, failures
 
 
-def check_group_opacity(host: str, node: str, work: Path) -> None:
+def check_opacity_and_mask(host: str, node: str, work: Path) -> None:
     source = work / "source"
     source.mkdir(parents=True)
     # Separate swatches keep this flat-color fixture above the capture guard.
@@ -155,8 +155,12 @@ body { margin: 0; background: white; }
 .red, .blue { position: absolute; width: 160px; height: 160px; top: 20px; }
 .red { background: red; left: 20px; }
 .blue { background: blue; left: 80px; }
+.ring { position: absolute; left: 500px; top: 100px; width: 80px; height: 80px; border-radius: 50%;
+        background: conic-gradient(#d24664 0deg, #d24664 180deg, #1e2832 180deg, #1e2832 360deg);
+        mask: radial-gradient(farthest-side, transparent calc(100% - 6px), black calc(100% - 6px)); }
 i { position: absolute; top: 350px; width: 23px; height: 23px; }
-</style><div class="group"><div class="red"></div><div class="blue"></div></div>""" + swatches,
+</style><div class="group"><div class="red"></div><div class="blue"></div></div>
+<div class="ring"></div>""" + swatches,
         encoding="utf-8")
     envelope, design = geometry.capture_and_import(source, work / "import", node)
     reference, viewport, scale = chrome_screenshot(envelope)
@@ -174,6 +178,18 @@ i { position: absolute; top: 350px; width: 23px; height: 23px; }
     assert sample(reference, 220, 150) == sample(reference, 300, 150), (
         "overlap must composite at the parent's opacity")
     print("group opacity: overlap, single-child regions and page agree with Chrome")
+
+    # A missing mask turns both halves into a solid disc. A missing fill
+    # instead leaves the rim as white as the page. Check both cases locally.
+    white = (255, 255, 255, 255)
+    for point, color in (((540, 140), white), ((509, 140), white), ((571, 140), white),
+                         ((503, 140), (30, 40, 50, 255)), ((577, 140), (210, 70, 100, 255)),
+                         ((505, 105), white)):
+        expected = sample(reference, *point)
+        actual = sample(native, *point)
+        assert expected == color, (point, expected, color)
+        assert max(abs(a - b) for a, b in zip(actual, expected, strict=True)) <= 1, (point, expected, actual)
+    print("radial mask: transparent center, both rim colors and outer corner agree with Chrome")
 
 
 def main() -> int:
@@ -213,7 +229,7 @@ def main() -> int:
         moved, _ = scored("moved", reference, same_size(reference, native_capture(
             host, node, moved_design, work / "moved", viewport, scale), "moved"))
         assert moved["matched_fraction"] < clean["matched_fraction"] - 0.0005, (moved, clean)
-        check_group_opacity(host, node, work / "group-opacity")
+        check_opacity_and_mask(host, node, work / "group-opacity")
     return 0
 
 
