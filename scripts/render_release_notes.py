@@ -100,6 +100,8 @@ LINUX_LIMITS = (
     "Linux plug-in editors are supported at display scale 1. Other X11 display scales are not qualified.",
     "Accessibility uses the SDK's libdbus-1.so.3 at runtime. A plug-in editor does not start that connection, "
     "so accessibility in plug-in editors remains a known limit.",
+    "Plug-ins built with different Vellum versions can run in one host if the host loads them with RTLD_LOCAL, "
+    "the default of dlopen. If it uses RTLD_GLOBAL, one plug-in can end up running the other's copy of Vellum.",
 )
 PACKAGES = (
     ("vellum-sdk", "Vellum SDK", "the `vellum` CLI and libraries for apps and plug-ins, with Skia and [Dawn](https://dawn.googlesource.com/dawn) for GPU rendering and your own GPU work."),
