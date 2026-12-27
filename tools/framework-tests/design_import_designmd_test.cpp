@@ -220,8 +220,9 @@ FRAMEWORK_TEST(designmd_050_external_reference_escape_is_rejected) {
 FRAMEWORK_TEST(designmd_external_reference_to_the_parent_itself_is_rejected) {
     const auto dir = std::filesystem::temp_directory_path() / "vellum-designmd-ref-parent-test";
     std::filesystem::create_directories(dir);
-    // The reference pattern needs an extension; the anchor supplies it, so the
-    // path part is exactly "..".
+    // The reference pattern needs an extension. In "@..#v1.0" it reads "..#v1" as
+    // the name and ".0" as the extension, so it matches. The path is then cut at
+    // the "#", which leaves exactly "..".
     { std::ofstream(dir / "DESIGN.md") << "See `@..#v1.0` and `@../sibling.md`\n"; }
     const auto parsed = parse_designmd_file(dir / "DESIGN.md");
     int parent = 0, sibling = 0;
