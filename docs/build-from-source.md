@@ -78,8 +78,8 @@ This install has no native backend.
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-On Windows, PowerShell has the same local-development install. Archive and
-release installs are refused there.
+On Windows, PowerShell has the same local-development install. To install a
+published SDK there, see [Install an SDK on Windows](cli/install-artifact.md#install-an-sdk-on-windows).
 
 ```powershell
 .\scripts\install.ps1 -LocalRoot $PWD

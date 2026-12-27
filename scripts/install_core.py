@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import hashlib
 import json
 import os
@@ -1299,7 +1299,7 @@ def extract_archive(
     try:
         with archive.open("rb") as raw:
             return inspect_pinned_archive(
-                raw, expected_digest, "verified archive cache changed before extraction", destination)
+                raw, expected_digest, "verified archive changed before extraction", destination)
     except (OSError, tarfile.TarError, json.JSONDecodeError) as error:
         raise InstallError(f"cannot extract SDK archive: {error}") from error
 
@@ -1348,7 +1348,8 @@ def verify_extracted_archive(
         if (
             path.stat().st_size != row["size"]
             or sha256_file(path) != row["sha256"]
-            or bool(path.stat().st_mode & stat.S_IXUSR) != row["executable"]
+            # Windows has no executable bit: Python derives one from the file name there.
+            or (os.name != "nt" and bool(path.stat().st_mode & stat.S_IXUSR) != row["executable"])
         ):
             raise InstallError(
                 f"extracted SDK payload differs from metadata: {member.name}"
@@ -1894,6 +1895,71 @@ def verify_release_archive(
     return {**verification, "status": "verified"}
 
 
+def publish_folder(staging: Path, final: Path, refusal: str) -> None:
+    """Rename staging to final, but refuse if anything is there, even if it came a moment ago.
+
+    On Windows the rename itself refuses. Elsewhere a rename replaces an empty
+    folder, so mkdir, which never does, takes the name first.
+    """
+
+    try:
+        if os.name == "nt":
+            os.rename(staging, final)
+            return
+        final.mkdir()
+    except FileExistsError as error:
+        raise InstallError(refusal) from error
+    try:
+        os.rename(staging, final)
+    except OSError:
+        # The folder made above, and only while it is still empty.
+        with suppress(OSError):
+            final.rmdir()
+        raise
+
+
+def unpack(
+    archive: Path,
+    checksums: Path,
+    directory: Path,
+    *,
+    expected_version: str | None = None,
+    expected_target: str | None = None,
+) -> dict[str, object]:
+    """Verify an archive and unpack it into a new folder named after its version.
+
+    This needs neither fcntl nor symlinks, so it is how an SDK is installed on
+    Windows. Nothing is activated, and an existing folder is never changed.
+    """
+
+    directory = directory.expanduser().resolve()
+    verification = verify_release_archive(
+        archive, checksums, expected_version=expected_version, expected_target=expected_target)
+    final = directory / f"vellum-sdk-{verification['framework_version']}-{verification['target']}"
+    refusal = f"{final} already exists; remove it or choose another directory"
+    if os.path.lexists(final):
+        raise InstallError(refusal)
+    directory.mkdir(parents=True, exist_ok=True)
+    # A short name: Windows limits the length of a path.
+    staging = directory / f".unpack-{uuid.uuid4().hex[:8]}"
+    staging.mkdir()
+    try:
+        extract_archive(archive, staging, verification["sha256"])
+        publish_folder(staging, final, refusal)
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging)
+    return {
+        "schema": "vellum.unpack-result.v1",
+        "status": "unpacked",
+        "artifact": verification["artifact"],
+        "artifact_sha256": verification["sha256"],
+        "framework_version": verification["framework_version"],
+        "target": verification["target"],
+        "directory": str(final),
+    }
+
+
 def install(
     archive: Path,
     checksums: Path,
@@ -2152,6 +2218,12 @@ def parse_args() -> argparse.Namespace:
     verify_parser.add_argument("--checksums", type=Path, required=True)
     verify_parser.add_argument("--expected-version")
     verify_parser.add_argument("--expected-target")
+    unpack_parser = subparsers.add_parser("unpack")
+    unpack_parser.add_argument("--archive", type=Path, required=True)
+    unpack_parser.add_argument("--checksums", type=Path, required=True)
+    unpack_parser.add_argument("--directory", type=Path, required=True)
+    unpack_parser.add_argument("--expected-version")
+    unpack_parser.add_argument("--expected-target")
     for name in ("verify-installed", "uninstall"):
         child = subparsers.add_parser(name)
         child.add_argument("--prefix", type=Path, required=True)
@@ -2171,6 +2243,17 @@ def main() -> int:
             )
             print(json.dumps(result, sort_keys=True, separators=(",", ":"))
                   if args.json else f"Verified {result['artifact']} for {result['target']}")
+            return 0
+        if args.command == "unpack":
+            result = unpack(
+                args.archive.resolve(),
+                args.checksums.resolve(),
+                args.directory,
+                expected_version=args.expected_version,
+                expected_target=args.expected_target,
+            )
+            print(json.dumps(result, sort_keys=True, separators=(",", ":"))
+                  if args.json else f"Unpacked {result['artifact']} to {result['directory']}")
             return 0
         prefix = validate_prefix(args.prefix)
         with prefix_lock(prefix):

@@ -79,14 +79,16 @@ class FakeToolchain:
             self.probe_directory_was_empty = cwd is not None and not any(Path(cwd).iterdir())
             control = "--simulate-empty-adapter" in arguments
             suffix = ".exe" if arguments[0].endswith(".cmd") else ""
+            # The CLI finds the probe beside its launcher.
+            probe = str(Path(arguments[0]).with_name("vellum-gpu-adapter-probe" + suffix))
             if not self.has_adapter:
                 return subprocess.CompletedProcess(arguments, 4, json.dumps({
                     "ok": False, "status": "capability_unavailable",
-                    "data": {"probe": env["VELLUM_SDK_ROOT"] + "/sdk/bin/vellum-gpu-adapter-probe" + suffix,
+                    "data": {"probe": probe,
                              "verdict": "unavailable"}}), "")
             return subprocess.CompletedProcess(arguments, 5 if control else 0, json.dumps({
                 "ok": not control, "status": "gpu_probe_failed" if control else "ok",
-                "data": {"probe": env["VELLUM_SDK_ROOT"] + "/sdk/bin/vellum-gpu-adapter-probe" + suffix,
+                "data": {"probe": probe,
                          "reason": "empty-adapter" if control else "ok"}}), "")
         if "--output" in arguments:
             Path(arguments[arguments.index("--output") + 1]).write_text('{"inert": true}', encoding="utf-8")
@@ -128,6 +130,8 @@ class GpuMirrorValidation(unittest.TestCase):
                 # It must not find a library through the caller's search path or directory.
                 self.assertTrue(toolchain.probe_directory_was_empty)
                 self.assertNotIn("LD_LIBRARY_PATH", toolchain.environments["probe"])
+                # The launcher in an archive sets no root, so the check must not lend it one.
+                self.assertIsNone(toolchain.environments["probe"].get("VELLUM_SDK_ROOT"))
                 self.assertEqual(toolchain.environments["probe"]["PATH"],
                                  str(Path(sys.executable).parent) if target.startswith("windows-")
                                  else os.environ["PATH"])
