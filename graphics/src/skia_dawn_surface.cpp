@@ -15,6 +15,7 @@
 
 #include "skia_dawn_surface_test_access.hpp"
 #include <gpu_runtime/gpu_diagnostics.hpp>
+#include "../../gpu-runtime/src/detail/dawn_errors.hpp"
 #include "../../gpu-runtime/src/detail/graphite_pressure.hpp"
 #include <gpu_runtime/gpu_surface.hpp>
 
@@ -142,6 +143,7 @@ std::atomic<std::uint32_t> failing_rebuilds{0U};
 std::atomic<std::uint32_t> losing_frames{0U};
 #if SK_MILESTONE >= 160
 std::atomic<std::uint32_t> ooming_submits{0U};
+std::atomic<std::uint32_t> rejected_submits{0U};
 std::atomic<std::uint32_t> ooming_effect_layers{0U};
 #endif
 std::atomic<testing::RecoveryClock> recovery_clock{nullptr};
@@ -2274,25 +2276,29 @@ public:
             device_descriptor.requiredFeatures = timestamp_feature;
         }
 #if SK_MILESTONE >= 160
-        auto oom = std::make_shared<std::atomic<std::uint64_t>>(0);
+        auto signals = std::make_shared<DeviceSignals>();
         // Dawn retires the uncaptured-error callback before releasing the loss closure.
         device_descriptor.SetUncapturedErrorCallback(
-            [](const wgpu::Device&, wgpu::ErrorType type, wgpu::StringView,
-               std::atomic<std::uint64_t>* epoch) {
-                if (type == wgpu::ErrorType::OutOfMemory)
-                    epoch->fetch_add(1, std::memory_order_relaxed);
-            }, oom.get());
+            [](const wgpu::Device&, wgpu::ErrorType type, wgpu::StringView message,
+               DeviceSignals* signals) {
+                if (type == wgpu::ErrorType::OutOfMemory) {
+                    signals->oom.fetch_add(1, std::memory_order_relaxed);
+                    return;
+                }
+                signals->errors.report("SkiaDawnSurface", type,
+                                       {message.data, message.length});
+            }, signals.get());
 #endif
         device_descriptor.SetDeviceLostCallback(
             wgpu::CallbackMode::AllowSpontaneous,
             [state = loss_, generation
 #if SK_MILESTONE >= 160
-             , oom
+             , signals
 #endif
             ](const wgpu::Device&, wgpu::DeviceLostReason reason, wgpu::StringView message) {
 #if SK_MILESTONE >= 160
                 // Dawn retires the error callback before delivering device loss.
-                (void)oom;
+                (void)signals;
 #endif
                 if (reason == wgpu::DeviceLostReason::Destroyed ||
                     reason == wgpu::DeviceLostReason::CallbackCancelled ||
@@ -2333,7 +2339,7 @@ public:
         device_ = std::move(device);
         queue_ = device_.GetQueue();
 #if SK_MILESTONE >= 160
-        oom_ = std::move(oom);
+        signals_ = std::move(signals);
 #endif
         generation_.store(generation, std::memory_order_relaxed);
         return true;
@@ -2349,7 +2355,12 @@ public:
 
 #if SK_MILESTONE >= 160
     std::uint64_t oom_epoch() const noexcept {
-        return oom_ ? oom_->load(std::memory_order_relaxed) : 0;
+        return signals_ ? signals_->oom.load(std::memory_order_relaxed) : 0;
+    }
+
+    // Validation and internal errors the current device has reported.
+    std::uint64_t rejected() const noexcept {
+        return signals_ ? signals_->errors.rejected() : 0;
     }
 #endif
 
@@ -2512,7 +2523,11 @@ private:
     std::atomic<std::uint64_t> generation_{0};
     std::shared_ptr<LossState> loss_ = std::make_shared<LossState>();
 #if SK_MILESTONE >= 160
-    std::shared_ptr<std::atomic<std::uint64_t>> oom_;
+    struct DeviceSignals final {
+        std::atomic<std::uint64_t> oom{0};
+        gpu_runtime::detail::DawnErrors errors;
+    };
+    std::shared_ptr<DeviceSignals> signals_;
 #endif
     std::uint64_t reported_loss_ = 0;
     std::atomic<std::thread::id> render_thread_{};
@@ -4083,6 +4098,7 @@ private:
             detail::FrameTraceSlice present_slice("graphics.present");
 #if SK_MILESTONE >= 160
             if (!poll_graphite_pressure(error)) return false;
+            const auto rejected = core_->rejected();
             const auto status = surface_.Present();
 #else
             surface_.Present();
@@ -4097,6 +4113,7 @@ private:
                 set_error(error, "Dawn could not present the native surface texture");
                 return false;
             }
+            if (!accepted_since(rejected, error)) return false;
 #endif
             if (stats != nullptr) stats->presented = true;
         }
@@ -4105,11 +4122,16 @@ private:
     }
 
     bool submit_graphite(skgpu::graphite::SyncToCpu sync, std::string* error = nullptr) {
+#if SK_MILESTONE >= 160
+        const auto rejected = core_->rejected();
+#endif
         context_->submit(sync);
 #if SK_MILESTONE >= 160
         if (take_injection(ooming_submits))
             device_.InjectError(wgpu::ErrorType::OutOfMemory, "Vellum submit pressure test");
-        return poll_graphite_pressure(error);
+        if (take_injection(rejected_submits))
+            device_.InjectError(wgpu::ErrorType::Validation, "Vellum rejected submit test");
+        return poll_graphite_pressure(error) && accepted_since(rejected, error);
 #else
         (void)error;
         return true;
@@ -4117,6 +4139,23 @@ private:
     }
 
 #if SK_MILESTONE >= 160
+    // Whether Dawn has refused nothing since its error count was `rejected`.
+    // It drops the work that raised an error, so the retained image may miss
+    // this frame and the next one repaints it all.
+    bool accepted_since(std::uint64_t rejected, std::string* error) {
+        if (core_->rejected() == rejected) return true;
+        retained_valid_ = false;
+        retained_reason_ = FullRepaintReason::previous_frame_failed;
+        frame_surface_.reset();
+        current_texture_ = nullptr;
+        if (surface_ && !surface_needs_configure_) {
+            surface_.Unconfigure();
+            surface_needs_configure_ = true;
+        }
+        set_error(error, "Dawn rejected the submitted GPU work; the log has its message");
+        return false;
+    }
+
     bool poll_graphite_pressure(std::string* error) {
         core_->instance().ProcessEvents();
         const auto dawn_epoch = core_->oom_epoch();
@@ -4550,6 +4589,8 @@ void lose_device_during_frames(std::uint32_t count) noexcept { losing_frames = c
 
 #if SK_MILESTONE >= 160
 void oom_during_submits(std::uint32_t count) noexcept { ooming_submits = count; }
+
+void reject_submits(std::uint32_t count) noexcept { rejected_submits = count; }
 
 void oom_during_effect_allocations(std::uint32_t count) noexcept {
     ooming_effect_layers = count;

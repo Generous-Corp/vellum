@@ -12,6 +12,7 @@
 #include <gpu_runtime/dawn_native_bootstrap.hpp>
 #include <vellum/canvas/canvas.hpp>
 #include <vellum/render/headless_surface.hpp>
+#include <vellum/render/skia_surface.hpp>
 
 #include <chrono>
 #include <cmath>
@@ -288,6 +289,25 @@ FRAMEWORK_TEST(a_file_backed_image_keeps_drawing_across_frames) {
         });
         CHECK(count_near_color(rgba, kImgR, kImgG, kImgB) > 4000u);
     }
+}
+
+bool reject_every_insert(bool) { return false; }
+
+// A frame the GPU rejected must not come back as a blank image.
+FRAMEWORK_TEST(a_rejected_frame_returns_an_error_and_no_image) {
+    using vellum::render::SkiaSurface;
+    std::string err;
+    auto surface = HeadlessSurface::create(config(), &err);
+    CHECK(surface != nullptr);
+    if (!surface) return;
+    SkiaSurface::set_insert_outcome_hook_for_testing(reject_every_insert);
+    const auto rejected = surface->render_rgba({});
+    SkiaSurface::set_insert_outcome_hook_for_testing(nullptr);
+    CHECK(rejected.empty());
+    CHECK(surface->last_error().find("rejected") != std::string::npos);
+
+    const auto next = surface->render_rgba({});
+    CHECK(count_near_color(next, kBgR, kBgG, kBgB) == kW * kH);
 }
 
 // Exit code when the GPU is unavailable: a skip normally, a failure in the GPU

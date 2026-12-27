@@ -33,15 +33,20 @@ CXX = shutil.which("clang++") or shutil.which("c++")
 # set fails test_every_declared_platform_is_probed instead of going unprobed.
 # The SDK is part of an iOS probe identity: device and simulator closures
 # share a system and processor but have different packaging rules.
+# Each list also drives its platform's configure test, so nothing here counts as
+# probed without being configured.
 LINUX_PROCESSORS = ("aarch64", "x86_64")
 ANDROID_PROCESSORS = ("aarch64", "x86_64")
+WINDOWS_PROCESSORS = ("AMD64", "arm64")
+# A native Windows ARM64 host reports this spelling. The record holds the other.
+WINDOWS_NATIVE_ARM64 = "ARM64"
+IOS_SDKS = ("iphoneos", "iphonesimulator")
 PROBED_PLATFORMS = {("Linux", processor, "") for processor in LINUX_PROCESSORS} | {
-    ("Windows", processor, "") for processor in ("AMD64", "ARM64")
+    ("Windows", processor, "") for processor in WINDOWS_PROCESSORS
 } | {
     ("Android", processor, "") for processor in ANDROID_PROCESSORS
 } | {
-    ("iOS", "arm64", "iphoneos"),
-    ("iOS", "arm64", "iphonesimulator"),
+    ("iOS", "arm64", sdk) for sdk in IOS_SDKS
 }
 
 
@@ -79,14 +84,18 @@ def link_tree(source: Path, destination: Path, replace: dict[str, Path]) -> None
             (destination / entry.name).symlink_to(entry)
 
 
-def make_root(tmp: Path) -> Path:
+def make_root(tmp: Path, platform_module: Path | None = None) -> Path:
     """A project root whose mirror module is the real one but whose planner and
-    V8 resolver are the probe's stand-ins."""
+    V8 resolver are the probe's stand-ins. `platform_module` replaces
+    VellumMirrorPlatform.cmake, to plant a fault in it."""
     root = tmp / "root"
     root.mkdir()
     for name in ("cmake", "provenance", "gpu-runtime", "integrations"):
         (root / name).symlink_to(REPO / name)
-    link_tree(HERE, root / "tools/mirror", {"mirror_package.py": PROBE / "stub_mirror_package.py"})
+    replaced = {"mirror_package.py": PROBE / "stub_mirror_package.py"}
+    if platform_module:
+        replaced["VellumMirrorPlatform.cmake"] = platform_module
+    link_tree(HERE, root / "tools/mirror", replaced)
     framework = root / "framework"
     link_tree(REPO / "framework", framework, {})
     # The framework's tools directory is rebuilt so one resolver can be replaced.
@@ -124,8 +133,8 @@ def toolchain(system: str, processor: str, path: Path, apple_sdk: str = "") -> N
 
 
 def probe(tmp: Path, system: str, processor: str, v8: bool,
-          apple_sdk: str = "") -> dict[tuple[str, str], str]:
-    root = make_root(tmp)
+          apple_sdk: str = "", platform_module: Path | None = None) -> dict[tuple[str, str], str]:
+    root = make_root(tmp, platform_module)
     report = tmp / "report.txt"
     command = ["cmake", "-S", str(PROBE), "-B", str(tmp / "build"),
                f"-DPROBE_ROOT={root}", f"-DPROBE_REPORT={report}",
@@ -163,9 +172,9 @@ def v8_provider_path(props) -> str:
 @unittest.skipUnless(CC and CXX, "the probe needs a C and C++ compiler to identify")
 class MirrorPlatformTargetTests(unittest.TestCase):
     def run_platform(self, system: str, processor: str, v8: bool = True,
-                     apple_sdk: str = ""):
+                     apple_sdk: str = "", platform_module: Path | None = None):
         with tempfile.TemporaryDirectory() as tmp:
-            return probe(Path(tmp), system, processor, v8, apple_sdk)
+            return probe(Path(tmp), system, processor, v8, apple_sdk, platform_module)
 
     def test_every_declared_platform_is_probed(self) -> None:
         declared = declared_non_darwin()
@@ -229,22 +238,45 @@ class MirrorPlatformTargetTests(unittest.TestCase):
                 self.assertNotIn("android", foundation)
                 self.assertNotIn("log", foundation)
 
+    def check_windows(self, processor: str, platform_module: Path | None = None) -> None:
+        props = self.run_platform("Windows", processor, platform_module=platform_module)
+        self.assertEqual(props[("platform", "identity")], f"Windows|{processor}|")
+        for unit in ("view-core", "view-script", "canvas"):
+            self.assertEqual(props[(f"vellum-mirror-{unit}", "INSTALL_RPATH")], "")
+            self.assertEqual(props[(f"vellum-mirror-{unit}", "OSX_ARCHITECTURES")], "")
+        self.assertEqual(v8_provider_path(props), "v8.dll")
+        sources = props[("pulp-view-core", "SOURCES")]
+        self.assertIn("gpu_plugin_editor_host_win.cpp", sources)
+        self.assertNotIn("gpu_plugin_editor_host_x11.cpp", sources)
+        self.assertIn("Vellum::SkiaDawnProvider",
+                      props[("vellum-mirror-canvas", "INTERFACE_LINK_LIBRARIES")])
+
     def test_windows_generates_win32_host_and_dll_provider(self) -> None:
-        for processor in ("AMD64", "ARM64"):
+        for processor in (*WINDOWS_PROCESSORS, WINDOWS_NATIVE_ARM64):
             with self.subTest(processor=processor):
-                props = self.run_platform("Windows", processor)
-                for unit in ("view-core", "view-script", "canvas"):
-                    self.assertEqual(props[(f"vellum-mirror-{unit}", "INSTALL_RPATH")], "")
-                    self.assertEqual(props[(f"vellum-mirror-{unit}", "OSX_ARCHITECTURES")], "")
-                self.assertEqual(v8_provider_path(props), "v8.dll")
-                sources = props[("pulp-view-core", "SOURCES")]
-                self.assertIn("gpu_plugin_editor_host_win.cpp", sources)
-                self.assertNotIn("gpu_plugin_editor_host_x11.cpp", sources)
-                self.assertIn("Vellum::SkiaDawnProvider",
-                              props[("vellum-mirror-canvas", "INTERFACE_LINK_LIBRARIES")])
+                self.check_windows(processor)
+
+    def test_a_fault_in_one_declared_windows_spelling_is_detected(self) -> None:
+        module = (HERE / "VellumMirrorPlatform.cmake").read_text(encoding="utf-8")
+        function = "function(vellum_mirror_platform_args out_var)\n"
+        self.assertEqual(module.count(function), 1)
+        for broken in WINDOWS_PROCESSORS:
+            with tempfile.TemporaryDirectory() as tmp:
+                planted = Path(tmp) / "VellumMirrorPlatform.cmake"
+                planted.write_text(module.replace(
+                    function, function + f'    if(CMAKE_SYSTEM_PROCESSOR STREQUAL "{broken}")\n'
+                                         '        message(FATAL_ERROR "planted fault")\n    endif()\n'),
+                    encoding="utf-8")
+                for processor in (*WINDOWS_PROCESSORS, WINDOWS_NATIVE_ARM64):
+                    with self.subTest(broken=broken, processor=processor):
+                        if processor == broken:
+                            with self.assertRaisesRegex(AssertionError, "planted fault"):
+                                self.check_windows(processor, planted)
+                        else:
+                            self.check_windows(processor, planted)
 
     def test_ios_device_and_simulator_probe_their_declared_sdk(self) -> None:
-        for sdk in ("iphoneos", "iphonesimulator"):
+        for sdk in IOS_SDKS:
             with self.subTest(sdk=sdk):
                 props = self.run_platform("iOS", "arm64", v8=False, apple_sdk=sdk)
                 self.assertEqual(props[("vellum-ios-auv3", "TYPE")], "STATIC_LIBRARY")
