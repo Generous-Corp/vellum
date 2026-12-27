@@ -7113,18 +7113,12 @@ class GpuPackageOffslotTests(unittest.TestCase):
 class WebEmsdkPinTests(unittest.TestCase):
     """The web payload builds with the Emscripten of the locked wasm Skia archives."""
 
-    # Read from the emsdk-toolchain manifests of both locked wasm archives. The
-    # archive and manifest digests come from the lock and its evidence record;
-    # keeping them data-driven avoids creating a second hand-copied pin here.
     RELEASE = "chrome/m161-attested.3"
-    VERSIONS_BY_ARCHIVE = {
-        "skia-build-wasm-wasm32-gpu-release.zip": "7.0.0",
-        "skia-build-wasm-wasm32-gpu-simd-release.zip": "7.0.0",
-    }
 
     def test_workflow_installs_the_toolchain_of_the_locked_wasm_archives(self) -> None:
         lock = json.loads((ROOT / "gpu-runtime" / "renderer-lock.json").read_text(encoding="utf-8"))
         evidence = json.loads((ROOT / "provenance" / "renderer-platform-evidence.json").read_text(encoding="utf-8"))
+        versions = []
         for row in ("wasm32", "wasm32-simd"):
             locked = lock["platforms"][row]
             recorded = evidence["platforms"][row]
@@ -7133,9 +7127,13 @@ class WebEmsdkPinTests(unittest.TestCase):
                 self.assertEqual(recorded["asset"], locked["asset"])
                 self.assertEqual(recorded["sha256"], locked["sha256"])
                 manifest = recorded["toolchain_manifest"]
-                self.assertTrue(manifest["name"].startswith(locked["asset"].removesuffix(".zip") + ".emsdk-toolchain.sha256-"))
-                self.assertEqual(self.VERSIONS_BY_ARCHIVE[locked["asset"]], "7.0.0")
+                self.assertTrue(manifest["name"].startswith(
+                    locked["asset"].removesuffix(".zip") + ".emsdk-toolchain.sha256-"))
+                version = manifest["emscripten_version"]
+                self.assertRegex(version, r"^[0-9]+\.[0-9]+\.[0-9]+$")
+                versions.append(version)
 
+        self.assertEqual(len(set(versions)), 1, "locked wasm archives require different Emscripten versions")
         sys.path.insert(0, str(ROOT / "scripts"))
         import extract_workflow_step
         step = extract_workflow_step.step_script(
@@ -7148,11 +7146,7 @@ class WebEmsdkPinTests(unittest.TestCase):
         self.assertEqual(lines[lines.index(fetch) + 1], "1693ce7359fc9694f198694f902a2cc061239b86")
         self.assertEqual(lines.count('git -C "$emsdk" checkout --detach FETCH_HEAD'), 1)
         commands = re.findall(r'^\s*"\$emsdk/emsdk" (install|activate) (\S+)$', step, re.MULTILINE)
-        expected_versions = {self.VERSIONS_BY_ARCHIVE[lock["platforms"][row]["asset"]]
-                             for row in ("wasm32", "wasm32-simd")}
-        self.assertEqual(expected_versions, {"7.0.0"})
-        self.assertEqual([command for command, _ in commands], ["install", "activate"])
-        self.assertEqual({version for _, version in commands}, expected_versions)
+        self.assertEqual(commands, [("install", versions[0]), ("activate", versions[0])])
 
 
 if __name__ == "__main__":

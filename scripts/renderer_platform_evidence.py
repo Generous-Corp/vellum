@@ -383,7 +383,16 @@ def derive(repository: str, release: str, fetcher: Fetcher,
             toolchain_bytes = fetcher.get(repository, release, toolchain_name)
             if sha256_hex(toolchain_bytes) != toolchain_digest:
                 raise DeriveError(f"{toolchain_name}: bytes do not match its digest")
-            toolchain_record = {"name": toolchain_name, "sha256": toolchain_digest}
+            try:
+                toolchain = json.loads(toolchain_bytes)
+                toolchain_name_value = toolchain["toolchain"]
+                if not isinstance(toolchain_name_value, str) or not toolchain_name_value.startswith("emsdk-"):
+                    raise ValueError
+                emscripten_version = toolchain_name_value.removeprefix("emsdk-")
+            except (ValueError, KeyError, TypeError, json.JSONDecodeError) as error:
+                raise DeriveError(f"{toolchain_name}: missing emsdk toolchain version") from error
+            toolchain_record = {"name": toolchain_name, "sha256": toolchain_digest,
+                                "emscripten_version": emscripten_version}
         manifest = json.loads(manifest_bytes)
         if manifest.get("archive", {}).get("name") != asset or \
                 manifest["archive"].get("sha256") != zip_digest:
