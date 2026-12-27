@@ -424,7 +424,8 @@ def stale_validations(desktop: dict | None, finalizer: dict, rows: list[dict],
                 markers.append((int(match[1]), int(match[2]), step.get("conclusion")))
         if markers != [expected]:
             found.append(f"{row['name']} did not check the SDK of desktop producer run {desktop['id']} attempt "
-                         f"{desktop['run_attempt']}; re-run all jobs of {finalizer['html_url']}")
+                         f"{desktop['run_attempt']}: {finalizer['html_url']}. To start a new dry run, re-run all jobs "
+                         "of the Sign the release tag run")
     return found
 
 

@@ -2263,7 +2263,8 @@ class GreenRehearsal(unittest.TestCase):
                 message = self.refusal()
                 for name in checks:
                     self.assertIn(f"{name} did not check the SDK of desktop producer run 102 attempt {attempt}", message)
-                self.assertIn(f"re-run all jobs of https://example/runs/{number}", message)
+                self.assertIn(f"https://example/runs/{number}. To start a new dry run, re-run all jobs of the "
+                              "Sign the release tag run", message)
                 self.assertIsNone(self.green())
         # The workflow writes that step's name from what the download reported.
         text = (ROOT / dry.FINALIZER_PATH).read_text()
