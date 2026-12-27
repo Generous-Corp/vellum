@@ -178,7 +178,13 @@ class PEImage:
                 if not value:
                     break
                 ordinal = 1 << 63
-                imports.add((library, value & 0xffff if value & ordinal else self.string(value + 2)))
+                if value & ordinal:
+                    if value & 0x7fff_ffff_ffff_0000:
+                        raise WindowsSymbolError("ordinal import thunk has nonzero reserved bits")
+                    target = value & 0xffff
+                else:
+                    target = self.string(value + 2)
+                imports.add((library, target))
                 table += 8
         raise WindowsSymbolError("PE import directory has no terminator")
 

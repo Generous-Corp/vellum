@@ -1276,6 +1276,17 @@ class WindowsInertnessTest(unittest.TestCase):
         with self.assertRaisesRegex(vi.EvidenceError, "unresolved ordinals:.*ordinal 2"):
             self.run_verify()
 
+    def test_ordinal_import_thunks_reject_reserved_bits_for_both_tables(self):
+        for table in ("imports", "delay"):
+            with self.subTest(table=table):
+                image = pe_fixture(dll=False, **{
+                    table: ((b"oleaut32.dll", ((1 << 16) | 2,)),),
+                })
+                with self.assertRaisesRegex(
+                        vi.pe_symbols.WindowsSymbolError,
+                        "ordinal import thunk has nonzero reserved bits"):
+                    vi.pe_symbols.PEImage(image)
+
     def test_only_listed_windows_functions_may_be_imported_by_ordinal(self):
         def consumer(library, *ordinals):
             return pe_fixture(dll=False, imports=(
