@@ -119,18 +119,24 @@ def elf_imports(path: Path) -> list[str]:
     return [name.split("@")[0] for name in imports]
 
 
+ELF_DAWN_NATIVE_GET_PROCS = "_ZN4dawn6native8GetProcsEv"
+
+
 def elf_duplicate_got_binds(path: Path) -> list[str]:
     """Imports bound by more than one GOT slot of the same kind.
 
     One slot of each kind is normal: JUMP_SLOT serves calls and GLOB_DAT an
     address the code takes. ARM64 linkers keep both, x64 linkers often merge
-    them, and the loader gives both the same definition.
+    them, and the loader gives both the same definition. Two versions of one
+    name are elf_main's own check, so the version is dropped here.
     """
 
+    imported = set(elf_imports(path))
     slots = Counter(
-        (fields[2], fields[4]) for fields in
+        (fields[2], symbol) for fields in
         (line.split() for line in run_text("readelf", "-rW", str(path)).splitlines())
-        if len(fields) > 4 and fields[2].endswith(("_GLOB_DAT", "_JUMP_SLOT", "_JUMP_SLO")))
+        if len(fields) > 4 and fields[2].endswith(("_GLOB_DAT", "_JUMP_SLOT", "_JUMP_SLO"))
+        and (symbol := fields[4].split("@", 1)[0]) in imported)
     require(bool(slots), f"{path.name} reports no GOT slots")
     return sorted(f"{kind} {name}" for (kind, name), count in slots.items() if count > 1)
 
@@ -144,16 +150,19 @@ def elf_main(host: Path, gpu: Path, provider: Path, mirror: list[Path]) -> int:
     """
 
     full = has_symbol_table(provider)
-    symbols = {path: elf_defined_symbols(path) for path in (host, gpu, *mirror)}
+    images = (host, gpu, *mirror)
+    for path in images:
+        require(has_symbol_table(path), f"{path.name} has no full symbol table")
+    symbols = {path: elf_defined_symbols(path) for path in images}
     symbols[provider] = elf_defined_symbols(provider, exported=not full)
     for path, definitions in symbols.items():
-        if full:
-            for symbol in ("dawnProcSetProcs", "dawnProcGetVersion", "_ZN6SkFont7setSizeEf"):
-                if path == provider:
+        for symbol in ("dawnProcSetProcs", "dawnProcGetVersion", "_ZN6SkFont7setSizeEf"):
+            if path == provider:
+                if full:
                     require(symbol in definitions, f"provider does not own {symbol}")
-                else:
-                    require(symbol not in definitions, f"{path.name} defines a second {symbol}")
-        owns_native = any("GetProcs" in symbol for symbol in definitions)
+            else:
+                require(symbol not in definitions, f"{path.name} defines a second {symbol}")
+        owns_native = ELF_DAWN_NATIVE_GET_PROCS in definitions
         owns_bootstrap = any("register_dawn_bootstrap" in symbol for symbol in definitions)
         if full or path != provider:
             require(owns_native == (path == provider),
