@@ -288,6 +288,85 @@ class GatesTest(unittest.TestCase):
         self.assertIn("SKIP observatory-events", result.stdout)
 
 
+    MAC_CHECKS = {"platform-selection", "mirror-mac", "draco-check"}
+
+    def mac_checks(self, *, base: str = "base") -> tuple[set[str], subprocess.CompletedProcess[str]]:
+        """The checks with a Mac-only part that gates.sh started for the committed change."""
+        env = {**os.environ, "GATES_ONLY": ",".join(sorted(self.MAC_CHECKS)),
+               "PULP_WORKTREES_ROOT": str(self.repo / ".worktrees")}
+        result = subprocess.run(["bash", "scripts/gates.sh", base], cwd=self.repo, env=env,
+                                capture_output=True, text=True, check=False)
+        return set(re.findall(r"^gates: START (\S+)$", result.stdout, re.M)), result
+
+    def test_a_check_with_a_mac_only_part_runs_for_the_files_it_reads(self) -> None:
+        for path, expected in (
+            ("tools/framework-tests/CMakeLists.txt", {"platform-selection", "mirror-mac"}),
+            ("scripts/framework_test_architecture/CMakeLists.txt", {"platform-selection"}),
+            ("scripts/test_skia_dawn_platform_selection.cmake", {"platform-selection"}),
+            ("cmake/skia_dawn_provider.exports", {"platform-selection", "mirror-mac"}),
+            ("tools/mirror/verify_mirror_inertness.py", {"mirror-mac"}),
+            ("tools/draco/check_draco.py", {"draco-check"}),
+            ("CMakeLists.txt", {"platform-selection", "draco-check"}),
+            ("docs/new.md", set()),
+            ("tools/mirror-notes.md", set()),
+        ):
+            with self.subTest(path=path):
+                git(self.repo, "tag", "-f", "base")
+                self.commit(path, "x\n")
+                started, result = self.mac_checks()
+                self.assertEqual(started, expected, result.stdout + result.stderr)
+                # Nothing stands behind the checks in this fixture, so one that runs fails.
+                self.assertEqual(result.returncode, 1 if expected else 0, result.stdout + result.stderr)
+        with self.subTest("a file moved away"):
+            git(self.repo, "tag", "-f", "base")
+            git(self.repo, "mv", "tools/framework-tests/CMakeLists.txt", "docs/moved.txt")
+            git(self.repo, "commit", "-q", "-m", "move")
+            self.assertEqual(self.mac_checks()[0], {"platform-selection", "mirror-mac"})
+
+    def test_every_file_the_platform_selection_script_reads_selects_it(self) -> None:
+        pattern = re.search(r"^PLATFORM_SELECTION_RE='(.*)'$", (SCRIPTS / "gates.sh").read_text(encoding="utf-8"), re.M)[1]
+        script = (SCRIPTS / "test_skia_dawn_platform_selection.cmake").read_text(encoding="utf-8")
+        read = {f"scripts/{name}" for name in re.findall(r"CURRENT_LIST_DIR\}/(test_[\w.]+)", script)}
+        read |= set(re.findall(r"CURRENT_LIST_DIR\}/\.\./([\w./-]+)", script)) - {"asset"}
+        pinned = re.search(r"foreach\(_path IN ITEMS (.*?)\)", script, re.S)[1].split()
+        self.assertGreater(len(read), 5, read)
+        self.assertGreater(len(pinned), 5, pinned)
+        for path in sorted(read | set(pinned)):
+            path = f"{path.rstrip('/')}/x" if (SCRIPTS.parent / path).is_dir() else path
+            self.assertRegex(path, pattern)
+
+    def test_a_target_the_platform_selection_script_cannot_generate_fails_the_gate(self) -> None:
+        # The real script on this host: its framework test part runs only on a Mac.
+        if sys.platform != "darwin" or not shutil.which("cmake"):
+            self.skipTest("needs cmake on a Mac")
+        root = SCRIPTS.parent
+        for name in ("CMakeLists.txt", "apps", "cmake", "fixtures", "framework", "gpu-runtime", "graphics", "tools"):
+            source = root / name
+            (shutil.copytree if source.is_dir() else shutil.copy)(source, self.repo / name)
+        for source in (root / "scripts").glob("test_skia_dawn_*.cmake"):
+            shutil.copy(source, self.repo / "scripts")
+        shutil.copytree(root / "scripts/framework_test_architecture", self.repo / "scripts/framework_test_architecture")
+        git(self.repo, "add", "-A", "-f")
+        git(self.repo, "commit", "-q", "-m", "tree")
+        git(self.repo, "tag", "-f", "base")
+        self.commit("scripts/test_skia_dawn_note.cmake", "# selects the check\n")
+        env = {**os.environ, "GATES_ONLY": "platform-selection", "PULP_WORKTREES_ROOT": str(self.repo / ".worktrees")}
+        command = ["bash", "scripts/gates.sh", "base"]
+        passing = subprocess.run(command, cwd=self.repo, env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(passing.returncode, 0, passing.stdout + passing.stderr)
+        # The shape that reached the merge queue: an Objective-C++ source in a target the script generates.
+        cmake = self.repo / "tools/framework-tests/CMakeLists.txt"
+        (cmake.parent / "planted_test.mm").write_text("int main() { return 0; }\n")
+        cmake.write_text(cmake.read_text(encoding="utf-8")
+                         + "\nadd_executable(planted planted_test.mm)\nset_source_files_properties(planted_test.mm PROPERTIES LANGUAGE OBJCXX)\n",
+                         encoding="utf-8")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "planted")
+        failing = subprocess.run(command, cwd=self.repo, env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(failing.returncode, 1, failing.stdout + failing.stderr)
+        self.assertIn("gates: FAIL platform-selection", failing.stdout)
+        self.assertIn("framework test architecture for arm64 failed", failing.stdout)
+
     def test_planted_prose_violation_fails(self) -> None:
         self.commit("docs/new.md", f"A sentence {EM_DASH} with an em dash.\n")
         result = self.gates()
