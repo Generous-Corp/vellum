@@ -28,6 +28,18 @@ import verify_release_tag as vrt  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github/workflows"
+
+
+def add_desktop_policy(root: Path) -> None:
+    """Stage the desktop producer, with every leg disabled, in a fixture repository newer than that policy."""
+    names = (matrix.DESKTOP_WORKFLOW, matrix.DESKTOP_TABLE_SOURCE)
+    for name in names:
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text((ROOT / name).read_text().replace('"enabled": True', '"enabled": False'))
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    subprocess.run(["git", "add", *names], cwd=root, check=True)
+
+
 REPOSITORY = "Generous-Corp/vellum"
 DRY_TAG = "dry-run/v0.1.10/41-1"
 TAG_OBJECT = "c" * 40
@@ -1701,6 +1713,7 @@ class GreenRehearsal(unittest.TestCase):
         import test_release_request as trr  # noqa: PLC0415
         self.history = trr.History(self)
         self.legacy = self.history.land(self.history.reconcile(self.workflow("jobs:\n  gpu-macos-arm64:\n")))
+        add_desktop_policy(self.history.root)
         self.workflow(self.GPU)
         self.commit = self.history.land(self.history.reconcile(self.history.bump()))
         boundary = mock.patch.object(dry, "LEGACY_BOUNDARY", self.legacy)
@@ -2112,12 +2125,13 @@ class GreenRehearsal(unittest.TestCase):
             root, output = Path(directory), Path(directory) / "output"
             (root / GPU_RUN).parent.mkdir(parents=True)
             (root / GPU_RUN).write_text((ROOT / GPU_RUN).read_text())
+            add_desktop_policy(root)
             for command in (["init", "-q"], ["add", "."], ["-c", "user.name=T", "-c", "user.email=t@example.invalid",
                                                            "commit", "-qm", "x"]):
                 subprocess.run(["git", *command], cwd=root, check=True)
             head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
             subprocess.run(["bash", "-euo", "pipefail", "-c", body], cwd=root, check=True, timeout=30,
-                           env={**os.environ, "SOURCE_COMMIT": head, "GITHUB_OUTPUT": str(output)})
+                           env={**os.environ, "SOURCE_COMMIT": head, "GITHUB_OUTPUT": str(output), "GITHUB_WORKSPACE": str(ROOT)})
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
         self.assertEqual([f"{dry.VALIDATE_JOB}{row['platform']})" for row in json.loads(outputs["matrix"])["include"]],
                          [name for name in dry.FINALIZER_JOBS if name.startswith(dry.VALIDATE_JOB)])
@@ -2458,8 +2472,9 @@ class Wiring(unittest.TestCase):
                            env={**os.environ, "GITHUB_OUTPUT": str(output), "GITHUB_WORKSPACE": str(ROOT),
                                 "SOURCE_COMMIT": source}, check=True)
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            enabled = [platform for platform, _ in matrix.desktop_legs(source)]  # As HEAD's own table says.
             self.assertEqual(json.loads(outputs["matrix"]),
-                             json.loads(release_matrix("darwin-arm64", "darwin-x64")))
+                             json.loads(release_matrix("darwin-arm64", "darwin-x64", *enabled)))
             self.assertEqual(outputs["legacy-only"], "false")
         validation = job_text("sdk-release.yml", "validate-sdk-artifacts")
         self.assertIn("matrix: ${{ fromJSON(needs.release-platforms.outputs.matrix) }}", validation)
@@ -2548,7 +2563,7 @@ class IOSSdkReleaseContract(unittest.TestCase):
             "export_receipt": "export.json",
         }
         descriptor_digest = "c" * 64
-        for platform in ("darwin-universal", "darwin-arm64", "linux-x64", "windows-x64",
+        for platform in ("darwin-universal", "darwin-arm64", *matrix.DESKTOP_RELEASE_LEGS,
                          "darwin-x64", *matrix.IOS_PLATFORMS):
             required = platform != "darwin-x64"
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temp:
@@ -2557,9 +2572,11 @@ class IOSSdkReleaseContract(unittest.TestCase):
                 trusted.mkdir()
                 for name, _, _ in matrix.RECEIPTS:
                     (trusted / name).write_text(json.dumps({"mirror": {}}))
-                runner_temp = PureWindowsPath(r"D:\a\_temp") if platform == "windows-x64" else root
+                runner_temp = PureWindowsPath(r"D:\a\_temp") if platform.startswith("windows-") else root
                 receipt = fetch.fetch_receipt(descriptor, descriptor_digest, runner_temp / "pulp-view-audio")
                 (trusted / "pulp-view-audio-archive.json").write_text(json.dumps(receipt))
+                rendering = trusted / "trusted-installed-rendering.json"
+                rendering.write_text(json.dumps(matrix.LINUX_RENDERING))
                 index = root / fetch.INDEX_PATH
                 index.parent.mkdir(parents=True)
                 index.write_text((ROOT / fetch.INDEX_PATH).read_text())
@@ -2571,10 +2588,22 @@ class IOSSdkReleaseContract(unittest.TestCase):
                         root, source_fetch_receipt=source)
 
                 with mock.patch.object(matrix, "assess_sdk"), \
-                        mock.patch.object(fetch, "check_descriptor", return_value=(descriptor, descriptor_digest)), \
-                        mock.patch.object(matrix, "check_mirror_install"):
+                        mock.patch.object(fetch, "check_descriptor", return_value=(descriptor, descriptor_digest)) as pinned, \
+                        mock.patch.object(matrix, "check_mirror_install") as mirror:
                     source.write_text(json.dumps(receipt))
                     verify()
+                    desktop = platform in matrix.DESKTOP_RELEASE_LEGS
+                    self.assertEqual(pinned.call_args.args[2], platform if desktop else "darwin-arm64")
+                    self.assertEqual(mirror.call_args.args[2], root / (
+                        fetch.newest_receipt_path(json.loads(index.read_text())) if desktop else "export.json"))
+                    if platform.startswith("linux-"):
+                        rendering.write_text(json.dumps({**matrix.LINUX_RENDERING, "requested_vulkan_driver": "other"}))
+                        with self.assertRaisesRegex(ValueError, "software Vulkan driver"):
+                            verify()
+                        rendering.unlink()
+                        with self.assertRaises(FileNotFoundError):
+                            verify()
+                        rendering.write_text(json.dumps(matrix.LINUX_RENDERING))
                     source.write_text(json.dumps({**receipt, "archive_sha256": "e" * 64}))
                     if required:
                         with self.assertRaisesRegex(ValueError, "differs from the release source descriptor"):
