@@ -23,6 +23,8 @@ tool gives a journey run at the end of the proof job the same view:
            isolation check passes on that environment.
   restore  puts everything back, so later steps and post-job actions find
            the tree where they left it.
+  unchanged  says whether two commits have the same seal, journey and
+           validation inputs. Run from the base's copy of this file.
 
 The isolation check fails when an original path is reachable, the quarantine
 can be listed, a file from before the seal that the job added is anywhere in
@@ -84,6 +86,13 @@ NEGATIVE_CONTROL_RULES = frozenset({
 SYSTEM_EXECUTABLES = ("/System/", "/usr/libexec/", "/usr/sbin/")
 # How long processes the job started may take to end by themselves.
 SETTLE_SECONDS = 15
+# What decides the journey's result, besides the bundle's own inputs.
+JOURNEY_FILES = (
+    ".github/workflows/gpu-macos.yml",
+    "scripts/build_sterile_acceptance_bundle.py",
+    "scripts/create_browser_provenance.py",
+    "scripts/sterile_proof_vm.py",
+)
 PS_START = "%a %b %d %H:%M:%S %Y"
 # pid, ppid, uid, start time as `ps -o lstart` prints it, command
 Row = tuple[int, int, int, str, str]
@@ -638,6 +647,22 @@ def record(args: argparse.Namespace) -> int:
     return 0
 
 
+def unchanged(args: argparse.Namespace) -> int:
+    """Whether `head` runs the seal and the journey `base` has, on the same validation inputs."""
+    def git(*arguments: str) -> str:
+        return subprocess.run(["git", "-C", str(args.repo), *arguments],
+                              check=True, capture_output=True, text=True).stdout
+
+    builder = "scripts/build_sterile_acceptance_bundle.py"
+    bundle: dict[str, object] = {"__name__": "bundle", "__file__": str(args.repo.resolve() / builder)}
+    exec(compile(git("show", f"{args.base}:{builder}"), builder, "exec"), bundle)
+    inputs = bundle["git_bundle_input_hashes"]
+    same = not git("diff", "--name-only", args.base, args.head, "--", *JOURNEY_FILES) and \
+        inputs(args.base, args.repo) == inputs(args.head, args.repo)  # type: ignore[operator]
+    print("true" if same else "false")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -670,11 +695,16 @@ def main(argv: list[str] | None = None) -> int:
     recorder = commands.add_parser("record")
     recorder.add_argument("--browser", type=Path, required=True)
     recorder.add_argument("--output", type=Path, required=True)
+    comparer = commands.add_parser("unchanged")
+    comparer.add_argument("--repo", type=Path, required=True)
+    comparer.add_argument("--base", required=True)
+    comparer.add_argument("--head", required=True)
     args = parser.parse_args(argv)
     if args.action == "exec" and args.command[:1] == ["--"]:
         args.command = args.command[1:]
     try:
-        return {"seal": seal, "exec": execute, "restore": restore, "record": record}[args.action](args)
+        return {"seal": seal, "exec": execute, "restore": restore, "record": record,
+                "unchanged": unchanged}[args.action](args)
     except (OSError, SterileError, ValueError, KeyError, subprocess.SubprocessError) as error:
         print(f"sterile-proof-vm: {error}", file=sys.stderr)
         return 2

@@ -212,9 +212,11 @@ keeps the separate VM.
   two.
 - `proof-vm`: the same in-VM journey, and when it passes `sterile-consumer`
   runs on the hosted Linux runner and only verifies its evidence (the
-  validator's result for this commit's archive with every check passed, a
-  clean isolation check for each of the journey's commands, and the negative
-  control).
+  validator's result for the archive the proof job built, by digest, with
+  every check passed, a clean isolation check for each of the journey's
+  commands, and the negative control). A queue entry that carries a change to
+  the seal, `gpu-macos.yml` or any input of the validation bundle keeps the
+  separate VM.
   When the in-VM journey fails, `sterile-consumer` runs the journey in its own
   VM exactly as before and annotates the disagreement if that run passes.
 

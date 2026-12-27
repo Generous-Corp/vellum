@@ -5232,6 +5232,7 @@ class SterileProofVmWiringTests(unittest.TestCase):
         output.write_text("")
         env = {"MODE": "shadow", "SEAL": "success", "INPUT": "success", "JOURNEY": "success",
                "EVIDENCE": "success", "RESTORE": "success", "RUNNER_TEMP": str(temp),
+               "UNCHANGED": "true", "ARCHIVE_SHA256": "a" * 64,
                "GITHUB_OUTPUT": str(output), "GITHUB_EVENT_NAME": "merge_group", **outcomes}
         completed = run_extracted_step("gpu-macos-arm64", "Record where the sterile-consumer journey ran", env)
         self.assertEqual(completed.returncode, 0, completed.stderr)
@@ -5266,6 +5267,83 @@ class SterileProofVmWiringTests(unittest.TestCase):
                     outputs = self.record(temp, MODE="proof-vm", GITHUB_EVENT_NAME=event)
                     self.assertEqual(outputs["result"], "success")
                     self.assertNotIn("reported", outputs)
+
+    def test_a_changed_seal_or_an_unknown_archive_keeps_the_separate_vm(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            temp = Path(directory)
+            (temp / "vellum-sterile-vm/out").mkdir(parents=True)
+            for missing in ({"UNCHANGED": ""}, {"UNCHANGED": "false"}, {"ARCHIVE_SHA256": ""}):
+                with self.subTest(missing):
+                    outputs = self.record(temp, MODE="proof-vm", **missing)
+                    self.assertEqual(outputs["result"], "success")
+                    self.assertNotIn("reported", outputs)
+
+    def test_the_seal_the_journey_and_its_inputs_are_compared_with_mains_tip(self) -> None:
+        import build_sterile_acceptance_bundle as bundle
+        import sterile_proof_vm as tool
+        compared = [*tool.JOURNEY_FILES, *bundle.bundle_input_paths()]
+        self.assertIn("scripts/sdk_installed_consumer.py", compared)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo, temp = root / "repo", root / "temp"
+            temp.mkdir()
+            (temp / "sdk.tar.gz").write_bytes(b"archive")
+
+            def git(*arguments: str) -> str:
+                return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
+                                       "-c", "commit.gpgsign=false", *arguments],
+                                      check=True, capture_output=True, text=True).stdout.strip()
+
+            def commit(name: str) -> str:
+                path = repo / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(path.read_bytes() + b"\n" if path.exists() else b"new")
+                git("add", name)
+                git("commit", "-qm", name)
+                return git("rev-parse", "HEAD")
+
+            def compare(sha: str) -> dict[str, str]:
+                output = root / "output"
+                output.write_text("")
+                run_extracted_step("gpu-macos-arm64", "Compare the seal and the journey with main", {
+                    "RUNNER_TEMP": str(temp), "VELLUM_RELEASE_ARCHIVE": "sdk.tar.gz", "GITHUB_SHA": sha,
+                    "GITHUB_OUTPUT": str(output), "GITHUB_WORKSPACE": str(repo), "GIT_DIR": str(repo / ".git")})
+                return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+            repo.mkdir()
+            git("init", "-q")
+            for name in compared:
+                (repo / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / name, repo / name)
+            git("add", ".")
+            git("commit", "-qm", "before")
+            before = git("rev-parse", "HEAD")
+            main, unrelated = commit("main.cpp"), commit("src.cpp")
+            digest = {"archive_sha256": hashlib.sha256(b"archive").hexdigest()}
+            # Without main's tip, or when this commit is main, nothing vouches.
+            self.assertEqual(compare(unrelated), digest)
+            git("update-ref", "refs/remotes/origin/main", main)
+            self.assertEqual(compare(main), digest)
+            self.assertEqual(compare(unrelated), {**digest, "unchanged": "true"})
+            for name in (*tool.JOURNEY_FILES, "scripts/sdk_installed_consumer.py", compared[-1]):
+                with self.subTest(name):
+                    git("checkout", "-q", "--detach", main)
+                    self.assertEqual(compare(commit(name)), digest)
+                    # An entry queued behind the change carries it too.
+                    self.assertEqual(compare(commit("src.cpp")), digest)
+            # A commit main's tip is not part of cannot be compared with it.
+            git("checkout", "-q", "--detach", before)
+            self.assertEqual(compare(commit("src.cpp")), digest)
+            # Main's copy decides, not one that vouches for itself; and one
+            # without the comparison vouches for nothing.
+            git("checkout", "-q", "--detach", main)
+            (repo / "scripts/sterile_proof_vm.py").write_text("print('true')\n")
+            self.assertEqual(compare(commit("scripts/sterile_proof_vm.py")), digest)
+            git("checkout", "-q", "--detach", main)
+            (repo / "scripts/sterile_proof_vm.py").write_text("raise SystemExit(2)\n")
+            git("commit", "-qam", "older tool")
+            git("update-ref", "refs/remotes/origin/main", "HEAD")
+            self.assertEqual(compare(commit("src.cpp")), digest)
 
     @unittest.skipUnless(sys.platform == "darwin", "the step reads macOS's per-user directories")
     def test_what_lies_outside_the_build_is_recorded_before_checkout(self) -> None:
@@ -5342,18 +5420,21 @@ class SterileProofVmWiringTests(unittest.TestCase):
                 path.write_text(json.dumps(value))
             return run_extracted_step("sterile-consumer", "Verify the journey the proof VM ran", {
                 "RUNNER_TEMP": directory, "VELLUM_RELEASE_ARCHIVE": "sdk.tar.gz", "GITHUB_SHA": "b" * 40,
-                **environment})
+                "ARCHIVE_SHA256": "a" * 64, **environment})
 
     def test_the_verification_accepts_exactly_the_journeys_evidence(self) -> None:
         completed = self.verify()
         self.assertEqual(completed.returncode, 0, completed.stderr)
-        checks, receipt = "out/isolation-checks.json", "quarantine.json"
+        result, checks, receipt = ("out/sdk-installed-validation.json", "out/isolation-checks.json",
+                                   "quarantine.json")
         cases = {
             "one check fewer": (lambda e: e[checks].pop(), "isolation check"),
             "one check more": (lambda e: e[checks].append(dict(e[checks][-1])), "isolation check"),
             "one Python command twice, another never": (
                 lambda e: e[checks][1].update(step=e[checks][2]["step"]), "isolation check"),
             "a finding": (lambda e: e[checks][3].update(findings=[{"rule": "x"}]), "isolation check"),
+            "another archive": (lambda e: e[result].update(artifact_sha256="c" * 64), "artifact_sha256"),
+            "no digest in the evidence": (lambda e: e[result].pop("artifact_sha256"), "artifact_sha256"),
             "a path the control missed": (lambda e: e[receipt]["negative_control"].pop(1), "negative control"),
             "no variable seen": (lambda e: e[receipt]["negative_control"].pop(), "negative control"),
             "no PATH seen": (lambda e: e[receipt]["negative_control"].pop(3), "negative control"),
@@ -5365,8 +5446,12 @@ class SterileProofVmWiringTests(unittest.TestCase):
                 completed = self.verify(change)
                 self.assertNotEqual(completed.returncode, 0)
                 self.assertIn(message, completed.stderr)
+        completed = self.verify(lambda e: e[result].update(artifact_sha256=""), ARCHIVE_SHA256="")
+        self.assertIn("a missing digest", completed.stderr)
 
     def test_recording_steps_cannot_turn_a_required_check_red(self) -> None:
+        self.assertIn("\n        continue-on-error: true\n",
+                      gpu_steps("gpu-macos-arm64")["Compare the seal and the journey with main"])
         self.assertIn("\n        continue-on-error: true\n",
                       gpu_steps("gpu-macos-arm64")["Record the installed browser for the in-VM sterile journey"])
         self.assertIn("\n        continue-on-error: true\n",
@@ -6894,7 +6979,7 @@ class BareBracketGuardTests(unittest.TestCase):
                     self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
                     self.assertNotIn("REACHED", done.stdout)
                     self.assertIn("::error::", done.stdout)
-        self.assertEqual(count, 40)
+        self.assertEqual(count, 41)
 
     def test_the_bare_form_does_not_stop_bash_before_4_1(self) -> None:
         # Why the explicit form exists. Runs only where /bin/bash is older
