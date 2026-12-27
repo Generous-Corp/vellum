@@ -509,7 +509,7 @@ class ReleaseNotesTest(unittest.TestCase):
                 self.assertIn("do not go on using Skia or Dawn", notes)
 
     def test_the_notes_say_how_to_install_the_sdk_on_windows(self) -> None:
-        said = "`install.ps1` can verify a downloaded archive but not install it."
+        said = "`python install_core.py unpack --archive ARCHIVE --checksums SHA256SUMS --directory FOLDER`"
         for name, stated in (("vellum-sdk-0.2.8-windows-x64.tar.gz", True), ("vellum-sdk-0.2.8-windows-arm64.tar.gz", True),
                              ("vellum-gpu-runtime-0.2.8-windows-x64.tar.gz", False), ("vellum-sdk-0.2.8-linux-x64.tar.gz", False)):
             with self.subTest(name=name):
@@ -657,9 +657,9 @@ class ReleaseNotesTest(unittest.TestCase):
                     notes = self.render_fixture(f"v{version}", set(shipped))
                     for arch, name in zip(("x64", "arm64"), both):
                         self.assertEqual(notes.count(heading.format(arch)), int(name in shipped))
-                    for text in ("takes no mouse, wheel or keyboard input", "Build your program with `/MT`"):
+                    for text in ("takes mouse, wheel and keyboard input and runs animations, but no dropped files", "Build your program with `/MT`"):
                         self.assertEqual(notes.count(text), len(shipped), text)
-                    self.assertEqual("The GPU tests did not run on ARM64" in notes, both[1] in shipped)
+                    self.assertEqual("The GPU and plug-in editor tests did not run on ARM64" in notes, both[1] in shipped)
                     self.assertEqual("Windows Server 2022" in notes, both[0] in shipped)
         companion = self.render_fixture("v0.2.15", {"vellum-gpu-runtime-0.2.15-windows-x64.tar.gz"})
         self.assertNotIn(heading.format("x64"), companion)

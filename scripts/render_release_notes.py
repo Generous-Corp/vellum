@@ -107,9 +107,9 @@ LINUX_LIMITS = (
     "Without a font that has them, they are missing. On Ubuntu, install `fonts-noto-color-emoji`.",
 )
 _WINDOWS_LIMITS = (
-    "A plug-in editor made with `PluginViewHost` draws, resizes and follows the display scale, but it takes no mouse, "
-    "wheel or keyboard input and no dropped files. It does not run animations by itself: call `repaint()` for each new "
-    "frame. A plug-in that needs these has to supply its own host with `PluginViewHost::set_factory()`.",
+    "A plug-in editor made with `PluginViewHost` takes mouse, wheel and keyboard input and runs animations, but no "
+    "dropped files. Text from an input method appears once it is committed, without a preview. Frames come from a "
+    "timer, not from the display's refresh. A web view embedded in the editor gets no input.",
     "The SDK opens no windows of its own. `WindowHost::create()` returns null until your program supplies a host with "
     "`WindowHost::set_factory()`, `PopupWindow::open()` always returns null, and `SdlWindowHost` is not in the SDK.",
     "The static libraries use the static release runtime. Build your program with `/MT`; `/MD` and debug builds do not link.",
@@ -120,7 +120,7 @@ _WINDOWS_LIMITS = (
 # Each Windows SDK states its limits on its own, because the two were tested differently.
 WINDOWS_LIMITS = {
     "x64": (*_WINDOWS_LIMITS, "The tests ran on Windows Server 2022, not on Windows 10 or 11."),
-    "arm64": (*_WINDOWS_LIMITS, "The GPU tests did not run on ARM64. Only the check of the finished package draws there: it "
+    "arm64": (*_WINDOWS_LIMITS, "The GPU and plug-in editor tests did not run on ARM64. Only the check of the finished package draws there: it "
               "builds and runs small programs with the installed SDK."),
 }
 PACKAGES = (
@@ -346,8 +346,8 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
         )
     if "Windows" in sdk_platforms:
         sections.append(
-            "To install the SDK on Windows, check the archive against its checksum and unpack it. "
-            "`install.ps1` can verify a downloaded archive but not install it."
+            "To install the SDK on Windows, download it with `SHA256SUMS` and `install_core.py`, then run "
+            "`python install_core.py unpack --archive ARCHIVE --checksums SHA256SUMS --directory FOLDER`."
         )
 
     if tag in NO_PARITY_CLAIM:
