@@ -126,6 +126,9 @@ def ios_retry_errors(source: str) -> list[str]:
         "present outcome":
             r"(?:return|const auto (\w+) =) skia_surface_->present_frame\(\*gpu_surface_, submitted\);"
             r"(?(1)[^}]*return \1;)",
+        "only a shown frame ends a GPU loss":
+            r"const auto (\w+) = skia_surface_->present_frame\([^}]*"
+            r"if \(render::frame_reached_output\(\1\)\) gpu_loss_\.frame_shown\(\);",
     }
     source = re.sub(r"//.*", "", source)
     errors = [name for name, pattern in contracts.items() if not re.search(pattern, source)]
@@ -307,6 +310,11 @@ class GraphitePressureBoundary(unittest.TestCase):
             ):
                 with self.subTest(name=name, error=error):
                     self.assertEqual(ios_retry_errors(source.replace(settled, changed)), [error])
+            guard = "if (render::frame_reached_output(outcome)) "
+            self.assertEqual(source.count(guard), 1, name)
+            with self.subTest(name=name, error="unguarded frame_shown"):
+                self.assertEqual(ios_retry_errors(source.replace(guard, "")),
+                                 ["only a shown frame ends a GPU loss"])
 
     def test_audio_and_worker_sources_do_not_reference_render_recovery(self):
         suffixes = {".h", ".hpp", ".c", ".cc", ".cpp", ".cxx", ".mm"}

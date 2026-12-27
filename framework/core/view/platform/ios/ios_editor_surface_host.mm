@@ -1129,7 +1129,8 @@ private:
         const auto outcome = skia_surface_->present_frame(*gpu_surface_, submitted);
         // Dawn takes work for a lost GPU without an error, and shows nothing.
         if (gpu_lost()) return render::FrameOutcome::failed;
-        gpu_loss_.frame_shown();
+        // A rejected frame shows nothing either, so the tries for a lost GPU stay used.
+        if (render::frame_reached_output(outcome)) gpu_loss_.frame_shown();
         return outcome;
 #else
         skia_surface_->end_frame();
