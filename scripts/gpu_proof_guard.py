@@ -196,10 +196,26 @@ def deferred_pr_for_group(api: Api, repository: str, queue_run: dict[str, Any]) 
     if not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", head):
         return False
     runs = api(f"repos/{repository}/actions/workflows/{WORKFLOW_FILE}/runs"
-               f"?event=pull_request&status=success&head_sha={head}&per_page=1").get("workflow_runs", [])
-    if not runs:
+               f"?event=pull_request&status=success&head_sha={head}&per_page=100").get("workflow_runs", [])
+    if not isinstance(runs, list) or not all(isinstance(run, dict) for run in runs):
         return False
-    run = runs[0]
+    matching = []
+    for run in runs:
+        if (run.get("event") != "pull_request" or run.get("head_sha") != head
+                or run.get("path") != WORKFLOW_PATH or run.get("conclusion") != "success"
+                or (run.get("head_repository") or {}).get("full_name") != repository):
+            continue
+        started = run.get("run_started_at")
+        if not isinstance(started, str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", started):
+            continue
+        try:
+            parsed = datetime.strptime(started, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+        matching.append((parsed, run))
+    if not matching:
+        return False
+    run = max(matching, key=lambda item: item[0])[1]
     run_id, attempt = run.get("id"), run.get("run_attempt")
     if (run.get("event") != "pull_request" or run.get("head_sha") != head
             or run.get("path") != WORKFLOW_PATH or run.get("conclusion") != "success"

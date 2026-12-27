@@ -266,6 +266,7 @@ DECIDE_SKELETON = """\
       actions: read
       attestations: read
       contents: read
+      issues: read
       pull-requests: read
     timeout-minutes: 15
     continue-on-error: true
@@ -2370,6 +2371,12 @@ class RunnerPolicyTests(unittest.TestCase):
                 0,
                 f"{mutation} must follow a live release guard",
             )
+
+    def test_gpu_decide_can_read_pull_request_labels(self) -> None:
+        workflow = load_workflow_strict(
+            (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8"))
+        permissions = workflow["jobs"]["decide"]["permissions"]
+        self.assertEqual(permissions.get("issues"), "read")
 
     def test_privileged_release_coordinate_isolation_detects_direct_event_input(
         self,

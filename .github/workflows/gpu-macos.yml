@@ -101,6 +101,7 @@ jobs:
       actions: read
       attestations: read
       contents: read
+      issues: read
       pull-requests: read
     timeout-minutes: 15
     # A failure here only loses the early decision: gpu-macos-arm64 runs on
