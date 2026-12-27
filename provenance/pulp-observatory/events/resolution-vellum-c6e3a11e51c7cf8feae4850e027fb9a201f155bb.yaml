@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-c6e3a11e51c7cf8feae4850e027fb9a201f155bb",
+  "kind": "resolution",
+  "created_at": "2026-12-27T13:04:56Z",
+  "resolves": "vellum-c6e3a11e51c7cf8feae4850e027fb9a201f155bb",
+  "disposition": "framework-only",
+  "rationale": "Tests visibility, occlusion, hidden views and empty bounds in Vellum's embedded application host. The queued-wake assertion exercises that host's attachment scheduler. Pulp main da5d07ff7bbb38aece8b771fb18bb7d7a00ca661. File counts from git grep -IlwF: VellumFrameTestWindow (0), VellumFrameTestLayer (0), simulateOccludedHost (0). Control GpuSurface (185).",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "c6e3a11e51c7cf8feae4850e027fb9a201f155bb"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}

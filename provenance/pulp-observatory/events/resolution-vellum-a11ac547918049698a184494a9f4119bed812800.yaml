@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-a11ac547918049698a184494a9f4119bed812800",
+  "kind": "resolution",
+  "created_at": "2026-12-27T13:04:56Z",
+  "resolves": "vellum-a11ac547918049698a184494a9f4119bed812800",
+  "disposition": "framework-only",
+  "rationale": "Adds in-place bundle reload to Vellum's Cocoa application host so the native view and surface survive the swap. The entry point and its application state generation are local to that host. Pulp main da5d07ff7bbb38aece8b771fb18bb7d7a00ca661. File counts from git grep -IlwF: reload_application_view (0), VellumApplicationView (0), _applicationGeneration (0). Control GpuSurface (185).",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "a11ac547918049698a184494a9f4119bed812800"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}

@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-2fae7f9abb545701a9489df0b8cdb284d5fb7d5a",
+  "kind": "resolution",
+  "created_at": "2026-12-27T13:04:56Z",
+  "resolves": "vellum-2fae7f9abb545701a9489df0b8cdb284d5fb7d5a",
+  "disposition": "framework-only",
+  "rationale": "Combines the attachment guard and wake tests in Vellum's embedded application host. The other addition is an observatory record. Pulp main da5d07ff7bbb38aece8b771fb18bb7d7a00ca661. File counts from git grep -IlwF: VellumFrameTestWindow (0), hostExposed (0), checkFrameWakes (0). Control GpuSurface (185).",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "2fae7f9abb545701a9489df0b8cdb284d5fb7d5a"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}

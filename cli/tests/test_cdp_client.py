@@ -54,6 +54,7 @@ def _send_server_frame(connection: socket.socket, payload: bytes) -> None:
 
 class _FakeCdpHandler(socketserver.BaseRequestHandler):
     screenshot_delay = 0.0
+    listing_delay = 0.0
     loading_polls = 0
     evaluations = 0
     empty_listings = 0
@@ -77,6 +78,9 @@ class _FakeCdpHandler(socketserver.BaseRequestHandler):
             )
             return
         if target == "/json/list":
+            if _FakeCdpHandler.listing_delay:
+                import time
+                time.sleep(_FakeCdpHandler.listing_delay)
             if _FakeCdpHandler.empty_listings > 0:
                 _FakeCdpHandler.empty_listings -= 1
                 listed = []
@@ -207,12 +211,16 @@ class CdpClientTests(unittest.TestCase):
         # The HTML import failures said only "timed out": the 2 s readiness
         # poll bound also bounded every capture command. A command now names
         # itself and its bound, and the capture's longer bound waits for it.
+        # The short bound is for the capture alone: on a loaded host the fake
+        # takes longer than that to answer discovery, as the delay here does.
         _FakeCdpHandler.screenshot_delay = 0.6
+        _FakeCdpHandler.listing_delay = 0.3
         log = Path(self.temporary.name) / "timings.jsonl"
         try:
             with CdpAdmission(str(self.socket_path)) as admission:
-                client = CdpClient(admission.endpoint, timeout=0.2)
+                client = CdpClient(admission.endpoint)
                 client.connect()
+                client.set_timeout(0.2)
                 try:
                     with self.assertRaisesRegex(
                         CdpClientError, r"CDP Page.captureScreenshot got no response within 0.2 s"
@@ -222,11 +230,11 @@ class CdpClientTests(unittest.TestCase):
                     client.close()
                 # The fake serves one connection at a time; let it finish the
                 # slow answer to the closed session before connecting again.
-                client = CdpClient(admission.endpoint, timeout=2.0)
+                client = CdpClient(admission.endpoint)
                 client.connect()
                 try:
                     client.set_timeout(0.2)
-                    client.set_timeout(5.0)
+                    client.set_timeout(15.0)
                     import os
                     os.environ["VELLUM_CDP_TIMING_LOG"] = str(log)
                     try:
@@ -238,6 +246,7 @@ class CdpClientTests(unittest.TestCase):
                     client.close()
         finally:
             _FakeCdpHandler.screenshot_delay = 0.0
+            _FakeCdpHandler.listing_delay = 0.0
         rows = [json.loads(line) for line in log.read_text().splitlines()]
         self.assertEqual([row["method"] for row in rows], ["Page.captureScreenshot"])
         self.assertGreaterEqual(rows[-1]["seconds"], 0.5)
@@ -294,12 +303,13 @@ class CdpClientTests(unittest.TestCase):
         vellum_cdp_client.ALLOWED_COMMANDS.add("Emulation.setVirtualTimePolicy")
         try:
             with CdpAdmission(str(self.socket_path)) as admission:
-                client = CdpClient(admission.endpoint, timeout=0.5)
+                client = CdpClient(admission.endpoint)
                 client.connect()
                 try:
                     client.command("Emulation.setVirtualTimePolicy", {
                         "policy": "pauseIfNetworkFetchesPending", "budget": 1000,
                     })
+                    client.set_timeout(0.5)
                     with self.assertRaisesRegex(CdpClientError, "Page.captureScreenshot got no response"):
                         client.capture_screenshot()
                 finally:
@@ -327,6 +337,40 @@ class CdpClientTests(unittest.TestCase):
         client = object.__new__(CdpClient)
         with self.assertRaises(CdpClientError):
             client.wait_for_dom(timeout=121)
+
+    def documents(self, *shown: tuple[str, str], navigated: dict[str, str] | None = None) -> CdpClient:
+        """A client whose page shows these (loader id, URL) documents in turn, the last one for good."""
+        client = object.__new__(CdpClient)
+        rest = list(shown)
+
+        def command(method: str, params: dict[str, object] | None = None) -> dict[str, object]:
+            if method == "Page.navigate":
+                return navigated or {}
+            if method == "Page.getFrameTree":
+                loader, url = rest.pop(0) if len(rest) > 1 else rest[0]
+                return {"frameTree": {"frame": {"loaderId": loader, "url": url}}}
+            return {}
+
+        client.command = command  # type: ignore[method-assign]
+        client.shown = rest  # type: ignore[attr-defined]
+        return client
+
+    def test_a_started_page_is_not_ready_while_it_is_blank(self) -> None:
+        client = self.documents(("1", "about:blank"), ("1", "about:blank"), ("2", "http://127.0.0.1:8000/index.html"))
+        client.wait_for_document(timeout=5)
+        self.assertEqual(len(client.shown), 1)
+
+    def test_navigation_waits_for_the_new_document_whatever_its_url(self) -> None:
+        # Chrome adds the slash, and a page's own script can change its address.
+        client = self.documents(("1", "http://127.0.0.1:8000/a"), ("1", "http://127.0.0.1:8000/a"),
+                                ("2", "http://127.0.0.1:8000/home"), navigated={"loaderId": "2"})
+        client.navigate("http://127.0.0.1:8000")
+        self.assertEqual(len(client.shown), 1)
+
+    def test_a_page_that_never_opens_is_refused_and_names_what_is_shown(self) -> None:
+        client = self.documents(("1", "about:blank"))
+        with self.assertRaisesRegex(CdpClientError, "still showed 'about:blank' after waiting 0.05s"):
+            client.wait_for_document(timeout=0.05)
 
     def test_navigation_rejects_browser_error_result(self) -> None:
         client = object.__new__(CdpClient)

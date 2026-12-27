@@ -99,6 +99,12 @@ RELEASE_PATHS = (
     "scripts/assemble_universal_sdk.py",
     "scripts/build-sdk-artifact.sh",
     "scripts/build_sdk_artifact.py",
+    "scripts/build_release_companions.py",
+    "scripts/build_gpu_runtime_artifact.py",
+    "scripts/build_rmlui_sdk_artifact.py",
+    "scripts/verify_gpu_runtime_artifact.py",
+    "scripts/verify_gpu_runtime_release.py",
+    "scripts/verify_rmlui_sdk_artifact.py",
     "scripts/build_sterile_acceptance_bundle.py",
     "scripts/compare_sdk_archives.py",
     "scripts/extract_workflow_step.py",
@@ -439,7 +445,8 @@ def stale_validations(desktop: dict | None, finalizer: dict, rows: list[dict], r
                 markers.append((int(match[1]), int(match[2]), step.get("conclusion")))
         if markers != [(desktop["id"], built, "success")]:
             found.append(f"{row['name']} did not check the SDK of desktop producer run {desktop['id']} attempt "
-                         f"{built}; re-run all jobs of {finalizer['html_url']}")
+                         f"{built}: {finalizer['html_url']}. To start a new dry run, re-run all jobs "
+                         "of the Sign the release tag run")
     return found
 
 
@@ -614,9 +621,23 @@ def require_green(root: Path, commit: str, version: str, run_id: int, attempt: i
         sleep(min(POLL_SECONDS, remaining()))
 
 
-def error_lines(log: str) -> list[str]:
-    """Up to three lines from the failed step's first error in a job log, else its last line."""
-    lines = [line.partition(" ")[2] for line in log.splitlines()]
+def step_log(log: str, step: dict) -> list[str] | None:
+    """Isolate one shell step, or return None when the job log cannot identify it."""
+    first, last = str(step.get("started_at") or "")[:19], str(step.get("completed_at") or "")[:19]
+    if not first or not last:
+        return None
+    rows = (line.partition(" ")[::2] for line in log.splitlines())
+    lines = [line for at, line in rows if first <= at[:19] <= last]
+    groups = [index for index, line in enumerate(lines) if line.startswith("##[group]Run ")]
+    exits = [index for index, line in enumerate(lines) if line.startswith("##[error]Process completed")]
+    # Steps can share a whole-second timestamp, including the failing step and its cleanup.
+    if len(groups) != 1 or len(exits) != 1 or groups[0] >= exits[0]:
+        return None
+    return lines[groups[0]:exits[0] + 1]
+
+
+def error_lines(lines: list[str]) -> list[str]:
+    """Up to three lines from the first error in a step's log lines, else its last line."""
     end = next((number for number, line in enumerate(lines) if line.startswith("##[error]")), len(lines))
     start = max((number for number in range(end) if lines[number].startswith("##[endgroup]")), default=-1) + 1
     step = [line for line in lines[start:end + 1]
@@ -633,12 +654,14 @@ def failures(run_id: str, nightly: bool, read: Callable[[str, str], list[dict]],
     for job in read(f"runs/{run_id}/jobs?per_page=100", "jobs"):
         if job["conclusion"] in ("success", "skipped", None):
             continue
-        step = next((row["name"] for row in job.get("steps") or []
-                     if row.get("conclusion") not in ("success", "skipped", None)), "no step")
+        failed = next((row for row in job.get("steps") or []
+                       if row.get("conclusion") not in ("success", "skipped", None)), {})
+        step = failed.get("name", "no step")
         if nightly and not job["name"].startswith("sdk-") and step != REPRODUCIBLE_STEP:
             continue
         try:
-            lines = error_lines(log(job["id"]))
+            excerpt = step_log(log(job["id"]), failed)
+            lines = error_lines(excerpt) if excerpt is not None else ["The job log excerpt is ambiguous."]
         except subprocess.SubprocessError as error:
             lines = [f"the job's log could not be read ({type(error).__name__})"]
         found.append(f"- **{job['name']}** concluded `{job['conclusion']}` at step \"{step}\": {job['html_url']}\n\n"

@@ -234,6 +234,10 @@ class MirrorPlatformTargetTests(unittest.TestCase):
                 self.assertIn("Vellum::SkiaDawnProvider",
                               props[("vellum-mirror-canvas", "INTERFACE_LINK_LIBRARIES")])
                 self.assertIn("vellum-v8", props[("vellum-skia-dawn-provider", "LINK_LIBRARIES")])
+                foundation = props[("vellum-mirror-foundation", "LINK_LIBRARIES")].split(";")
+                self.assertNotIn("android", foundation)
+                self.assertNotIn("log", foundation)
+                self.assertNotIn("gpu-runtime-device-api", props[("pulp-render", "LINK_LIBRARIES")].split(";"))
 
     def check_windows(self, processor: str, platform_module: Path | None = None) -> None:
         props = self.run_platform("Windows", processor, platform_module=platform_module)
@@ -321,6 +325,10 @@ class MirrorPlatformTargetTests(unittest.TestCase):
                 self.assertNotIn("gpu_plugin_editor_host_win.cpp", sources)
                 self.assertIn("Vellum::SkiaDawnProvider",
                               props[("vellum-mirror-canvas", "INTERFACE_LINK_LIBRARIES")])
+                foundation = props[("vellum-mirror-foundation", "LINK_LIBRARIES")].split(";")
+                self.assertIn("android", foundation)
+                self.assertIn("log", foundation)
+                self.assertIn("gpu-runtime-device-api", props[("pulp-render", "LINK_LIBRARIES")].split(";"))
 
     def runtime_images_as_installed(self, props, target: str) -> dict[str, str]:
         """The manifest the module generated, read by the installer that ships with it."""
@@ -511,11 +519,15 @@ class FrameworkTestsRegisterOnEveryPlatformTest(unittest.TestCase):
         self.assertEqual(self.unregistered(line_comment, "Windows"), ["design_asset_containment_seam_test.cpp"])
 
     def test_controls_a_fallback_removed_from_the_other_platforms_is_caught(self) -> None:
-        text = self.mutate("else()\n    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES\n"
-                           "        windows_accessibility_test.cpp)\nendif()\n", "endif()\n")
+        # The list names every Windows-only test, so read it instead of fixing its text here.
+        fallback = re.search(r"else\(\)\n    set_property\(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES\n"
+                             r"        (windows_accessibility_test\.cpp[^()]*)\)\nendif\(\)\n", self.text)
+        self.assertIsNotNone(fallback, "the control's anchor changed")
+        text = self.mutate(fallback.group(0), "endif()\n")
         self.assertEqual(self.unregistered(text, "Windows"), [])
-        self.assertEqual(self.unregistered(text, "Linux"), ["windows_accessibility_test.cpp"])
-        self.assertEqual(self.unregistered(text, "Darwin"), ["windows_accessibility_test.cpp"])
+        for system in ("Linux", "Darwin"):
+            self.assertCountEqual(self.unregistered(text, system), fallback.group(1).split(), system)
+
 
 def evaluate_guard(condition: str, system: str) -> bool:
     """A CMake `if()` made only of AND terms: STREQUAL on CMAKE_SYSTEM_NAME, NOT, and TARGET (taken as present).

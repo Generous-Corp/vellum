@@ -91,6 +91,7 @@ EXPECTED_RUNNERS = {
     "web-linux.yml": ("__hosted__", "ubuntu-24.04"),
     "windows.yml": ("__hosted__", "windows-2022"),
     "workflow-lint.yml": ("__hosted__", "ubuntu-latest"),
+    "web-view-linux.yml": ("__hosted__", "ubuntu-24.04"),
 }
 
 HOSTED_LABELS = (
@@ -151,7 +152,8 @@ PREDECIDE_ON = "vars.VELLUM_GPU_PREDECIDE == 'on'"
 # only report a reused or uncovered proof, and otherwise exactly the fleet
 # selector.
 GPU_JOB_RUNS_ON = (
-    "runs-on: ${{ fromJSON((" + PREDECIDE_ON + " && needs.decide.result == 'success' && "
+    "runs-on: ${{ fromJSON((needs.defer.outputs.deferred == 'true' && " + DECIDE_RUNNER + ") || ("
+    + PREDECIDE_ON + " && needs.decide.result == 'success' && "
     "(needs.decide.outputs.unaffected == 'true' || needs.decide.outputs.reused_run != '') && "
     + DECIDE_RUNNER + ") || " + FLEET_EXPRESSION + ") }}"
 )
@@ -184,6 +186,7 @@ GPU_HOSTED_JOBS = {
     "cancel-destroyed-groups": "runs-on: ubuntu-24.04",
     "gpu-input-key-lookup": "runs-on: ubuntu-24.04",
     "decide": DECIDE_RUNS_ON,
+    "defer": DECIDE_RUNS_ON,
     # Builds no GPU proof: the off-slot packaging measurement, always hosted
     # because it executes merge-group candidate code.
     "gpu-package-offslot": "runs-on: macos-15",
@@ -1280,6 +1283,7 @@ ARCHIVE_PROOF_SCRIPTS = (
 # decides whether they do.
 CCACHE_BUILD_STEPS = (
     "Build the cheap pull-request slice",
+    "Build the tree without V8",
     "Build the release GPU slice",
     "Stress parallel text shaping with AddressSanitizer",
     "Build and check the tracing-ON foundation and trace consumer",
@@ -3370,11 +3374,34 @@ class RunnerPolicyTests(unittest.TestCase):
                                          '["ubuntu-24.04"]')
                         self.assertEqual(
                             evaluate_actions_expression(expression, {**on, **answer, runner: linux}), linux)
+        # A proof left to the queue leaves the fleet too, and only an explicit `true` does that.
+        for deferred, expected in (("true", '["ubuntu-24.04"]'), ("", local), ("false", local)):
+            self.assertEqual(evaluate_actions_expression(expression, {
+                "event_name": "pull_request", "vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON": local,
+                "needs.defer.outputs.deferred": deferred}), expected)
         # Control: with the local selector set, the fleet answer is not the fallback.
         self.assertEqual(
             evaluate_actions_expression(expression, {"event_name": "push",
                                                      "vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON": local}),
             local)
+
+    def test_release_evidence_rejects_a_successful_pull_request(self) -> None:
+        # A green pull-request run may have left its Mac proof to the queue.
+        jobs = workflow_jobs((WORKFLOWS / "sdk-release.yml").read_text())
+        for name, job in jobs.items():
+            if "github.event.workflow_run.conclusion == 'success'" in job:
+                with self.subTest(job=name):
+                    self.assertIn("github.event.workflow_run.event == 'push'", job)
+        self.assertIn("github.event.workflow_run.event == 'push'", jobs["finalize-sdk-release"])
+
+    def test_the_nightly_run_builds_what_the_cheap_lane_builds(self) -> None:
+        steps = job_step_blocks(workflow_jobs((WORKFLOWS / "gpu-macos.yml").read_text())["gpu-macos-arm64"])
+        nightly, cheap = steps["Build the tree without V8"], steps["Build the cheap pull-request slice"]
+        self.assertIn(" && github.event_name == 'schedule'\n", nightly)
+        options = lambda step: set(re.findall(r"-D[A-Z_]+=\S+", step))
+        self.assertEqual(options(nightly), options(cheap))
+        self.assertGreater(len(options(cheap)), 10)
+        self.assertNotIn("VELLUM_ENABLE_V8", nightly)
 
     def test_decide_runner_reads_its_variable_with_a_hosted_default(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
@@ -3401,7 +3428,7 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertEqual(names.index(AGREE_STEP), names.index("Reuse an identical-tree proof") + 2)
         self.assertLess(names.index(AGREE_STEP), names.index("Size builds to this runner"))
         block = steps[AGREE_STEP]
-        self.assertIn("        if: needs.decide.result == 'success'\n", block)
+        self.assertIn("        if: needs.decide.result == 'success' && needs.defer.outputs.deferred != 'true'\n", block)
         # The backstop: whatever routed the job, it builds only on a Mac.
         self.assertEqual(names.index(OFF_MAC_STEP), names.index(AGREE_STEP) + 1)
         self.assertIn("        if: runner.os != 'macOS' && steps.classify.outputs.unaffected != 'true' "
@@ -3563,7 +3590,7 @@ class RunnerPolicyTests(unittest.TestCase):
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
         self.assertEqual(problems(gpu), [])
         closure, _ = ancestors_and_guards(gpu)
-        self.assertEqual(closure["sterile-consumer"], {"gpu-macos-arm64", "decide"})
+        self.assertEqual(closure["sterile-consumer"], {"gpu-macos-arm64", "decide", "defer"})
         # Control: the bare guard on either proof job is caught.
         self.assertEqual(problems(gpu.replace(STERILE_GUARD, GPU_GUARD)), ["sterile-consumer"])
         self.assertEqual(problems(gpu.replace(GPU_JOB_GUARD, GPU_GUARD)),
@@ -3750,6 +3777,16 @@ class RunnerPolicyTests(unittest.TestCase):
         # Their readers look these up by one name, so the retry's receipt has to be the only one.
         for name in ("vellum-parity-proof-execution", "vellum-gpu-proof-tree", "vellum-gpu-classifier-skip"):
             self.assertEqual(kept[name], "2")
+
+    def test_linux_release_validation_cannot_fall_through_to_the_mac_runner(self) -> None:
+        name = "sdk-release.yml"
+        workflow = (WORKFLOWS / name).read_text()
+        self.assertEqual(intel_runner_scope_errors({name: workflow}), [])
+        for platform, runner in (("linux-x64", "ubuntu-24.04"), ("linux-arm64", "ubuntu-24.04-arm")):
+            with self.subTest(platform=platform):
+                clause = f"""matrix.platform == '{platform}' && '["{runner}"]' || """
+                self.assertIn(clause, workflow)
+                self.assertTrue(intel_runner_scope_errors({name: workflow.replace(clause, "", 1)}))
 
     @mock.patch.dict(os.environ, GITHUB_WORKSPACE=str(ROOT))
     def test_release_selects_intel_from_the_tagged_source(self) -> None:
@@ -3947,15 +3984,15 @@ class RunnerPolicyTests(unittest.TestCase):
     def test_destroyed_group_cancellation_cannot_skip_or_satisfy_a_proof(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
         jobs = workflow_jobs(gpu)
-        self.assertEqual(sorted(jobs), ["cancel-destroyed-groups", "decide", "gpu-input-key-lookup",
+        self.assertEqual(sorted(jobs), ["cancel-destroyed-groups", "decide", "defer", "gpu-input-key-lookup",
                                         "gpu-macos-arm64", "gpu-package-offslot", "sdk-intel-release",
                                         "sterile-consumer"])
         # A job skipped because a job it needs failed reports a passing required
         # check, so neither proof job may depend on the helper. The proof job
-        # needs only decide, and runs whatever it concluded.
+        # needs only decide and defer, and runs whatever they concluded.
         needs = {job: [line.strip() for line in body.splitlines() if line.startswith("    needs:")]
                  for job, body in jobs.items()}
-        self.assertEqual(needs["gpu-macos-arm64"], ["needs: decide"])
+        self.assertEqual(needs["gpu-macos-arm64"], ["needs: [decide, defer]"])
         self.assertEqual(needs["sterile-consumer"], ["needs: gpu-macos-arm64"])
         self.assertEqual(needs["decide"], [])
         self.assertEqual([line for line in jobs["gpu-macos-arm64"].splitlines()
@@ -4906,7 +4943,8 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
                 cmake.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n', encoding="utf-8")
                 cmake.chmod(0o755)
                 env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", WINDOWS_ARCH=arch,
-                           WINDOWS_MIRROR_GPU=enabled, VELLUM_SKIA_ARCHIVE=archive)
+                           WINDOWS_MIRROR_GPU=enabled, VELLUM_SKIA_ARCHIVE=archive,
+                           VELLUM_VIEW_AUDIO_ARCHIVE="D:/view audio.lib" if enabled == "ON" else "")
                 result = subprocess.run(["bash", "-c", configure], cwd=root, env=env,
                                         capture_output=True, text=True, check=True)
                 args = result.stdout.splitlines()
@@ -4917,8 +4955,16 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
                 if enabled == "ON":
                     self.assertIn(f"-DVELLUM_SKIA_ARCHIVE={archive}", args)
                     self.assertIn("-DCMAKE_BUILD_TYPE=Release", args)
+                    # The installed package test cannot prove the mirror inert without it.
+                    self.assertIn("-DVELLUM_VIEW_AUDIO_ARCHIVE=D:/view audio.lib", args)
+                    missing = subprocess.run(["bash", "-c", configure], cwd=root, check=False,
+                                             env=dict(env, VELLUM_VIEW_AUDIO_ARCHIVE=""),
+                                             capture_output=True, text=True)
+                    self.assertNotEqual(missing.returncode, 0)
+                    self.assertIn("missing pinned view-audio archive", missing.stderr)
                 else:
-                    self.assertFalse(any(arg.startswith("-DVELLUM_SKIA_ARCHIVE=") for arg in args))
+                    self.assertFalse(any(arg.startswith(("-DVELLUM_SKIA_ARCHIVE=", "-DVELLUM_VIEW_AUDIO_ARCHIVE="))
+                                         for arg in args))
 
                 build = root / "build-windows"
                 build.mkdir()
@@ -5056,7 +5102,7 @@ class NonInteractiveGitTests(unittest.TestCase):
     fails within its own timeout rather than the job's."""
 
     BUILD_WORKFLOWS = ("gpu-macos.yml", "rmlui.yml", "linux.yml", "windows.yml", "android.yml",
-                       "sdk-desktop-release.yml")
+                       "sdk-desktop-release.yml", "web-view-linux.yml")
     GIT_ENV = (
         '  GIT_TERMINAL_PROMPT: "0"\n',
         "  GIT_ASKPASS: /usr/bin/false\n",
@@ -5068,10 +5114,12 @@ class NonInteractiveGitTests(unittest.TestCase):
     )
     STEP_TIMEOUTS = {
         "Build the cheap pull-request slice": 30,
+        "Build the tree without V8": 30,
         "Build the release GPU slice": 45,
         "Stress parallel text shaping with AddressSanitizer": 30,
         "Install the pinned Emscripten SDK": 60,
         "Build the source-matched browser payload": 20,
+        "Test the browser View library": 20,
         "Prove the installed SDK artifact is reproducible": 40,
         "Prove and install the gpu-runtime package for mirror consumers": 20,
         "Prove the RmlUi SDK archive is reproducible and consumable": 20,
@@ -7284,6 +7332,22 @@ class GpuPackageOffslotTests(unittest.TestCase):
         self.assertIn("scripts/gpu_package_receipt.py verify", self.body)
 
 
+class WebViewTestStepTests(unittest.TestCase):
+    def test_a_skipped_test_fails_the_step(self) -> None:
+        workflow = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
+        script = "set -euo pipefail\n" + script_span(
+            run_block(workflow, "Test the browser View library"), "ctest --test-dir", "fi")
+        for output, status, passes in (("Test #1: a ... Passed", 0, True), ("Test #1: a ...***Skipped 0.1 sec", 0, False),
+                                       ("Test #1: a ...***Failed", 8, False)):
+            with self.subTest(output=output), tempfile.TemporaryDirectory() as temporary:
+                fake = Path(temporary) / "ctest"
+                fake.write_text(f"#!/bin/sh\necho '{output}'\nexit {status}\n")
+                fake.chmod(0o755)
+                result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False,
+                                        env={"PATH": f"{temporary}:/usr/bin:/bin", "RUNNER_TEMP": temporary})
+                self.assertEqual(result.returncode == 0, passes, result.stdout + result.stderr)
+
+
 class WebEmsdkPinTests(unittest.TestCase):
     """The web payload builds with the Emscripten of the locked wasm Skia archives."""
 
@@ -7311,17 +7375,17 @@ class WebEmsdkPinTests(unittest.TestCase):
                 versions.append(version)
 
         self.assertEqual(len(set(versions)), 1, "locked wasm archives require different Emscripten versions")
-        step = extract_workflow_step.step_script(
-            (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8"),
-            "gpu-macos-arm64", "Install the pinned Emscripten SDK",
-        )
-        lines = [line.strip() for line in step.splitlines()]
-        fetch = 'git -C "$emsdk" fetch --depth=1 origin \\'
-        self.assertEqual(lines.count(fetch), 1)
-        self.assertEqual(lines[lines.index(fetch) + 1], "1693ce7359fc9694f198694f902a2cc061239b86")
-        self.assertEqual(lines.count('git -C "$emsdk" checkout --detach FETCH_HEAD'), 1)
-        commands = re.findall(r'^\s*"\$emsdk/emsdk" (install|activate) (\S+)$', step, re.MULTILINE)
-        self.assertEqual(commands, [("install", versions[0]), ("activate", versions[0])])
+        for name, job in (("gpu-macos.yml", "gpu-macos-arm64"), ("web-view-linux.yml", "web-view-library")):
+            with self.subTest(name):
+                step = extract_workflow_step.step_script(
+                    (WORKFLOWS / name).read_text(encoding="utf-8"), job, "Install the pinned Emscripten SDK")
+                lines = [line.strip() for line in step.splitlines()]
+                fetch = 'git -C "$emsdk" fetch --depth=1 origin \\'
+                self.assertEqual(lines.count(fetch), 1)
+                self.assertEqual(lines[lines.index(fetch) + 1], "1693ce7359fc9694f198694f902a2cc061239b86")
+                self.assertEqual(lines.count('git -C "$emsdk" checkout --detach FETCH_HEAD'), 1)
+                commands = re.findall(r'^\s*"\$emsdk/emsdk" (install|activate) (\S+)$', step, re.MULTILINE)
+                self.assertEqual(commands, [("install", versions[0]), ("activate", versions[0])])
 
 
 class ChocParserStepTests(unittest.TestCase):
@@ -7372,6 +7436,32 @@ class ChocParserStepTests(unittest.TestCase):
                 step = self.run_step(**missing)
                 self.assertNotEqual(step.returncode, 0)
                 self.assertNotIn("Ran 1 test", step.stdout)
+
+
+class WebViewLinuxTests(unittest.TestCase):
+    """The advisory check runs for every file the browser View library is built from."""
+
+    @staticmethod
+    def covered(path: str, patterns: list[str]) -> bool:
+        # GitHub's own rules: ** crosses folders and * does not.
+        return any(re.fullmatch(re.escape(p).replace(r"\*\*", ".*").replace(r"\*", "[^/]*"), path) for p in patterns)
+
+    def test_it_runs_when_an_input_of_the_library_changes(self) -> None:
+        text = (WORKFLOWS / "web-view-linux.yml").read_text(encoding="utf-8")
+        patterns = re.findall(r"(?m)^      - '([^']+)'$", text.split("\n    paths:\n", 1)[1].split("\n  workflow_dispatch:", 1)[0])
+        recipe = (ROOT / "web/host/CMakeLists.txt").read_text(encoding="utf-8")
+        listed = recipe.split("set(_vellum_web_view_sources\n", 1)[1].split("\n)", 1)[0].split()
+        self.assertGreater(len(listed), 100)
+        units = recipe.split("foreach(_unit IN ITEMS ", 1)[1].split(")", 1)[0].split()
+        inputs = [f"framework/core/{source}" for source in listed]
+        inputs += [f"framework/core/{unit}/include/vellum/{unit}/a.hpp" for unit in units]
+        inputs += ["framework/external/fonts/Inter-Regular.ttf", "framework/tools/cmake/PulpEmbedData.cmake",
+                   "gpu-runtime/renderer-lock.json", "web/host/CMakeLists.txt", "web/CMakeLists.txt",
+                   "cmake/VellumTestClasses.cmake", "scripts/ctest_classes.json"]
+        self.assertEqual([path for path in inputs if not self.covered(path, patterns)], [])
+        for path in ("framework/core/view/platform/mac/view.mm", "docs/web/browser-wasm-proof.md", "web/hosted.cpp"):
+            with self.subTest(path):
+                self.assertFalse(self.covered(path, patterns))
 
 
 if __name__ == "__main__":

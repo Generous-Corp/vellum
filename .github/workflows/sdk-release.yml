@@ -385,7 +385,9 @@ jobs:
           DESKTOP_RUN_ID: ${{ needs.release-platforms.outputs.desktop-run-id }}
         run: |
           set -euo pipefail
-          python3 -I scripts/sdk_release_matrix.py verify-desktop-run --platform "$RELEASE_PLATFORM"
+          case "$RELEASE_PLATFORM" in
+            linux-*|windows-*) python3 -I scripts/desktop_sdk_producer.py verify-selected-run --platform "$RELEASE_PLATFORM" ;;
+          esac
           python3 -I scripts/sdk_release_matrix.py download-source --platform "$RELEASE_PLATFORM"
 
       # The producer run this job checks; release_dry_run.judge reads it here.
@@ -482,7 +484,7 @@ jobs:
             < "$RUNNER_TEMP/trusted-sterile-acceptance.tar.gz"
           view_audio="$(python3 -I scripts/sdk_release_matrix.py view-audio-archive)"
           test "$VELLUM_VIEW_AUDIO_ARCHIVE" = "$view_audio"
-          if [ "$(python3 -I scripts/sdk_release_matrix.py publication-companions --platform "$RELEASE_PLATFORM")" = true ]; then
+          if [ "$RELEASE_PLATFORM" = darwin-arm64 ]; then
             # The source run validated against the archive its proof job fetched;
             # the release must have independently fetched the same bytes.
             view_audio_expected="$(
@@ -541,7 +543,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ "$(python3 -I scripts/sdk_release_matrix.py publication-companions --platform "$RELEASE_PLATFORM")" != true ]; then
+          publish_companion="$(python3 -I scripts/sdk_release_matrix.py publication-companions --platform "$RELEASE_PLATFORM")"
+          if [ "$publish_companion" != true ]; then
             exit 0
           fi
           [[ "$SOURCE_COMMIT" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]] || { echo "::error::SOURCE_COMMIT has an unexpected form"; exit 1; }
@@ -562,7 +565,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ "$(python3 -I scripts/sdk_release_matrix.py publication-companions --platform "$RELEASE_PLATFORM")" != true ]; then
+          publish_companion="$(python3 -I scripts/sdk_release_matrix.py publication-companions --package vellum-rmlui-sdk --platform "$RELEASE_PLATFORM")"
+          if [ "$publish_companion" != true ]; then
             exit 0
           fi
           [[ "$SOURCE_COMMIT" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]] || { echo "::error::SOURCE_COMMIT has an unexpected form"; exit 1; }
@@ -574,7 +578,7 @@ jobs:
           python3 scripts/verify_rmlui_sdk_artifact.py \
             --archive "$RUNNER_TEMP/gpu/$rmlui_archive" \
             --source-commit "$SOURCE_COMMIT" --version "$RELEASE_VERSION" \
-            --output "$RUNNER_TEMP/trusted-rmlui-sdk-verification.json"
+            --check-architectures --output "$RUNNER_TEMP/trusted-rmlui-sdk-verification.json"
 
       - name: Retain trusted SDK validation
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -626,6 +630,19 @@ jobs:
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
+          macos_matrix="$(python3 -I - <<'PY'
+          import json, os, sys
+          sys.path.insert(0, "scripts")
+          from sdk_release_matrix import legs
+          inputs = [{"platform": platform, "source_artifact": artifact}
+                    for platform, artifact in legs(os.environ["RELEASE_MATRIX"])
+                    if platform in ("darwin-arm64", "darwin-x64")]
+          if len(inputs) != 2:
+              raise SystemExit("the universal SDK requires both macOS legs")
+          print(json.dumps({"include": inputs}, separators=(",", ":")))
+          PY
+          )"
+          export RELEASE_MATRIX="$macos_matrix"
           python3 -I scripts/sdk_release_matrix.py download-validation
           python3 -I scripts/sdk_release_matrix.py select-validation
           python3 -I scripts/sdk_release_matrix.py materialize-pin
@@ -647,6 +664,26 @@ jobs:
             --x64-dir "$RUNNER_TEMP/gpu/darwin-x64/universal-leg" \
             --output-dir "$RUNNER_TEMP/gpu/darwin-universal" \
             --version "$RELEASE_VERSION" --release-root "$RUNNER_TEMP" --source-commit "$SOURCE_COMMIT" --json
+          publish_companion="$(python3 -I scripts/sdk_release_matrix.py publication-companions --platform darwin-universal)"
+          if [ "$publish_companion" = true ]; then
+            for kind in gpu-runtime rmlui-sdk; do
+              for name in "vellum-$kind-$RELEASE_VERSION-darwin-universal.tar.gz" "$kind-verification.json" "vellum-$kind.sha256"; do
+                cp "$RUNNER_TEMP/gpu/darwin-x64/universal-companions/$name" "$RUNNER_TEMP/gpu/darwin-universal/$name"
+              done
+            done
+            source_root="$RUNNER_TEMP/release-source"
+            git worktree add --detach "$source_root" "$SOURCE_COMMIT"
+            trusted="$RUNNER_TEMP/trusted/vellum-trusted-sdk-validation-darwin-universal"
+            python3 scripts/verify_gpu_runtime_release.py validate \
+              --gpu-dir "$RUNNER_TEMP/gpu/darwin-universal" --source-root "$source_root" \
+              --version "$RELEASE_VERSION" --platform darwin-universal --source-commit "$SOURCE_COMMIT" \
+              --output "$trusted/trusted-gpu-runtime-verification.json"
+            python3 scripts/verify_rmlui_sdk_artifact.py \
+              --archive "$RUNNER_TEMP/gpu/darwin-universal/vellum-rmlui-sdk-$RELEASE_VERSION-darwin-universal.tar.gz" \
+              --source-commit "$SOURCE_COMMIT" --version "$RELEASE_VERSION" \
+              --check-architectures --output "$trusted/trusted-rmlui-sdk-verification.json"
+            git worktree remove "$source_root"
+          fi
           mkdir -p "$RUNNER_TEMP/universal-publication"
           cp -R "$RUNNER_TEMP/gpu/darwin-universal" "$RUNNER_TEMP/universal-publication/gpu"
           cp -R "$RUNNER_TEMP/trusted/vellum-trusted-sdk-validation-darwin-universal" "$RUNNER_TEMP/universal-publication/trusted"
@@ -893,7 +930,11 @@ jobs:
                   raise SystemExit("Intel source job is not bound to the tagged head")
           PY
           # Hold every Linux and Windows leg to its own producer run and job.
-          python3 -I scripts/sdk_release_matrix.py verify-desktop-run
+          if [ -n "$DESKTOP_RUN_ID" ]; then
+            python3 -I scripts/desktop_sdk_producer.py verify-selected-run
+          else
+            python3 -I scripts/sdk_release_matrix.py verify-desktop-run
+          fi
           remote_row="$(
             gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" \
               --jq '[.object.type, .object.sha] | @tsv'
@@ -988,8 +1029,13 @@ jobs:
             git show "$SOURCE_COMMIT:gpu-runtime/$pin" > "$pins/gpu-runtime/$pin"
           done
           legs="$(python3 -I scripts/sdk_release_matrix.py legs)"
+          if [ -d "$RUNNER_TEMP/gpu/darwin-universal" ]; then
+            legs="$legs
+          darwin-universal assembled"
+          fi
           while read -r platform _; do
-            if [ "$(python3 -I scripts/sdk_release_matrix.py publication-companions --platform "$platform")" != true ]; then
+            publish_companion="$(python3 -I scripts/sdk_release_matrix.py publication-companions --platform "$platform")"
+            if [ "$publish_companion" != true ]; then
               continue
             fi
             trusted="$RUNNER_TEMP/trusted/vellum-trusted-sdk-validation-$platform"
@@ -1006,8 +1052,13 @@ jobs:
           set -euo pipefail
           # Write the checksum from the archive held to the validation record.
           legs="$(python3 -I scripts/sdk_release_matrix.py legs)"
+          if [ -d "$RUNNER_TEMP/gpu/darwin-universal" ]; then
+            legs="$legs
+          darwin-universal assembled"
+          fi
           while read -r platform _; do
-            if [ "$(python3 -I scripts/sdk_release_matrix.py publication-companions --platform "$platform")" != true ]; then
+            publish_companion="$(python3 -I scripts/sdk_release_matrix.py publication-companions --package vellum-rmlui-sdk --platform "$platform")"
+            if [ "$publish_companion" != true ]; then
               continue
             fi
             trusted="$RUNNER_TEMP/trusted/vellum-trusted-sdk-validation-$platform"
@@ -1266,8 +1317,12 @@ jobs:
           while IFS= read -r asset; do allowed+=("$asset"); done <<< "$assets"
           verify_release_guard
           select_args=()
+          package_args=()
           for asset in "${allowed[@]}"; do
             select_args+=(--allowed-asset "${asset%%=*}")
+            case "${asset%%=*}" in
+              vellum-*.tar.gz|vellum-*.zip) package_args+=(--package "$asset") ;;
+            esac
           done
           select_args+=(--allowed-asset release-assets-verification.json)
           # The workflow pins the title. Read the notes renderer from the same
@@ -1277,7 +1332,7 @@ jobs:
           git show "$GITHUB_SHA:scripts/render_release_notes.py" > "$notes_renderer"
           notes="$RUNNER_TEMP/release-notes.md"
           python3 -I "$notes_renderer" --repository "$GITHUB_REPOSITORY" \
-            --tag "$RELEASE_TAG" "${select_args[@]}" > "$notes"
+            --tag "$RELEASE_TAG" "${select_args[@]}" "${package_args[@]}" > "$notes"
           legacy_name="$RELEASE_NAME"
           case "$RELEASE_TAG" in
             v*) legacy_name="Vellum ${RELEASE_TAG#v} experimental SDK" ;;

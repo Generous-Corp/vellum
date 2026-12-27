@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-aae65088245bffc6159da84682b98f6017e30078",
+  "kind": "resolution",
+  "created_at": "2026-12-27T03:54:04Z",
+  "resolves": "vellum-aae65088245bffc6159da84682b98f6017e30078",
+  "disposition": "framework-only",
+  "rationale": "Teaches Vellum's check of the single Dawn owner to read ELF libraries. Test code only. In Pulp aa630815630ca259b743651dacdc335f3d94a39a, git grep -w finds 0 files for test_dawn_provider_topology, elf_main, elf_defined_symbols, elf_imports, elf_duplicate_got_binds, has_symbol_table; the control begin_host_frame finds 13 files.",
+  "owner": "@linux-landing",
+  "linked_commits": [
+    "aae65088245bffc6159da84682b98f6017e30078"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}
