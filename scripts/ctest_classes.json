@@ -516,7 +516,8 @@
       "vellum.web.superconvolver-view",
       "vellum.web.superconvolver-view-move-control",
       "vellum.web.superconvolver-view-swap-control",
-      "vellum.web.text-ime-accessibility"
+      "vellum.web.text-ime-accessibility",
+      "vellum.web.vector-canvas-core-oracle"
     ]
   },
   "cheap-lane-extra": [
@@ -1285,6 +1286,12 @@
     ],
     "vellum.web.text-ime-accessibility": [
       "web/tests/run_text_semantics_browser.py"
+    ],
+    "vellum.web.vector-canvas-core-oracle": [
+      "fixtures/vector-assets/**",
+      "web/session/**",
+      "web/shell/**",
+      "web/tests/run_vector_canvas_oracle.py"
     ],
     "vellum.web.vector-canvas-oracle": [
       "graphics/tests/support/scene_capture_harness.hpp",
