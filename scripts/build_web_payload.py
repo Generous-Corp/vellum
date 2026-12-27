@@ -41,6 +41,10 @@ EXCLUDED_HEADERS = frozenset(f"vellum/{name}" for name in (
     "platform/android/motion_bridge.h", "view/platform/ios_au_editor_controller.h",
 ))
 
+# headers_digest() of the Skia and choc headers web/view/include/ holds. A new
+# renderer lock or choc commit changes it, and the build then names the new one.
+THIRD_PARTY_HEADERS_SHA256 = "7773e0566e8d9667cd398ebdee8ad8e9e8ef0f6a7ff237c14d670221f831b020"
+
 
 class WebPayloadError(RuntimeError):
     pass
@@ -127,13 +131,23 @@ def expected_headers(repo: Path) -> set[str]:
         path.relative_to(value).as_posix() for path in (value / "vellum/value").rglob("*.hpp")}
 
 
+def headers_digest(include: Path) -> str:
+    """One digest over the path and bytes of every Skia and choc header under an include folder."""
+
+    lines = sorted(f"{path.relative_to(include).as_posix()} {sha256(path)}\n"
+                   for folder in ("choc", "skia") for path in (include / folder).rglob("*") if path.is_file())
+    return hashlib.sha256("".join(lines).encode()).hexdigest()
+
+
 def header_problem(repo: Path, include: Path) -> str | None:
-    """How the Vellum headers under an include folder differ from the source tree's."""
+    """How the headers under an include folder differ from the source tree's and the pinned dependencies'."""
 
     shipped = {path.relative_to(include).as_posix() for path in (include / "vellum").rglob("*") if path.is_file()}
     if differing := sorted(shipped ^ expected_headers(repo)):
         state = "extra" if differing[0] in shipped else "missing"
         return f"{len(differing)} wrong headers; {state}: {differing[0]}"
+    if (digest := headers_digest(include)) != THIRD_PARTY_HEADERS_SHA256:
+        return f"Skia or choc headers other than the pinned ones; THIRD_PARTY_HEADERS_SHA256 would be {digest}"
     return None
 
 

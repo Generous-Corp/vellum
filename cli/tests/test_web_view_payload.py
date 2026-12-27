@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from typing import Iterable
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[2]
 for folder in ("scripts", "cli"):
@@ -78,6 +79,10 @@ class WebViewPayload(unittest.TestCase):
             json.dumps({"platforms": {"wasm32": {"archives": locked}}}))
         original, builder.REPO = builder.REPO, self.root / "repo"
         self.addCleanup(setattr, builder, "REPO", original)
+        pinned = mock.patch.object(build_web_payload, "THIRD_PARTY_HEADERS_SHA256",
+                                   build_web_payload.headers_digest(self.write(self.view) / "view/include"))
+        pinned.start()
+        self.addCleanup(pinned.stop)
 
     def write(self, view: dict[str, bytes], listed: dict[str, bytes] | None = None) -> Path:
         """A payload holding `view`, whose manifest lists `listed` (the same files by default)."""
@@ -192,6 +197,14 @@ class WebViewPayload(unittest.TestCase):
         # A list that omits the header too still differs from the source tree.
         with self.assertRaisesRegex(builder.ArtifactError, "missing: vellum/view/widgets.hpp"):
             self.build(self.write(self.view))
+        # So do the Skia and choc headers from the pinned ones, whatever the lists say.
+        for name in HEADERS[1:]:
+            short = {key: data for key, data in full.items() if key != name}
+            for view in (short, {**full, name: b"// changed"}):
+                view[install_core.WEB_VIEW_INVENTORY] = inventory(view)
+                with self.subTest(name=name, removed=view is short), self.assertRaisesRegex(
+                        builder.ArtifactError, "Skia or choc headers other than the pinned ones"):
+                    self.build(self.write(view))
         unlisted = {**self.view, widgets: b"//"}
         with self.assertRaisesRegex(install_core.InstallError, f"unlisted header: {widgets}"):
             self.install(unlisted)
