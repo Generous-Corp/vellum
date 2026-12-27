@@ -42,11 +42,11 @@ function(vellum_test_elf_unique_symbols)
         add_library(vellum-elf-unique-control SHARED
             "${_source}/tools/mirror/fixtures/elf_unique_control.cpp")
         target_compile_options(vellum-elf-unique-control PRIVATE -fgnu-unique)
+        # The wrapper succeeds only when the checker returns 1 and emits the
+        # planted-symbol diagnostic. This keeps a checker regression fail-closed.
         add_test(NAME vellum.linux-unique-symbols-control
-            COMMAND ${_check} "$<TARGET_FILE:vellum-elf-unique-control>")
-        # The checker exits 1 here. CTest ignores the exit status once PASS_REGULAR_EXPRESSION is set;
-        # WILL_FAIL would invert the match and fail this test.
-        set_tests_properties(vellum.linux-unique-symbols-control PROPERTIES
-            PASS_REGULAR_EXPRESSION "planted_unique.*shared across the process")
+            COMMAND "${Python3_EXECUTABLE}" -I
+                "${_source}/tools/mirror/check_elf_unique_control.py"
+                "$<TARGET_FILE:vellum-elf-unique-control>")
     endif()
 endfunction()
