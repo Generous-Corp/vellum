@@ -351,6 +351,13 @@ bytes, producer fingerprint and dependency receipts. Both routes stay
 unavailable for Vellum publication in the support manifest until a real browser
 and native Skia/Dawn output are verified in the same run.
 
+When an inline SVG places a label over a control, use
+`<text style="pointer-events:none" ...>` for a label that should let clicks
+reach the control. The importer preserves this setting on extracted text.
+The macOS application host draws the label and lets the pointer reach the
+shape underneath. After upgrading, reimport the HTML and rebuild the editor.
+Test a press and release over the printed label and over the bare shape.
+
 For CSS `text-transform`, capture uses the browser's displayed text, including
 locale-specific case changes. The original text remains in the capture evidence.
 For a square painted leaf, a centered `radial-gradient(farthest-side, ...)`

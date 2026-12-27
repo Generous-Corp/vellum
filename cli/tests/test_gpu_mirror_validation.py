@@ -131,7 +131,7 @@ class GpuMirrorValidation(unittest.TestCase):
                 self.assertEqual(toolchain.environments["probe"]["PATH"],
                                  str(Path(sys.executable).parent) if target.startswith("windows-")
                                  else os.environ["PATH"])
-                # No shell installer, no activation, no macOS image.
+                # No shell installer, no activation, no macOS image or probe.
                 self.assertFalse(toolchain.mentions("install.sh"))
                 self.assertFalse(toolchain.mentions(".dylib"))
                 self.assertEqual(toolchain.mentions("test_dawn_provider_topology.py"), target.startswith("linux-"))

@@ -31,6 +31,25 @@ std::string wrap_tree(std::string_view children) {
       "children":[)JSON") + std::string(children) + "]}}";
 }
 
+bool text_pointer_policy() {
+    using namespace vellum::authoring;
+    const auto source = [](std::string_view policy) {
+        return wrap_tree(std::string(R"({"type":"text","id":"label","text":"One",
+            "style":{"width":45,"height":18,"pointerEvents":)") + std::string(policy) +
+            R"(},"children":[]})");
+    };
+    RenderedApplication rendered;
+    std::string error;
+    if (!materialize_rendered_tree(source(R"("none")"), rendered, &error) ||
+        !rendered.diagnostics.empty() || !rendered.pointer_transparent_nodes.contains("label") ||
+        rendered.scene.root.children.front().text != "One") return false;
+    if (materialize_rendered_tree(source("true"), rendered, &error) ||
+        error != "text pointerEvents must be auto or none" ||
+        !rendered.pointer_transparent_nodes.contains("label")) return false;
+    return materialize_rendered_tree(source(R"("auto")"), rendered, &error) &&
+           rendered.pointer_transparent_nodes.empty() && rendered.diagnostics.empty();
+}
+
 bool imported_form_state() {
     using namespace vellum::authoring;
     const std::string source = wrap_tree(R"JSON(
@@ -2743,7 +2762,8 @@ int main() {
 
 
 
-    return imported_form_state() && box_material() && rounded_border_corner_pixel_regression() && compositing_keys() &&
+    return text_pointer_policy() && imported_form_state() && box_material() &&
+           rounded_border_corner_pixel_regression() && compositing_keys() &&
            explicit_zero_layout() && transform_pivots_once() && transform_ignores_locale() &&
            image_nodes() && path_nodes() && plot_nodes() && grouping_keys() &&
            animation_tracks() && blend_mode_key() && token_receipts() && token_slots() &&

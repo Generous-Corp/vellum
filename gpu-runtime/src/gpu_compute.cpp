@@ -9,6 +9,7 @@
 #include "webgpu/webgpu_cpp.h"
 #include <gpu_runtime/gpu_diagnostics.hpp>
 #include <gpu_runtime/gpu_host_hooks.hpp>
+#include "detail/dawn_errors.hpp"
 #include "detail/log.hpp"
 
 // Dawn's *native* instance factory, and the seam that installs Dawn's
@@ -1192,9 +1193,9 @@ class DawnGpuCompute : public GpuCompute {
         dev_desc.requiredFeatures = required_features.data();
         dev_desc.SetUncapturedErrorCallback([](const wgpu::Device&, wgpu::ErrorType type,
                                                wgpu::StringView msg) {
-            const std::string text(msg.data, msg.length);
-            detail::log_error("GpuCompute: WebGPU error ({}): {}", static_cast<int>(type), text);
-            emit_gpu_diagnostic(GpuDiagnosticSeverity::error, "dawn.uncaptured_error", text);
+            // Never destroyed: a device can report while the process exits.
+            static auto& errors = *new detail::DawnErrors;
+            errors.report("GpuCompute", type, {msg.data, msg.length});
         });
         // Device loss is normal behavior, not an init failure: a browser tab can
         // lose its device at any moment, and a native driver reset does the same.
