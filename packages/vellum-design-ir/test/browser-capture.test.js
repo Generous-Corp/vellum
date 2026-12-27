@@ -335,6 +335,7 @@ test('browser SVG fits the viewport and retains one shadow around geometry and l
     assert.equal(text.text, 'C2');
     assert.deepEqual(text.properties.layout, { x: 5, y: 40, width: 16, height: 10 });
     assert.equal(text.properties.text.color, '#8e8e93');
+    assert.equal(text.properties.computedStyles['pointer-events'], 'none');
     assert.ok(!document.diagnostics.some(diagnostic =>
         diagnostic.code === 'browser-svg-label-paint-order-approximated'));
 

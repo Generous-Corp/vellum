@@ -550,6 +550,13 @@ class ReleaseNotesTest(unittest.TestCase):
                 assets = {name.replace("0.2.8", tag[1:]) for name in self.DARWIN_ASSETS}
                 self.assertEqual(disclaimer in self.render_fixture(tag, assets), stated)
 
+    def test_a_behavior_change_appears_only_in_the_release_that_has_it(self) -> None:
+        change = "`this` in an `on()` handler is now `undefined`"
+        self.assertIn(change, self.render_fixture("v0.2.14", {"vellum-sdk-0.2.14-darwin-arm64.tar.gz"}))
+        self.assertNotIn(change, release_notes.render(
+            self.REPOSITORY, "v0.2.13", {"vellum-sdk-0.2.13-darwin-arm64.tar.gz"}))
+        self.assertNotIn(change, release_notes.render(self.REPOSITORY, "v0.2.8", self.DARWIN_ASSETS))
+
     def test_six_platform_matrix_links_only_the_final_allowlist(self) -> None:
         import sdk_release_matrix as matrix
 
