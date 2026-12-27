@@ -22,8 +22,8 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from install_core import InstallError
 from sdk_installed_consumer import (
-    CTEST, ValidationError, check_resolved_from, run, validate_gpu_mirror_sdk, validate_installed_mirror,
-    validate_sdk_launcher,
+    CTEST, ValidationError, check_resolved_from, run, validate_diagnose_gpu, validate_gpu_mirror_sdk,
+    validate_installed_mirror, validate_sdk_launcher,
 )
 from sdk_release_matrix import assess_sdk, reject_duplicates, RECEIPTS
 from sdk_target_profile import PROFILES
@@ -644,41 +644,6 @@ def checkout_contamination_findings(search_roots: Iterable[Path]) -> list[str]:
     return sorted(set(findings))
 
 
-def validate_installed_diagnose_gpu(prefix: Path, env: dict[str, str]) -> bool:
-    """`vellum diagnose-gpu` runs the probe the SDK installed, and its control fails.
-
-    The installed probe must be the one found, and it must give a typed verdict:
-    `pass` on a host with an adapter, `unavailable` (exit 4) on one without.
-    "This SDK does not provide a GPU adapter probe" is a packaging failure.
-    """
-    expected = (prefix / "lib/vellum/sdk/bin/vellum-gpu-adapter-probe").resolve()
-    if not expected.is_file():
-        raise ValidationError("the installed SDK has no sdk/bin/vellum-gpu-adapter-probe")
-
-    def diagnose(*extra: str) -> dict:
-        completed = subprocess.run(
-            [str(prefix / "bin/vellum"), "--json", "diagnose-gpu", *extra],
-            text=True, capture_output=True, check=False, env=env)
-        try:
-            return json.loads(completed.stdout)
-        except json.JSONDecodeError as error:
-            raise ValidationError(
-                f"vellum diagnose-gpu printed no JSON: {completed.stdout}{completed.stderr}") from error
-
-    payload = diagnose()
-    data = payload.get("data") or {}
-    if data.get("probe") is None or Path(data["probe"]).resolve() != expected:
-        raise ValidationError(f"vellum diagnose-gpu did not run the installed probe: {payload}")
-    if payload.get("status") == "ok":
-        control = diagnose("--simulate-empty-adapter")
-        if control.get("ok") is not False or control.get("status") != "gpu_probe_failed":
-            raise ValidationError(f"the diagnose-gpu negative control did not fail: {control}")
-        return True
-    if payload.get("status") == "capability_unavailable" and data.get("verdict") == "unavailable":
-        return True
-    raise ValidationError(f"vellum diagnose-gpu failed on the installed probe: {payload}")
-
-
 def load_installed_native_backend(library: Path) -> object:
     """Inspect the installed adapter without mutating the immutable SDK tree."""
     backend_path = library / "vellum_native_backend.py"
@@ -1057,7 +1022,9 @@ def validate(
             if native_claimed else True
         )
         installed_diagnose_gpu = (
-            validate_installed_diagnose_gpu(prefix, journey_env)
+            validate_diagnose_gpu(
+                prefix / "bin/vellum",
+                prefix / "lib/vellum/sdk/bin/vellum-gpu-adapter-probe", journey_env)
             if native_claimed else True
         )
         web_claimed = all(

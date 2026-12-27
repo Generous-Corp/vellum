@@ -359,6 +359,41 @@ class NameDebtTest(unittest.TestCase):
                 self.assertEqual({*report["audio"], *report["forward"]}, {f"provider: {name}"})
                 self.assertEqual(report["debts"]["view-core-waveform-recorder"], [])
 
+    # What DbgHelp undecorates from the type descriptors of a Windows provider.
+    MSVC_RECORDER = ("typeinfo for std::_Func_impl_no_alloc<`vellum::view::WaveformRecorder::set_state("
+                     "vellum::view::WaveformRecorder::State, vellum::view::Notify)'::`13'::<lambda_1>, void>")
+    MSVC_LEVEL = "typeinfo for const vellum::view::LevelDisplay"
+
+    def test_the_msvc_type_descriptors_are_the_same_debts(self) -> None:
+        for debt, name in (("view-core-waveform-recorder", self.MSVC_RECORDER),
+                           ("view-core-level-display", self.MSVC_LEVEL)):
+            for spelled_name in (name, name.replace("vellum::", "pulp::")):
+                with self.subTest(name=spelled_name):
+                    report = self.report(spelled_name)
+                    self.assertEqual(report["audio"], [])
+                    self.assertEqual(report["debts"][debt], [f"provider: {spelled_name}"])
+
+    def test_any_other_msvc_type_descriptor_fails(self) -> None:
+        recorder, level = self.MSVC_RECORDER, self.MSVC_LEVEL
+        for change, name in {
+            "another method": recorder.replace("::set_state(", "::set_level("),
+            "another overload": recorder.replace(", vellum::view::Notify)", ")"),
+            "another closure of the method": recorder.replace("<lambda_1>", "<lambda_2>"),
+            "another return type": recorder.replace(", void>", ", bool>"),
+            "a callable with an argument": recorder.replace(", void>", ", void, float>"),
+            "another class": recorder.replace("::WaveformRecorder::set_state", "::WaveformView::set_state"),
+            "another wrapper": recorder.replace("_Func_impl_no_alloc", "vector"),
+            "text after the wrapper": recorder + "::operator()",
+            "another audio class": level.replace("LevelDisplay", "Meter"),
+            "a const of another declared debt": level.replace("LevelDisplay", "WaveformRecorder"),
+            "a member of the const type": level + "::Segment",
+            "a const that is not a type descriptor": level.removeprefix("typeinfo for "),
+        }.items():
+            with self.subTest(change=change):
+                self.assertNotIn(name, (recorder, level))
+                report = self.report(name)
+                self.assertEqual({*report["audio"], *report["forward"]}, {f"provider: {name}"})
+
     def test_floor_symbol_fails_even_when_a_debt_names_it(self) -> None:
         floor = vi.ViewAudioFloor({"pulp::view::LevelDisplay::~LevelDisplay()"})
         report = self.report("pulp::view::LevelDisplay::~LevelDisplay()", floor=floor)
@@ -1276,6 +1311,17 @@ class WindowsInertnessTest(unittest.TestCase):
         with self.assertRaisesRegex(vi.EvidenceError, "unresolved ordinals:.*ordinal 2"):
             self.run_verify()
 
+    def test_ordinal_import_thunks_reject_reserved_bits_for_both_tables(self):
+        for table in ("imports", "delay"):
+            with self.subTest(table=table):
+                image = pe_fixture(dll=False, **{
+                    table: ((b"oleaut32.dll", ((1 << 16) | 2,)),),
+                })
+                with self.assertRaisesRegex(
+                        vi.pe_symbols.WindowsSymbolError,
+                        "ordinal import thunk has nonzero reserved bits"):
+                    vi.pe_symbols.PEImage(image)
+
     def test_only_listed_windows_functions_may_be_imported_by_ordinal(self):
         def consumer(library, *ordinals):
             return pe_fixture(dll=False, imports=(
@@ -1301,6 +1347,17 @@ class WindowsInertnessTest(unittest.TestCase):
         importer = vi.pe_symbols.PEImage(pe_fixture(dll=False, imports=((b"oleaut32.dll", (9,)),)))
         with self.assertRaisesRegex(vi.pe_symbols.WindowsSymbolError, "unresolved ordinals:.*ordinal 9"):
             importer.references({b"oleaut32.dll": packaged})
+
+    def test_the_numbered_imports_of_the_windows_sdk_are_named(self):
+        # What the provider and vellum-mirror-foundation import by number: strings,
+        # variants, accessibility arrays, window subclasses, file drags and sockets.
+        used = {b"oleaut32.dll": (2, 4, 6, 8, 9, 16, 26, 411), b"comctl32.dll": (410, 412, 413),
+                b"shell32.dll": (74,),
+                b"ws2_32.dll": (*range(1, 8), 9, 10, 13, *range(15, 24), 57, 111, 112, 115, 116, 151)}
+        image = vi.pe_symbols.PEImage(pe_fixture(dll=False, imports=tuple(used.items())))
+        names = image.references({})
+        self.assertEqual(len(names), sum(map(len, used.values())))
+        self.assertLessEqual({b"SafeArrayDestroy", b"SHCreateStdEnumFmtEtc", b"WSAStartup"}, names)
 
     def test_unknown_ordinals_are_reported_together(self):
         self.consumer.write_bytes(pe_fixture(dll=False, imports=(
