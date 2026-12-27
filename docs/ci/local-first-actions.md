@@ -201,8 +201,9 @@ keeps the separate VM.
   (except the pinned Chrome) into an unreadable quarantine outside the roots
   the journey searches, and leaves the empty workspace a fresh job has. It
   refuses when the job left a process running, changed a file that was there
-  before it (other than those macOS itself keeps changing), or left another
-  name of a moved file outside. It then runs each journey command in the
+  before it, or left another name of a moved file outside, and when it cannot
+  tell whether a file the journey could read is the job's or macOS's own
+  (`SYSTEM_FILES` lists those that are). It then runs each journey command in the
   environment the job started with, recorded before checkout, plus the
   variables `sterile-consumer` sets and a fresh `HOME` and `TMPDIR`. Before it
   moves anything it proves that its isolation check finds the checkout, each
@@ -216,7 +217,8 @@ keeps the separate VM.
   every check passed, a clean isolation check for each of the journey's
   commands, and the negative control). A queue entry that carries a change to
   the seal, `gpu-macos.yml` or any input of the validation bundle keeps the
-  separate VM.
+  separate VM, and so does a proof whose packaged validation files are not
+  byte for byte the committed ones.
   When the in-VM journey fails, `sterile-consumer` runs the journey in its own
   VM exactly as before and annotates the disagreement if that run passes.
 

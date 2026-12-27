@@ -1288,6 +1288,7 @@ jobs:
           cp scripts/create_browser_provenance.py "$RUNNER_TEMP/create_browser_provenance.py"
           cp cli/vellum_browser.py "$RUNNER_TEMP/vellum_browser.py"
           printf 'VELLUM_CHROME_PROVENANCE=%s\n' "$RUNNER_TEMP/browser-provenance.json" >> "$GITHUB_ENV"
+          printf 'VELLUM_REQUIRE_CHROME_PROVENANCE=1\n' >> "$GITHUB_ENV"
 
       - name: Record the installed browser for the in-VM sterile journey
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.sterile-mode.outputs.mode != ''
@@ -1296,9 +1297,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 -I scripts/sterile_proof_vm.py record --browser "$VELLUM_CHROME_PATH" \
+          git show "$GITHUB_SHA:scripts/sterile_proof_vm.py" > "$RUNNER_TEMP/vellum-sterile-vm/sterile_proof_vm.py"
+          python3 -I "$RUNNER_TEMP/vellum-sterile-vm/sterile_proof_vm.py" record --browser "$VELLUM_CHROME_PATH" \
             --output "$RUNNER_TEMP/vellum-sterile-vm/browser.json"
-          printf 'VELLUM_REQUIRE_CHROME_PROVENANCE=1\n' >> "$GITHUB_ENV"
 
       - name: Build the source-matched browser payload
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
@@ -2604,7 +2605,7 @@ jobs:
       # output in RUNNER_TEMP and every file the job left in the home, the
       # caches, /tmp or the tool cache into an unreadable quarantine outside
       # the roots the journey searches, leaves the empty workspace a fresh job
-      # has, and stops build processes still running; it first proves its own
+      # has, and refuses when the job left a process running; it first proves its own
       # check finds each of those paths, the checkout and the leaked
       # environment before they are moved. Each journey command then runs in the job's
       # starting environment with a fresh HOME and TMPDIR, after the same
@@ -2615,6 +2616,8 @@ jobs:
       # A change to the seal, these steps, or anything the validation reads
       # cannot vouch for itself: `unchanged` compares them with main's tip,
       # the base of the whole queue, using main's own copy of the comparison.
+      # It also holds the files the proof packaged to the committed ones, since a
+      # build step can rewrite one in place; the seal runs from the commit too.
       # Without it the separate VM runs the journey. An edit of this file
       # itself needs both reviews (release-path-review), like the rest of it.
       - name: Compare the seal and the journey with main
@@ -2633,11 +2636,13 @@ jobs:
           # Main's copy decides, as for the classifier above, never this one.
           git show "$tip:scripts/sterile_proof_vm.py" > "$RUNNER_TEMP/trusted-sterile-proof-vm.py"
           answer="$(python3 -I "$RUNNER_TEMP/trusted-sterile-proof-vm.py" unchanged \
-            --repo "$GITHUB_WORKSPACE" --base "$tip" --head "$GITHUB_SHA")"
+            --repo "$GITHUB_WORKSPACE" --base "$tip" --head "$GITHUB_SHA" \
+            --used "$RUNNER_TEMP" --archive "$VELLUM_RELEASE_ARCHIVE" \
+            --sums "$RUNNER_TEMP/vellum-sterile-vm/inputs.sha256")"
           if [ "$answer" = true ]; then
             echo "unchanged=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::notice::This change touches the sterile journey or its seal, so sterile-consumer runs it in its own VM"
+            echo "::notice::This change touches the sterile journey or its seal, or the proof did not package the committed inputs, so sterile-consumer runs it in its own VM"
           fi
 
       - name: Seal the checkout and build outputs away from the journey
@@ -2650,7 +2655,7 @@ jobs:
         run: |
           set -euo pipefail
           stage="$RUNNER_TEMP/vellum-sterile-vm"
-          cp "$GITHUB_WORKSPACE/scripts/sterile_proof_vm.py" "$stage/sterile_proof_vm.py"
+          git -C "$GITHUB_WORKSPACE" show "$GITHUB_SHA:scripts/sterile_proof_vm.py" > "$stage/sterile_proof_vm.py"
           python3 -I "$stage/sterile_proof_vm.py" seal \
             --workspace "$GITHUB_WORKSPACE" \
             --runner-temp "$RUNNER_TEMP" \
@@ -2691,6 +2696,13 @@ jobs:
           input="$stage/input"
           root="$stage/sterile/vellum-sterile-acceptance"
           journey_tmp="$(cat "$stage/tmpdir")"
+          # What was compared with main is what was uploaded. Another file is
+          # the tool's problem, not the consumer's, so the result is `error`.
+          if [ -f "$stage/inputs.sha256" ] &&
+             ! (cd "$input" && shasum -a 256 -c "$stage/inputs.sha256"); then
+            touch "$stage/out/isolation-refused"
+            exit 1
+          fi
           # The variables sterile-consumer's journey has at each point: its
           # job env and what its steps add to GITHUB_ENV, in the same order.
           sets=(--set "VELLUM_RELEASE_ARCHIVE=$VELLUM_RELEASE_ARCHIVE"

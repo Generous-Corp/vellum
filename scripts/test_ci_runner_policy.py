@@ -5278,6 +5278,29 @@ class SterileProofVmWiringTests(unittest.TestCase):
                     self.assertEqual(outputs["result"], "success")
                     self.assertNotIn("reported", outputs)
 
+    def test_a_download_that_is_not_what_was_compared_is_a_tool_error(self) -> None:
+        name = "Run the complete installed journey without a framework checkout"
+        for held, refused in ((b"compared", False), (b"other", True)):
+            with self.subTest(held), tempfile.TemporaryDirectory() as directory:
+                stage = Path(directory) / "vellum-sterile-vm"
+                (stage / "input").mkdir(parents=True)
+                (stage / "out").mkdir()
+                (stage / "tmpdir").write_text(directory)
+                (stage / "input/bundle").write_bytes(held)
+                (stage / "inputs.sha256").write_text(f"{hashlib.sha256(b'compared').hexdigest()}  bundle\n")
+                # No tool: the first journey command fails, which is not a refusal.
+                completed = run_extracted_step("gpu-macos-arm64", name, {
+                    "RUNNER_TEMP": directory, "VELLUM_RELEASE_ARCHIVE": "sdk.tar.gz", "VELLUM_CHROME_PATH": "/x"})
+                self.assertNotEqual(completed.returncode, 0)
+                self.assertEqual((stage / "out/isolation-refused").exists(), refused, completed.stderr)
+
+    def test_the_seal_runs_from_the_commit(self) -> None:
+        steps = gpu_steps("gpu-macos-arm64")
+        for name in ("Record the installed browser for the in-VM sterile journey",
+                     "Seal the checkout and build outputs away from the journey"):
+            self.assertIn('show "$GITHUB_SHA:scripts/sterile_proof_vm.py" > ', steps[name])
+            self.assertNotRegex(steps[name], r"(cp|-I) \S*(GITHUB_WORKSPACE|scripts)/")
+
     def test_the_seal_the_journey_and_its_inputs_are_compared_with_mains_tip(self) -> None:
         import build_sterile_acceptance_bundle as bundle
         import sterile_proof_vm as tool
@@ -5286,8 +5309,17 @@ class SterileProofVmWiringTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             repo, temp = root / "repo", root / "temp"
-            temp.mkdir()
+            (temp / "vellum-sterile-vm").mkdir(parents=True)
             (temp / "sdk.tar.gz").write_bytes(b"archive")
+            sums = temp / "vellum-sterile-vm/inputs.sha256"
+
+            def package() -> None:
+                """What the proof makes from its working files."""
+                subprocess.run([sys.executable, str(repo / "scripts/build_sterile_acceptance_bundle.py"), "--output",
+                                str(temp / tool.JOURNEY_BUNDLE)], check=True, capture_output=True,
+                               env={"PATH": os.environ["PATH"], "PYTHONDONTWRITEBYTECODE": "1"})
+                for name in ("scripts/create_browser_provenance.py", "cli/vellum_browser.py"):
+                    shutil.copyfile(repo / name, temp / Path(name).name)
 
             def git(*arguments: str) -> str:
                 return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
@@ -5302,7 +5334,10 @@ class SterileProofVmWiringTests(unittest.TestCase):
                 git("commit", "-qm", name)
                 return git("rev-parse", "HEAD")
 
-            def compare(sha: str) -> dict[str, str]:
+            def compare(sha: str, *, packaged: bool = False) -> dict[str, str]:
+                if not packaged:
+                    package()
+                sums.unlink(missing_ok=True)
                 output = root / "output"
                 output.write_text("")
                 run_extracted_step("gpu-macos-arm64", "Compare the seal and the journey with main", {
@@ -5325,6 +5360,22 @@ class SterileProofVmWiringTests(unittest.TestCase):
             git("update-ref", "refs/remotes/origin/main", main)
             self.assertEqual(compare(main), digest)
             self.assertEqual(compare(unrelated), {**digest, "unchanged": "true"})
+            check = ["shasum", "-a", "256", "-c", str(sums)]
+            self.assertEqual(subprocess.run(check, cwd=temp, capture_output=True).returncode, 0)
+            self.assertEqual({line.split()[1] for line in sums.read_text().splitlines()},
+                             {tool.JOURNEY_BUNDLE, "create_browser_provenance.py", "vellum_browser.py", "sdk.tar.gz"})
+            # A step that rewrote a working file changed the proof, not the commit.
+            for name in ("scripts/validate_installed_sdk.py", "scripts/create_browser_provenance.py",
+                         "cli/vellum_browser.py", "web/consumer/index.html"):
+                with self.subTest(f"rewritten {name}"):
+                    (repo / name).write_bytes((repo / name).read_bytes() + b"\n")
+                    self.assertEqual(compare(unrelated), digest)
+                    self.assertFalse(sums.exists())
+                    git("checkout", "-q", "--", name)
+            package()
+            with (temp / "vellum_browser.py").open("a") as stream:
+                stream.write("\n")  # only the copy beside the bundle
+            self.assertEqual(compare(unrelated, packaged=True), digest)
             for name in (*tool.JOURNEY_FILES, "scripts/sdk_installed_consumer.py", compared[-1]):
                 with self.subTest(name):
                     git("checkout", "-q", "--detach", main)
