@@ -1,0 +1,16 @@
+{
+  "framework_path": "framework/core/view/src/text_accessibility.cpp",
+  "change": "added",
+  "target": "pulp-view-core",
+  "origin": "pulp",
+  "pulp_path": "core/view/src/text_accessibility.cpp",
+  "pulp_commits": [
+    "b104a6d518524813fc22565af31a4cbf8484cd9e"
+  ],
+  "framework_blob": "6b0dcc7b9ebe9001a0113bbaf6a187df3320431c",
+  "reason": "The Skia M161 Android closures compile this source.",
+  "platforms": [
+    "android-arm64-v8a",
+    "android-x86_64"
+  ]
+}

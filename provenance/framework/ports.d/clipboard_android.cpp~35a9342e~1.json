@@ -1,0 +1,16 @@
+{
+  "framework_path": "framework/core/platform/src/android/clipboard_android.cpp",
+  "change": "added",
+  "target": "pulp-platform",
+  "origin": "pulp",
+  "pulp_path": "core/platform/src/android/clipboard_android.cpp",
+  "pulp_commits": [
+    "b104a6d518524813fc22565af31a4cbf8484cd9e"
+  ],
+  "framework_blob": "069825b9ed062b91a298b9b9db41e4d0f4926ea7",
+  "reason": "The Skia M161 Android closures compile this source.",
+  "platforms": [
+    "android-arm64-v8a",
+    "android-x86_64"
+  ]
+}
