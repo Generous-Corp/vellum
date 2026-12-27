@@ -120,6 +120,13 @@ def elf_imports(path: Path) -> list[str]:
 
 
 def elf_duplicate_got_binds(path: Path) -> list[str]:
+    """Imports bound by more than one GOT slot of the same kind.
+
+    One slot of each kind is normal: JUMP_SLOT serves calls and GLOB_DAT an
+    address the code takes. ARM64 linkers keep both, x64 linkers often merge
+    them, and the loader gives both the same definition.
+    """
+
     slots = Counter(
         (fields[2], fields[4]) for fields in
         (line.split() for line in run_text("readelf", "-rW", str(path)).splitlines())

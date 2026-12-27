@@ -264,6 +264,26 @@ class DarwinTopologyProbe(unittest.TestCase):
                 self.assertIn(f"gpu.dylib ({arch}) has incorrect dawn::native::GetProcs ownership", result.stderr)
 
 
+class ElfTopologyProbe(unittest.TestCase):
+    """Which GOT slots of an ELF provider count as one import bound twice."""
+
+    def duplicates(self, *slots: tuple[str, str]) -> list[str]:
+        probe = runpy.run_path(str(REPO / "graphics/tests/test_dawn_provider_topology.py"))["elf_duplicate_got_binds"]
+        rows = "".join(f"{number:016x}  0000000100000401 {kind} 0000000000000000 {name} + 0\n"
+                       for number, (kind, name) in enumerate(slots))
+        with mock.patch.dict(probe.__globals__, run_text=lambda *_: "Relocation section '.rela.dyn':\n" + rows):
+            return probe(Path("provider.so"))
+
+    def test_a_function_that_is_called_and_has_its_address_taken_is_not_a_duplicate(self):
+        for arch in ("R_AARCH64_", "R_X86_64_"):
+            self.assertEqual(self.duplicates((arch + "GLOB_DAT", "powf@GLIBC_2.27"), (arch + "JUMP_SLOT", "powf@GLIBC_2.27"),
+                                             (arch + "RELATIVE", "0")), [])
+
+    def test_two_slots_of_one_kind_are_a_duplicate(self):
+        for kind in ("R_AARCH64_GLOB_DAT", "R_AARCH64_JUMP_SLOT", "R_X86_64_GLOB_DAT", "R_X86_64_JUMP_SLO"):
+            self.assertEqual(self.duplicates((kind, "powf"), (kind, "puts"), (kind, "powf")), [f"{kind} powf"])
+
+
 class GpuMirrorReleaseReceipt(unittest.TestCase):
     """The receipt a GPU + mirror SDK's release validation writes is the one the release verifier accepts."""
 
