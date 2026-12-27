@@ -15,6 +15,7 @@
       "gpu-runtime.graphite-host-checker-unit",
       "gpu-runtime.graphite-host-platform",
       "gpu-runtime.renderer-lock-reader",
+      "gpu-runtime.surface-frame",
       "gpu-runtime.windows-std-exceptions",
       "vellum-notices-manifest",
       "vellum.animation",
@@ -356,6 +357,7 @@
       "vellum.app-host-visual-fixtures",
       "vellum.framework.canvas-path-raster",
       "vellum.framework.canvas-path-raster-required-failure",
+      "vellum.framework.dawn-surface-errors",
       "vellum.framework.editor-trace-slices",
       "vellum.framework.editor-trace-slices-required-failure",
       "vellum.framework.gpu-surface-device",
@@ -636,6 +638,11 @@
     ],
     "vellum.framework.canvas-path-raster-required-failure": [
       "tools/framework-tests/canvas_path_raster_test.cpp",
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp"
+    ],
+    "vellum.framework.dawn-surface-errors": [
+      "tools/framework-tests/dawn_surface_errors_test.cpp",
       "tools/framework-tests/framework_test.hpp",
       "tools/framework-tests/gpu_required.hpp"
     ],
