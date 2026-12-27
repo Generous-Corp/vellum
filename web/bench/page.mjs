@@ -26,13 +26,7 @@ const PROBE_FRAMES = 4;
 const spin = (until) => { while (now() < until) { /* keep the core busy */ } };
 
 // A readback of one flat colour means the scene painted a background at most.
-function isBlank(pixels) {
-    for (let i = 4; i < pixels.length; i += 4) {
-        if (pixels[i] !== pixels[0] || pixels[i + 1] !== pixels[1] ||
-            pixels[i + 2] !== pixels[2] || pixels[i + 3] !== pixels[3]) return false;
-    }
-    return true;
-}
+const isBlank = (pixels) => pixels.every((value, at) => value === pixels[at % 4]);
 
 async function adapters() {
     const gl = document.createElement("canvas").getContext("webgl2");
@@ -80,9 +74,8 @@ async function run() {
     const interval = await frameInterval();
     let drawn = 0;
     const draw = () => scene.draw(++drawn * interval);
-    // A scene that stopped painting would read as very fast. Every frame has to
-    // show something (a skipped one may read back cleared) and differ from the
-    // one before (or keep its old picture).
+    // A scene that stopped painting would read as very fast. A skipped frame reads
+    // back cleared or keeps its old picture, so each has to show something new.
     const paintsEveryFrame = async () => {
         let previous = null;
         for (let i = 0; i < PROBE_FRAMES; i++) {
@@ -142,11 +135,10 @@ async function run() {
     if (queries.length) {
         for (let i = 0; i < 30; i++) await frame();
         const disjoint = gl.getParameter(timer.GPU_DISJOINT_EXT);
-        for (const q of queries) {
-            if (!disjoint && gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE)) {
-                const ns = gl.getQueryParameter(q, gl.QUERY_RESULT);
-                if (ns > 0) gpuTimes.push(ns / 1e6);
-            }
+        for (const q of disjoint ? [] : queries) {
+            const ready = gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE);
+            const ns = ready ? gl.getQueryParameter(q, gl.QUERY_RESULT) : 0;
+            if (ns > 0) gpuTimes.push(ns / 1e6);
         }
     }
 
@@ -154,10 +146,8 @@ async function run() {
     scene.dispose();
     if (!stillPainting) return frozen("after");
 
-    let dropped = 0;
-    for (let i = 1; i < stamps.length; i++) {
-        dropped += Math.max(0, Math.round((stamps[i] - stamps[i - 1]) / interval) - 1);
-    }
+    const missed = stamps.slice(1).map((t, i) => Math.max(0, Math.round((t - stamps[i]) / interval) - 1));
+    const dropped = missed.reduce((sum, one) => sum + one, 0);
     return post("/result", {
         adapter, userAgent: navigator.userAgent, crossOriginIsolated, intervalMs: interval, firstFrameMs,
         times, shown: times.length, dropped, allocations, collectedFrames: collected, gpuTimes,

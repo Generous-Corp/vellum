@@ -11,14 +11,16 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from html import unescape
+from http.client import HTTPConnection
 from unittest import mock
-from urllib.error import HTTPError
-from urllib.parse import parse_qs, urljoin, urlsplit
+from urllib.parse import SplitResult, parse_qs, urljoin, urlsplit
 from urllib.request import url2pathname, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -38,8 +40,7 @@ const canvas = { getContext: () => ({
 const define = (name, value) => Object.defineProperty(globalThis, name, { value, configurable: true });
 define("location", { search: `?${query}` });
 define("document", { getElementById: () => canvas, createElement: () => canvas });
-define("navigator", { userAgent: "fake" });
-define("crossOriginIsolated", true);
+define("navigator", { userAgent: "fake" }); define("crossOriginIsolated", true);
 define("addEventListener", () => {});
 define("requestAnimationFrame", (callback) => setImmediate(() => callback(performance.now())));
 define("fetch", async (path, { body }) => {
@@ -110,12 +111,12 @@ class MeasureTests(unittest.TestCase):
         self.out = self.folder / "results.json"
         self.launches = 0
         self.real_launch = run_bench.launch
-        for name, replacement in {
-                "launch": self.launch, "select_chrome": lambda: "chrome",
-                "command_output": lambda *command: "made up", "check_load": lambda limit: 1.0}.items():
-            patcher = mock.patch.object(run_bench, name, mock.Mock(side_effect=replacement))
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        patcher = mock.patch.multiple(
+            run_bench, launch=mock.Mock(side_effect=self.launch), select_chrome=lambda: "chrome",
+            command_output=lambda *command: "made up", check_load=mock.Mock(return_value=1.0),
+            stop_browser=mock.DEFAULT, tree_cpu_seconds=lambda pid: 1)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def launch(self, chrome: str, variant: dict, mode: str, args: object) -> dict:
         self.launches += 1
@@ -123,6 +124,14 @@ class MeasureTests(unittest.TestCase):
                 "cpuSecondsTotal": 1, "cpuSecondsMeasured": 1, "shown": 3, "dropped": 0,
                 "collectedFrames": 0, "firstFrameMs": 9, "intervalMs": 16.7, "userAgent": "fake",
                 "adapter": {}, "crossOriginIsolated": True}
+
+    def with_browser(self, visit: object, **more: object) -> object:
+        """Replaces Chrome: `visit` gets the page's address in its place."""
+        def wait(progress: object, process: mock.Mock, **unused: object) -> None:
+            start = Path(url2pathname(urlsplit(process.url).path)).read_text()
+            visit(urlsplit(unescape(start.split("url=")[1].split('"')[0])))
+        return mock.patch.multiple(run_bench, wait_for_proof=wait, subprocess=mock.Mock(
+            Popen=lambda command, **unused: mock.Mock(url=command[-1])), **more)
 
     def measure(self, out: Path | None = None, *extra: str) -> int:
         args = run_bench.parse(["--build", str(self.folder), "--out", str(out or self.out),
@@ -135,6 +144,7 @@ class MeasureTests(unittest.TestCase):
         results = json.loads(self.out.read_text())
         self.assertEqual(list(results["verdicts"]), ["control steady"])
         self.assertIn("control paced", results["summary"])
+        self.assertEqual(results["launches"]["base steady"][4]["page"]["userAgent"], "fake")
 
     def test_unreported_values_are_never_zero(self) -> None:
         launch = run_bench.summarize_launch(self.launch("", {"delay": 0}, "", None))
@@ -156,9 +166,7 @@ class MeasureTests(unittest.TestCase):
                 (root / name).write_text("edited")
             return 1.0
 
-        def browse(progress: object, process: mock.Mock, **unused: object) -> None:
-            start = Path(url2pathname(urlsplit(process.url).path)).read_text()
-            page = urlsplit(unescape(start.split("url=")[1].split('"')[0]))
+        def browse(page: SplitResult) -> None:
             query = parse_qs(page.query)
             prefix = page.path[:-len("/bench/page.html")]
             self.assertGreater(len(prefix), 40)
@@ -168,12 +176,19 @@ class MeasureTests(unittest.TestCase):
             for path in (page.path, urljoin(page.path, query["scene"][0]), prefix + "/scene/shared.mjs",
                          query["assets"][0] + "m.wasm"):
                 served.add((path[len(prefix):], fetch(path)))
-            for path, body in ((prefix + "/assets/link.mjs", None), (prefix + "/scene/../../x", None),
-                               ("/bench/page.html", None), ("/x/bench/page.html", None),
-                               ("/mark", {"at": "start"}), ("/x/result", {"error": "forged"})):
-                with self.subTest(path=path), self.assertRaises(HTTPError) as refused:
-                    fetch(path, body)
-                refused.exception.close()
+            # Announces a body and never sends it: a refusal must not wait for one.
+            for method, path, length, status in (
+                    ("GET", prefix + "/assets/link.mjs", "0", 404), ("GET", prefix + "/scene/../../x", "0", 404),
+                    ("GET", "/bench/page.html", "0", 404), ("GET", "/x/bench/page.html", "0", 404),
+                    ("POST", "/mark", "9", 404), ("POST", "/x/result", "9", 404),
+                    ("POST", prefix + "/result", str(run_bench.MAX_BODY + 1), 413),
+                    ("POST", prefix + "/result", "-1", 413), ("POST", prefix + "/result", "", 413)):
+                with self.subTest(path=path, length=length), contextlib.closing(
+                        HTTPConnection(page.netloc, timeout=5)) as connection:
+                    connection.putrequest(method, path)
+                    connection.putheader("Content-Length", length)
+                    connection.endheaders()
+                    self.assertEqual(connection.getresponse().status, status)
             fetch(prefix + "/mark", {"at": "start"})
             fetch(prefix + "/mark", {"at": "end"})
             fetch(prefix + "/result", self.launch("", {"delay": float(query["delay"][0])}, "", None))
@@ -181,10 +196,7 @@ class MeasureTests(unittest.TestCase):
         run_bench.launch.side_effect = self.real_launch
         run_bench.check_load.side_effect = edit
         scene = str(root / "scene/a#b.mjs")
-        with mock.patch.multiple(
-                run_bench, HERE=root / "bench", wait_for_proof=browse, stop_browser=mock.DEFAULT,
-                tree_cpu_seconds=lambda pid: 1,
-                subprocess=mock.Mock(Popen=lambda command, **unused: mock.Mock(url=command[-1]))):
+        with self.with_browser(browse, HERE=root / "bench"):
             self.measure(None, "--scene", scene, "--build", str(root / "assets"),
                          "--variant", "other", scene, str(root / "other"))
         self.assertEqual({(root / name).read_text() for name in sources}, {"edited"})
@@ -194,6 +206,24 @@ class MeasureTests(unittest.TestCase):
         other = {**base, "assets/m.wasm": hashlib.sha256(b"other/m.wasm").hexdigest()}
         self.assertEqual(json.loads(self.out.read_text())["sha256"],
                          {"base": base, "other": other, "control": base})
+
+    def test_held_connections_are_few_and_short(self) -> None:
+        def hold(page: SplitResult) -> None:
+            began = time.monotonic()
+            held = [socket.create_connection((page.hostname, page.port), timeout=5) for _ in range(3)]
+            with held[0], held[1], held[2]:
+                self.assertEqual(held[2].recv(1), b"")  # one too many: closed before the read timeout of 1 s
+                self.assertLess(time.monotonic() - began, 0.9)
+                with self.assertRaises(OSError):  # a byte now and then does not keep it open
+                    while time.monotonic() - began < 9:
+                        held[0].sendall(b"G")
+                        time.sleep(0.1)
+            raise run_bench.Refused("checked")
+
+        variant = {"scene": Path("s"), "delay": 0, "sha256": {}}
+        with self.with_browser(hold, MAX_REQUESTS=2, REQUEST_SECONDS=3.0), \
+                self.assertRaisesRegex(run_bench.Refused, "checked"):
+            self.real_launch("chrome", variant, "steady", run_bench.parse(["--build", "b"]))
 
     def test_a_refusal_at_any_point_leaves_no_old_results(self) -> None:
         def refuse(*unused: object) -> float:
@@ -216,7 +246,7 @@ class MeasureTests(unittest.TestCase):
         self.assertEqual(self.launches, 0)
 
 
-class ArgumentTests(unittest.TestCase):
+class RunnerTests(unittest.TestCase):
     def test_unusable_arguments_are_rejected(self) -> None:
         for extra in ("--rounds 4", "--frames 1801", "--warmup 1801", "--variant a s b --variant a t c",
                       "--variant base s b"):
@@ -237,8 +267,6 @@ class ArgumentTests(unittest.TestCase):
                 run_bench.main()
         self.assertEqual(stopped.exception.code, 143)
 
-
-class VerdictTests(unittest.TestCase):
     def test_a_difference_must_exceed_the_wider_spread(self) -> None:
         for reference, other, outcome in (
                 (REFERENCE, [3.0, 3.1, 3.0, 3.2], "win"), (REFERENCE, [5.0, 5.1, 5.0, 5.2], "loss"),
@@ -250,14 +278,10 @@ class VerdictTests(unittest.TestCase):
             verdict([4.0], [5.0])
 
     def test_the_control_must_show_its_delay_beyond_the_noise(self) -> None:
-        self.assertTrue(control_is_valid(REFERENCE, [6.0, 6.2, 5.9, 6.1], 2.0))
-        self.assertFalse(control_is_valid(REFERENCE, REFERENCE, 2.0))
-        self.assertFalse(control_is_valid(REFERENCE, [5.0, 5.1, 5.0, 5.2], 2.0))
-        self.assertFalse(control_is_valid(REFERENCE, [8.0, 8.1, 8.0, 8.2], 2.0))
+        for added, valid in ((0, False), (1, False), (2, True), (4, False)):
+            self.assertEqual(control_is_valid(REFERENCE, [one + added for one in REFERENCE], 2.0), valid)
         self.assertFalse(control_is_valid([2.0, 6.0], [4.0, 8.0], 2.0))
 
-
-class RunnerTests(unittest.TestCase):
     def test_every_cell_runs_once_a_round_in_changing_orders(self) -> None:
         order = run_bench.launch_order(["base", "control"], 4)
         rounds = [tuple((name, mode) for index, name, mode in order if index == n) for n in range(4)]
@@ -267,8 +291,10 @@ class RunnerTests(unittest.TestCase):
     def test_processor_time_and_load(self) -> None:
         self.assertEqual(run_bench.cpu_seconds("1:02.50"), 62.5)
         self.assertEqual(run_bench.cpu_seconds("1-01:00:01"), 90001)
-        with self.assertRaises(run_bench.Refused):
-            run_bench.check_load(-1.0)
+        with mock.patch.object(run_bench.os, "getloadavg", lambda: (8.0, 0, 0), create=True):
+            self.assertEqual(run_bench.check_load(8.0), 8.0)
+            with self.assertRaises(run_bench.Refused):
+                run_bench.check_load(7.9)
 
 
 if __name__ == "__main__":

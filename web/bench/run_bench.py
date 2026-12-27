@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """Run drawing scenes in headless Chrome and write one JSON results file.
 
-Exit status: 0 measured, 1 the run failed or its control was not seen,
-2 refused (software adapter, a scene that does not paint every frame or a busy
-machine).
+README.md defines the numbers and the exit status.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -21,6 +20,7 @@ import platform
 import secrets
 import shutil
 import signal
+import socket
 from statistics import median
 import subprocess
 import sys
@@ -42,13 +42,14 @@ MIN_ROUNDS = 5
 # The page is silent while it warms up and while it measures, and a launch is
 # given up after 90 s of silence. This many frames take 30 s at 60 Hz.
 MAX_FRAMES = 1800
+# Any program on this machine can connect. The result of 1800 frames is about 0.1 MB.
+MAX_BODY, MAX_REQUESTS, REQUEST_SECONDS = 1 << 20, 32, 30.0
 BROWSER_FLAGS = [
-    "--use-angle=metal", "--window-size=1400,900", "--force-device-scale-factor=1",
-    "--enable-precise-memory-info", "--no-first-run", "--no-default-browser-check",
-    "--disable-background-networking", "--disable-component-update", "--disable-sync",
-    "--disable-extensions", "--disable-default-apps", "--disable-renderer-backgrounding",
-    "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows",
-    "--password-store=basic",
+    "--use-angle=metal", "--window-size=1400,900", "--force-device-scale-factor=1", "--disable-sync",
+    "--enable-precise-memory-info", "--no-first-run", "--no-default-browser-check", "--disable-extensions",
+    "--disable-background-networking", "--disable-component-update", "--password-store=basic",
+    "--disable-default-apps", "--disable-renderer-backgrounding", "--disable-background-timer-throttling",
+    "--disable-backgrounding-occluded-windows",
 ]
 
 
@@ -90,9 +91,7 @@ def launch_order(variants: list[str], rounds: int) -> list[tuple[int, str, str]]
     order = []
     for index in range(rounds):
         shift = (index // 2) % len(cells)
-        turn = cells[shift:] + cells[:shift]
-        if index % 2:
-            turn.reverse()
+        turn = (cells[shift:] + cells[:shift])[::-1 if index % 2 else 1]
         order.extend((index, name, mode) for name, mode in turn)
     return order
 
@@ -127,14 +126,32 @@ def launch(chrome: str, variant: dict, mode: str, args: argparse.Namespace) -> d
     key = secrets.token_urlsafe(32)
     profile = Path(tempfile.mkdtemp(prefix="vellum-bench-"))
     process = None
+    slots = threading.BoundedSemaphore(MAX_REQUESTS)
 
     class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *unused: object) -> None:
-            pass
+        timeout = REQUEST_SECONDS / 3  # for one read
+        log_message = log_error = lambda *unused: None
+
+        def handle(self) -> None:
+            if not slots.acquire(blocking=False):
+                return
+            # A client that sends a byte now and then never meets the read timeout.
+            end = threading.Timer(REQUEST_SECONDS, self.hang_up)
+            end.start()
+            try:
+                with contextlib.suppress(OSError):
+                    super().handle()
+            finally:
+                end.cancel()
+                slots.release()
+
+        def hang_up(self) -> None:
+            with contextlib.suppress(OSError):
+                self.connection.shutdown(socket.SHUT_RDWR)
 
         def route(self) -> str | None:
             prefix, _, path = self.path[1:].partition("/")
-            if prefix != key:
+            if not secrets.compare_digest(prefix.encode(), key.encode()):
                 return None
             progress.request(path)
             return unquote(urlsplit(path).path)
@@ -157,11 +174,13 @@ def launch(chrome: str, variant: dict, mode: str, args: argparse.Namespace) -> d
             self.reply(200, (variant["files"] / name).read_bytes(), kind)
 
         def do_POST(self) -> None:  # noqa: N802 - stdlib handler API
-            data = self.rfile.read(int(self.headers["content-length"]))
             name = self.route()
             if name not in ("mark", "result"):
                 return self.reply(404)
-            body = json.loads(data)
+            length = self.headers["content-length"] or ""
+            if not length.isdecimal() or int(length) > MAX_BODY:
+                return self.reply(413)
+            body = json.loads(self.rfile.read(int(length)))
             # Sampled before replying, while the page waits.
             if name == "mark":
                 marks[body["at"]] = tree_cpu_seconds(process.pid)
@@ -213,10 +232,9 @@ def summarize_launch(raw: dict) -> dict:
         "cpuSecondsTotal": raw["cpuSecondsTotal"], "cpuSecondsMeasured": raw["cpuSecondsMeasured"],
         "framesShown": raw["shown"], "framesDropped": raw["dropped"],
         "jsBytesPerFrame": sum(allocations) / len(allocations) if allocations else "not available",
-        "collectedFrames": raw["collectedFrames"],
-        "firstFrameMs": raw["firstFrameMs"],
-        "gpuMs": median(gpu) if gpu else "not available",
-        "intervalMs": raw["intervalMs"],
+        "collectedFrames": raw["collectedFrames"], "firstFrameMs": raw["firstFrameMs"],
+        "gpuMs": median(gpu) if gpu else "not available", "intervalMs": raw["intervalMs"],
+        "page": {key: raw[key] for key in ("userAgent", "adapter", "crossOriginIsolated")},
     }
 
 
@@ -224,22 +242,11 @@ def summarize_cell(launches: list[dict]) -> dict:
     """Median over launches, with the range between launches as the spread."""
     rows = [{**{f"draw {key}": value for key, value in one["drawMs"].items()}, **one} for one in launches]
     summary = {}
-    for key in [key for key in rows[0] if key != "drawMs"]:
+    for key in [key for key in rows[0] if key not in ("drawMs", "page")]:
         numbers = [row[key] for row in rows if row[key] != "not available"]
         summary[key] = ({"median": median(numbers), "spread": spread(numbers)}
                         if numbers else "not available")
     return summary
-
-
-def judge(trials: dict, names: list[str], control: str) -> tuple[dict, bool]:
-    medians = {cell: [one["drawMs"]["median"] for one in launches]
-               for cell, launches in trials.items()}
-    # Only steady mode holds the processor clock still enough to judge draw time.
-    verdicts = {f"{name} steady": verdict(medians[names[0], "steady"], medians[name, "steady"])
-                for name in names[1:]}
-    valid = control_is_valid(medians[names[0], "steady"], medians[control, "steady"],
-                             CONTROL_DELAY_MS)
-    return verdicts, valid
 
 
 def command_output(*command: str) -> str:
@@ -273,7 +280,10 @@ def measure(args: argparse.Namespace, copy: Path) -> int:
               f"draw {trial['drawMs']['median']:.3f} ms, load {load:.1f}", flush=True)
 
     load_after = check_load(args.max_load)
-    verdicts, valid = judge(trials, list(variants), "control")
+    # Only steady mode holds the processor clock still enough to judge draw time.
+    steady = {name: [one["drawMs"]["median"] for one in trials[name, "steady"]] for name in variants}
+    verdicts = {f"{name} steady": verdict(steady["base"], steady[name]) for name in variants if name != "base"}
+    valid = control_is_valid(steady["base"], steady["control"], CONTROL_DELAY_MS)
     results = {
         "valid": valid,
         "control": {"delayMs": CONTROL_DELAY_MS, **verdicts["control steady"]},
@@ -283,7 +293,6 @@ def measure(args: argparse.Namespace, copy: Path) -> int:
         "settings": {"rounds": args.rounds, "warmup": args.warmup, "frames": args.frames,
                      "maxLoad": args.max_load, "extraChromeArgs": args.chrome_arg},
         "browser": command_output(chrome, "--version"),
-        **{key: raw[key] for key in ("userAgent", "adapter", "crossOriginIsolated")},
         "machine": {"model": command_output("sysctl", "-n", "hw.model"),
                     "chip": command_output("sysctl", "-n", "machdep.cpu.brand_string"),
                     "cores": os.cpu_count(), "system": platform.platform()},
@@ -306,9 +315,8 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--variant", nargs=3, action="append", default=[],
                         metavar=("NAME", "SCENE", "BUILD"), help="another scene or build to compare")
     parser.add_argument("--out", type=Path, default=Path("results.json"))
-    parser.add_argument("--rounds", type=int, default=6)
-    parser.add_argument("--warmup", type=int, default=60)
-    parser.add_argument("--frames", type=int, default=300)
+    for name, default in (("--rounds", 6), ("--warmup", 60), ("--frames", 300)):
+        parser.add_argument(name, type=int, default=default)
     parser.add_argument("--max-load", type=float, default=28.0)
     parser.add_argument("--chrome-arg", action="append", default=[])
     args = parser.parse_args(argv)
@@ -328,12 +336,10 @@ def main() -> int:
         # changes neither what is measured nor the published digests.
         with tempfile.TemporaryDirectory(prefix="vellum-bench-files-") as copy:
             return measure(parse(), Path(copy).resolve())
-    except Refused as refusal:
-        print(f"refused: {refusal}", file=sys.stderr)
-        return 2
-    except ProofTimeout as timeout:
-        print(timeout, file=sys.stderr)
-        return 1
+    except (Refused, ProofTimeout) as stop:
+        refused = isinstance(stop, Refused)
+        print(f"refused: {stop}" if refused else stop, file=sys.stderr)
+        return 2 if refused else 1
 
 
 if __name__ == "__main__":
