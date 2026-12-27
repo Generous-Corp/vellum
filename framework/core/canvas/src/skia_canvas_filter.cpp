@@ -13,8 +13,8 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <exception>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -122,6 +122,43 @@ double parse_filter_arg_length(const std::string& tok) {
     return v; // bare number or "px" suffix both treated as pixels
 }
 
+// Reads the three or four comma-separated numbers of an rgb() or hsl() color,
+// rgb channels and alpha as fractions of one. Returns false if a component is
+// missing or is not one finite number, so the caller can use its fallback.
+bool read_color_numbers(const std::string& str, bool hsl, float (&vals)[4]) {
+    if (str.back() != ')') return false;
+    const auto count = std::count(str.begin(), str.end(), ',') + 1;
+    if (count != 3 && count != 4) return false;
+    size_t start = str.find('(') + 1;
+    for (int n = 0; n < count; ++n) {
+        const auto end = n < count - 1 ? str.find(',', start) : str.size() - 1;
+        auto tok = str.substr(start, end - start);
+        const auto last = tok.find_last_not_of(" \t\n\r\f");
+        // std::stof also reads hexadecimal, which CSS does not have.
+        if (last == std::string::npos || tok.find_first_of("xX") != std::string::npos) return false;
+        tok.erase(last + 1);
+
+        const bool percent = tok.back() == '%';
+        if (percent) {
+            if (hsl && n == 0) return false;
+            tok.pop_back();
+        } else if (hsl && n == 0 && tok.ends_with("deg")) {
+            tok.resize(tok.size() - 3);
+        }
+        try {
+            size_t consumed = 0;
+            vals[n] = std::stof(tok, &consumed);
+            if (consumed != tok.size() || !std::isfinite(vals[n])) return false;
+        } catch (const std::exception&) {
+            return false;
+        }
+        if (n == 3 && percent) vals[n] /= 100.0f;
+        if (!hsl && n < 3) vals[n] /= percent ? 100.0f : 255.0f;
+        start = end + 1;
+    }
+    return true;
+}
+
 // Parse a CSS color string into SkColor. Supports #hex, rgb()/rgba(),
 // hsl()/hsla(), "transparent", and a subset of named colors.
 // Defaults to black on parse failure.
@@ -130,6 +167,10 @@ SkColor parse_css_color_to_skcolor(const std::string& str) {
 
     if (!str.empty() && str[0] == '#') {
         auto parse_hex = [](const std::string& s) -> std::optional<uint8_t> {
+            // std::stoul also accepts a sign and leading spaces.
+            if (!std::isxdigit(static_cast<unsigned char>(s[0])) ||
+                !std::isxdigit(static_cast<unsigned char>(s[1])))
+                return std::nullopt;
             try { return static_cast<uint8_t>(std::stoul(s, nullptr, 16)); }
             catch (...) { return std::nullopt; }
         };
@@ -140,13 +181,13 @@ SkColor parse_css_color_to_skcolor(const std::string& str) {
             if (r && g && b) return SkColorSetRGB(*r, *g, *b);
             return SK_ColorBLACK;
         }
-        if (str.size() >= 7) { // #RRGGBB[AA]
+        if (str.size() == 7 || str.size() == 9) { // #RRGGBB[AA]
             auto r = parse_hex(str.substr(1, 2));
             auto g = parse_hex(str.substr(3, 2));
             auto b = parse_hex(str.substr(5, 2));
             if (!r || !g || !b) return SK_ColorBLACK;
             uint8_t a = 255;
-            if (str.size() >= 9) {
+            if (str.size() == 9) {
                 auto parsed = parse_hex(str.substr(7, 2));
                 if (!parsed) return SK_ColorBLACK;
                 a = *parsed;
@@ -158,39 +199,24 @@ SkColor parse_css_color_to_skcolor(const std::string& str) {
 
     // rgb(r, g, b) / rgba(r, g, b, a)
     if (str.substr(0, 4) == "rgb(" || str.substr(0, 5) == "rgba(") {
-        auto inner = str.substr(str.find('(') + 1);
-        inner = inner.substr(0, inner.find(')'));
         float vals[4] = {0, 0, 0, 1};
-        int n = 0;
-        std::istringstream ss(inner);
-        std::string tok;
-        while (std::getline(ss, tok, ',') && n < 4) {
-            while (!tok.empty() && tok[0] == ' ') tok.erase(0, 1);
-            vals[n++] = std::stof(tok);
-        }
-        uint8_t r = static_cast<uint8_t>(std::clamp(vals[0] / 255.0f, 0.0f, 1.0f) * 255.0f + 0.5f);
-        uint8_t g = static_cast<uint8_t>(std::clamp(vals[1] / 255.0f, 0.0f, 1.0f) * 255.0f + 0.5f);
-        uint8_t b = static_cast<uint8_t>(std::clamp(vals[2] / 255.0f, 0.0f, 1.0f) * 255.0f + 0.5f);
+        if (!read_color_numbers(str, false, vals))
+            return SK_ColorBLACK;
+        uint8_t r = static_cast<uint8_t>(std::clamp(vals[0], 0.0f, 1.0f) * 255.0f + 0.5f);
+        uint8_t g = static_cast<uint8_t>(std::clamp(vals[1], 0.0f, 1.0f) * 255.0f + 0.5f);
+        uint8_t b = static_cast<uint8_t>(std::clamp(vals[2], 0.0f, 1.0f) * 255.0f + 0.5f);
         uint8_t a = static_cast<uint8_t>(std::clamp(vals[3], 0.0f, 1.0f) * 255.0f + 0.5f);
         return SkColorSetARGB(a, r, g, b);
     }
 
     // hsl(h, s%, l%) / hsla(h, s%, l%, a)
     if (str.substr(0, 4) == "hsl(" || str.substr(0, 5) == "hsla(") {
-        auto inner = str.substr(str.find('(') + 1);
-        inner = inner.substr(0, inner.find(')'));
         float vals[4] = {0, 0, 0, 1};
-        int n = 0;
-        std::istringstream ss(inner);
-        std::string tok;
-        while (std::getline(ss, tok, ',') && n < 4) {
-            while (!tok.empty() && tok[0] == ' ') tok.erase(0, 1);
-            if (tok.back() == '%') tok.pop_back();
-            vals[n++] = std::stof(tok);
-        }
+        if (!read_color_numbers(str, true, vals))
+            return SK_ColorBLACK;
         float h = std::fmod(vals[0], 360.0f) / 360.0f;
-        float s = vals[1] / 100.0f;
-        float l = vals[2] / 100.0f;
+        float s = std::clamp(vals[1] / 100.0f, 0.0f, 1.0f);
+        float l = std::clamp(vals[2] / 100.0f, 0.0f, 1.0f);
         auto hue2rgb = [](float p, float q, float t) {
             if (t < 0) t += 1; if (t > 1) t -= 1;
             if (t < 1.0f / 6) return p + (q - p) * 6 * t;
@@ -207,11 +233,10 @@ SkColor parse_css_color_to_skcolor(const std::string& str) {
             g = hue2rgb(p, q, h);
             b = hue2rgb(p, q, h - 1.0f / 3);
         }
-        return SkColorSetARGB(
-            static_cast<uint8_t>(vals[3] * 255.0f + 0.5f),
-            static_cast<uint8_t>(r * 255.0f + 0.5f),
-            static_cast<uint8_t>(g * 255.0f + 0.5f),
-            static_cast<uint8_t>(b * 255.0f + 0.5f));
+        return SkColor4f{std::clamp(r, 0.0f, 1.0f),
+                         std::clamp(g, 0.0f, 1.0f),
+                         std::clamp(b, 0.0f, 1.0f),
+                         std::clamp(vals[3], 0.0f, 1.0f)}.toSkColor();
     }
 
     // Named colors (subset matching test expectations).
