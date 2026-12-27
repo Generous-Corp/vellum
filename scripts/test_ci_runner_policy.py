@@ -3508,7 +3508,8 @@ class RunnerPolicyTests(unittest.TestCase):
             "deferred": {"event_name": "pull_request", "steps.depth.outputs.cheap": "true"},
         }
         # The queue runs the shaping stress for every change it builds. It never runs the
-        # timing stress, so the routing step gives a change that needs it the full proof.
+        # timing stress, so the routing step gives a change that needs it the full proof
+        # instead of deferring it.
         for name, runs in (("Stress parallel text shaping in Release", {"queue", "full"}),
                            ("Stress parallel text shaping with AddressSanitizer", {"queue", "full"}),
                            ("Stress the changed timing tests", {"full"})):

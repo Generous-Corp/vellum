@@ -436,9 +436,11 @@ class MacDeferralTests(StepHarness):
         timed = self.merge({self.TIMED: "int x;\n", "scripts/ctest_classes.json": CLASSES})
         other = self.merge_again({"tools/framework-tests/other_test.mm": "int x;\n"})
         broken = self.merge_again({"scripts/ctest_classes.json": "{"})
-        for sha, expected in ((timed, "full"), (other, "skip"), (broken, "full")):
+        # With `on` the change keeps the Mac lane it has today; nothing is deferred.
+        for sha, mode, expected in ((timed, "all", "full"), (timed, "on", "mac"), (other, "all", "skip"),
+                                    (broken, "all", "full")):
             self.git("checkout", "-q", sha)
-            self.assertEqual(self.run_mac_step(self.MAC_STEP, GITHUB_SHA=sha, MAC_SKIP="all"),
+            self.assertEqual(self.run_mac_step(self.MAC_STEP, GITHUB_SHA=sha, MAC_SKIP=mode),
                              (0, f"route={expected}\n"))
 
     def test_no_valid_decision_fails_both_required_checks(self):

@@ -340,9 +340,10 @@ than `full`. Add the `mac-proof` label and rerun the workflow to run the full
 Mac proof on that pull request. Forks keep their existing runner policy.
 The values `on` and `all` are case-sensitive. The required `gpu-macos-arm64`
 check still audits changed tests that read a clock when it reports from Linux.
-Two kinds of pull request run the full Mac proof in both modes: one that
-changes a test on the `timing` list, because the merge queue does not run the
-100x timing stress, and one whose base is not `main`.
+A pull request whose base is not `main` runs the full Mac proof in both modes.
+With `all`, so does one that changes a test on the `timing` list, because the
+merge queue does not run the 100x timing stress. With `on`, that change is not
+deferred and keeps its usual Mac lane.
 
 The merge queue runs the full proof on the merged tree after a deferred run.
 A Mac-only fault can first surface in the queue and eject its merge group.
