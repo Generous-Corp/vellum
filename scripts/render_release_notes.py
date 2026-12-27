@@ -110,8 +110,7 @@ PACKAGES = (
     ("vellum-gpu-runtime", "GPU runtime", "Dawn with a simple surface and compute API, safe to share across plug-ins in one host. For GPU work without Vellum, such as an audio plug-in that processes on the GPU and has no UI."),
     ("vellum-rmlui-sdk", "RmlUi SDK", "[RmlUi](https://mikke89.github.io/RmlUiDoc/), an HTML/CSS-style UI library, with a Metal renderer of our own, so it needs neither Vellum nor Dawn. Pulp supports it as a second UI option beside Vellum."),
 )
-# Platforms whose SDK has no design import tools. A test holds this to
-# sdk_platform_differences.json, because this file runs on its own in the finalizer.
+# Platforms whose SDK has no design import tools.
 WITHOUT_DESIGN_TOOLS = ("Linux", "Windows")
 
 
