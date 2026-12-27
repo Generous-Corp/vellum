@@ -2,7 +2,8 @@
 // view that animates that way gets one frame per vsync instead of freezing
 // after its first frame, and a view that asks for nothing stops painting. Once a
 // window's close callback has run it paints nothing more until its loop runs
-// again. A frame that Dawn always rejects is tried a few times, not for ever.
+// again. A window whose GPU fails to start at first draws once a later try
+// succeeds. A frame that Dawn always rejects is tried a few times, not for ever.
 //
 // The window starts hidden. Except for the show test, its frames come from the
 // hidden-window frame timer, which drives the same frame callback the display
@@ -27,6 +28,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <string>
 
@@ -377,6 +379,43 @@ FRAMEWORK_TEST(a_capture_of_a_rejected_frame_is_empty) {
     host.reset();
 }
 
+// Creates a window whose first `failures` GPU starts fail, and runs it for `seconds`.
+struct FailedStart {
+    Animator root;
+    std::unique_ptr<WindowHost> host;
+    bool gpu_at_first = false;
+    int paints = 0;
+
+    FailedStart(const char* failures, double seconds) {
+        [NSApplication sharedApplication];
+        setenv("VELLUM_TEST_GPU_STARTS_FAIL", failures, 1);
+        host = make_hidden_host(root);
+        if (host) {
+            gpu_at_first = host->is_gpu_backed();
+            paints = paints_during(seconds, *host, root);
+        }
+        unsetenv("VELLUM_TEST_GPU_STARTS_FAIL");
+    }
+};
+
+FRAMEWORK_TEST(a_window_draws_after_a_failed_gpu_start) {
+    FailedStart window("1", 1.5);
+    CHECK(window.host != nullptr);
+    if (!window.host) return;
+    CHECK(!window.gpu_at_first);
+    CHECK(window.host->is_gpu_backed());
+    CHECK(window.paints >= 1);
+}
+
+FRAMEWORK_TEST(a_gpu_that_never_starts_leaves_the_window_blank) {
+    // Control for the test above: the setting does stop the GPU.
+    FailedStart window("99", 1.5);
+    CHECK(window.host != nullptr);
+    if (!window.host) return;
+    CHECK(!window.host->is_gpu_backed());
+    CHECK(window.paints == 0);
+}
+
 // Counts paints, and the ones that land after its owner released it.
 class CloseProbe : public View {
 public:
@@ -452,6 +491,39 @@ FRAMEWORK_TEST(a_closed_window_paints_nothing_until_its_loop_runs_again) {
     host->run_event_loop_until([] { return true; });
     [again invalidate];
     CHECK(root.paints.load() > paints_at_close);
+    host.reset();
+}
+
+FRAMEWORK_TEST(a_closed_window_does_not_start_its_gpu_until_its_loop_runs_again) {
+    [NSApplication sharedApplication];
+    Animator root;
+    WindowOptions options;
+    options.title = "closed before its GPU started";
+    options.width = 200;
+    options.height = 100;
+    options.use_gpu = true;
+    options.initially_hidden = true;
+    options.secondary_window = true;
+    setenv("VELLUM_TEST_GPU_STARTS_FAIL", "1", 1);
+    auto host = WindowHost::create(root, options);
+    unsetenv("VELLUM_TEST_GPU_STARTS_FAIL");
+    CHECK(host != nullptr && !host->is_gpu_backed());
+    if (!host) return;
+
+    host->set_close_callback([] {});  // the host counts as closed once this has run
+
+    // Close it from inside the loop, before the second start is due.
+    NSWindow* window = (__bridge NSWindow*)host->native_window_handle();
+    dispatch_async(dispatch_get_main_queue(), ^{
+        reinterpret_cast<BOOL (*)(id, SEL, NSWindow*)>(objc_msgSend)(window.delegate,
+                                                                      @selector(windowShouldClose:), window);
+    });
+    CHECK(paints_during(1.5, *host, root) == 0);
+    CHECK(!host->is_gpu_backed());
+
+    // Control: opened again, the same window starts its GPU and draws.
+    CHECK(paints_during(1.5, *host, root) >= 1);
+    CHECK(host->is_gpu_backed());
     host.reset();
 }
 
