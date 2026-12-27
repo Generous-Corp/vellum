@@ -1,0 +1,19 @@
+{
+  "framework_path": "framework/core/events/platform/linux/libnotify_backend.cpp",
+  "change": "scoped",
+  "target": "pulp-events",
+  "origin": "pulp",
+  "pulp_path": "core/events/platform/linux/libnotify_backend.cpp",
+  "pulp_commits": [
+    "087981c90b6833fe78cd894574089a703e981a35",
+    "70dcb51394e80cba9f65c53d95cc61c021a06c5c"
+  ],
+  "framework_blob": null,
+  "reason": "The Skia M161 Android closures also compile this source.",
+  "platforms": [
+    "android-arm64-v8a",
+    "android-x86_64",
+    "linux-arm64",
+    "linux-x64"
+  ]
+}
