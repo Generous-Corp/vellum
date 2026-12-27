@@ -68,6 +68,9 @@ links every object of the library, which fails if a listed source needs one that
 is not. The archive carries its own ICU data, so no `icudtl.dat` is shipped or
 loaded.
 
+`vellum.web.skia-surface` draws through Skia on WebGL2 in headless Chrome, and
+covers resizing, two canvases on a page, and context loss and recovery.
+
 ## Installed application lane
 
 Release assembly is deliberately split into two toolchains. First build a
