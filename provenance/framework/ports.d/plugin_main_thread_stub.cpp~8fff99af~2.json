@@ -1,0 +1,21 @@
+{
+  "framework_path": "framework/core/events/src/plugin_main_thread_stub.cpp",
+  "change": "scoped",
+  "target": "pulp-events",
+  "origin": "pulp",
+  "pulp_path": "core/events/src/plugin_main_thread_stub.cpp",
+  "pulp_commits": [
+    "e79acff1c4c1f2428ceaabc5428cd3ac521a55e2",
+    "ff925f05f654f65798bf3d95642b692ce0a84e7c"
+  ],
+  "framework_blob": null,
+  "reason": "The Skia M161 Android closures also compile this source.",
+  "platforms": [
+    "android-arm64-v8a",
+    "android-x86_64",
+    "linux-arm64",
+    "linux-x64",
+    "windows-arm64",
+    "windows-x64"
+  ]
+}
