@@ -1286,6 +1286,7 @@ jobs:
           cp scripts/create_browser_provenance.py "$RUNNER_TEMP/create_browser_provenance.py"
           cp cli/vellum_browser.py "$RUNNER_TEMP/vellum_browser.py"
           printf 'VELLUM_CHROME_PROVENANCE=%s\n' "$RUNNER_TEMP/browser-provenance.json" >> "$GITHUB_ENV"
+          printf 'VELLUM_REQUIRE_CHROME_PROVENANCE=1\n' >> "$GITHUB_ENV"
 
       - name: Record the installed browser for the in-VM sterile journey
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.sterile-mode.outputs.mode != ''
@@ -1296,7 +1297,6 @@ jobs:
           set -euo pipefail
           python3 -I scripts/sterile_proof_vm.py record --browser "$VELLUM_CHROME_PATH" \
             --output "$RUNNER_TEMP/vellum-sterile-vm/browser.json"
-          printf 'VELLUM_REQUIRE_CHROME_PROVENANCE=1\n' >> "$GITHUB_ENV"
 
       - name: Build the source-matched browser payload
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
@@ -2602,7 +2602,7 @@ jobs:
       # output in RUNNER_TEMP and every file the job left in the home, the
       # caches, /tmp or the tool cache into an unreadable quarantine outside
       # the roots the journey searches, leaves the empty workspace a fresh job
-      # has, and stops build processes still running; it first proves its own
+      # has, and refuses when the job left a process running; it first proves its own
       # check finds each of those paths, the checkout and the leaked
       # environment before they are moved. Each journey command then runs in the job's
       # starting environment with a fresh HOME and TMPDIR, after the same
