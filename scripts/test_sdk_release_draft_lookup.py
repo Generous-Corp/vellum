@@ -633,6 +633,10 @@ class ReleaseNotesTest(unittest.TestCase):
                 self.assertIn("display scale 1", notes)
                 self.assertIn("libdbus-1.so.3", notes)
                 self.assertIn("contains no color emoji font", notes)
+                self.assertIn(
+                    "The SDK also has no C interface to the app host, packaged Node runtime, design debug runner, "
+                    "service discovery library or timeline editor library, and it cannot decode "
+                    "Draco-compressed meshes.", notes)
                 self.assertIn("The Vellum SDK for Linux also has no design import tools", notes)
                 self.assertIn("If it uses RTLD_GLOBAL, one plug-in can end up running the other's copy", notes)
 
