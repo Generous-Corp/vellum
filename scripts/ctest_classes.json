@@ -15,7 +15,6 @@
       "gpu-runtime.graphite-host-checker-unit",
       "gpu-runtime.graphite-host-platform",
       "gpu-runtime.renderer-lock-reader",
-      "gpu-runtime.surface-frame",
       "gpu-runtime.windows-std-exceptions",
       "vellum-notices-manifest",
       "vellum.animation",
