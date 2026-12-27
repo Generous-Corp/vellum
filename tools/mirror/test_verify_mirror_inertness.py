@@ -1311,6 +1311,17 @@ class WindowsInertnessTest(unittest.TestCase):
         with self.assertRaisesRegex(vi.EvidenceError, "unresolved ordinals:.*ordinal 2"):
             self.run_verify()
 
+    def test_ordinal_import_thunks_reject_reserved_bits_for_both_tables(self):
+        for table in ("imports", "delay"):
+            with self.subTest(table=table):
+                image = pe_fixture(dll=False, **{
+                    table: ((b"oleaut32.dll", ((1 << 16) | 2,)),),
+                })
+                with self.assertRaisesRegex(
+                        vi.pe_symbols.WindowsSymbolError,
+                        "ordinal import thunk has nonzero reserved bits"):
+                    vi.pe_symbols.PEImage(image)
+
     def test_only_listed_windows_functions_may_be_imported_by_ordinal(self):
         def consumer(library, *ordinals):
             return pe_fixture(dll=False, imports=(
@@ -1336,6 +1347,17 @@ class WindowsInertnessTest(unittest.TestCase):
         importer = vi.pe_symbols.PEImage(pe_fixture(dll=False, imports=((b"oleaut32.dll", (9,)),)))
         with self.assertRaisesRegex(vi.pe_symbols.WindowsSymbolError, "unresolved ordinals:.*ordinal 9"):
             importer.references({b"oleaut32.dll": packaged})
+
+    def test_the_numbered_imports_of_the_windows_sdk_are_named(self):
+        # What the provider and vellum-mirror-foundation import by number: strings,
+        # variants, accessibility arrays, window subclasses, file drags and sockets.
+        used = {b"oleaut32.dll": (2, 4, 6, 8, 9, 16, 26, 411), b"comctl32.dll": (410, 412, 413),
+                b"shell32.dll": (74,),
+                b"ws2_32.dll": (*range(1, 8), 9, 10, 13, *range(15, 24), 57, 111, 112, 115, 116, 151)}
+        image = vi.pe_symbols.PEImage(pe_fixture(dll=False, imports=tuple(used.items())))
+        names = image.references({})
+        self.assertEqual(len(names), sum(map(len, used.values())))
+        self.assertLessEqual({b"SafeArrayDestroy", b"SHCreateStdEnumFmtEtc", b"WSAStartup"}, names)
 
     def test_unknown_ordinals_are_reported_together(self):
         self.consumer.write_bytes(pe_fixture(dll=False, imports=(
