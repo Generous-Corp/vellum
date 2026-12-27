@@ -16,6 +16,11 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "provenance"))
+
+from git_test_environment import disable_auto_maintenance  # noqa: E402
+
+disable_auto_maintenance()
 
 import packaging_lane as lane  # noqa: E402
 

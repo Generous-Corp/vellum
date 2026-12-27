@@ -204,6 +204,17 @@ class HarnessFixture(unittest.TestCase):
         self._tmp.cleanup()
 
 
+class TemporaryGitRepositoryTests(unittest.TestCase):
+    def test_temporary_git_repositories_disable_automatic_maintenance(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            for key, expected in (("maintenance.auto", "false"), ("gc.auto", "0")):
+                value = subprocess.check_output(["git", "-C", str(repo), "config", "--get", key],
+                                                text=True).strip()
+                self.assertEqual(value, expected, key)
+
+
 class CalibrationTests(HarnessFixture):
     def test_honest_implementation_calibrates_and_every_control_bites(self) -> None:
         report = ph.calibrate(self.corpus_path, self.root / "src", self.impl_path, self.root / "out")
