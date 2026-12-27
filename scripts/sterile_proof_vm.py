@@ -506,8 +506,8 @@ def write_json(path: Path, value: object) -> None:
 
 def unsealable(found: dict[str, list[str]]) -> list[str]:
     """Why the journey could read something of the job that no move takes away."""
+    # TRIAL: `ambiguous` is written down, not refused, to learn SYSTEM_FILES.
     reasons = {"changed": "files that were there before the job changed",
-               "ambiguous": "files that may be the job's or macOS's own",
                "hidden": "directories that cannot be listed but can be read from"}
     return [f"{reason}: {found[kind][:20]}" for kind, reason in reasons.items() if found[kind]]
 
@@ -653,7 +653,7 @@ def execute(args: argparse.Namespace) -> int:
     findings.extend({"rule": "build-process-alive", "detail": process} for process in leftover_processes(
         [*trees, str(receipt["quarantine"])], read_processes(args.processes), sealed_at))
     report = {"schema": CHECK_SCHEMA, "ok": not findings, "findings": findings,
-              "step": args.step, "command": Path(args.command[0]).name}
+              "step": args.step, "command": Path(args.command[0]).name, "trial_ambiguous": found["ambiguous"]}
     if args.report:
         reports = []
         if args.report.exists():

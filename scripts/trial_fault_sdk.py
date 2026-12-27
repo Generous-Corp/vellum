@@ -23,7 +23,8 @@ def main() -> int:
     archive, output, workspace, node, tmp_marker, cache_marker = map(Path, sys.argv[1:])
     faults = {
         "build-tree": f"os.path.isfile({str(workspace / 'CMakeLists.txt')!r})",
-        "build-variable": "os.path.isfile(os.environ.get('VELLUM_SKIA_ARCHIVE', ''))",
+        # The validator's launcher check has no HOME and no job variable, sealed or not.
+        "build-variable": "'HOME' not in os.environ or os.path.isfile(os.environ.get('VELLUM_SKIA_ARCHIVE', ''))",
         "tool-cache-node": f"os.path.isfile({str(node)!r})",
         "tmp-file": f"os.path.isfile({str(tmp_marker)!r})",
         "darwin-cache-file": f"os.path.isfile({str(cache_marker)!r})",

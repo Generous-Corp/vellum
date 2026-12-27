@@ -602,7 +602,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PAYLOAD_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
-          PROOF_MODE: ${{ vars.VELLUM_PR_GPU_PROOF }}
+          PROOF_MODE: full  # TRIAL
           PR_GATING: ${{ vars.VELLUM_GPU_PR_GATING }}
         run: |
           set -uo pipefail
@@ -2620,6 +2620,31 @@ jobs:
       # build step can rewrite one in place; the seal runs from the commit too.
       # Without it the separate VM runs the journey. An edit of this file
       # itself needs both reviews (release-path-review), like the rest of it.
+      - name: TRIAL Make SDKs that each need one thing of this machine
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        continue-on-error: true
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          cache="$(getconf DARWIN_USER_CACHE_DIR)"
+          echo left > /private/tmp/vellum-trial-marker
+          echo left > "$cache/vellum-trial-marker"
+          mkdir "$RUNNER_TEMP/vellum-sterile-vm/trial"
+          python3 scripts/trial_fault_sdk.py "$RUNNER_TEMP/$VELLUM_RELEASE_ARCHIVE" \
+            "$RUNNER_TEMP/vellum-sterile-vm/trial" "$GITHUB_WORKSPACE" "$(python3 -c \
+              'import os, shutil; print(os.path.realpath(shutil.which("node")))')" \
+            /private/tmp/vellum-trial-marker "$cache/vellum-trial-marker"
+
+      - name: TRIAL Upload them for the separate machine
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: vellum-trial-faults
+          path: ${{ runner.temp }}/vellum-sterile-vm/trial
+          retention-days: 7
+
       - name: Compare the seal and the journey with main
         id: sterile-trust
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.sterile-mode.outputs.mode != ''
@@ -2776,6 +2801,51 @@ jobs:
             --require-gpu-claims \
             --output "$stage/out/sdk-installed-validation.json" \
             --json > "$stage/out/sdk-installed-validation.stdout.json"
+
+      - name: TRIAL Each fault stops the sealed journey for its own reason
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.sterile-journey.outcome != 'skipped'
+        continue-on-error: true
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -uo pipefail
+          stage="$RUNNER_TEMP/vellum-sterile-vm"
+          root="$stage/sterile/vellum-sterile-acceptance"
+          out="$stage/out/trial"
+          mkdir "$out"
+          failed=0
+          for fault in build-tree build-variable tool-cache-node tmp-file darwin-cache-file; do
+            status=0
+            python3 -I "$stage/sterile_proof_vm.py" exec --baseline "$stage/baseline.env" \
+              --processes "$stage/processes.txt" --outside "$stage/outside.json" --step "fault-$fault" \
+              --receipt "$stage/quarantine.json" --home "$stage/home" --tmpdir "$(cat "$stage/tmpdir")" \
+              --report "$out/isolation.json" --set "VELLUM_RELEASE_ARCHIVE=$VELLUM_RELEASE_ARCHIVE" \
+              --set "VELLUM_CHROME_PATH=$VELLUM_CHROME_PATH" \
+              --set "VELLUM_CHROME_PROVENANCE=$stage/browser-provenance.json" \
+              --set VELLUM_REQUIRE_CHROME_PROVENANCE=1 --set "VELLUM_STERILE_ROOT=$root" -- python3 "$root/validate_installed_sdk.py" \
+              --archive "$stage/trial/$fault/$VELLUM_RELEASE_ARCHIVE" --checksums "$stage/trial/$fault/SHA256SUMS" \
+              --forbid-path "$GITHUB_WORKSPACE" --runner-search-root "$RUNNER_WORKSPACE" \
+              --view-audio-archive "$stage/input/pulp-view-audio/libpulp-view-audio.a" --require-gpu-claims \
+              --output "$out/$fault.json" --json > "$out/$fault.log" 2>&1 || status=$?
+            if [ "$status" -ne 0 ] && [ "$status" -ne 3 ] && grep -q "TRIAL-FAULT $fault" "$out/$fault.log"; then
+              echo "TRIAL $fault: found (exit $status)"
+            else
+              echo "::error::TRIAL $fault: not found for its own reason (exit $status)"; tail -20 "$out/$fault.log"; failed=1
+            fi
+          done
+          exit "$failed"
+
+      - name: TRIAL Retain what the seal saw
+        if: always() && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: vellum-trial-in-proof-vm
+          path: |
+            ${{ runner.temp }}/vellum-sterile-vm/out
+            ${{ runner.temp }}/vellum-sterile-vm/quarantine.json
+            ${{ runner.temp }}/vellum-sterile-vm/inputs.sha256
+          retention-days: 7
 
       - name: Retain the in-VM journey evidence
         id: sterile-evidence
@@ -3204,6 +3274,36 @@ jobs:
             --require-gpu-claims \
             --output "$RUNNER_TEMP/sdk-installed-validation.json" \
             --json > "$RUNNER_TEMP/sdk-installed-validation.stdout.json"
+
+      - name: TRIAL Download the faulted SDKs
+        if: needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == ''
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: vellum-trial-faults
+          path: ${{ runner.temp }}/trial
+
+      - name: TRIAL Each fault stops the separate journey for its own reason
+        if: needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == ''
+        shell: bash
+        run: |
+          set -uo pipefail
+          out="$RUNNER_TEMP/trial-out"
+          mkdir "$out"
+          failed=0
+          for fault in build-tree build-variable tool-cache-node tmp-file darwin-cache-file; do
+            status=0
+            python3 "$VELLUM_STERILE_ROOT/validate_installed_sdk.py" \
+              --archive "$RUNNER_TEMP/trial/$fault/$VELLUM_RELEASE_ARCHIVE" --checksums "$RUNNER_TEMP/trial/$fault/SHA256SUMS" \
+              --forbid-path "$GITHUB_WORKSPACE" --runner-search-root "$RUNNER_WORKSPACE" \
+              --view-audio-archive "$RUNNER_TEMP/vellum-input/pulp-view-audio/libpulp-view-audio.a" --require-gpu-claims \
+              --output "$out/$fault.json" --json > "$out/$fault.log" 2>&1 || status=$?
+            if [ "$status" -ne 0 ] && [ "$status" -ne 3 ] && grep -q "TRIAL-FAULT $fault" "$out/$fault.log"; then
+              echo "TRIAL $fault: found (exit $status)"
+            else
+              echo "::error::TRIAL $fault: not found for its own reason (exit $status)"; tail -20 "$out/$fault.log"; failed=1
+            fi
+          done
+          exit "$failed"
 
       - name: Retain the source-free journey evidence
         if: always() && needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == '' && needs.gpu-macos-arm64.outputs.sterile_in_proof_vm != 'true'
