@@ -103,10 +103,10 @@ class GpuMirrorValidation(unittest.TestCase):
                 evidence = consumer["validate_gpu_mirror_sdk"](verification_of(archive), archive, root / "work")
                 self.assertTrue(all(evidence["checks"].values()), evidence["checks"])
                 self.assertEqual((evidence["target"], evidence["mirror"]["origin_commit"]), (target, ORIGIN))
-                # No shell installer, no activation, no macOS image or probe.
+                # No shell installer, no activation, no macOS image.
                 self.assertFalse(toolchain.mentions("install.sh"))
                 self.assertFalse(toolchain.mentions(".dylib"))
-                self.assertFalse(toolchain.mentions("test_dawn_provider_topology.py"))
+                self.assertEqual(toolchain.mentions("test_dawn_provider_topology.py"), target.startswith("linux-"))
                 proof = next(command for command in toolchain.commands if "--consumer-build" in command)
                 self.assertEqual(proof[proof.index("--target") + 1], target)
                 # The consumer finds the runtime images where the manifest puts them.
@@ -203,23 +203,31 @@ class GpuMirrorValidation(unittest.TestCase):
         with self.assertRaisesRegex(consumer["ValidationError"], "targets.macos.commands.build"):
             consumer["validate_gpu_mirror_sdk"]({"claims": claims}, Path("unused"), Path("unused"))
 
-    def test_the_darwin_topology_probe_keeps_its_gpu_dylib(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            sdk = root / "sdk"
-            for relative, data in MIRROR_FILES.items():
-                path = sdk / relative.removeprefix("sdk/")
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(data)
-            consumer = runpy.run_path(str(CONSUMER))
-            toolchain = FakeToolchain()
-            toolchain.install(consumer["validate_installed_mirror"].__globals__)
-            consumer["validate_installed_mirror"](sdk, root, "darwin-arm64")
-            probe = next(command for command in toolchain.commands
-                         if any(item.endswith("test_dawn_provider_topology.py") for item in command))
-            self.assertEqual(probe[3:], [str(sdk / "lib/libvellum-gpu.dylib"),
-                                         str(sdk / "lib/libvellum-skia-dawn-provider.dylib"),
-                                         str(sdk / "mirror/lib/libvellum-mirror-canvas.dylib")])
+    def test_the_topology_probe_reads_the_images_of_its_system(self):
+        for target, images in {
+            "darwin-arm64": ("lib/libvellum-gpu.dylib", "lib/libvellum-skia-dawn-provider.dylib",
+                             "mirror/lib/libvellum-mirror-canvas.dylib"),
+            "linux-x64": ("lib/libvellum-gpu.so", LAYOUTS["linux-x64"][0],
+                          LAYOUTS["linux-x64"][1].format("canvas")),
+        }.items():
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                (root / "archive").mkdir()
+                if target == "linux-x64":
+                    with tarfile.open(gpu_archive(root / "archive", target, files=MIRROR_FILES)) as archive:
+                        archive.extractall(root, filter="data")
+                sdk = root / "sdk"
+                for relative, data in MIRROR_FILES.items():
+                    path = sdk / relative.removeprefix("sdk/")
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(data)
+                consumer = runpy.run_path(str(CONSUMER))
+                toolchain = FakeToolchain()
+                toolchain.install(consumer["validate_installed_mirror"].__globals__)
+                consumer["validate_installed_mirror"](sdk, root, target)
+                probe = next(command for command in toolchain.commands
+                             if any(item.endswith("test_dawn_provider_topology.py") for item in command))
+                self.assertEqual(probe[3:], [str(sdk / image) for image in images])
 
 
 @unittest.skipUnless(sys.platform == "darwin" and all(shutil.which(tool) for tool in ("clang", "lipo", "dyld_info")),
