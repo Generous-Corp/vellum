@@ -195,21 +195,26 @@ under `proof-vm` can be the in-VM journey; a push that builds its own proof
 keeps the separate VM.
 
 - `shadow`: after every proof step passes, `gpu-macos-arm64` also runs the
-  journey in its own VM. `scripts/sterile_proof_vm.py` moves the checkout and
-  every build output in `RUNNER_TEMP` into an unreadable quarantine outside
-  the roots the journey searches, leaves the empty workspace a fresh job has,
-  stops build processes still running, and runs each journey command in the
+  journey in its own VM. `scripts/sterile_proof_vm.py` moves the checkout,
+  every build output in `RUNNER_TEMP`, and whatever the job added at any depth
+  to the home, the caches, `/tmp`, `/Users/Shared`, Homebrew or the tool cache
+  (except the pinned Chrome) into an unreadable quarantine outside the roots
+  the journey searches, and leaves the empty workspace a fresh job has. It
+  refuses when the job left a process running, changed a file that was there
+  before it (other than those macOS itself keeps changing), or left another
+  name of a moved file outside. It then runs each journey command in the
   environment the job started with, recorded before checkout, plus the
   variables `sterile-consumer` sets and a fresh `HOME` and `TMPDIR`. Before it
-  moves anything it proves that its isolation check finds the checkout, the
-  build outputs and the leaked environment, and it repeats the check before
+  moves anything it proves that its isolation check finds the checkout, each
+  path it will move, a proof-job variable and the changed `PATH`, and it repeats the check before
   every journey command. `sterile-consumer` still runs the journey in its own
   VM, stays the result that counts, and annotates any disagreement between the
   two.
 - `proof-vm`: the same in-VM journey, and when it passes `sterile-consumer`
   runs on the hosted Linux runner and only verifies its evidence (the
   validator's result for this commit's archive with every check passed, a
-  clean isolation check before every command, and the negative control).
+  clean isolation check for each of the journey's commands, and the negative
+  control).
   When the in-VM journey fails, `sterile-consumer` runs the journey in its own
   VM exactly as before and annotates the disagreement if that run passes.
 

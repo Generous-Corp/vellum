@@ -438,11 +438,54 @@ jobs:
         # Never fails the proof: without the recording the seal refuses and
         # sterile-consumer runs the journey in its own VM.
         continue-on-error: true
+        timeout-minutes: 3
         shell: bash
         run: |
           set -euo pipefail
           mkdir -m 700 "$RUNNER_TEMP/vellum-sterile-vm"
-          (umask 077 && env -0 > "$RUNNER_TEMP/vellum-sterile-vm/baseline.env")
+          umask 077
+          env -0 > "$RUNNER_TEMP/vellum-sterile-vm/baseline.env"
+          [ "$RUNNER_OS" = macOS ] || exit 0  # a run that only reports
+          # Everything that is already there in the places a build leaves files
+          # outside the workspace and RUNNER_TEMP, and every running process.
+          # The seal takes away, or refuses, whatever the job added since.
+          # The same record as `snapshot` in scripts/sterile_proof_vm.py, which
+          # is not here before the checkout.
+          cd "$RUNNER_TEMP/vellum-sterile-vm"
+          cache="$(getconf DARWIN_USER_CACHE_DIR)"
+          temporary="$(getconf DARWIN_USER_TEMP_DIR)"
+          python3 -I - "$HOME" "$cache" "$temporary" /private/tmp /Users/Shared /opt/homebrew \
+            "$RUNNER_TOOL_CACHE" "$(dirname "$RUNNER_TEMP")" <<'PY'
+          import json, os, stat, sys
+          roots = [os.path.realpath(root) for root in sys.argv[1:]]
+          # What the job and its runner write to by design, sealed separately.
+          spare = [os.environ["RUNNER_TEMP"], os.environ["RUNNER_WORKSPACE"],
+                   os.path.join(os.path.dirname(os.path.dirname(os.environ["RUNNER_TEMP"])), "_diag")]
+          spare = [os.path.realpath(path) for path in spare]
+          entries, unreadable, stack = {}, [], list(roots)
+          while stack:
+              path = stack.pop()
+              if path in entries or path in spare:
+                  continue
+              try:
+                  status = os.lstat(path)
+              except OSError:
+                  continue
+              if stat.S_ISDIR(status.st_mode):
+                  entries[path] = ["d"]
+                  try:
+                      stack.extend(os.path.join(path, name) for name in os.listdir(path))
+                  except OSError:
+                      unreadable.append(path)
+              else:
+                  entries[path] = [status.st_mode, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns]
+          with open("outside.json", "w") as output:
+              json.dump({"roots": roots, "spare": spare, "entries": entries, "unreadable": sorted(unreadable)}, output)
+          print(f"recorded {len(entries)} paths; not listable: {sorted(unreadable)[:20]}")
+          PY
+          # The runner that starts this job's steps first, then all.
+          LC_ALL=C ps -p "$PPID" -o pid=,lstart= > processes.txt
+          LC_ALL=C ps -axww -o pid=,lstart= >> processes.txt
 
       - name: Choose where the sterile-consumer journey runs
         id: sterile-mode
@@ -1243,6 +1286,16 @@ jobs:
           cp scripts/create_browser_provenance.py "$RUNNER_TEMP/create_browser_provenance.py"
           cp cli/vellum_browser.py "$RUNNER_TEMP/vellum_browser.py"
           printf 'VELLUM_CHROME_PROVENANCE=%s\n' "$RUNNER_TEMP/browser-provenance.json" >> "$GITHUB_ENV"
+
+      - name: Record the installed browser for the in-VM sterile journey
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.sterile-mode.outputs.mode != ''
+        continue-on-error: true
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I scripts/sterile_proof_vm.py record --browser "$VELLUM_CHROME_PATH" \
+            --output "$RUNNER_TEMP/vellum-sterile-vm/browser.json"
           printf 'VELLUM_REQUIRE_CHROME_PROVENANCE=1\n' >> "$GITHUB_ENV"
 
       - name: Build the source-matched browser payload
@@ -2545,12 +2598,13 @@ jobs:
 
       # The in-VM sterile-consumer journey (VELLUM_STERILE_CONSUMER_MODE above).
       # It runs last, after every proof step passed and the evidence above is
-      # uploaded. scripts/sterile_proof_vm.py moves the checkout and every
-      # build output in RUNNER_TEMP into an unreadable quarantine outside the
-      # roots the journey searches, leaves the empty workspace a fresh job
+      # uploaded. scripts/sterile_proof_vm.py moves the checkout, every build
+      # output in RUNNER_TEMP and every file the job left in the home, the
+      # caches, /tmp or the tool cache into an unreadable quarantine outside
+      # the roots the journey searches, leaves the empty workspace a fresh job
       # has, and stops build processes still running; it first proves its own
-      # check finds the checkout, the build outputs and the leaked environment
-      # before they are moved. Each journey command then runs in the job's
+      # check finds each of those paths, the checkout and the leaked
+      # environment before they are moved. Each journey command then runs in the job's
       # starting environment with a fresh HOME and TMPDIR, after the same
       # check passes. The inputs come from the uploaded evidence artifact, as
       # in sterile-consumer. None of these steps can fail this job: the
@@ -2573,6 +2627,10 @@ jobs:
             --quarantine "$(dirname "$RUNNER_TEMP")/_vellum-sterile-quarantine-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
             --keep vellum-sterile-vm \
             --baseline "$stage/baseline.env" \
+            --processes "$stage/processes.txt" \
+            --outside "$stage/outside.json" \
+            --browser "$VELLUM_CHROME_PATH" \
+            --browser-record "$stage/browser.json" \
             --receipt "$stage/quarantine.json"
           mkdir -m 700 "$stage/home" "$stage/out"
           # The browser's control socket lies in TMPDIR, and macOS refuses a
@@ -2606,9 +2664,14 @@ jobs:
           # job env and what its steps add to GITHUB_ENV, in the same order.
           sets=(--set "VELLUM_RELEASE_ARCHIVE=$VELLUM_RELEASE_ARCHIVE"
                 --set "VELLUM_CHROME_PATH=$VELLUM_CHROME_PATH")
+          # The first word names the command in the isolation report.
           sterile() {
+            local step="$1"
+            shift
             python3 -I "$stage/sterile_proof_vm.py" exec \
-              --baseline "$stage/baseline.env" --receipt "$stage/quarantine.json" \
+              --baseline "$stage/baseline.env" --processes "$stage/processes.txt" \
+              --outside "$stage/outside.json" --step "$step" \
+              --receipt "$stage/quarantine.json" \
               --home "$stage/home" --tmpdir "$journey_tmp" \
               --report "$stage/out/isolation-checks.json" "${sets[@]}" -- "$@" || {
               status=$?
@@ -2620,30 +2683,30 @@ jobs:
           }
           # The same pinned browser sterile-consumer provisions, installed by
           # this job's own setup-chrome step.
-          sterile test -x "$VELLUM_CHROME_PATH"
-          sterile python3 "$input/create_browser_provenance.py" \
+          sterile browser-present test -x "$VELLUM_CHROME_PATH"
+          sterile browser-provenance python3 "$input/create_browser_provenance.py" \
             --browser "$VELLUM_CHROME_PATH" \
             --requested-version 151.0.7922.47 \
             --source-action browser-actions/setup-chrome@2e1d749697dd1612b833dba4a722266286fbefcd \
             --output "$stage/browser-provenance.json"
           sets+=(--set "VELLUM_CHROME_PROVENANCE=$stage/browser-provenance.json"
                  --set VELLUM_REQUIRE_CHROME_PROVENANCE=1)
-          expected="$(sterile python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sha256"])' \
+          expected="$(sterile bundle-expected python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sha256"])' \
             "$input/sterile-acceptance-bundle.json")"
-          actual="$(sterile shasum -a 256 "$input/vellum-sterile-acceptance.tar.gz" | awk '{print $1}')"
+          actual="$(sterile bundle-actual shasum -a 256 "$input/vellum-sterile-acceptance.tar.gz" | awk '{print $1}')"
           test "$actual" = "$expected"
-          view_audio_expected="$(sterile python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["archive_sha256"])' \
+          view_audio_expected="$(sterile audio-expected python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["archive_sha256"])' \
             "$input/pulp-view-audio-archive.json")"
-          view_audio_actual="$(sterile shasum -a 256 "$input/pulp-view-audio/libpulp-view-audio.a" | awk '{print $1}')"
+          view_audio_actual="$(sterile audio-actual shasum -a 256 "$input/pulp-view-audio/libpulp-view-audio.a" | awk '{print $1}')"
           test "$view_audio_actual" = "$view_audio_expected"
           mkdir -p "$stage/sterile"
-          sterile tar -xzf "$input/vellum-sterile-acceptance.tar.gz" -C "$stage/sterile"
+          sterile unpack tar -xzf "$input/vellum-sterile-acceptance.tar.gz" -C "$stage/sterile"
           sets+=(--set "VELLUM_STERILE_ROOT=$root")
           # The checkout-contamination negative control, as in sterile-consumer.
           fake="$stage/negative-control/vellum"
           mkdir -p "$fake/.git" "$fake/provenance"
           printf '{}\n' > "$fake/provenance/pulp-extraction.json"
-          sterile env VELLUM_VALIDATOR="$root/validate_installed_sdk.py" \
+          sterile checkout-control env VELLUM_VALIDATOR="$root/validate_installed_sdk.py" \
             SEARCH_ROOT="$stage/negative-control" python3 - <<'PY'
           import importlib.util
           import os
@@ -2661,7 +2724,7 @@ jobs:
           PY
           rm -rf "$stage/negative-control"
           test ! -e "$GITHUB_WORKSPACE/.git"
-          sterile python3 "$root/validate_installed_sdk.py" \
+          sterile validate python3 "$root/validate_installed_sdk.py" \
             --archive "$input/$VELLUM_RELEASE_ARCHIVE" \
             --checksums "$input/SHA256SUMS" \
             --forbid-path "$GITHUB_WORKSPACE" \
@@ -2915,10 +2978,10 @@ jobs:
       # gpu-macos-arm64 ran the journey in its own VM, behind the quarantine
       # scripts/sterile_proof_vm.py builds, and it passed. Hold its evidence to
       # the bar the separate journey meets: the validator's own result for
-      # this run's archive and commit with every check passed, an isolation
-      # check before every journey command that found nothing, and a
-      # negative control that found the checkout, the build outputs and the
-      # leaked environment before they were moved.
+      # this run's archive and commit with every
+      # check passed, an isolation check that found nothing before each of the
+      # journey's commands, in their order, and a negative control that found
+      # the checkout, the leaked environment and every path the seal moved.
       - name: Download the journey evidence of the proof VM
         if: needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == '' && needs.gpu-macos-arm64.outputs.sterile_in_proof_vm == 'true'
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
@@ -2954,19 +3017,27 @@ jobs:
           if not value.get("mirror") or value["mirror"]["inertness"].get("inert") is not True:
               raise SystemExit("in-VM journey has no mirror inertness proof")
           checks = read("out/isolation-checks.json")
-          if not isinstance(checks, list) or len(checks) < 2 or not all(
-                  isinstance(check, dict) and check.get("ok") is True and check.get("findings") == []
-                  for check in checks):
+          # One per command of the journey step, in its order.
+          steps = {"browser-present": "test", "browser-provenance": "python3",
+                   "bundle-expected": "python3", "bundle-actual": "shasum",
+                   "audio-expected": "python3", "audio-actual": "shasum",
+                   "unpack": "tar", "checkout-control": "env", "validate": "python3"}
+          if checks != [{"schema": "vellum.sterile-proof-vm-check.v1", "ok": True, "findings": [],
+                         "step": step, "command": command} for step, command in steps.items()]:
               raise SystemExit(f"in-VM isolation check failed or did not run: {checks}")
           receipt = read("quarantine.json")
           if receipt.get("schema") != "vellum.sterile-proof-vm-receipt.v1" or \
                   receipt.get("state") not in ("sealed", "restored"):
               raise SystemExit("in-VM quarantine receipt is missing or the tree was never sealed")
-          if not {"build-output-reachable", "checkout-present", "env-leak"} <= set(
-                  receipt.get("negative_control", [])):
-              raise SystemExit("in-VM negative control did not find the unsealed tree")
           if not receipt.get("moves") or not all(move.get("done") for move in receipt["moves"]):
               raise SystemExit("in-VM quarantine did not move every planned path")
+          control = receipt.get("negative_control", [])
+          if not {"checkout-present", "path-differs", "proof-variable"} <= {
+                  finding["rule"] for finding in control} or \
+                  not {move["source"] for move in receipt["moves"]} <= {
+                      finding["detail"] for finding in control
+                      if finding["rule"] == "build-output-reachable"}:
+              raise SystemExit("in-VM negative control did not find the unsealed tree")
           print(f"In-VM sterile-consumer journey verified: {len(checks)} isolated commands, "
                 f"{len(receipt['moves'])} paths sealed")
           PY

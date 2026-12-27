@@ -9,9 +9,9 @@ import io
 import json
 import os
 from pathlib import Path
-import subprocess
-import sys
+import shutil
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -23,6 +23,16 @@ tool = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(tool)
 
 STEP_SCRIPT = "0f8c8a52-6f0e-4b1a-9d55-3c2b1a0e9f7d.sh"
+START, LATER = "Sun Dec 27 10:00:00 2026", "Sun Dec 27 11:00:00 2026"
+RUNNER = (50, START)
+# The runner (50, recorded before checkout), the step's shell, this command,
+# and what a pipeline of the same step runs beside it.
+OWN_ROWS = [
+    (50, 1, os.getuid(), START, "/r/bin/Runner.Worker"),
+    (100, 50, os.getuid(), LATER, f"/bin/bash -e /r/_temp/{STEP_SCRIPT}"),
+    (101, 100, os.getuid(), LATER, "python3 sterile_proof_vm.py"),
+    (102, 100, os.getuid(), LATER, "awk {print $1}"),
+]
 
 
 def write_env(path: Path, environment: dict[str, str]) -> None:
@@ -41,10 +51,13 @@ class Layout:
         self.quarantine = self.work / "_vellum-sterile-quarantine-1"
         self.stage = self.temp / "vellum-sterile-vm"
         self.home = root / "home"
+        self.tools = self.work / "_tool"
+        self.shared = root / "shared"
         for directory in (self.workspace / ".git", self.workspace / "scripts",
                           self.workspace / "build-gpu", self.temp / "_runner_file_commands",
                           self.temp / "_github_workflow", self.temp / "sdk-first",
-                          self.temp / "vellum-mirror-deps", self.stage, self.home):
+                          self.temp / "vellum-mirror-deps", self.stage, self.tools / "python/3.12",
+                          self.home / "Library/Caches", self.shared):
             directory.mkdir(parents=True)
         (self.workspace / "scripts/build_sdk_artifact.py").write_text("")
         (self.workspace / "build-gpu/libvellum-gpu.dylib").write_text("")
@@ -58,6 +71,7 @@ class Layout:
             "PATH": "/usr/bin:/bin",
             "GITHUB_WORKSPACE": str(self.workspace),
             "RUNNER_TEMP": str(self.temp),
+            "RUNNER_TOOL_CACHE": str(self.tools),
             "GITHUB_ENV": str(self.temp / "_runner_file_commands/set_env_0"),
             "GITHUB_ACTION": "__run",
             "VELLUM_UNLISTED_TEST_POLICY": "gpu",
@@ -65,6 +79,23 @@ class Layout:
         self.baseline_file = self.stage / "baseline.env"
         write_env(self.baseline_file, self.baseline)
         self.receipt = self.stage / "quarantine.json"
+        (self.home / ".zshrc").write_text("")
+        self.diag = root / "_diag"
+        for path in (self.home / "Library/state.db", self.tools / "python/3.12/lib/os.py",
+                     self.diag / "Worker.log"):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("")
+        self.outside = self.stage / "outside.json"
+        self.record()
+        # The job installs its browser after that.
+        self.browser = self.tools / "chromium/151/arm64/Chrome.app"
+        self.executable = self.browser / "Contents/MacOS/Chrome"
+        self.executable.parent.mkdir(parents=True)
+        self.executable.write_text("browser")
+        self.browser_record = self.stage / "browser.json"
+        quiet(tool.main, ["record", "--browser", str(self.executable), "--output", str(self.browser_record)])
+        self.processes = self.stage / "processes.txt"
+        self.processes.write_text(f"   50 {START}\n   50 {START}\n   60 {START}\n")
         # What the proof job's environment looks like after the build.
         self.proof_env = {
             **self.baseline,
@@ -75,11 +106,21 @@ class Layout:
             "GITHUB_ACTION": "sterile-seal",
         }
 
+    def record(self) -> None:
+        roots = [self.home, self.shared, self.tools, self.work]
+        spare = [self.temp, self.runner_workspace, self.diag]
+        self.outside.write_text(json.dumps({"roots": [str(root) for root in roots],
+                                            "spare": [str(path) for path in spare],
+                                            **tool.snapshot(roots, spare)}))
+
     def seal_args(self) -> list[str]:
         return ["seal", "--workspace", str(self.workspace), "--runner-temp", str(self.temp),
                 "--runner-workspace", str(self.runner_workspace),
                 "--quarantine", str(self.quarantine), "--keep", "vellum-sterile-vm",
-                "--baseline", str(self.baseline_file), "--receipt", str(self.receipt)]
+                "--baseline", str(self.baseline_file), "--processes", str(self.processes),
+                "--outside", str(self.outside), "--browser", str(self.executable),
+                "--browser-record", str(self.browser_record),
+                "--receipt", str(self.receipt)]
 
     def journey_env(self, **sets: str) -> dict[str, str]:
         fresh_home, fresh_tmp = self.stage / "home", self.stage / "tmp"
@@ -100,11 +141,22 @@ class SterileProofVmTest(unittest.TestCase):
             self.skipTest("root reads a mode-000 directory")
         self.directory = tempfile.TemporaryDirectory()
         self.layout = Layout(Path(self.directory.name).resolve())
-        self.no_processes = mock.patch.object(tool, "process_table", return_value=[])
-        self.no_processes.start()
+        # Never this machine's processes, and never a signal to one.
+        self.no_processes = mock.patch.object(tool, "process_table", return_value=list(OWN_ROWS))
+        self.no_files = mock.patch.object(tool, "open_paths", return_value={})
+        self.no_signal = mock.patch.object(tool.os, "kill", side_effect=AssertionError("a real signal"))
+        self.self_pid = mock.patch.object(tool.os, "getpid", return_value=101)
+        self.no_wait = mock.patch.object(tool.time, "sleep")
+        self.no_wait.start()
+        self.rows = self.no_processes.start()
+        self.no_files.start()
+        self.no_signal.start()
+        self.self_pid.start()
+        self.patches = [self.no_wait, self.no_processes, self.no_files, self.no_signal, self.self_pid]
 
     def tearDown(self) -> None:
-        self.no_processes.stop()
+        for patch in self.patches:
+            patch.stop()
         if self.layout.quarantine.exists():
             self.layout.quarantine.chmod(0o700)
         self.directory.cleanup()
@@ -125,8 +177,13 @@ class SterileProofVmTest(unittest.TestCase):
         self.seal()
         receipt = tool.load_receipt(layout.receipt)
         self.assertEqual(receipt["state"], "sealed")
-        self.assertEqual(set(receipt["negative_control"]),
-                         {"build-output-reachable", "checkout-present", "env-leak"})
+        found = receipt["negative_control"]
+        self.assertEqual({finding["rule"] for finding in found},
+                         {"build-output-reachable", "checkout-present", "env-leak",
+                          "path-differs", "proof-variable"})
+        self.assertEqual({finding["detail"] for finding in found
+                          if finding["rule"] == "build-output-reachable"},
+                         {move["source"] for move in receipt["moves"]})
         self.assertEqual(list(layout.workspace.iterdir()), [])
         self.assertEqual(sorted(entry.name for entry in layout.temp.iterdir()),
                          sorted([STEP_SCRIPT, "_github_workflow", "_runner_file_commands",
@@ -156,10 +213,26 @@ class SterileProofVmTest(unittest.TestCase):
 
     def test_negative_control_refuses_an_environment_it_cannot_see_leak(self) -> None:
         layout = self.layout
-        with mock.patch.dict(os.environ, layout.journey_env(), clear=True):
+        no_variable = {key: value for key, value in layout.proof_env.items()
+                       if key not in ("VELLUM_SKIA_ARCHIVE", "VELLUM_MIRROR_DEPS_DIR")}
+        for environment, rule in ((no_variable, "proof-variable"),
+                                  ({**layout.proof_env, "PATH": layout.baseline["PATH"]}, "path-differs")):
+            with self.subTest(rule), mock.patch.dict(os.environ, environment, clear=True):
+                status, err = quiet(tool.main, layout.seal_args())
+                self.assertEqual(status, 2)
+                self.assertIn(f"it found no ['{rule}']", err)
+                self.assertFalse(layout.quarantine.exists())
+
+    def test_negative_control_needs_a_finding_for_every_path_it_moves(self) -> None:
+        layout = self.layout
+        real = tool.isolation_findings
+        blind = str(layout.temp / "skia.tar.gz")
+        with mock.patch.object(tool, "isolation_findings", side_effect=lambda *a, **k: [
+                finding for finding in real(*a, **k) if finding["detail"] != blind]), \
+                mock.patch.dict(os.environ, layout.proof_env, clear=True):
             status, err = quiet(tool.main, layout.seal_args())
         self.assertEqual(status, 2)
-        self.assertIn("env-leak", err)
+        self.assertIn(f"it found no ['{blind}']", err)
         self.assertFalse(layout.quarantine.exists())
 
     def test_a_reachable_build_output_is_found(self) -> None:
@@ -190,37 +263,191 @@ class SterileProofVmTest(unittest.TestCase):
         layout = self.layout
         clean = layout.journey_env()
         cases = {
-            "proof variable": {**clean, "VELLUM_SKIA_ARCHIVE": "/elsewhere/skia.tar.gz"},
+            "proof variable (proof-variable)": {**clean, "VELLUM_SKIA_ARCHIVE": "/elsewhere/skia.tar.gz"},
             "moved path": {**clean, "CMAKE_PREFIX_PATH": str(layout.temp / "sdk-first")},
             "below the workspace": {**clean, "SOME_DIR": str(layout.workspace / "build-gpu")},
             "quarantine": {**clean, "SOME_DIR": str(layout.quarantine)},
             "original HOME": {**clean, "HOME": layout.baseline["HOME"]},
             "original TMPDIR": {**clean, "TMPDIR": layout.baseline["TMPDIR"]},
             "no TMPDIR": {key: value for key, value in clean.items() if key != "TMPDIR"},
-            "PATH": {**clean, "PATH": layout.proof_env["PATH"]},
+            "PATH (path-differs)": {**clean, "PATH": layout.proof_env["PATH"]},
         }
         for name, environment in cases.items():
             with self.subTest(name):
-                self.assertEqual([f["rule"] for f in self.sealed_findings(environment)], ["env-leak"])
+                rule = name.partition("(")[2].rstrip(")") or "env-leak"
+                self.assertEqual([f["rule"] for f in self.sealed_findings(environment)], [rule])
         # The empty workspace itself and the separate job's variables are fine.
         allowed = {**clean, "GITHUB_WORKSPACE": str(layout.workspace),
                    "VELLUM_STERILE_ROOT": str(layout.stage / "sterile")}
         self.assertEqual(self.sealed_findings(allowed), [])
 
-    def test_a_live_build_process_is_found_but_not_this_commands_own_shell(self) -> None:
-        self.seal()
-        receipt = tool.load_receipt(self.layout.receipt)
-        uid = os.getuid()
-        rows = [
-            (100, 1, uid, f"/bin/bash -e {self.layout.temp}/{STEP_SCRIPT}"),
-            (101, 100, uid, "python3 sterile_proof_vm.py exec"),
-            (200, 1, uid, f"{self.layout.temp}/sdk-first/bin/vellum serve"),
-            (300, 1, uid + 1, f"{self.layout.temp}/sdk-first/bin/other-user"),
+    def leftovers(self, rows: list, opened: dict | None = None, before: float | None = None) -> list[str]:
+        return tool.leftover_processes(
+            [str(self.layout.temp / "sdk-first")], (RUNNER, {RUNNER, (60, START)}), before,
+            rows=[*OWN_ROWS, *rows], opened=opened or {}, self_pid=101)
+
+    def test_a_leftover_process_is_found_by_command_open_file_or_start(self) -> None:
+        uid, tree = os.getuid(), f"{self.layout.temp}/sdk-first"
+        server = (201, 1, uid, LATER, "/usr/bin/python3 -m http.server")
+        service = (202, 1, uid, LATER, "/System/Library/Frameworks/x.framework/mdworker")
+        old = (60, 1, uid, START, "/usr/bin/helper")  # there before checkout
+        cases = [
+            ("nothing else runs", None, {}, []),
+            ("named in the command", (200, 1, uid, LATER, f"{tree}/bin/vellum serve"), {}, ["pid 200 vellum"]),
+            ("working directory", server, {201: {tree}}, ["pid 201 python3"]),
+            ("open file", server, {201: {f"{tree}/log"}}, ["pid 201 python3"]),
+            ("uses no tree, but the job started it", server, {201: {tree + "-other"}}, ["pid 201 python3"]),
+            ("a service of macOS", service, {}, []),
+            ("a service with a build file open", service, {202: {tree}}, ["pid 202 mdworker"]),
+            ("there before checkout", old, {}, []),
+            ("there before, with a build file open", old, {60: {f"{tree}/x"}}, ["pid 60 helper"]),
+            ("its pid was used again", (60, 1, uid, LATER, "/usr/bin/helper"), {}, ["pid 60 helper"]),
+            ("another user's", (203, 1, uid + 1, LATER, f"{tree}/bin/x"), {}, []),
         ]
-        findings = tool.isolation_findings(receipt, self.layout.journey_env(), self.layout.baseline,
-                                           sealed=True, rows=rows, self_pid=101)
-        self.assertEqual([f["rule"] for f in findings], ["build-process-alive"])
-        self.assertIn("pid 200", findings[0]["detail"])
+        for name, row, opened, expected in cases:
+            with self.subTest(name):
+                self.assertEqual(self.leftovers([row] if row else [], opened), expected)
+        # At exec, what started after the second of the seal is the journey's,
+        # unless it uses a build tree.
+        second = time.mktime(time.strptime(LATER, tool.PS_START))
+        self.assertEqual(self.leftovers([server], before=second - 0.5), [])
+        self.assertEqual(self.leftovers([server], before=second + 0.5), ["pid 201 python3"])
+        self.assertEqual(self.leftovers([server], {201: {tree}}, before=second - 0.5), ["pid 201 python3"])
+
+    def test_processes_are_not_judged_without_the_recorded_runner(self) -> None:
+        for runner in ((999, START), (50, LATER)):  # not an ancestor; another process with its pid
+            with self.assertRaisesRegex(tool.SterileError, "not started by the recorded runner"):
+                tool.leftover_processes(["/x"], (runner, {runner, RUNNER}), rows=list(OWN_ROWS), opened={},
+                                        self_pid=101)
+        for text in ("", f"50 {START}\n", f"50 {START}\n51 {START}\n", "50\n50\n"):
+            self.layout.processes.write_text(text)
+            with self.assertRaises(tool.SterileError):
+                tool.read_processes(self.layout.processes)
+
+    def refused_seal(self, message: str) -> None:
+        with mock.patch.dict(os.environ, self.layout.proof_env, clear=True):
+            status, err = quiet(tool.main, self.layout.seal_args())
+        self.assertEqual(status, 2)
+        self.assertIn(message, err)
+
+    def test_seal_waits_for_a_process_to_end_and_refuses_one_that_stays(self) -> None:
+        layout = self.layout
+        process = (200, 1, os.getuid(), LATER, f"{layout.temp}/sdk-first/bin/vellum serve")
+        self.rows.return_value = [*OWN_ROWS, process]
+        with mock.patch.object(tool, "SETTLE_SECONDS", 0):
+            self.refused_seal("the job left processes running: pid 200 vellum")
+        self.assertFalse(layout.quarantine.exists())
+        self.rows.side_effect = [[*OWN_ROWS, process], list(OWN_ROWS), list(OWN_ROWS)]
+        self.seal()
+        quiet(tool.main, ["restore", "--receipt", str(layout.receipt)])
+        # One that appears while the files move.
+        self.rows.side_effect = [list(OWN_ROWS), [*OWN_ROWS, process]]
+        self.refused_seal("the job left processes running: pid 200 vellum")
+        self.assertNotEqual(tool.load_receipt(layout.receipt)["state"], "sealed")
+
+    @unittest.skipUnless(shutil.which("lsof") and shutil.which("ps"), "ps and lsof are required")
+    def test_the_real_tables_show_this_process_and_an_incomplete_one_is_refused(self) -> None:
+        real = (self.no_processes, self.no_files, self.self_pid)
+        for patch in real:
+            patch.stop()
+        try:
+            rows = {row[0]: row for row in tool.process_table()}
+            time.strptime(rows[os.getpid()][3], tool.PS_START)
+            self.assertIn(os.path.realpath(os.getcwd()), tool.open_paths()[os.getpid()])
+            for code, output in ((1, f"p{os.getpid()}\nn/x\n"), (0, "p1\nn/x\n"), (0, "")):
+                answer = mock.Mock(returncode=code, stdout=output)
+                with mock.patch.object(tool.subprocess, "run", return_value=answer), \
+                        self.assertRaisesRegex(tool.SterileError, "no complete answer"):
+                    tool.open_paths()
+        finally:
+            for patch in real:
+                patch.start()
+
+    def test_what_the_job_added_outside_is_moved_wherever_it_is_and_put_back(self) -> None:
+        layout = self.layout
+        left = [layout.home / ".npm", layout.home / "Library/Caches/clang", layout.shared / "marker",
+                layout.tools / "python/3.12/lib/added.py",  # inside a tool that was there
+                layout.tools / "python/3.13", layout.tools / "node",
+                layout.tools / "chromium/151/arm64.complete", layout.browser.parent / "output.so"]
+        for path in left:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("built")
+        # Its own runner's log and a system file change all the time.
+        (layout.diag / "Worker.log").write_text("more")
+        (layout.home / "Library/state.db").write_text("more")
+        self.seal()
+        receipt = tool.load_receipt(layout.receipt)
+        self.assertEqual({move["source"] for move in receipt["moves"] if move["kind"] == "outside"},
+                         {str(path) for path in left})
+        self.assertEqual(receipt["system_changed"], [str(layout.home / "Library/state.db")])
+        self.assertEqual([path for path in left if path.exists()], [])
+        self.assertTrue(layout.executable.exists() and (layout.tools / "python/3.12/lib/os.py").exists())
+        status, err = quiet(tool.main, ["restore", "--receipt", str(layout.receipt)])
+        self.assertEqual((status, [path for path in left if not path.exists()]), (0, []), err)
+        self.assertFalse(layout.quarantine.exists())
+
+    def test_seal_refuses_what_it_cannot_take_away(self) -> None:
+        layout = self.layout
+        tool_file = layout.tools / "python/3.12/lib/os.py"
+        with self.subTest("a file changed in place"):
+            tool_file.write_text("patched")
+            self.refused_seal(f"changed files that were there before it: ['{tool_file}']")
+            self.assertFalse(layout.quarantine.exists())
+            layout.record()
+        with self.subTest("another name of a moved file, where nothing is recorded"):
+            unseen = layout.diag / "libvellum.dylib"
+            os.link(layout.workspace / "build-gpu/libvellum-gpu.dylib", unseen)
+            os.link(layout.temp / "skia.tar.gz", layout.temp / "sdk-first/skia.tar.gz")  # both move
+            self.refused_seal("reachable by another name: ['workspace/build-gpu/libvellum-gpu.dylib']")
+            self.assertNotEqual(tool.load_receipt(layout.receipt)["state"], "sealed")
+            quiet(tool.main, ["restore", "--receipt", str(layout.receipt)])
+            unseen.unlink()
+        with self.subTest("a file that appears during the moves"):
+            late = layout.shared / "late"
+            scans = []
+
+            def scan(outside, cutoff, original=tool.Outside.scan):
+                if scans:
+                    late.write_text("")
+                scans.append(cutoff)
+                return original(outside, cutoff + 60 if late.exists() else cutoff)
+
+            with mock.patch.object(tool.Outside, "scan", scan):
+                self.refused_seal(f"outside the build remain: ['{late}']")
+            quiet(tool.main, ["restore", "--receipt", str(layout.receipt)])
+            late.unlink()
+        with self.subTest("a file added to the browser"):
+            (layout.browser / "Contents/added.dylib").write_text("")
+            self.refused_seal("the installed browser changed since it was recorded")
+
+    def test_a_stopped_seal_is_undone_from_the_disk(self) -> None:
+        layout = self.layout
+        real, moved = os.rename, []
+
+        def rename(source: str, destination: str) -> None:
+            real(source, destination)
+            moved.append(source)
+            if len(moved) == 2:
+                raise KeyboardInterrupt  # the step's time limit, before anything is written down
+
+        with mock.patch.object(tool.os, "rename", rename), self.assertRaises(KeyboardInterrupt), \
+                mock.patch.dict(os.environ, layout.proof_env, clear=True):
+            quiet(tool.main, layout.seal_args())
+        receipt = tool.load_receipt(layout.receipt)
+        self.assertEqual([move["done"] for move in receipt["moves"]], [False] * len(receipt["moves"]))
+        self.assertFalse(Path(moved[0]).exists() or Path(moved[1]).exists())
+        status, err = quiet(tool.main, ["restore", "--receipt", str(layout.receipt)])
+        self.assertEqual((status, tool.load_receipt(layout.receipt)["state"]), (0, "restored"), err)
+        self.assertTrue(all(os.path.lexists(move["source"]) for move in receipt["moves"]))
+        # A path in neither place, or in both, is named and not called restored.
+        self.seal()
+        layout.quarantine.chmod(0o700)
+        (layout.quarantine / "temp/skia.tar.gz").unlink()
+        (layout.temp / "sdk-first").mkdir()
+        status, err = quiet(tool.main, ["restore", "--receipt", str(layout.receipt)])
+        self.assertEqual((status, tool.load_receipt(layout.receipt)["state"]), (1, "restore-incomplete"))
+        self.assertIn("skia.tar.gz is in neither place", err)
+        self.assertIn("sdk-first exists again", err)
 
     def test_journey_environment_is_the_starting_one_plus_the_journey_variables(self) -> None:
         layout = self.layout
@@ -246,32 +473,46 @@ class SterileProofVmTest(unittest.TestCase):
     def test_exec_runs_in_the_fresh_environment_and_refuses_a_leak(self) -> None:
         layout = self.layout
         self.seal()
-        (layout.stage / "home").mkdir()
-        (layout.stage / "tmp").mkdir()
         report = layout.stage / "check.json"
-        base = [sys.executable, "-I", str(SCRIPT), "exec", "--baseline", str(layout.baseline_file),
-                "--receipt", str(layout.receipt), "--home", str(layout.stage / "home"),
+        base = ["exec", "--baseline", str(layout.baseline_file), "--processes", str(layout.processes),
+                "--outside", str(layout.outside), "--step", "digest", "--receipt", str(layout.receipt), "--home", str(layout.stage / "home"),
                 "--tmpdir", str(layout.stage / "tmp"), "--report", str(report)]
-        probe = ["--", sys.executable, "-I", "-c",
-                 "import json,os; print(json.dumps(dict(os.environ)))"]
-        environment = {**layout.proof_env, "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
-        environment.pop("VELLUM_SKIA_ARCHIVE")
-        environment.pop("VELLUM_MIRROR_DEPS_DIR")
-        completed = subprocess.run([*base, "--set", "VELLUM_RELEASE_ARCHIVE=a.tar.gz", *probe],
-                                   env=environment, text=True, capture_output=True, check=False)
-        self.assertEqual(completed.returncode, 0, completed.stderr)
-        seen = json.loads(completed.stdout)
+
+        def run(*sets: str) -> tuple[int, str, mock.Mock]:
+            with mock.patch.dict(os.environ, layout.proof_env, clear=True), \
+                    mock.patch.object(os, "execvpe") as execute:
+                status, err = quiet(tool.main, [*base, *sets, "--", "shasum", "x"])
+            return status, err, execute
+
+        _status, _err, execute = run("--set", "VELLUM_RELEASE_ARCHIVE=a.tar.gz")
+        (program, arguments, seen), _keywords = execute.call_args
+        self.assertEqual((program, arguments), ("shasum", ["shasum", "x"]))
         self.assertEqual(seen["PATH"], "/usr/bin:/bin")
-        self.assertEqual(seen["HOME"], str(layout.stage / "home"))
+        self.assertEqual({seen["HOME"], seen["CFFIXED_USER_HOME"]}, {str(layout.stage / "home")})
         self.assertEqual(seen["VELLUM_RELEASE_ARCHIVE"], "a.tar.gz")
         self.assertNotIn("VELLUM_SKIA_ARCHIVE", seen)
-        # A build output put back where the journey can reach it stops exec.
+        # A process the build left stops exec, and so does a build output put
+        # back where the journey can reach it.
+        self.rows.return_value = [*OWN_ROWS, (200, 1, os.getuid(), START, f"{layout.quarantine}/temp/x")]
+        status, err, execute = run()
+        self.assertEqual((status, execute.called), (3, False))
+        self.assertIn("build-process-alive: pid 200", err)
+        self.rows.return_value = list(OWN_ROWS)
+        # So does a file from before the seal that nothing planned to move.
+        with mock.patch.object(tool, "born", return_value=0.0):
+            (layout.shared / "back").write_text("")
+            status, err, execute = run()
+        self.assertEqual((status, execute.called), (3, False))
+        self.assertIn(f"build-output-reachable: {layout.shared / 'back'}", err)
+        status, err, execute = run()  # one the journey made since is its own
+        self.assertEqual(execute.called, True, err)
         (layout.workspace / "build-gpu").mkdir()
-        completed = subprocess.run([*base, *probe], env=environment, text=True,
-                                   capture_output=True, check=False)
-        self.assertEqual(completed.returncode, 3)
-        self.assertIn("build-output-reachable", completed.stderr)
-        self.assertEqual([entry["ok"] for entry in json.loads(report.read_text())], [True, False])
+        status, err, execute = run()
+        self.assertEqual((status, execute.called), (3, False))
+        self.assertIn("build-output-reachable", err)
+        entries = json.loads(report.read_text())
+        self.assertEqual([entry["ok"] for entry in entries], [True, False, False, True, False])
+        self.assertEqual({(entry["step"], entry["command"]) for entry in entries}, {("digest", "shasum")})
 
 
 if __name__ == "__main__":

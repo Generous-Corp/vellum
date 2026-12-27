@@ -3311,7 +3311,8 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn('journey_tmp="$(cat "$stage/tmpdir")"\n', journey)
         self.assertEqual(re.findall(r'--tmpdir (\S+)', journey), ['"$journey_tmp"'])
         # The baseline holds runner tokens; nothing may upload it.
-        self.assertNotIn("baseline.env", by_name["Retain the in-VM journey evidence"])
+        for private in ("baseline.env", "outside.json", "processes.txt"):
+            self.assertNotIn(private, by_name["Retain the in-VM journey evidence"])
         # sterile-consumer's Mac journey steps all stand down only for a
         # reported proof-VM journey, and the verification steps run only then.
         sterile_job = workflow_jobs(gpu)["sterile-consumer"]
@@ -5266,7 +5267,108 @@ class SterileProofVmWiringTests(unittest.TestCase):
                     self.assertEqual(outputs["result"], "success")
                     self.assertNotIn("reported", outputs)
 
+    @unittest.skipUnless(sys.platform == "darwin", "the step reads macOS's per-user directories")
+    def test_what_lies_outside_the_build_is_recorded_before_checkout(self) -> None:
+        import sterile_proof_vm as tool
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            work = root / "work"
+            temp, tools, home = work / "_temp", work / "_tool", root / "home"
+            for path in (temp / "left", tools / "python/3.12", home / "a\nb", work / "vellum/vellum", root / "_diag"):
+                path.mkdir(parents=True)
+                (path / "file").write_text("x")
+            (home / "link").symlink_to("nowhere")
+            # The machine's own directories are large and change: small ones instead.
+            tools_dir = root / "bin"
+            tools_dir.mkdir()
+            (tools_dir / "getconf").write_text(f"#!/bin/sh\necho {root}/$1\n")
+            (tools_dir / "getconf").chmod(0o755)
+            env = {"RUNNER_TEMP": str(temp), "RUNNER_TOOL_CACHE": str(tools), "HOME": str(home),
+                   "RUNNER_WORKSPACE": str(work / "vellum"), "PATH": f"{tools_dir}:{os.environ['PATH']}"}
+            name = "Record the starting environment for the in-VM sterile journey"
+            completed = run_extracted_step("gpu-macos-arm64", name, {**env, "RUNNER_OS": "macOS"})
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            stage = temp / "vellum-sterile-vm"
+            recorded = json.loads((stage / "outside.json").read_text())
+            self.assertEqual(recorded["roots"], [
+                str(home), f"{root}/DARWIN_USER_CACHE_DIR", f"{root}/DARWIN_USER_TEMP_DIR", "/private/tmp",
+                "/Users/Shared", "/opt/homebrew", str(tools), str(work)])
+            self.assertEqual(recorded["spare"], [str(temp), str(work / "vellum"), str(root / "_diag")])
+            # What the tool itself would record there, so the seal can compare.
+            again = tool.snapshot([home, tools, work], map(Path, recorded["spare"]))["entries"]
+            self.assertEqual({path: value for path, value in recorded["entries"].items()
+                              if path.startswith(str(root) + "/")}, again)
+            self.assertIn(str(home / "a\nb/file"), again)
+            runner, known = tool.read_processes(stage / "processes.txt")
+            self.assertEqual(runner[0], os.getpid())
+            self.assertIn(runner, known)
+            self.assertEqual({path.stat().st_mode & 0o077 for path in stage.iterdir()}, {0})
+            # A run that only reports, on Linux, records no more than before.
+            shutil.rmtree(stage)
+            completed = run_extracted_step("gpu-macos-arm64", name, {**env, "RUNNER_OS": "Linux"})
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertEqual([path.name for path in stage.iterdir()], ["baseline.env"])
+
+    def verify(self, change=lambda evidence: None, **environment: str) -> subprocess.CompletedProcess[str]:
+        """The hosted verification, run on evidence of the shape the seal and the validator write."""
+        journey = gpu_steps("gpu-macos-arm64")["Run the complete installed journey without a framework checkout"]
+        # Every command the journey runs behind the isolation check, in order.
+        code = "\n".join(line for line in journey.splitlines() if not line.lstrip().startswith("#"))
+        commands = re.findall(r"\bsterile ([a-z-]+) ([a-z0-9]+)", code)
+        self.assertEqual(len(commands), len(re.findall(r"\bsterile (?!\()", code)))
+        self.assertEqual(len(commands), len(dict(commands)))
+        evidence = {
+            "out/sdk-installed-validation.json": {
+                "schema": "vellum.installed-sdk-validation.v1", "ok": True, "artifact": "sdk.tar.gz",
+                "artifact_sha256": "a" * 64, "source_commit": "b" * 40, "gpu_claims_required": True,
+                "checks": {"runner_has_no_framework_checkout": True}, "mirror": {"inertness": {"inert": True}}},
+            "out/isolation-checks.json": [
+                {"schema": "vellum.sterile-proof-vm-check.v1", "ok": True, "findings": [], "step": step,
+                 "command": command} for step, command in commands],
+            "quarantine.json": {
+                "schema": "vellum.sterile-proof-vm-receipt.v1", "state": "restored",
+                "moves": [{"source": "/w", "done": True}, {"source": "/t/sdk", "done": True}],
+                "negative_control": [
+                    {"rule": "build-output-reachable", "detail": "/w"},
+                    {"rule": "build-output-reachable", "detail": "/t/sdk"},
+                    {"rule": "checkout-present", "detail": "/w"}, {"rule": "path-differs", "detail": ""},
+                    {"rule": "proof-variable", "detail": "VELLUM_V8_ARCHIVE"}]},
+        }
+        change(evidence)
+        with tempfile.TemporaryDirectory() as directory:
+            for name, value in evidence.items():
+                path = Path(directory) / "in-proof-vm" / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(value))
+            return run_extracted_step("sterile-consumer", "Verify the journey the proof VM ran", {
+                "RUNNER_TEMP": directory, "VELLUM_RELEASE_ARCHIVE": "sdk.tar.gz", "GITHUB_SHA": "b" * 40,
+                **environment})
+
+    def test_the_verification_accepts_exactly_the_journeys_evidence(self) -> None:
+        completed = self.verify()
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        checks, receipt = "out/isolation-checks.json", "quarantine.json"
+        cases = {
+            "one check fewer": (lambda e: e[checks].pop(), "isolation check"),
+            "one check more": (lambda e: e[checks].append(dict(e[checks][-1])), "isolation check"),
+            "one Python command twice, another never": (
+                lambda e: e[checks][1].update(step=e[checks][2]["step"]), "isolation check"),
+            "a finding": (lambda e: e[checks][3].update(findings=[{"rule": "x"}]), "isolation check"),
+            "a path the control missed": (lambda e: e[receipt]["negative_control"].pop(1), "negative control"),
+            "no variable seen": (lambda e: e[receipt]["negative_control"].pop(), "negative control"),
+            "no PATH seen": (lambda e: e[receipt]["negative_control"].pop(3), "negative control"),
+            "a path not moved": (lambda e: e[receipt]["moves"][1].update(done=False), "every planned path"),
+            "never sealed": (lambda e: e[receipt].update(state="planned"), "never sealed"),
+        }
+        for name, (change, message) in cases.items():
+            with self.subTest(name):
+                completed = self.verify(change)
+                self.assertNotEqual(completed.returncode, 0)
+                self.assertIn(message, completed.stderr)
+
     def test_recording_steps_cannot_turn_a_required_check_red(self) -> None:
+        self.assertIn("\n        continue-on-error: true\n",
+                      gpu_steps("gpu-macos-arm64")["Record the installed browser for the in-VM sterile journey"])
         self.assertIn("\n        continue-on-error: true\n",
                       gpu_steps("gpu-macos-arm64")["Record where the sterile-consumer journey ran"])
         self.assertIn("\n        continue-on-error: true\n",

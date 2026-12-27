@@ -5,14 +5,18 @@ sterile-consumer normally boots its own VM, so the journey sees no checkout,
 no build tree, no build caches and none of the proof job's environment. This
 tool gives a journey run at the end of the proof job the same view:
 
-  seal     moves the checkout and every build output in RUNNER_TEMP into a
-           quarantine directory outside every root the journey searches,
-           leaves an empty workspace (what a fresh job has), makes the
-           quarantine unreadable, and stops any process still running from
-           the moved paths. Before moving anything it runs the isolation
-           check against the live state and refuses to continue unless that
-           check finds the checkout, the build outputs and the leaked
-           environment: the negative control.
+  record   lists what is in a directory (the installed browser), to prove
+           later that nothing was added to it.
+  seal     moves the checkout, every build output in RUNNER_TEMP and every
+           file the job added elsewhere (the home, the caches, /tmp, the tool
+           cache) into a quarantine directory outside every root the journey
+           searches, leaves an empty workspace (what a fresh job has) and
+           makes the quarantine unreadable. It refuses when the job left a
+           process running, changed a file it cannot take away, or left
+           another name of a moved file outside. Before moving anything it
+           runs the isolation check against the live state and refuses unless
+           that check finds each path it is about to move, the checkout, a
+           proof-job variable and the changed PATH: the negative control.
   exec     runs one command in the environment a fresh job starts with (the
            environment recorded before checkout, plus the variables the
            separate job sets, a fresh HOME and a fresh TMPDIR), after the
@@ -21,8 +25,9 @@ tool gives a journey run at the end of the proof job the same view:
            the tree where they left it.
 
 The isolation check fails when an original path is reachable, the quarantine
-can be listed, a Vellum checkout sits in a searched root, a process from the
-build is alive, or the journey environment carries a proof-job variable,
+can be listed, a file from before the seal that the job added is anywhere in
+the recorded places, a Vellum checkout sits in a searched root, a process the
+job started is alive, or the journey environment carries a proof-job variable,
 a quarantined path, the original HOME or TMPDIR, or a PATH other than the one
 the job started with.
 """
@@ -30,11 +35,12 @@ the job started with.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
-import signal
+import stat
 import subprocess
 import sys
 import time
@@ -68,8 +74,19 @@ CHECKOUT_MARKERS = (
     Path("provenance/pulp-extraction.json"),
     Path("scripts/build_sdk_artifact.py"),
 )
-# The negative control must find at least these against the unsealed tree.
-NEGATIVE_CONTROL_RULES = frozenset({"build-output-reachable", "checkout-present", "env-leak"})
+# The negative control must find at least these against the unsealed tree, and
+# one build-output-reachable finding for each path it is about to move.
+NEGATIVE_CONTROL_RULES = frozenset({
+    "build-output-reachable", "checkout-present", "path-differs", "proof-variable",
+})
+# macOS starts its own services as the runner user at any time. A new process
+# run from here is not the build's unless it uses a build tree.
+SYSTEM_EXECUTABLES = ("/System/", "/usr/libexec/", "/usr/sbin/")
+# How long processes the job started may take to end by themselves.
+SETTLE_SECONDS = 15
+PS_START = "%a %b %d %H:%M:%S %Y"
+# pid, ppid, uid, start time as `ps -o lstart` prints it, command
+Row = tuple[int, int, int, str, str]
 
 
 class SterileError(RuntimeError):
@@ -104,6 +121,8 @@ def journey_environment(baseline: dict[str, str], current: dict[str, str],
             environment[key] = value
     environment.update(sets)
     environment["HOME"] = str(home)
+    # Cocoa takes the home from the password database, not from HOME.
+    environment["CFFIXED_USER_HOME"] = str(home)
     environment["TMPDIR"] = str(tmpdir)
     return environment
 
@@ -137,6 +156,111 @@ def within(path: Path, root: Path) -> bool:
     return True
 
 
+def snapshot(roots: Iterable[Path], spare: Iterable[Path] = (), *, content: bool = False) -> dict[str, object]:
+    """Every path below `roots`, except below `spare`, with what tells a changed file from the same one.
+
+    The step before checkout writes the same record without this file, which
+    is not there yet. A directory this user cannot list hides nothing the
+    journey, the same user, could read; it is named and left alone.
+    """
+    entries: dict[str, list[object]] = {}
+    unreadable: list[str] = []
+    spared = {str(path) for path in spare}
+    stack = [str(root) for root in roots]
+    while stack:
+        path = stack.pop()
+        if path in entries or path in spared:
+            continue
+        try:
+            status = os.lstat(path)
+        except OSError:
+            continue
+        if stat.S_ISDIR(status.st_mode):
+            entries[path] = ["d"]
+            try:
+                stack.extend(os.path.join(path, name) for name in os.listdir(path))
+            except OSError:
+                unreadable.append(path)
+        elif content and stat.S_ISREG(status.st_mode):
+            entries[path] = [status.st_mode, hashlib.sha256(Path(path).read_bytes()).hexdigest()]
+        elif content:
+            entries[path] = [status.st_mode, os.readlink(path) if stat.S_ISLNK(status.st_mode) else ""]
+        else:
+            entries[path] = [status.st_mode, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns]
+    return {"entries": entries, "unreadable": sorted(unreadable)}
+
+
+def born(path: str) -> float:
+    status = os.lstat(path)
+    return getattr(status, "st_birthtime", status.st_ctime)
+
+
+def browser_directory(executable: Path) -> Path:
+    """The installed browser: its application bundle, else its directory."""
+    return next((parent for parent in executable.parents if parent.suffix == ".app"), executable.parent)
+
+
+class Outside:
+    """What the job added or changed outside the workspace and RUNNER_TEMP."""
+
+    def __init__(self, recorded: dict[str, object], home: Path, spare: Iterable[Path]) -> None:
+        self.roots = [Path(str(root)) for root in recorded["roots"]]  # type: ignore[attr-defined]
+        self.before = recorded["entries"]
+        self.spare = [*(Path(str(path)) for path in recorded["spare"]), *spare]  # type: ignore[attr-defined]
+        self.library = home / "Library"
+        if not self.roots or not self.before:
+            raise SterileError("what lay outside the build before checkout was not recorded")
+
+    def system_writes(self, path: str) -> bool:
+        """Files macOS keeps changing by itself; the journey has its own home and TMPDIR."""
+        return within(Path(path), self.library) or any(part.startswith("com.apple.") for part in Path(path).parts)
+
+    def scan(self, cutoff: float) -> dict[str, list[str]]:
+        """The topmost new paths made before `cutoff`, and the files changed in place."""
+        now = snapshot(self.roots, self.spare)["entries"]
+        assert isinstance(now, dict) and isinstance(self.before, dict)
+        found: dict[str, list[str]] = {"new": [], "other_owner": [], "changed": [], "system_changed": []}
+        inside: set[str] = set()
+        for path in sorted(now, key=lambda path: path.split(os.sep)):
+            if os.path.dirname(path) in inside:
+                inside.add(path)
+                continue
+            try:
+                if path not in self.before:
+                    if any(within(spared, Path(path)) for spared in self.spare):
+                        continue  # it holds a spared path; what lies beside that is judged by itself
+                    if os.lstat(path).st_uid != os.getuid():
+                        found["other_owner"].append(path)
+                    elif born(path) < cutoff:
+                        found["new"].append(path)
+                    inside.add(path)
+                elif now[path] != self.before[path]:
+                    kind = "system_changed" if self.system_writes(path) or os.lstat(path).st_uid != os.getuid() \
+                        else "changed"
+                    found[kind].append(path)
+            except FileNotFoundError:
+                continue
+        return found
+
+
+def outside_links(root: Path) -> dict[str, object]:
+    """Files below `root` that another path outside it also names."""
+    seen: dict[tuple[int, int], list[object]] = {}
+    for directory, _directories, files in os.walk(root):
+        for name in files:
+            path = os.path.join(directory, name)
+            try:
+                status = os.lstat(path)
+            except OSError:
+                continue
+            if status.st_nlink > 1:
+                entry = seen.setdefault((status.st_dev, status.st_ino), [0, status.st_nlink, path])
+                entry[0] += 1  # type: ignore[operator]
+    linked = sorted(os.path.relpath(str(path), root)
+                    for count, links, path in seen.values() if count < links)  # type: ignore[operator]
+    return {"files": len(linked), "sample": linked[:20]}
+
+
 def checkout_findings(roots: Iterable[Path]) -> list[dict[str, str]]:
     """The validator's checkout test, over each root and its child directories.
 
@@ -166,47 +290,103 @@ def checkout_findings(roots: Iterable[Path]) -> list[dict[str, str]]:
     return findings
 
 
-def process_table() -> list[tuple[int, int, int, str]]:
+def process_table() -> list[Row]:
     output = subprocess.run(
-        ["ps", "-axww", "-o", "pid=,ppid=,uid=,command="],
-        text=True, capture_output=True, check=True,
+        ["ps", "-axww", "-o", "pid=,ppid=,uid=,lstart=,command="],
+        text=True, capture_output=True, check=True, env={**os.environ, "LC_ALL": "C"},
     ).stdout
     rows = []
     for line in output.splitlines():
-        parts = line.split(None, 3)
-        if len(parts) == 4 and all(part.isdigit() for part in parts[:3]):
-            rows.append((int(parts[0]), int(parts[1]), int(parts[2]), parts[3]))
+        parts = line.split(None, 8)
+        if len(parts) == 9 and all(part.isdigit() for part in parts[:3]):
+            rows.append((int(parts[0]), int(parts[1]), int(parts[2]), " ".join(parts[3:8]), parts[8]))
     return rows
 
 
-def ancestors(rows: list[tuple[int, int, int, str]], pid: int) -> set[int]:
+def open_paths() -> dict[int, set[str]]:
+    """What each process of this user has open, its working directory included."""
+    completed = subprocess.run(
+        ["lsof", "-n", "-P", "-w", "-u", str(os.getuid()), "-F", "pn"],
+        text=True, capture_output=True, check=False, errors="surrogateescape",
+    )
+    paths: dict[int, set[str]] = {}
+    current: set[str] = set()
+    for line in completed.stdout.splitlines():
+        if line.startswith("p"):
+            current = paths.setdefault(int(line[1:]), set())
+        elif line.startswith("n/"):
+            current.add(line[1:])
+    if completed.returncode or not paths.get(os.getpid()):
+        raise SterileError(f"lsof gave no complete answer (exit {completed.returncode})")
+    return paths
+
+
+def read_processes(path: Path) -> tuple[tuple[int, str], set[tuple[int, str]]]:
+    """The runner that starts the job's steps, and every process before
+    checkout: lines of `ps -o pid=,lstart=`, the runner's first."""
+    known = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        parts = line.split()
+        if len(parts) != 6 or not parts[0].isdigit():
+            raise SterileError(f"malformed process record in {path}")
+        known.append((int(parts[0]), " ".join(parts[1:])))
+    if len(known) < 2 or known[0] not in known[1:]:
+        raise SterileError(f"{path} does not name the runner")
+    return known[0], set(known)
+
+
+def own_step(rows: list[Row], runner: tuple[int, str], pid: int) -> set[int]:
+    """This command's ancestry and everything the running step started. The
+    step's shell is the child of the recorded runner."""
     parent = {row[0]: row[1] for row in rows}
-    seen = {pid}
-    while pid in parent and parent[pid] not in seen and parent[pid] > 1:
+    start = {row[0]: row[3] for row in rows}
+    own = {pid}
+    step = 0
+    while parent.get(pid, 0) > 1 and parent[pid] not in own:
+        if (parent[pid], start.get(parent[pid])) == runner:
+            step = pid
         pid = parent[pid]
-        seen.add(pid)
-    return seen
+        own.add(pid)
+    if not step:
+        raise SterileError("this step was not started by the recorded runner")
+    below = {step}
+    while True:
+        more = {row[0] for row in rows if row[1] in below} - below
+        if not more:
+            return own | below
+        below |= more
 
 
-def build_processes(paths: list[str], rows: list[tuple[int, int, int, str]] | None = None,
-                    self_pid: int | None = None) -> list[tuple[int, str]]:
-    """Processes of this user, outside this command's ancestry, run from a moved path."""
+def leftover_processes(trees: list[str], recorded: tuple[tuple[int, str], set[tuple[int, str]]],
+                       before: float | None = None, *, rows: list[Row] | None = None,
+                       opened: dict[int, set[str]] | None = None,
+                       self_pid: int | None = None) -> list[str]:
+    """Processes of this user, outside the running step, the journey may not have beside it.
+
+    Any that uses a build tree, however old it is: named in the command, or
+    with a file or the working directory in it. And any that started after the
+    recording (and not after the second of `before`), except macOS's own services.
+    """
+    runner, known = recorded
     rows = process_table() if rows is None else rows
-    own = ancestors(rows, os.getpid() if self_pid is None else self_pid)
-    uid = os.getuid()
+    opened = open_paths() if opened is None else opened
+    own = own_step(rows, runner, os.getpid() if self_pid is None else self_pid)
     found = []
-    for pid, _ppid, owner, command in rows:
-        if owner != uid or pid in own:
+    for pid, _parent, owner, start, command in rows:
+        if owner != os.getuid() or pid in own:
             continue
-        if any(path in command for path in paths):
-            found.append((pid, command))
+        uses = any(tree in command for tree in trees) or any(
+            path == tree or path.startswith(tree + os.sep)
+            for path in opened.get(pid, ()) for tree in trees)
+        late = before is not None and time.mktime(time.strptime(start, PS_START)) > int(before)
+        started = (pid, start) not in known and not command.startswith(SYSTEM_EXECUTABLES) and not late
+        if uses or started:
+            found.append(f"pid {pid} {Path(command.split()[0]).name if command.split() else ''}")
     return found
 
 
 def isolation_findings(receipt: dict[str, object], environment: dict[str, str],
-                       baseline: dict[str, str], *, sealed: bool,
-                       rows: list[tuple[int, int, int, str]] | None = None,
-                       self_pid: int | None = None) -> list[dict[str, str]]:
+                       baseline: dict[str, str], *, sealed: bool) -> list[dict[str, str]]:
     findings: list[dict[str, str]] = []
     workspace = Path(str(receipt["workspace"]))
     runner_temp = Path(str(receipt["runner_temp"]))
@@ -214,7 +394,6 @@ def isolation_findings(receipt: dict[str, object], environment: dict[str, str],
     quarantine = Path(str(receipt["quarantine"]))
     moves = receipt["moves"]
     assert isinstance(moves, list)
-    moved = [str(move["source"]) for move in moves]
     temp_moved = [str(move["source"]) for move in moves if move["kind"] != "workspace"]
 
     for move in moves:
@@ -222,7 +401,9 @@ def isolation_findings(receipt: dict[str, object], environment: dict[str, str],
         if move["kind"] == "workspace":
             if source.is_dir() and any(source.iterdir()):
                 findings.append({"rule": "build-output-reachable", "detail": str(source)})
-        elif source.exists() or source.is_symlink():
+        elif move["kind"] == "outside" and sealed:
+            continue  # macOS may make its own again; Outside.scan judges these
+        elif os.path.lexists(source):
             findings.append({"rule": "build-output-reachable", "detail": str(source)})
 
     if sealed:
@@ -237,7 +418,7 @@ def isolation_findings(receipt: dict[str, object], environment: dict[str, str],
 
     for key, value in sorted(environment.items()):
         if key.startswith("VELLUM_") and key not in JOURNEY_VARIABLES and key not in baseline:
-            findings.append({"rule": "env-leak", "detail": f"{key} is a proof-job variable"})
+            findings.append({"rule": "proof-variable", "detail": key})
         if key in ("HOME", "TMPDIR"):
             continue
         # The empty workspace itself is fine (a fresh job's GITHUB_WORKSPACE
@@ -252,13 +433,7 @@ def isolation_findings(receipt: dict[str, object], environment: dict[str, str],
         if not value or (original and value.rstrip("/") == original.rstrip("/")):
             findings.append({"rule": "env-leak", "detail": f"{key} is not a fresh directory"})
     if environment.get("PATH") != baseline.get("PATH"):
-        findings.append({"rule": "env-leak", "detail": "PATH differs from the job's starting PATH"})
-
-    for pid, command in build_processes(moved, rows, self_pid):
-        findings.append({
-            "rule": "build-process-alive",
-            "detail": f"pid {pid} {Path(command.split()[0]).name if command.split() else ''}",
-        })
+        findings.append({"rule": "path-differs", "detail": "PATH is not the job's starting PATH"})
     return findings
 
 
@@ -266,31 +441,6 @@ def write_json(path: Path, value: object) -> None:
     temporary = path.with_name(path.name + ".partial")
     temporary.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     os.replace(temporary, path)
-
-
-def terminate(processes: list[tuple[int, str]]) -> None:
-    for pid, _command in processes:
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        alive = []
-        for pid, _command in processes:
-            try:
-                os.kill(pid, 0)
-                alive.append(pid)
-            except ProcessLookupError:
-                pass
-        if not alive:
-            return
-        time.sleep(0.2)
-    for pid, _command in processes:
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
 
 
 def seal(args: argparse.Namespace) -> int:
@@ -310,7 +460,29 @@ def seal(args: argparse.Namespace) -> int:
             workspace.stat().st_dev != runner_temp.stat().st_dev:
         raise SterileError("the quarantine must be on the same volume as the build")
     baseline = read_env_file(args.baseline)
+    processes = read_processes(args.processes)
+    browser = browser_directory(args.browser.resolve())
+    if snapshot([browser], content=True)["entries"] != json.loads(args.browser_record.read_text())["entries"]:
+        raise SterileError("the installed browser changed since it was recorded")
+    outside = Outside(json.loads(args.outside.read_text()), Path(baseline["HOME"]).resolve(), [quarantine, browser])
 
+    # Nothing is signalled: this tool cannot prove whose a process is. The job
+    # normally leaves none, so one that stays sends the journey to its own VM.
+    moves = plan_moves(workspace, runner_temp, quarantine, args.keep)
+    trees = [str(move["source"]) for move in moves]
+    deadline = time.monotonic() + SETTLE_SECONDS
+    while leftovers := leftover_processes(trees, processes):
+        if time.monotonic() >= deadline:
+            raise SterileError(f"the job left processes running: {', '.join(leftovers)}")
+        time.sleep(1)
+    # From here on nothing of the job runs, so what is made later is not its.
+    sealed_at = time.time()
+    found = outside.scan(sealed_at)
+    for path in found["new"]:
+        if os.lstat(path).st_dev != runner_temp.stat().st_dev:
+            raise SterileError(f"{path} is not on the quarantine's volume")
+        moves.append({"source": path, "kind": "outside", "done": False,
+                      "destination": str(quarantine / "outside" / str(len(moves)))})
     receipt: dict[str, object] = {
         "schema": RECEIPT_SCHEMA,
         "state": "planned",
@@ -318,35 +490,54 @@ def seal(args: argparse.Namespace) -> int:
         "runner_temp": str(runner_temp),
         "runner_workspace": str(runner_workspace),
         "quarantine": str(quarantine),
+        "browser": str(browser),
+        "sealed_at": sealed_at,
         "kept": sorted(entry.name for entry in runner_temp.iterdir()
                        if entry.name in args.keep or RUNNER_OWNED.match(entry.name)),
-        "moves": plan_moves(workspace, runner_temp, quarantine, args.keep),
+        "moves": moves,
+        **{kind: found[kind] for kind in ("changed", "system_changed", "other_owner")},
     }
     # Negative control: the same check, against the tree and environment the
-    # proof job has now, must find the checkout, the build outputs and the
-    # leaked environment, or it proves nothing once they are gone.
+    # proof job has now, must find every path it is about to move, the
+    # checkout and the leaked environment, or it proves nothing afterwards.
     control = isolation_findings(receipt, dict(os.environ), baseline, sealed=False)
-    found = {finding["rule"] for finding in control}
-    missing = sorted(NEGATIVE_CONTROL_RULES - found)
-    receipt["negative_control"] = sorted(found)
-    if missing:
-        write_json(receipt_path, receipt)
-        raise SterileError(f"negative control did not fail closed; it found no {missing}")
+    rules = {finding["rule"] for finding in control}
+    reachable = {finding["detail"] for finding in control if finding["rule"] == "build-output-reachable"}
+    missing = sorted(NEGATIVE_CONTROL_RULES - rules)
+    missing += [str(move["source"]) for move in moves if move["source"] not in reachable]
+    receipt["negative_control"] = control
+    # The receipt names every move before the first one: restore reads from
+    # the disk which of them happened.
     write_json(receipt_path, receipt)
-
-    moved = [str(move["source"]) for move in receipt["moves"]]  # type: ignore[index]
-    leftovers = build_processes(moved)
-    terminate(leftovers)
-    receipt["terminated"] = [pid for pid, _command in leftovers]
+    if missing:
+        raise SterileError(f"negative control did not fail closed; it found no {missing}")
+    if found["changed"]:
+        raise SterileError(f"the job changed files that were there before it: {found['changed'][:20]}")
 
     (quarantine / "temp").mkdir(parents=True)
-    for move in receipt["moves"]:  # type: ignore[union-attr]
-        os.rename(move["source"], move["destination"])
+    (quarantine / "outside").mkdir()
+    for move in list(moves):
+        try:
+            os.rename(str(move["source"]), str(move["destination"]))
+        except FileNotFoundError:
+            if move["kind"] != "outside":
+                raise
+            moves.remove(move)  # a temporary file its owner removed meanwhile
+            continue
         move["done"] = True
-        write_json(receipt_path, receipt)
+    remaining = outside.scan(sealed_at)
+    if remaining["new"] or remaining["changed"]:
+        raise SterileError(f"files the job left outside the build remain: {remaining['new'] + remaining['changed']}")
+    receipt["linked_outside"] = linked = outside_links(quarantine)
+    if linked["files"]:
+        raise SterileError(f"moved files are still reachable by another name: {linked['sample']}")
+    if leftovers := leftover_processes([*trees, str(quarantine)], processes, sealed_at):
+        raise SterileError(f"the job left processes running: {', '.join(leftovers)}")
     # A fresh job has an empty workspace directory, and steps need a cwd.
     workspace.mkdir()
     quarantine.chmod(0)
+    # `ps` names start times by the second: the journey starts in a later one.
+    time.sleep(max(0.0, int(sealed_at) + 1 - time.time()))
     receipt["state"] = "sealed"
     write_json(receipt_path, receipt)
     print(f"sealed {len(receipt['moves'])} paths into {quarantine}")  # type: ignore[arg-type]
@@ -381,8 +572,15 @@ def execute(args: argparse.Namespace) -> int:
         baseline, dict(os.environ), parse_sets(args.set), args.home.resolve(), args.tmpdir.resolve()
     )
     findings = isolation_findings(receipt, environment, baseline, sealed=True)
+    sealed_at = float(str(receipt["sealed_at"]))
+    outside = Outside(json.loads(args.outside.read_text()), Path(baseline["HOME"]).resolve(),
+                      [Path(str(receipt["quarantine"])), Path(str(receipt["browser"]))])
+    findings.extend({"rule": "build-output-reachable", "detail": path} for path in outside.scan(sealed_at)["new"])
+    trees = [str(move["source"]) for move in receipt["moves"] if move["kind"] != "outside"]  # type: ignore[attr-defined]
+    findings.extend({"rule": "build-process-alive", "detail": process} for process in leftover_processes(
+        [*trees, str(receipt["quarantine"])], read_processes(args.processes), sealed_at))
     report = {"schema": CHECK_SCHEMA, "ok": not findings, "findings": findings,
-              "command": Path(args.command[0]).name}
+              "step": args.step, "command": Path(args.command[0]).name}
     if args.report:
         reports = []
         if args.report.exists():
@@ -402,12 +600,14 @@ def restore(args: argparse.Namespace) -> int:
     quarantine = Path(str(receipt["quarantine"]))
     if quarantine.exists():
         quarantine.chmod(0o700)
-    problems = []
+    unresolved = []
     for move in reversed(receipt["moves"]):  # type: ignore[arg-type]
-        if not move.get("done"):
-            continue
+        # The disk says whether a move happened: the seal may have been
+        # stopped between a rename and writing it down.
         source, destination = Path(move["source"]), Path(move["destination"])
-        if not destination.exists():
+        if not os.path.lexists(destination):
+            if not os.path.lexists(source):
+                unresolved.append(f"{source} is in neither place")
             continue
         if move["kind"] == "workspace" and source.is_dir():
             try:
@@ -415,21 +615,27 @@ def restore(args: argparse.Namespace) -> int:
             except OSError:
                 aside = quarantine / "workspace-after-journey"
                 os.rename(source, aside)
-                problems.append(f"the journey wrote into the empty workspace; kept at {aside}")
-        if source.exists():
-            problems.append(f"{source} exists again; left the quarantined copy in place")
+                unresolved.append(f"the journey wrote into the empty workspace; kept at {aside}")
+        if os.path.lexists(source):
+            unresolved.append(f"{source} exists again; the old one stays at {destination}")
             continue
         os.rename(destination, source)
-    for leftover in (quarantine / "temp", quarantine):
+    for leftover in (quarantine / "temp", quarantine / "outside", quarantine):
         try:
             leftover.rmdir()
         except OSError:
             pass
-    receipt["state"] = "restored"
+    receipt["unresolved"] = unresolved
+    receipt["state"] = "restore-incomplete" if unresolved else "restored"
     write_json(args.receipt, receipt)
-    for problem in problems:
+    for problem in unresolved:
         print(f"sterile-proof-vm: {problem}", file=sys.stderr)
-    return 1 if problems else 0
+    return 1 if unresolved else 0
+
+
+def record(args: argparse.Namespace) -> int:
+    write_json(args.output, snapshot([browser_directory(args.browser.resolve())], content=True))
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -443,9 +649,16 @@ def main(argv: list[str] | None = None) -> int:
     sealer.add_argument("--quarantine", type=Path, required=True)
     sealer.add_argument("--keep", action="append", default=[])
     sealer.add_argument("--baseline", type=Path, required=True)
+    sealer.add_argument("--processes", type=Path, required=True)
+    sealer.add_argument("--outside", type=Path, required=True)
+    sealer.add_argument("--browser", type=Path, required=True)
+    sealer.add_argument("--browser-record", type=Path, required=True)
     sealer.add_argument("--receipt", type=Path, required=True)
     runner = commands.add_parser("exec")
     runner.add_argument("--baseline", type=Path, required=True)
+    runner.add_argument("--processes", type=Path, required=True)
+    runner.add_argument("--outside", type=Path, required=True)
+    runner.add_argument("--step", required=True)
     runner.add_argument("--receipt", type=Path, required=True)
     runner.add_argument("--home", type=Path, required=True)
     runner.add_argument("--tmpdir", type=Path, required=True)
@@ -454,12 +667,15 @@ def main(argv: list[str] | None = None) -> int:
     runner.add_argument("command", nargs=argparse.REMAINDER)
     restorer = commands.add_parser("restore")
     restorer.add_argument("--receipt", type=Path, required=True)
+    recorder = commands.add_parser("record")
+    recorder.add_argument("--browser", type=Path, required=True)
+    recorder.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
     if args.action == "exec" and args.command[:1] == ["--"]:
         args.command = args.command[1:]
     try:
-        return {"seal": seal, "exec": execute, "restore": restore}[args.action](args)
-    except (OSError, SterileError, json.JSONDecodeError, KeyError) as error:
+        return {"seal": seal, "exec": execute, "restore": restore, "record": record}[args.action](args)
+    except (OSError, SterileError, ValueError, KeyError, subprocess.SubprocessError) as error:
         print(f"sterile-proof-vm: {error}", file=sys.stderr)
         return 2
 
