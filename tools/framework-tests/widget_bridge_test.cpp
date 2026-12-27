@@ -1879,6 +1879,27 @@ FRAMEWORK_TEST(a_dispatch_nested_past_the_depth_cap_is_refused_and_reported) {
     CHECK(h.js_string("__pulpDispatchDepth__") == "0");
 }
 
+FRAMEWORK_TEST(dispatch_on_callbacks_preserve_their_strictness_receiver) {
+    Harness h;
+    h.bridge.load_script(R"(
+        globalThis.strictReceiver = 'unset';
+        globalThis.sloppyReceiver = 'unset';
+        on('w1', 'strict', function () {
+            'use strict';
+            strictReceiver = this;
+        });
+        on('w1', 'sloppy', function () {
+            sloppyReceiver = this;
+        });
+    )");
+
+    h.engine.evaluate("__dispatch__('w1', 'strict', {})");
+    h.engine.evaluate("__dispatch__('w1', 'sloppy', {})");
+
+    CHECK(h.js_string("strictReceiver === undefined") == "true");
+    CHECK(h.js_string("sloppyReceiver === globalThis") == "true");
+}
+
 #if defined(_MSC_VER)
 #define FRAMEWORK_TEST_NOINLINE __declspec(noinline)
 #else

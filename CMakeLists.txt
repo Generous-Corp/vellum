@@ -550,6 +550,8 @@ if(VELLUM_BUILD_TESTS)
         add_executable(vellum-gpu-frame-readback-test
             graphics/tests/gpu_frame_readback_test.cpp)
         target_link_libraries(vellum-gpu-frame-readback-test PRIVATE Vellum::Gpu Vellum::DawnHeaders)
+        target_include_directories(vellum-gpu-frame-readback-test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/graphics/src)
         add_test(NAME vellum.gpu.frame_readback_has_pixels
             COMMAND vellum-gpu-frame-readback-test)
 
