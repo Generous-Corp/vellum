@@ -2715,18 +2715,26 @@ jobs:
         continue-on-error: true
         timeout-minutes: 10
         shell: bash
+        env:
+          UNCHANGED: ${{ steps.sterile-trust.outputs.unchanged }}
         run: |
           set -euo pipefail
           stage="$RUNNER_TEMP/vellum-sterile-vm"
           input="$stage/input"
           root="$stage/sterile/vellum-sterile-acceptance"
           journey_tmp="$(cat "$stage/tmpdir")"
-          # What was compared with main is what was uploaded. Another file is
-          # the tool's problem, not the consumer's, so the result is `error`.
-          if [ -f "$stage/inputs.sha256" ] &&
-             ! (cd "$input" && shasum -a 256 -c "$stage/inputs.sha256"); then
-            touch "$stage/out/isolation-refused"
-            exit 1
+          # What was compared with main is what was uploaded. Another file, or
+          # no record of the four, is the tool's problem, not the consumer's,
+          # so the result is `error`.
+          if [ "$UNCHANGED" = true ]; then
+            names="$(awk '{print $2}' "$stage/inputs.sha256" | LC_ALL=C sort | tr '\n' ' ')" || names=
+            wanted="$(printf '%s\n' create_browser_provenance.py "$VELLUM_RELEASE_ARCHIVE" \
+              vellum-sterile-acceptance.tar.gz vellum_browser.py | LC_ALL=C sort | tr '\n' ' ')"
+            if [ "$names" != "$wanted" ] || ! (cd "$input" && shasum -a 256 -c "$stage/inputs.sha256"); then
+              echo "::error::The downloaded inputs are not the ones compared with main"
+              touch "$stage/out/isolation-refused"
+              exit 1
+            fi
           fi
           # The variables sterile-consumer's journey has at each point: its
           # job env and what its steps add to GITHUB_ENV, in the same order.

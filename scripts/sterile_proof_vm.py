@@ -40,7 +40,6 @@ the job started with.
 from __future__ import annotations
 
 import argparse
-import errno
 import hashlib
 import json
 import os
@@ -89,10 +88,12 @@ NEGATIVE_CONTROL_RULES = frozenset({
 # macOS starts its own services as the runner user at any time. A new process
 # run from here is not the build's unless it uses a build tree.
 SYSTEM_EXECUTABLES = ("/System/", "/usr/libexec/", "/usr/sbin/")
-# Files macOS's own services make or change as the runner user or as root while
-# a job runs, as whole paths below the home (`~/`) or the user's cache and
-# temporary directories. In those places neither the owner nor the time says
-# whose a file is, so one that is not listed here is refused, not moved.
+# In the home's Library, the user's cache and temporary directories, /tmp and
+# /Users/Shared, macOS's services write as the runner user too, and neither the
+# owner nor the time says whose a file is. One there is refused unless it is
+# named here: JOB_FILES are the build's and move away, SYSTEM_FILES are
+# macOS's and stay. Whole paths below the home (`~/`) or the directory.
+JOB_FILES: tuple[str, ...] = ()
 SYSTEM_FILES: tuple[str, ...] = ()
 # How long processes the job started may take to end by themselves.
 SETTLE_SECONDS = 15
@@ -181,9 +182,8 @@ def snapshot(roots: Iterable[Path], spare: Iterable[Path] = (), *, content: bool
 
     The step before checkout writes the same record without this file, which
     is not there yet. `hidden` names each directory whose mode refuses a
-    listing but not a file whose name is known. The others that cannot be
-    listed are closed to the journey as they were to the build: no search
-    permission, or macOS's privacy protection, which answers EPERM.
+    listing but perhaps not a file whose name is known. Without search
+    permission nothing in it can be reached.
     """
     entries: dict[str, list[object]] = {}
     unreadable: list[str] = []
@@ -202,9 +202,9 @@ def snapshot(roots: Iterable[Path], spare: Iterable[Path] = (), *, content: bool
             entries[path] = ["d"]
             try:
                 stack.extend(os.path.join(path, name) for name in os.listdir(path))
-            except OSError as error:
+            except OSError:
                 unreadable.append(path)
-                if error.errno != errno.EPERM and os.access(path, os.X_OK):
+                if os.access(path, os.X_OK):
                     hidden.append(path)
         elif content and stat.S_ISREG(status.st_mode):
             entries[path] = [status.st_mode, hashlib.sha256(Path(path).read_bytes()).hexdigest()]
@@ -228,25 +228,28 @@ def browser_directory(executable: Path) -> Path:
 class Outside:
     """What the job added or changed outside the workspace and RUNNER_TEMP."""
 
-    def __init__(self, recorded: dict[str, object], home: Path, spare: Iterable[Path]) -> None:
+    def __init__(self, recorded: dict[str, object], baseline: dict[str, str], spare: Iterable[Path]) -> None:
         self.roots = [Path(str(root)) for root in recorded["roots"]]  # type: ignore[attr-defined]
         self.before = recorded["entries"]
         self.spare = [*(Path(str(path)) for path in recorded["spare"]), *spare]  # type: ignore[attr-defined]
-        self.home = home
+        self.home = Path(baseline["HOME"]).resolve()
+        # Only the job writes here, but for the home's Library.
+        self.owned = [self.home, Path("/opt/homebrew"), Path(baseline["RUNNER_TOOL_CACHE"]).resolve(),
+                      Path(baseline["RUNNER_TEMP"]).resolve().parent]
         if not self.roots or not self.before:
             raise SterileError("what lay outside the build before checkout was not recorded")
 
     def shared(self, path: str, status: os.stat_result) -> bool:
         """Whether macOS's services write here too, so that the file may not be the job's."""
         return status.st_uid != os.getuid() or within(Path(path), self.home / "Library") or \
-            any(part.startswith("com.apple.") for part in Path(path).parts)
+            not any(within(Path(path), root) for root in self.owned) or any(part.startswith("com.apple.") for part in Path(path).parts)
 
-    def of_system(self, path: str) -> bool:
-        """Whether `path` is one of SYSTEM_FILES or below one."""
+    def listed(self, path: str, patterns: tuple[str, ...]) -> bool:
+        """Whether `path` is one of `patterns` or below one."""
         for root in [self.home, *self.roots]:
             if within(Path(path), root):
                 name = ("~/" if root == self.home else "") + str(Path(path).relative_to(root))
-                return any(re.fullmatch(pattern + "(/.*)?", name) for pattern in SYSTEM_FILES)
+                return any(re.fullmatch(pattern + "(/.*)?", name) for pattern in patterns)
         return False
 
     def scan(self, cutoff: float) -> dict[str, list[str]]:
@@ -258,7 +261,8 @@ class Outside:
         now = taken["entries"]
         assert isinstance(now, dict) and isinstance(self.before, dict)
         found: dict[str, list[str]] = {"new": [], "changed": [], "ambiguous": [], "system": [],
-                                       "hidden": taken["hidden"]}  # type: ignore[dict-item]
+                                       "hidden": [path for path in taken["hidden"]  # type: ignore[attr-defined]
+                                                  if not self.listed(path, SYSTEM_FILES)]}
         inside: set[str] = set()
         for path in sorted(now, key=lambda path: path.split(os.sep)):
             if os.path.dirname(path) in inside:
@@ -281,7 +285,10 @@ class Outside:
                     if not stat.S_ISLNK(status.st_mode) and not os.access(path, os.R_OK) and \
                             not (stat.S_ISDIR(status.st_mode) and os.access(path, os.X_OK)):
                         continue  # another user's, closed to the journey
-                    kind = "system" if self.of_system(path) else "ambiguous"
+                    if self.listed(path, SYSTEM_FILES):
+                        kind = "system"
+                    elif status.st_uid != os.getuid() or not self.listed(path, JOB_FILES):
+                        kind = "ambiguous"
                 found[kind].append(path)
             except FileNotFoundError:
                 continue
@@ -533,7 +540,7 @@ def seal(args: argparse.Namespace) -> int:
     browser = browser_directory(args.browser.resolve())
     if snapshot([browser], content=True)["entries"] != json.loads(args.browser_record.read_text())["entries"]:
         raise SterileError("the installed browser changed since it was recorded")
-    outside = Outside(json.loads(args.outside.read_text()), Path(baseline["HOME"]).resolve(), [quarantine, browser])
+    outside = Outside(json.loads(args.outside.read_text()), baseline, [quarantine, browser])
 
     # Nothing is signalled: this tool cannot prove whose a process is. The job
     # normally leaves none, so one that stays sends the journey to its own VM.
@@ -644,7 +651,7 @@ def execute(args: argparse.Namespace) -> int:
     )
     findings = isolation_findings(receipt, environment, baseline, sealed=True)
     sealed_at = float(str(receipt["sealed_at"]))
-    outside = Outside(json.loads(args.outside.read_text()), Path(baseline["HOME"]).resolve(),
+    outside = Outside(json.loads(args.outside.read_text()), baseline,
                       [Path(str(receipt["quarantine"])), Path(str(receipt["browser"]))])
     found = outside.scan(sealed_at)
     findings.extend({"rule": "build-output-reachable", "detail": path} for path in found["new"])
