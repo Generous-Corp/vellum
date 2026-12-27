@@ -251,10 +251,12 @@ accepts exactly one of two closed shapes:
   by the same delegation (2026-12-20), `v0.2.11` by the same delegation (2026-12-21; `v0.2.10` is retired),
   `v0.2.12` by the same delegation (2026-12-23; the parity ports are not finished, so it claims no parity),
   `v0.2.13` by the same delegation (2026-12-24; owner `@vellum-lead`; same terms, for this version only, and the
-  release notes must say that it claims no parity and name the known limits per platform), and
+  release notes must say that it claims no parity and name the known limits per platform),
   `v0.2.14` by the same delegation (2026-12-25; owner `@vellum-lead`; the terms of `v0.2.13`, for this version
-  only, because it carries the first Linux SDK and the parity record is not finished). The list is exact tag
-  names; every later release needs `parity-completion-1.json`.
+  only, because it carries the first Linux SDK and the parity record is not finished), and `v0.2.15` by the same
+  delegation (2026-12-27; owner `@vellum-lead`; the terms of `v0.2.14`, for this version only, because it carries
+  the first Windows SDKs and the parity record is not finished). The list is exact tag names; every later release
+  needs `parity-completion-1.json`.
   It binds:
   - the promoted commit and tree;
   - the exact-boundary acknowledgement;
