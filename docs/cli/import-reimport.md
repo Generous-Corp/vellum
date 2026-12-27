@@ -350,3 +350,13 @@ capture records the initial document. The snapshot retains the original HTML
 bytes, producer fingerprint and dependency receipts. Both routes stay
 unavailable for Vellum publication in the support manifest until a real browser
 and native Skia/Dawn output are verified in the same run.
+
+For CSS `text-transform`, capture uses the browser's displayed text, including
+locale-specific case changes. The original text remains in the capture evidence.
+For a square painted leaf, a centered `radial-gradient(farthest-side, ...)`
+mask can cut a circular hole in the native fill. Both stops must specify the
+same radius, with a transparent first color and an opaque second color.
+Use pixels, a percentage or `calc(100% - 6px)` with the desired inset.
+Soft masks, transformed boxes and masks on groups report
+`browser-mask-unmaterialized` when visible. Check the browser and native
+images before accepting the import.
