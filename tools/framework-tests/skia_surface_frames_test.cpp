@@ -459,6 +459,7 @@ FRAMEWORK_TEST(a_frame_whose_submission_dawn_rejects_is_failed_and_the_device_is
         draw();
         CHECK(skia->end_frame() == FrameOutcome::failed);
         CHECK(skia->last_frame_outcome() == FrameOutcome::failed);
+        CHECK_FALSE(skia->read_current_rgba(pixels, width, height));
         gpu->end_frame();
 
         draw();

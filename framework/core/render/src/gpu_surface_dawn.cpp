@@ -47,10 +47,6 @@ struct DeviceErrors {
     gpu_runtime::detail::LogLimiter limiter;
 };
 
-DeviceErrors& device_errors() {
-    static auto& errors = *new DeviceErrors;
-    return errors;
-}
 
 double elapsed_ms(std::chrono::steady_clock::time_point since) {
     return std::chrono::duration<double, std::milli>(
@@ -335,7 +331,8 @@ public:
         }
 
         device_desc.SetUncapturedErrorCallback(
-            [](const wgpu::Device&, wgpu::ErrorType type, wgpu::StringView message) {
+            [](const wgpu::Device&, wgpu::ErrorType type, wgpu::StringView message,
+               DawnGpuSurface* self) {
                 std::string msg(message.data, message.length);
                 // These two are benign ONLY on the iOS Simulator, where Skia
                 // Graphite's firstInstance>0 instanced draws validate as a
@@ -353,7 +350,7 @@ public:
                     return;
                 }
 #endif
-                auto& errors = device_errors();
+                auto& errors = self->errors_;
                 if (type == wgpu::ErrorType::Validation || type == wgpu::ErrorType::Internal)
                     errors.rejected.fetch_add(1, std::memory_order_release);
                 emit_gpu_diagnostic(GpuDiagnosticSeverity::error, "dawn.uncaptured_error", msg);
@@ -364,7 +361,7 @@ public:
                                        line.dropped);
                 runtime::log_error("GpuSurface: WebGPU {} error: {}",
                                    gpu_runtime::detail::dawn_error_name(type), msg);
-            });
+            }, this);
 
         adapter_.RequestDevice(
             &device_desc,
@@ -418,6 +415,7 @@ public:
     }
 
     StartupTimings startup_timings() const override { return timings_; }
+    std::uint64_t rejected_errors() const { return errors_.rejected.load(std::memory_order_acquire); }
 
     // Only records the size. Live resize delivers several events per frame,
     // and configuring here rebuilt the swapchain for each of them although
@@ -749,12 +747,14 @@ public:
     SwapchainStats swapchain_stats_{};
     bool initialized_ = false;
     StartupTimings timings_{};
+    DeviceErrors errors_;
 };
 
 // Read by SkiaSurface around each submission. It counts for every device made
 // here, and an error elsewhere only makes that frame draw again.
-std::uint64_t rejected_gpu_work(const GpuSurface&) {
-    return device_errors().rejected.load(std::memory_order_acquire);
+std::uint64_t rejected_gpu_work(const GpuSurface& surface) {
+    const auto* dawn = dynamic_cast<const DawnGpuSurface*>(&surface);
+    return dawn ? dawn->rejected_errors() : 0;
 }
 
 std::unique_ptr<GpuSurface> GpuSurface::create_dawn() {

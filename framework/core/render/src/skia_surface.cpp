@@ -247,6 +247,7 @@ class SkiaSurfaceImpl : public SkiaSurface {
         // the next one.
         frame_work_submitted_ = false;
         flush_rejected_ = false;
+        rejected_frame_ = false;
 #if SK_MILESTONE >= 160
         submit_interrupted_ = false;
         clean_frame_pending_ = false;
@@ -481,7 +482,7 @@ class SkiaSurfaceImpl : public SkiaSurface {
         }
         if (submit_interrupted_) return finish_frame(FrameOutcome::recreate);
         // Dawn drops the work that raised a validation or internal error.
-        if (dawn_surface_rejected(gpu_) != rejected) insert_ok = false;
+        if (dawn_surface_rejected(gpu_) != rejected) { insert_ok = false; rejected_frame_ = true; }
         // The caches count what the frame uploaded as written, and it was not.
         if (!insert_ok) clear_gpu_caches_ = true;
 #endif
@@ -521,8 +522,8 @@ class SkiaSurfaceImpl : public SkiaSurface {
         const bool presented = gpu_runtime::detail::present_dawn_surface_frame(gpu, ready);
         const bool count_clean = clean_frame_pending_;
         clean_frame_pending_ = false;
-        if (presented && ready && dawn_surface_rejected(gpu) != rejected)
-            return finish_frame(FrameOutcome::failed);
+        if (dawn_surface_rejected(gpu) != rejected) rejected_frame_ = true;
+        if (rejected_frame_) return finish_frame(FrameOutcome::failed);
         if (presented && ready && count_clean)
             pressure_.policy.observe(::vellum::detail::GraphiteEvent::clean_frame);
         if (!ready) return finish_frame(submitted);
@@ -603,7 +604,7 @@ class SkiaSurfaceImpl : public SkiaSurface {
             source = offscreen_surface_.get();
         if (!source) return false;
 #if SK_MILESTONE >= 160
-        if (submit_interrupted_ || context_lost()) return false;
+        if (submit_interrupted_ || context_lost() || rejected_frame_) return false;
 #endif
 
         // Callers such as PluginFrameRenderer read DURING the current frame,
@@ -641,6 +642,7 @@ class SkiaSurfaceImpl : public SkiaSurface {
                     clear_gpu_caches_ = true;  // as in end_frame()
 #endif
                     flush_rejected_ = true;
+                    rejected_frame_ = true;
                     runtime::log_error("SkiaSurface: the GPU rejected the recording flushed "
                                        "for readback; the capture does not hold this frame.");
                     return false;
@@ -963,6 +965,7 @@ private:
     std::unique_ptr<canvas::SkiaCanvas> canvas_;
     // Set when a readback in this frame flushed work that the GPU rejected.
     bool flush_rejected_ = false;
+    bool rejected_frame_ = false;
 
     canvas::TextRasterPolicy text_raster_policy_ = canvas::TextRasterPolicy::legacy;
 

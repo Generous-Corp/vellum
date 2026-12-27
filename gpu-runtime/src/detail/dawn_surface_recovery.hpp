@@ -28,9 +28,10 @@ template<class Surface> std::uint64_t dawn_surface_rejected(const Surface& surfa
 template<class Surface> bool dawn_surface_device_lost(const Surface&) { return false; }
 template<class Surface> void discard_dawn_surface_frame(Surface&) {}
 template<class Surface> bool recreate_dawn_surface_device(Surface&) { return false; }
-template<class Surface> bool present_dawn_surface_frame(Surface& surface, bool) {
-    surface.end_frame();
-    return true;
+template<class Surface> bool present_dawn_surface_frame(Surface& surface, bool ready) {
+    if (ready) if (ready) surface.end_frame();
+    else discard_dawn_surface_frame(surface);
+    return ready;
 }
 
 } // namespace detail
