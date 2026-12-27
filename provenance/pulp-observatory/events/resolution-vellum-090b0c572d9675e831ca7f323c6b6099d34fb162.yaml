@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-090b0c572d9675e831ca7f323c6b6099d34fb162",
+  "kind": "resolution",
+  "created_at": "2026-12-27T13:04:34Z",
+  "resolves": "vellum-090b0c572d9675e831ca7f323c6b6099d34fb162",
+  "disposition": "framework-only",
+  "rationale": "A merge inside one Vellum branch. It takes graphics/tests/test_dawn_provider_topology.py from its parents c085e1d816a1f8d2be9879105142721fabbb22d2 and 68d7a60110db0f6dc3ff3248595fdcccc94b64f8 and adds nothing of its own: git show --cc for these files is empty. The commits that made the changes have their own records. Nothing here is for Pulp aa630815630ca259b743651dacdc335f3d94a39a.",
+  "owner": "@linux-landing",
+  "linked_commits": [
+    "090b0c572d9675e831ca7f323c6b6099d34fb162"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}
