@@ -21,6 +21,20 @@ ROOT = Path(__file__).resolve().parents[1]
 UNSUPPORTED = "unsupported run body"
 
 
+def with_push_switch(text: str) -> str:
+    """release-tag.yml with dry-run-gate reading VELLUM_DRY_RUN_ON_PUSH: its next listed variant."""
+    for old, new in (
+        ("          BEFORE: ${{ github.event.before }}\n",
+         "          BEFORE: ${{ github.event.before }}\n          ON_PUSH: ${{ vars.VELLUM_DRY_RUN_ON_PUSH }}\n"),
+        ('            --runs "$RUNNER_TEMP/runs.json" > "$RUNNER_TEMP/gate.txt"',
+         '            --on-push "$ON_PUSH" --runs "$RUNNER_TEMP/runs.json" > "$RUNNER_TEMP/gate.txt"'),
+    ):
+        if text.count(old) != 1:
+            raise AssertionError(f"release-tag.yml has {text.count(old)} copies of {old!r}")
+        text = text.replace(old, new)
+    return text
+
+
 def allowlist_for(workflows: dict[str, str]) -> dict:
     """RUN_ALLOWLIST as it would read if every credential-holding job of these
     workflows were reviewed exactly as written. A fixture the parser refuses
@@ -1629,15 +1643,26 @@ class RunAllowlist(unittest.TestCase):
         self.assertEqual(policy.run_body_problems(name, text), [])
         expected = policy.allowlist_entries(name, text)
         self.assertEqual(len(expected), 6)
+        # The gate step that also reads VELLUM_DRY_RUN_ON_PUSH, listed before the workflow uses it.
+        listed_next = {"dry-run-gate": [policy.allowlist_entries(name, with_push_switch(text))["dry-run-gate"]]}
         for job, entry in expected.items():
             with self.subTest(job=job):
                 variants = policy.RUN_ALLOWLIST[(name, job)]
-                self.assertEqual([v for v in variants if v[0]["job"]["runs-on"] == "ubuntu-24.04"],
-                                 [entry])
+                pinned = [v for v in variants if v[0]["job"]["runs-on"] == "ubuntu-24.04"]
+                self.assertEqual(pinned, [entry, *listed_next.get(job, [])])
         for index in range(1, len(parts)):
             changed = line.join(parts[:index]) + "    runs-on: ubuntu-26.04\n" + line.join(parts[index:])
             with self.subTest(job=index):
                 self.assert_unsupported(policy.run_body_problems(name, changed))
+
+    def test_the_dry_run_gate_may_read_the_push_switch_next(self) -> None:
+        name = policy.SIGNING_WORKFLOW
+        text = with_push_switch(self.workflows[name])
+        self.assertEqual(policy.run_body_problems(name, text), [])
+        # Skipping the job on a push would also skip the dry run a release waits for.
+        skipped = text.replace("    name: dry-run-gate\n", "    name: dry-run-gate\n    if: github.event_name != 'push'\n")
+        self.assertNotEqual(skipped, text)
+        self.assertTrue(policy.run_body_problems(name, skipped))
 
     def test_only_the_two_api_steps_of_the_dry_run_gate_hold_the_read_only_token(self) -> None:
         name, job = policy.SIGNING_WORKFLOW, "dry-run-gate"

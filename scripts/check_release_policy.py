@@ -2110,6 +2110,85 @@ printf 'run=%s\n' "$run" >> "$GITHUB_OUTPUT"
 echo "dry run: $run ($(head -n 1 "$RUNNER_TEMP/gate-reason.txt"))" >> "$GITHUB_STEP_SUMMARY"'''),
         },
     ],
+    [
+        {
+            'workflow': {
+                'on': {
+                    'push': {
+                        'branches': [
+                            'main',
+                        ],
+                        'paths': [
+                            'provenance/pulp-observatory/cursor.json',
+                        ],
+                    },
+                    'schedule': [
+                        {
+                            'cron': '17 9 * * 1',
+                        },
+                    ],
+                    'workflow_dispatch': '',
+                },
+                'permissions': {
+                    'contents': 'read',
+                    'checks': 'read',
+                    'statuses': 'read',
+                },
+                'concurrency': {
+                    'group': "${{ github.event_name == 'push' && 'release-tag' || 'release-dry-run' }}",
+                    'cancel-in-progress': 'false',
+                },
+            },
+            'job': {
+                'runs-on': 'ubuntu-24.04',
+                'permissions': {
+                    'actions': 'read',
+                    'contents': 'read',
+                },
+                'outputs': {
+                    'run': '${{ steps.gate.outputs.run }}',
+                },
+            },
+        },
+        {
+            'uses': 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
+            'with': {
+                'ref': '${{ github.sha }}',
+                'fetch-depth': '0',
+                'persist-credentials': 'false',
+            },
+        },
+        {
+            'env': {
+                'GH_TOKEN': '${{ github.token }}',
+            },
+            'run': _body(r'''
+set -euo pipefail
+for status in queued in_progress waiting pending requested; do
+  gh api --method GET --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs" \
+    -f status="$status" -F per_page=100 > "$RUNNER_TEMP/runs-$status.json"
+done
+jq -s 'add' "$RUNNER_TEMP"/runs-*.json > "$RUNNER_TEMP/runs.json"'''),
+        },
+        {
+            'id': 'gate',
+            'env': {
+                'GH_TOKEN': '${{ github.token }}',
+                'EVENT': '${{ github.event_name }}',
+                'BEFORE': '${{ github.event.before }}',
+                'ON_PUSH': '${{ vars.VELLUM_DRY_RUN_ON_PUSH }}',
+            },
+            'run': _body(r'''
+set -euo pipefail
+test "$GITHUB_REF" = refs/heads/main
+python3 -I scripts/release_dry_run.py gate --event "$EVENT" --before "$BEFORE" --after "$GITHUB_SHA" \
+  --on-push "$ON_PUSH" --runs "$RUNNER_TEMP/runs.json" > "$RUNNER_TEMP/gate.txt" 2> "$RUNNER_TEMP/gate-reason.txt"
+run="$(sed -n 's/^run=//p' "$RUNNER_TEMP/gate.txt")"
+[[ "$run" == true || "$run" == false ]]
+printf 'run=%s\n' "$run" >> "$GITHUB_OUTPUT"
+echo "dry run: $run ($(head -n 1 "$RUNNER_TEMP/gate-reason.txt"))" >> "$GITHUB_STEP_SUMMARY"'''),
+        },
+    ],
     ],
     ('release-tag.yml', 'dry-run-policy-check'): [[
         {

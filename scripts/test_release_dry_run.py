@@ -1429,6 +1429,39 @@ class Gate(unittest.TestCase):
         run, reason = self.push({"scripts/render_release_notes.py": "x\n"})
         self.assertTrue(run, reason)
 
+    def test_the_push_switch_stops_only_pushes_that_make_no_release(self) -> None:
+        self.assertTrue(self.push({"scripts/release_request.py": "x\n"})[0])
+        root, after = self.history.root, self.history.main
+
+        def gate(event: str, on_push: str, tag: str | None = None, green: str | None = None) -> bool:
+            return dry.gate(root, event, f"{after}^1", after, self.runs(), tag, green, on_push)[0]
+
+        self.assertFalse(gate("push", "off"))
+        for value in ("", "on", "OFF", "false"):
+            with self.subTest(value=value):
+                self.assertTrue(gate("push", value))
+        for event in ("schedule", "workflow_dispatch"):
+            with self.subTest(event=event):
+                self.assertTrue(gate(event, "off"))
+        # require_green refuses a release whose own push started no dry run.
+        self.assertTrue(gate("push", "off", "v9.9.9"))
+        self.assertFalse(gate("push", "off", "v9.9.9", DRY_TAG))
+
+    def test_the_gate_command_passes_the_push_switch_on(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            runs = Path(temp) / "runs.json"
+            runs.write_text(json.dumps(self.runs()))
+            for tag, extra, expected in ((None, ["--on-push", "off"], "run=false\n"),
+                                         ("v9.9.9", ["--on-push", "off"], "run=true\n")):
+                with self.subTest(tag=tag), mock.patch.object(dry, "waiting_release", return_value=tag), \
+                        mock.patch.object(dry, "already_green", return_value=None), \
+                        contextlib.redirect_stdout(io.StringIO()) as out, \
+                        contextlib.redirect_stderr(io.StringIO()) as reason:
+                    self.assertEqual(dry.main(["gate", "--event", "push", "--after", "a" * 40,
+                                               "--runs", str(runs), *extra]), 0)
+                    self.assertEqual(out.getvalue(), expected)
+                    self.assertIn("switched off" if tag is None else "waiting for a green", reason.getvalue())
+
     def test_the_dry_run_tags_a_commit_that_contains_the_change(self) -> None:
         run, _ = self.push({"scripts/release_request.py": "x\n"})
         self.assertTrue(run)
