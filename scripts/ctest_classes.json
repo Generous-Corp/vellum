@@ -306,6 +306,7 @@
       "vellum.vector-asset",
       "vellum.web.backdrop-backend",
       "vellum.web.backend-capability",
+      "vellum.web.bench-unit",
       "vellum.web.browser-process-cleanup",
       "vellum.web.browser-proof-wait",
       "vellum.web.canvas-shell-lowering",
