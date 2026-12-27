@@ -20,6 +20,7 @@ if(APPLE)
     vellum_set_install_rpath(vellum-gpu-adapter-probe
         "@executable_path/../lib" "@executable_path/../Frameworks")
 else()
+    # vellum_set_install_rpath writes this as $ORIGIN on Linux.
     vellum_set_install_rpath(vellum-gpu-adapter-probe
         "@executable_path/../${CMAKE_INSTALL_LIBDIR}")
 endif()
