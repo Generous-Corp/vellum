@@ -255,7 +255,7 @@ def main() -> int:
         try:
             with tempfile.TemporaryDirectory(prefix="vellum-chrome-") as profile:
                 process = subprocess.Popen(
-                    [chrome, *headless_mode_arguments(chrome), "--disable-gpu-sandbox",
+                    [chrome, *headless_mode_arguments(chrome),
                      "--no-first-run",
                      "--disable-background-networking", "--force-device-scale-factor=1",
                      f"--user-data-dir={profile}",

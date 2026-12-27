@@ -7101,6 +7101,13 @@ class WebLinuxTests(unittest.TestCase):
         self.assertEqual([str(path.relative_to(ROOT)) for path in sorted(seen)
                           if not any(path == entry or entry in path.parents for entry in listed)], [])
 
+    def test_no_browser_test_turns_a_sandbox_off(self) -> None:
+        launchers = [path for path in (ROOT / "web/tests").glob("*.py") if "user-data-dir" in path.read_text(encoding="utf-8")]
+        self.assertGreaterEqual(len(launchers), 5)
+        offenders = [path.name for path in launchers
+                     if re.search(r"--(?:no|disable)-[a-z-]*sandbox", path.read_text(encoding="utf-8"))]
+        self.assertEqual(offenders, [])
+
     def test_a_skipped_browser_test_fails_the_job(self) -> None:
         guard = re.search(r"grep -Eq '([^']+)' \"\$log\"", self.text)
         self.assertIsNotNone(guard)
