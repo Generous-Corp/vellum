@@ -508,6 +508,13 @@ class ReleaseNotesTest(unittest.TestCase):
                 self.assertIn(limit, notes)
                 self.assertIn("do not go on using Skia or Dawn", notes)
 
+    def test_the_notes_say_how_to_install_the_sdk_on_windows(self) -> None:
+        said = "`install.ps1` can verify a downloaded archive but not install it."
+        for name, stated in (("vellum-sdk-0.2.8-windows-x64.tar.gz", True), ("vellum-sdk-0.2.8-windows-arm64.tar.gz", True),
+                             ("vellum-gpu-runtime-0.2.8-windows-x64.tar.gz", False), ("vellum-sdk-0.2.8-linux-x64.tar.gz", False)):
+            with self.subTest(name=name):
+                self.assertEqual(said in release_notes.render(self.REPOSITORY, "v0.2.8", {name}), stated)
+
     def test_the_macos_fixes_and_limits_belong_to_one_release(self) -> None:
         headings = ("Fixed on macOS:", "Known limits on macOS:")
 

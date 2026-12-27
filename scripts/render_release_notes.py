@@ -308,6 +308,11 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
             "If nobody catches it, the process ends.\n"
             "- A C++ stream set to throw on errors, with `exceptions()`, can end the process instead."
         )
+    if "Windows" in sdk_platforms:
+        sections.append(
+            "To install the SDK on Windows, check the archive against its checksum and unpack it. "
+            "`install.ps1` can verify a downloaded archive but not install it."
+        )
 
     if tag in NO_PARITY_CLAIM:
         sections.append(
