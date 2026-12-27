@@ -434,6 +434,33 @@ class SterileProofVmTest(unittest.TestCase):
             path.chmod(0)
             self.assertNotIn(str(path), outside.scan(time.time() + 60)["ambiguous"])
 
+    def test_a_new_directory_moves_only_when_everything_in_it_is_the_jobs(self) -> None:
+        layout = self.layout
+        foreign = layout.tools / "node/lib/installed"
+        foreign.parent.mkdir(parents=True)
+        foreign.write_text("")
+        real = os.lstat
+
+        def lstat(path):
+            status = real(path)
+            if str(path) != str(foreign):
+                return status
+            return mock.Mock(wraps=status, st_uid=os.getuid() + 1, **{
+                name: getattr(status, name) for name in dir(status) if name.startswith("st_") and name != "st_uid"})
+
+        with mock.patch.object(tool.os, "lstat", lstat):
+            self.refused_seal(f"may be the job's or macOS's own: ['{foreign}']")
+            with mock.patch.object(tool, "JOB_FILES", (r"python.*", r"node", r"node/lib/installed")):
+                self.refused_seal(f"may be the job's or macOS's own: ['{foreign}']")  # no name makes it the job's
+        self.assertTrue(foreign.exists())
+        self.assertFalse(layout.quarantine.exists())
+        service = layout.tools / "node/com.apple.x"
+        service.write_text("")
+        self.refused_seal(f"may be the job's or macOS's own: ['{service}']")
+        service.unlink()
+        self.seal()
+        self.assertFalse(foreign.exists())
+
     def test_a_directory_that_hides_a_readable_file_is_refused(self) -> None:
         layout = self.layout
         hiding = layout.home / "hiding"
