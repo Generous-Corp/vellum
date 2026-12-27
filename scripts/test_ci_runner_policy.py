@@ -7130,5 +7130,95 @@ class GpuPackageOffslotTests(unittest.TestCase):
         self.assertIn("scripts/gpu_package_receipt.py verify", self.body)
 
 
+class WebEmsdkPinTests(unittest.TestCase):
+    """The web payload builds with the Emscripten of the locked wasm Skia archives."""
+
+    RELEASE = "chrome/m161-attested.3"
+
+    def test_workflow_installs_the_toolchain_of_the_locked_wasm_archives(self) -> None:
+        lock = json.loads((ROOT / "gpu-runtime" / "renderer-lock.json").read_text(encoding="utf-8"))
+        evidence = json.loads((ROOT / "provenance" / "renderer-platform-evidence.json").read_text(encoding="utf-8"))
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import extract_workflow_step
+        import renderer_platform_evidence
+        versions = []
+        for row in ("wasm32", "wasm32-simd"):
+            locked = lock["platforms"][row]
+            recorded = evidence["platforms"][row]
+            with self.subTest(platform=row):
+                self.assertEqual(locked["release"], self.RELEASE)
+                self.assertEqual(recorded["asset"], locked["asset"])
+                self.assertEqual(recorded["sha256"], locked["sha256"])
+                manifest = recorded["toolchain_manifest"]
+                self.assertTrue(manifest["name"].startswith(
+                    locked["asset"].removesuffix(".zip") + ".emsdk-toolchain.sha256-"))
+                version = manifest["emscripten_version"]
+                self.assertIsNotNone(renderer_platform_evidence.EMSDK_VERSION.fullmatch(version))
+                versions.append(version)
+
+        self.assertEqual(len(set(versions)), 1, "locked wasm archives require different Emscripten versions")
+        step = extract_workflow_step.step_script(
+            (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8"),
+            "gpu-macos-arm64", "Install the pinned Emscripten SDK",
+        )
+        lines = [line.strip() for line in step.splitlines()]
+        fetch = 'git -C "$emsdk" fetch --depth=1 origin \\'
+        self.assertEqual(lines.count(fetch), 1)
+        self.assertEqual(lines[lines.index(fetch) + 1], "1693ce7359fc9694f198694f902a2cc061239b86")
+        self.assertEqual(lines.count('git -C "$emsdk" checkout --detach FETCH_HEAD'), 1)
+        commands = re.findall(r'^\s*"\$emsdk/emsdk" (install|activate) (\S+)$', step, re.MULTILINE)
+        self.assertEqual(commands, [("install", versions[0]), ("activate", versions[0])])
+
+
+class ChocParserStepTests(unittest.TestCase):
+    """The parser regression fails its required job when it cannot run."""
+
+    PIN = "b586f33d1c9e8bee98c2b420a5b20bf525c3c7be"
+
+    def run_step(self, *, root: bool = True, head: str = PIN, compiler: bool = True, ran: str = "Ran 1 test",
+                 outcome: str = "OK", status: int = 0, **stubs: str) -> subprocess.CompletedProcess[str]:
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import extract_workflow_step
+        text = (WORKFLOWS / "product-quality.yml").read_text(encoding="utf-8")
+        script = extract_workflow_step.step_script(
+            text, "product-quality", "Run the real CHOC JSON parser bounds regression")
+        with tempfile.TemporaryDirectory() as temporary:
+            tools = Path(temporary) / "bin"
+            tools.mkdir()
+            for name in {"tee", "grep"} - set(stubs):
+                (tools / name).symlink_to(shutil.which(name))
+            stubs |= {"git": f"echo {head}", "python3": f"echo '{ran} in 0.1s' >&2; echo '{outcome}' >&2; exit {status}"}
+            if compiler:
+                stubs["c++"] = "echo compiler"
+            for name, body in stubs.items():
+                (tools / name).write_text(f"#!/bin/bash\n{body}\n", encoding="utf-8")
+                (tools / name).chmod(0o755)
+            environment = {"PATH": str(tools), "RUNNER_TEMP": temporary}
+            if root:
+                environment["VELLUM_TEST_CHOC_ROOT"] = temporary
+            return subprocess.run(["/bin/bash", "-c", script], env=environment, text=True,
+                                  capture_output=True, timeout=30, check=False)
+
+    def test_it_passes_only_when_the_test_ran(self) -> None:
+        passed = self.run_step()
+        self.assertEqual((passed.returncode, "Ran 1 test" in passed.stdout), (0, True), passed.stderr)
+        self.assertNotEqual(self.run_step(outcome="FAILED (failures=1)", status=1).returncode, 0)
+        for name, result in (("skipped", {"outcome": "OK (skipped=1)"}), ("no test", {"ran": "Ran 0 tests"}),
+                             ("silent", {"ran": "", "outcome": ""}), ("log unreadable", {"grep": "exit 2"}),
+                             ("log not written", {"tee": "exec /bin/cat"})):
+            with self.subTest(name):
+                step = self.run_step(**result)
+                self.assertNotEqual(step.returncode, 0)
+                self.assertIn("did not run and pass", step.stderr)
+
+    def test_a_missing_prerequisite_fails_before_the_test(self) -> None:
+        for name, missing in (("checkout", {"root": False}), ("pin", {"head": "0" * 40}),
+                              ("compiler", {"compiler": False})):
+            with self.subTest(name):
+                step = self.run_step(**missing)
+                self.assertNotEqual(step.returncode, 0)
+                self.assertNotIn("Ran 1 test", step.stdout)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
