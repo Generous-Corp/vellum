@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -406,12 +407,16 @@ def download_source(root: Path, repository: str, run_id: int, name: str, platfor
             or workflow_run["id"] != run_id or not isinstance(row.get("digest"), str)
             or not re.fullmatch(r"sha256:[0-9a-f]{64}", row["digest"])):
         raise ValueError(f"source artifact listing is not bound to run {run_id}")
-    if selected is not None and any(row[key] != selected.get(key) for key in ("id", "digest", "name")):
+    if selected is not None and any(
+            type(row[key]) is not type(selected.get(key)) or row[key] != selected.get(key)
+            for key in ("id", "digest", "name")):
         raise ValueError(f"source artifact {name} changed after it was checked")
     if validated:
         identity = read_json(trusted_leg(root, platform) / identity_name)
-        if (identity.get("id") != row["id"] or identity.get("digest") != row["digest"]
-                or identity.get("name") != row["name"] or identity.get("source_run_id") != run_id):
+        if (any(type(identity.get(key)) is not type(row[key]) or identity.get(key) != row[key]
+                for key in ("id", "digest", "name"))
+                or type(identity.get("source_run_id")) is not type(run_id)
+                or identity.get("source_run_id") != run_id):
             raise ValueError(f"validated source artifact identity differs from run {run_id}")
     else:
         identity = {"id": row["id"], "digest": row["digest"], "name": row["name"],
@@ -866,6 +871,16 @@ TIMESTAMP = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"
 PLATFORM_RENDERER_DIGESTS = frozenset((*IOS_PLATFORMS, *ANDROID_PLATFORMS, *DESKTOP_RELEASE_LEGS))
 
 
+def parse_timestamp(value: object) -> datetime:
+    """Parse one GitHub UTC timestamp as an instant, including calendar validity."""
+    if not isinstance(value, str) or not re.fullmatch(TIMESTAMP, value):
+        raise ValueError("invalid UTC timestamp")
+    try:
+        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError as error:
+        raise ValueError("invalid UTC timestamp") from error
+
+
 def validate_platform_pair(platforms: list[str]) -> None:
     """Require the device and simulator SDK legs whenever either is selected."""
     selected = set(platforms)
@@ -1236,14 +1251,19 @@ def attempt_job(pages: object, name: str, attempt: object, run_id: int, source: 
     if len(rows) != 1:
         raise ValueError(f"attempt {attempt} does not list exactly one {name} job")
     job = rows[0]
+    try:
+        for key in ("created_at", "started_at", "completed_at"):
+            parse_timestamp(job.get(key))
+    except ValueError:
+        invalid_times = True
+    else:
+        invalid_times = False
     if (any(not positive_count(job.get(key)) for key in ("id", "run_attempt", "run_id", "runner_id"))
             or job["run_attempt"] != attempt or job["run_id"] != run_id
             or job.get("head_sha") != source or job.get("workflow_name") != workflow
             or job.get("status") != "completed" or job.get("conclusion") != "success"
             or not isinstance(job.get("runner_name"), str) or not job["runner_name"]
-            or any(not isinstance(job.get(key), str)
-                   or not re.fullmatch(TIMESTAMP, job[key])
-                   for key in ("created_at", "started_at", "completed_at"))):
+            or invalid_times):
         raise ValueError(f"attempt {attempt} has no successful {name} job for the source run")
     return job
 
@@ -1266,9 +1286,12 @@ def newest_job(attempts: object, platform: str, run_id: int, source: str) -> dic
         if newer is not None and (job["id"] == newer["id"] or any(
                 job[key] != newer[key] for key in ("started_at", "completed_at", "runner_id", "runner_name"))):
             raise ValueError(f"{platform}: attempt {attempt + 1} copies a {name} job that attempt {attempt} does not list")
-        if job["created_at"] <= job["started_at"] <= job["completed_at"]:
+        created_at = parse_timestamp(job["created_at"])
+        started_at = parse_timestamp(job["started_at"])
+        completed_at = parse_timestamp(job["completed_at"])
+        if created_at <= started_at <= completed_at:
             return job
-        if job["created_at"] <= job["completed_at"]:
+        if created_at <= completed_at:
             raise ValueError(f"{platform}: attempt {attempt} does not show whether it ran {name}")
         newer = job
     raise ValueError(f"{platform}: no attempt ran {name}")
@@ -1310,9 +1333,13 @@ def source_artifact(repository: str, run_id: int, name: str, job: dict) -> dict:
     if len(names) != len(set(names)) or wanted not in names:
         raise ValueError(f"expected exactly one source artifact {wanted}")
     row = rows[names.index(wanted)]
-    created = row.get("created_at")
-    if (not isinstance(created, str) or not re.fullmatch(TIMESTAMP, created)
-            or not job["started_at"] <= created <= job["completed_at"]):
+    try:
+        created = parse_timestamp(row.get("created_at"))
+        started = parse_timestamp(job.get("started_at"))
+        completed = parse_timestamp(job.get("completed_at"))
+    except ValueError:
+        created = started = completed = None
+    if created is None or not started <= created <= completed:
         raise ValueError(f"source artifact {wanted} was not uploaded while attempt {attempt} ran its job")
     return row
 

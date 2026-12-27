@@ -168,6 +168,63 @@
       "commit": "554628821c3448319d7d4ae48db170b8c63e1aaf",
       "sha256": "5b84e0e212ccc7b03ace681760a65a66fe2481a5f54df65154cfc8f0cbb87148",
       "surface": "native mesh decoding (VELLUM_ENABLE_DRACO, default OFF for a plain configure, ON in the SDK build, so the published SDK carries it; needs VELLUM_ENABLE_MIRROR); the source archive is fetched by URL and SHA-256 by cmake/VellumDraco.cmake, built whole as a position-independent static library (transcoder, tools and tests off) with only the decoder objects linked into vellum-skia-dawn-provider, where framework/core/render/src/draco_decoder.cpp turns vellum::render::decode_draco from the stub into a decoder; its ans.h says it is based on libvpx's ans.h (BSD-licensed; the file carries only Draco's Apache header); bytes not mirrored"
+    },
+    {
+      "name": "CHOC",
+      "version": "pulp-webview-dnd-poc2",
+      "license": "ISC",
+      "source": "https://github.com/danielraffel/choc",
+      "commit": "b586f33d1c9e8bee98c2b420a5b20bf525c3c7be",
+      "surface": "web/view: containers and JSON headers, compiled into the View library for browsers",
+      "required_by": ["Vellum::WebView", "Vellum::MirrorFoundation", "Vellum::MirrorState_core", "Vellum::MirrorView_core", "Vellum::MirrorDesign_import", "Vellum::MirrorView_script"]
+    },
+    {
+      "name": "Yoga",
+      "version": "v3.2.1",
+      "license": "MIT",
+      "source": "https://github.com/facebook/yoga",
+      "commit": "042f5013152eb81c1552dec945b88f7b95ca350f",
+      "surface": "web/view: layout library",
+      "required_by": ["Vellum::WebView", "Vellum::MirrorView_core"]
+    },
+    {
+      "name": "NanoSVG",
+      "version": "vendored snapshot",
+      "license": "zlib",
+      "source": "https://github.com/memononen/nanosvg",
+      "surface": "web/view: SVG parser compiled into the View library for browsers; bytes under framework/external/nanosvg",
+      "required_by": ["Vellum::WebView", "Vellum::MirrorCanvas"]
+    },
+    {
+      "name": "FreeType in Skia for browsers",
+      "version": "2.15.0",
+      "license": "FTL",
+      "source": "https://chromium.googlesource.com/chromium/src/third_party/freetype2.git",
+      "commit": "d68990db70d9066096c2a6af805af631a6af9ab2",
+      "surface": "web/view: libfreetype2.* members of the wasm32 libskia.a; revision from DEPS of Skia 140960a2cd66c39054175e602f777a818bc24432"
+    },
+    {
+      "name": "Brotli in Skia for browsers",
+      "license": "MIT",
+      "source": "https://skia.googlesource.com/external/github.com/google/brotli.git",
+      "commit": "6d03dfbedda1615c4cba1211f8d81735575209c8",
+      "surface": "web/view: libbrotli.* members of the wasm32 libskia.a; revision from DEPS of Skia 140960a2cd66c39054175e602f777a818bc24432"
+    },
+    {
+      "name": "Emscripten",
+      "version": "7.0.0",
+      "license": "MIT OR NCSA",
+      "source": "https://github.com/emscripten-core/emscripten",
+      "commit": "777e6e5db7b4990bcaeb1b9998ed642cc84e6629",
+      "surface": "web/vellum_web_core: JavaScript and WebAssembly runtime"
+    },
+    {
+      "name": "musl",
+      "version": "1.2.6",
+      "license": "MIT",
+      "source": "https://github.com/emscripten-core/emscripten/tree/7.0.0/system/lib/libc/musl",
+      "commit": "777e6e5db7b4990bcaeb1b9998ed642cc84e6629",
+      "surface": "web/vellum_web_core: C library, at Emscripten's revision"
     }
   ],
   "runtime_toolchain_dependencies": {
@@ -400,9 +457,7 @@
         "Archive membership proves packaged object code, not that every member is retained by the static linker's dead-code selection in a particular provider or frontend binary."
       ]
     },
-    "not_yet_required_by_the_active_slice": [
-      "Yoga"
-    ],
+    "not_yet_required_by_the_active_slice": [],
     "developer_supplied_prerequisites": [
       "CMake >= 3.24",
       "C++20 compiler",

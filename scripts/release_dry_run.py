@@ -412,12 +412,27 @@ def stale_validations(desktop: dict | None, finalizer: dict, rows: list[dict],
         return []
     import sdk_release_matrix as sdk  # noqa: PLC0415
 
-    step = PRODUCER_STEP.format(desktop["id"], desktop["run_attempt"])
     names = {f"{VALIDATE_JOB}{platform})" for platform in sdk.DESKTOP_RELEASE_LEGS} & set(required)
-    return [f"{row['name']} did not check the SDK of desktop producer run {desktop['id']} attempt "
-            f"{desktop['run_attempt']}; re-run all jobs of {finalizer['html_url']}"
-            for row in rows if row["name"] in names and not any(
-                found["name"] == step and found.get("conclusion") == "success" for found in row.get("steps") or [])]
+    expected = (desktop["id"], desktop["run_attempt"], "success")
+    found = []
+    for row in rows:
+        if row["name"] not in names:
+            continue
+        markers = []
+        for step in row.get("steps") or []:
+            name = step.get("name")
+            if not isinstance(name, str) or not name.startswith("SDK of producer run "):
+                continue
+            match = re.fullmatch(r"SDK of producer run ([1-9][0-9]*) attempt ([1-9][0-9]*)", name)
+            if match is None:
+                markers.append(None)
+            else:
+                markers.append((int(match[1]), int(match[2]), step.get("conclusion")))
+        if markers != [expected]:
+            found.append(f"{row['name']} did not check the SDK of desktop producer run {desktop['id']} attempt "
+                         f"{desktop['run_attempt']}: {finalizer['html_url']}. To start a new dry run, re-run all jobs "
+                         "of the Sign the release tag run")
+    return found
 
 
 def judge(tag: str, runs: list[dict], required: dict[str, tuple[str, ...]],
