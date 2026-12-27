@@ -18,7 +18,8 @@
       },
       "toolchain_manifest": {
         "name": "skia-build-wasm-wasm32-gpu-release.emsdk-toolchain.sha256-01d06f0a141119e8e5ee4008cb0dc24cb3939c8264bcaa7dc257d72b47ebf612.json",
-        "sha256": "01d06f0a141119e8e5ee4008cb0dc24cb3939c8264bcaa7dc257d72b47ebf612"
+        "sha256": "01d06f0a141119e8e5ee4008cb0dc24cb3939c8264bcaa7dc257d72b47ebf612",
+        "emscripten_version": "6.0.2"
       },
       "configuration": "Release",
       "archive_root": "build/wasm-wasm32-gpu/lib/Release",
@@ -36,7 +37,8 @@
       },
       "toolchain_manifest": {
         "name": "skia-build-wasm-wasm32-gpu-simd-release.emsdk-toolchain.sha256-01d06f0a141119e8e5ee4008cb0dc24cb3939c8264bcaa7dc257d72b47ebf612.json",
-        "sha256": "01d06f0a141119e8e5ee4008cb0dc24cb3939c8264bcaa7dc257d72b47ebf612"
+        "sha256": "01d06f0a141119e8e5ee4008cb0dc24cb3939c8264bcaa7dc257d72b47ebf612",
+        "emscripten_version": "6.0.2"
       },
       "configuration": "Release",
       "archive_root": "build/wasm-wasm32-gpu-simd/lib/Release",

@@ -209,6 +209,8 @@
       "vellum.legacy-config-caller",
       "vellum.limits-drift",
       "vellum.limits-production-drift",
+      "vellum.linux-unique-symbols",
+      "vellum.linux-unique-symbols-control",
       "vellum.mirror-export-targets",
       "vellum.mirror-export-unit",
       "vellum.mirror-js-bytecode-collision",
@@ -306,6 +308,7 @@
       "vellum.vector-asset",
       "vellum.web.backdrop-backend",
       "vellum.web.backend-capability",
+      "vellum.web.bench-unit",
       "vellum.web.browser-process-cleanup",
       "vellum.web.browser-proof-wait",
       "vellum.web.canvas-shell-lowering",
@@ -515,7 +518,8 @@
       "vellum.web.superconvolver-view",
       "vellum.web.superconvolver-view-move-control",
       "vellum.web.superconvolver-view-swap-control",
-      "vellum.web.text-ime-accessibility"
+      "vellum.web.text-ime-accessibility",
+      "vellum.web.vector-canvas-core-oracle"
     ]
   },
   "cheap-lane-extra": [
@@ -1284,6 +1288,12 @@
     ],
     "vellum.web.text-ime-accessibility": [
       "web/tests/run_text_semantics_browser.py"
+    ],
+    "vellum.web.vector-canvas-core-oracle": [
+      "fixtures/vector-assets/**",
+      "web/session/**",
+      "web/shell/**",
+      "web/tests/run_vector_canvas_oracle.py"
     ],
     "vellum.web.vector-canvas-oracle": [
       "graphics/tests/support/scene_capture_harness.hpp",
