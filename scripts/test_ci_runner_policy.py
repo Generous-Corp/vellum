@@ -7031,7 +7031,7 @@ class WebLinuxTests(unittest.TestCase):
     def setUp(self) -> None:
         self.text = (WORKFLOWS / "web-linux.yml").read_text(encoding="utf-8")
         self.gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
-        self.inputs = self.text.split("  WEB_INPUTS: >-\n", 1)[1].split("\n\n", 1)[0].split()
+        self.inputs = self.text.split("\n  WEB_INPUTS: ", 1)[1].split("\n", 1)[0].split()
         sys.path.insert(0, str(ROOT / "scripts"))
 
     def test_it_runs_the_mac_jobs_own_steps_and_browser(self) -> None:
