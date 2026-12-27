@@ -225,6 +225,9 @@ class MirrorPlatformTargetTests(unittest.TestCase):
                 self.assertIn("Vellum::SkiaDawnProvider",
                               props[("vellum-mirror-canvas", "INTERFACE_LINK_LIBRARIES")])
                 self.assertIn("vellum-v8", props[("vellum-skia-dawn-provider", "LINK_LIBRARIES")])
+                foundation = props[("vellum-mirror-foundation", "LINK_LIBRARIES")].split(";")
+                self.assertNotIn("android", foundation)
+                self.assertNotIn("log", foundation)
 
     def test_windows_generates_win32_host_and_dll_provider(self) -> None:
         for processor in ("AMD64", "ARM64"):
@@ -289,6 +292,9 @@ class MirrorPlatformTargetTests(unittest.TestCase):
                 self.assertNotIn("gpu_plugin_editor_host_win.cpp", sources)
                 self.assertIn("Vellum::SkiaDawnProvider",
                               props[("vellum-mirror-canvas", "INTERFACE_LINK_LIBRARIES")])
+                foundation = props[("vellum-mirror-foundation", "LINK_LIBRARIES")].split(";")
+                self.assertIn("android", foundation)
+                self.assertIn("log", foundation)
 
     def runtime_images_as_installed(self, props, target: str) -> dict[str, str]:
         """The manifest the module generated, read by the installer that ships with it."""
