@@ -320,6 +320,11 @@ public:
         if (captured && pointer_.button() != MouseButton::none) {
             owns_capture_ = true;
             SetCapture(hwnd_);
+            // The window that had the capture hears of it before SetCapture
+            // returns, and may close or detach this editor.
+            if (!*alive) return;
+            if (!owns_capture_ && GetCapture() == hwnd_) ReleaseCapture();
+            if (!is_attached()) return;
         }
         show_input();
     }

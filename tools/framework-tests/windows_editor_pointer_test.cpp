@@ -12,6 +12,7 @@
 #include <vellum/view/view.hpp>
 
 #include <cmath>
+#include <functional>
 #include <memory>
 #include <stdexcept>
 #include <utility>
@@ -374,6 +375,61 @@ FRAMEWORK_TEST(a_click_may_close_the_editor) {
     e.click(120, 70);
     CHECK(clicks == 1);
     CHECK(!IsWindow(e.child));
+}
+
+// A window of the host application that acts when the capture is taken from it.
+struct CaptureOwner {
+    explicit CaptureOwner(std::function<void()> on_loss) {
+        hook() = std::move(on_loss);
+        window = CreateWindowExW(0, L"STATIC", L"capture owner", WS_POPUP, 0, 0, 10, 10, nullptr,
+                                 nullptr, GetModuleHandleW(nullptr), nullptr);
+        SetWindowLongPtrW(window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&proc));
+        SetCapture(window);
+    }
+    ~CaptureOwner() {
+        hook() = nullptr;
+        DestroyWindow(window);
+    }
+    static std::function<void()>& hook() {
+        static std::function<void()> value;
+        return value;
+    }
+    static LRESULT CALLBACK proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+        if (message == WM_CAPTURECHANGED)
+            if (const auto act = std::exchange(hook(), nullptr)) act();
+        return DefWindowProcW(hwnd, message, wparam, lparam);
+    }
+    HWND window = nullptr;
+};
+
+FRAMEWORK_TEST(the_window_that_loses_the_capture_may_detach_the_editor) {
+    Editor e(1.0f);
+    e.pad->set_cursor(View::CursorStyle::text);
+    int losses = 0;
+    const CaptureOwner owner([&] {
+        ++losses;
+        e.host->detach();
+        SetCursor(system_cursor(IDC_WAIT));
+    });
+    e.send(WM_LBUTTONDOWN, MK_LBUTTON, 120, 70);
+    CHECK(losses == 1);
+    CHECK(e.pad->cancels == 1);
+    CHECK(GetCapture() != e.child);
+    // A detached editor shows nothing for the press any more.
+    CHECK(GetCursor() == system_cursor(IDC_WAIT));
+}
+
+FRAMEWORK_TEST(the_window_that_loses_the_capture_may_close_the_editor) {
+    Editor e(1.0f);
+    int losses = 0;
+    const CaptureOwner owner([&] {
+        ++losses;
+        e.host.reset();
+    });
+    e.send(WM_LBUTTONDOWN, MK_LBUTTON, 120, 70);
+    CHECK(losses == 1);
+    CHECK(!IsWindow(e.child));
+    CHECK(GetCapture() != e.child);
 }
 
 FRAMEWORK_TEST(an_exception_from_a_control_ends_only_its_press) {
