@@ -124,7 +124,7 @@ class SdkArtifactTests(unittest.TestCase):
         module = runpy.run_path(str(REPO / "scripts/install_core.py"))
         self.assertEqual(module["runtime_images"](None, "darwin-arm64")["provider"],
                          "lib/libvellum-skia-dawn-provider.dylib")
-        for target in ("linux-x64", "windows-x64"):
+        for target in ("linux-x64", "windows-x64", "android-arm64-v8a", "android-x86_64"):
             with self.subTest(target=target), \
                     self.assertRaisesRegex(module["InstallError"], "must carry its runtime image manifest"):
                 module["runtime_images"](None, target)
