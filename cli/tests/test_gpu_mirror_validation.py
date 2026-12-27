@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -114,10 +115,10 @@ class GpuMirrorValidation(unittest.TestCase):
                 # The Linux SDK carries the GPU adapter probe; Windows has none yet.
                 self.assertEqual(toolchain.mentions("diagnose-gpu"), target.startswith("linux-"))
                 self.assertEqual("installed_diagnose_gpu" in evidence["checks"], target.startswith("linux-"))
-                # No shell installer, no activation, no macOS image or probe.
+                # No shell installer, no activation, no macOS image.
                 self.assertFalse(toolchain.mentions("install.sh"))
                 self.assertFalse(toolchain.mentions(".dylib"))
-                self.assertFalse(toolchain.mentions("test_dawn_provider_topology.py"))
+                self.assertEqual(toolchain.mentions("test_dawn_provider_topology.py"), target.startswith("linux-"))
                 proof = next(command for command in toolchain.commands if "--consumer-build" in command)
                 self.assertEqual(proof[proof.index("--target") + 1], target)
                 # The consumer finds the runtime images where the manifest puts them.
@@ -261,23 +262,31 @@ class GpuMirrorValidation(unittest.TestCase):
         with self.assertRaisesRegex(consumer["ValidationError"], "targets.macos.commands.build"):
             consumer["validate_gpu_mirror_sdk"]({"claims": claims}, Path("unused"), Path("unused"))
 
-    def test_the_darwin_topology_probe_keeps_its_gpu_dylib(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            sdk = root / "sdk"
-            for relative, data in MIRROR_FILES.items():
-                path = sdk / relative.removeprefix("sdk/")
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(data)
-            consumer = runpy.run_path(str(CONSUMER))
-            toolchain = FakeToolchain()
-            toolchain.install(consumer["validate_installed_mirror"].__globals__)
-            consumer["validate_installed_mirror"](sdk, root, "darwin-arm64")
-            probe = next(command for command in toolchain.commands
-                         if any(item.endswith("test_dawn_provider_topology.py") for item in command))
-            self.assertEqual(probe[3:], [str(sdk / "lib/libvellum-gpu.dylib"),
-                                         str(sdk / "lib/libvellum-skia-dawn-provider.dylib"),
-                                         str(sdk / "mirror/lib/libvellum-mirror-canvas.dylib")])
+    def test_the_topology_probe_reads_the_images_of_its_system(self):
+        for target, images in {
+            "darwin-arm64": ("lib/libvellum-gpu.dylib", "lib/libvellum-skia-dawn-provider.dylib",
+                             "mirror/lib/libvellum-mirror-canvas.dylib"),
+            "linux-x64": ("lib/libvellum-gpu.so", LAYOUTS["linux-x64"][0],
+                          LAYOUTS["linux-x64"][1].format("canvas")),
+        }.items():
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                (root / "archive").mkdir()
+                if target == "linux-x64":
+                    with tarfile.open(gpu_archive(root / "archive", target, files=MIRROR_FILES)) as archive:
+                        archive.extractall(root, filter="data")
+                sdk = root / "sdk"
+                for relative, data in MIRROR_FILES.items():
+                    path = sdk / relative.removeprefix("sdk/")
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(data)
+                consumer = runpy.run_path(str(CONSUMER))
+                toolchain = FakeToolchain()
+                toolchain.install(consumer["validate_installed_mirror"].__globals__)
+                consumer["validate_installed_mirror"](sdk, root, target)
+                probe = next(command for command in toolchain.commands
+                             if any(item.endswith("test_dawn_provider_topology.py") for item in command))
+                self.assertEqual(probe[3:], [str(sdk / image) for image in images])
 
 
 @unittest.skipUnless(sys.platform == "darwin" and all(shutil.which(tool) for tool in ("clang", "lipo", "dyld_info")),
@@ -320,6 +329,84 @@ class DarwinTopologyProbe(unittest.TestCase):
                 result = self.probe(arch)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(f"gpu.dylib ({arch}) has incorrect dawn::native::GetProcs ownership", result.stderr)
+
+
+class ElfTopologyProbe(unittest.TestCase):
+    """The probe's ELF rules, on made-up symbol tables."""
+
+    def setUp(self):
+        path = REPO / "graphics/tests/test_dawn_provider_topology.py"
+        spec = importlib.util.spec_from_file_location("dawn_provider_topology", path)
+        self.probe = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.probe)
+
+    def duplicates(self, *slots: tuple[str, str]) -> list[str]:
+        rows = "\n".join(f"{number:016x}  0000000100000401 {kind} 0000000000000000 {name} + 0"
+                         for number, (kind, name) in enumerate(slots))
+        with (
+            mock.patch.object(self.probe, "run_text", return_value="Relocation section '.rela.dyn'\n" + rows),
+            mock.patch.object(self.probe, "elf_imports", return_value=["cos", "puts"]),
+        ):
+            return self.probe.elf_duplicate_got_binds(Path("provider.so"))
+
+    def test_an_import_that_is_called_and_has_its_address_taken_is_no_duplicate(self):
+        # The real ARM64 provider binds cos@GLIBC_2.17 and 33 other imports this way.
+        for arch in ("R_AARCH64_", "R_X86_64_"):
+            self.assertEqual(self.duplicates((arch + "GLOB_DAT", "cos@GLIBC_2.17"),
+                                             (arch + "JUMP_SLOT", "cos@GLIBC_2.17"),
+                                             (arch + "RELATIVE", "0")), [])
+
+    def test_two_slots_of_one_kind_are_a_duplicate(self):
+        for kind in ("R_AARCH64_GLOB_DAT", "R_AARCH64_JUMP_SLOT", "R_X86_64_GLOB_DAT", "R_X86_64_JUMP_SLO"):
+            self.assertEqual(self.duplicates((kind, "cos@V1"), (kind, "puts"), (kind, "cos@V1")), [f"{kind} cos"])
+
+    def test_stripped_non_provider_is_rejected_before_ownership_checks(self):
+        host, gpu, provider = map(Path, ("host.so", "gpu.so", "provider.so"))
+        with mock.patch.object(
+            self.probe,
+            "has_symbol_table",
+            side_effect=lambda path: path != host,
+        ):
+            with self.assertRaisesRegex(SystemExit, "host.so has no full symbol table"):
+                self.probe.elf_main(host, gpu, provider, [])
+
+    def test_stripped_provider_still_rejects_exact_symbols_in_other_images(self):
+        host, gpu, provider = map(Path, ("host.so", "gpu.so", "provider.so"))
+        definitions = {
+            host: {"dawnProcSetProcs"},
+            gpu: set(),
+            provider: set(),
+        }
+        with (
+            mock.patch.object(self.probe, "has_symbol_table", side_effect=lambda path: path != provider),
+            mock.patch.object(self.probe, "elf_defined_symbols", side_effect=lambda path, **_: definitions[path]),
+            mock.patch.object(self.probe, "elf_imports", return_value=["imported_symbol"]),
+            mock.patch.object(self.probe, "elf_duplicate_got_binds", return_value=[]),
+        ):
+            with self.assertRaisesRegex(SystemExit, "host.so defines a second dawnProcSetProcs"):
+                self.probe.elf_main(host, gpu, provider, [])
+
+    def test_unrelated_get_procs_symbol_does_not_prove_dawn_ownership(self):
+        host, gpu, provider = map(Path, ("host.so", "gpu.so", "provider.so"))
+        definitions = {
+            host: set(),
+            gpu: set(),
+            provider: {
+                "dawnProcSetProcs",
+                "dawnProcGetVersion",
+                "_ZN6SkFont7setSizeEf",
+                "SomeOtherGetProcs",
+                "register_dawn_bootstrap",
+            },
+        }
+        with (
+            mock.patch.object(self.probe, "has_symbol_table", return_value=True),
+            mock.patch.object(self.probe, "elf_defined_symbols", side_effect=lambda path, **_: definitions[path]),
+            mock.patch.object(self.probe, "elf_imports", return_value=["imported_symbol"]),
+            mock.patch.object(self.probe, "elf_duplicate_got_binds", return_value=[]),
+        ):
+            with self.assertRaisesRegex(SystemExit, "provider.so has incorrect dawn::native::GetProcs ownership"):
+                self.probe.elf_main(host, gpu, provider, [])
 
 
 class GpuMirrorReleaseReceipt(unittest.TestCase):
