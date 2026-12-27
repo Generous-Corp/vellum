@@ -70,6 +70,7 @@ def is_digest(value: object) -> bool:
     """A SHA-256 string; a JSON number of 64 digits is not one."""
     return isinstance(value, str) and HEX_64.fullmatch(value) is not None
 HEX_40 = re.compile(r"(?:[0-9a-f]{64}|[0-9a-f]{40})")
+EMSDK_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 ATTESTED = re.compile(r"chrome/m[0-9]+-attested\.[0-9]+")
 BUILD_WORKFLOW = ".github/workflows/build-skia.yml"
 # The skia-builder asset each lock key is published as. A row naming another
@@ -157,6 +158,8 @@ def check_evidence_record(key: str, record: object, problems: list[str]) -> None
         if not isinstance(toolchain, dict) or not is_digest(toolchain.get("sha256")) \
                 or toolchain.get("name") != f"{stem}.emsdk-toolchain.sha256-{toolchain.get('sha256')}.json":
             problems.append(f"{label} emsdk toolchain manifest name does not carry its own digest")
+        elif not EMSDK_VERSION.fullmatch(str(toolchain.get("emscripten_version"))):
+            problems.append(f"{label} emsdk toolchain version is missing or malformed")
     elif "toolchain_manifest" in record and key not in WASM_PLATFORMS:
         problems.append(f"{label} must not declare an emsdk toolchain manifest")
     if record.get("configuration") != "Release":
@@ -389,6 +392,8 @@ def derive(repository: str, release: str, fetcher: Fetcher,
                 if not isinstance(toolchain_name_value, str) or not toolchain_name_value.startswith("emsdk-"):
                     raise ValueError
                 emscripten_version = toolchain_name_value.removeprefix("emsdk-")
+                if not EMSDK_VERSION.fullmatch(emscripten_version):
+                    raise ValueError
             except (ValueError, KeyError, TypeError, json.JSONDecodeError) as error:
                 raise DeriveError(f"{toolchain_name}: missing emsdk toolchain version") from error
             toolchain_record = {"name": toolchain_name, "sha256": toolchain_digest,
