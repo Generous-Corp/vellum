@@ -345,12 +345,15 @@ class StepHarness(unittest.TestCase):
         return self.git("rev-parse", "HEAD")
 
     def run_step(self, name: str, sha: str, event: str = "pull_request", queue_base: str = "",
-                 origin_main: str | None = None):
+                 origin_main: str | None = None, base_ref: str = "main"):
         """Run one step. ``origin_main`` sets refs/remotes/origin/main (None leaves it
         unset); ``queue_base`` is the event's base, which no step may read."""
         if origin_main is None:
-            subprocess.run(["git", "-C", str(self.root), "update-ref", "-d", "refs/remotes/origin/main"],
-                           capture_output=True)
+            if event == "pull_request":
+                self.git("update-ref", "refs/remotes/origin/main", self.git("rev-parse", f"{sha}^1"))
+            else:
+                subprocess.run(["git", "-C", str(self.root), "update-ref", "-d", "refs/remotes/origin/main"],
+                               capture_output=True)
         else:
             self.git("update-ref", "refs/remotes/origin/main", origin_main)
         temp = Path(self.directory.name) / f"runner-{name[:8]}"
@@ -360,7 +363,7 @@ class StepHarness(unittest.TestCase):
         result = subprocess.run(
             ["bash", "-e", "-c", step_script(self.text, name)],
             cwd=self.root, capture_output=True, text=True,
-            env=dict(os.environ, GITHUB_SHA=sha, GITHUB_OUTPUT=str(output),
+            env=dict(os.environ, GITHUB_SHA=sha, BASE_REF=base_ref, GITHUB_OUTPUT=str(output),
                      GITHUB_EVENT_NAME=event, RUNNER_TEMP=str(temp), QUEUE_BASE=queue_base,
                      PR_GATING=self.gating),
         )
@@ -464,6 +467,23 @@ class MacDeferralTests(StepHarness):
 
 
 class WorkflowStepTests(StepHarness):
+    def test_pr_classifier_does_not_trust_a_stacked_base(self) -> None:
+        if type(self) is not WorkflowStepTests:
+            self.skipTest("the negative control targets the GPU workflow")
+        main = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "-b", "stacked-base")
+        self.write("scripts/classify_gpu_proof.py", 'print("not-required")\n')
+        self.commit("untrusted stacked classifier")
+        self.git("checkout", "-q", "-b", "stacked-head")
+        self.write(CURSOR, '{"stacked": true}\n')
+        self.commit("stacked pull request")
+        self.git("checkout", "-q", "stacked-base")
+        self.git("merge", "-q", "--no-ff", "-m", "merge stacked pull request", "stacked-head")
+        sha = self.git("rev-parse", "HEAD")
+        result, output = self.run_step(CLASSIFY_STEP, sha, origin_main=main, base_ref="stacked-base")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(output, "")
+
     def test_evidence_only_change_is_unaffected_and_the_guard_agrees(self) -> None:
         sha = self.merge({CURSOR: '{"v": 2}\n', EVENT: "{}\n"})
         result, output = self.run_step(CLASSIFY_STEP, sha)
@@ -657,6 +677,8 @@ class CheapLaneStepTests(StepHarness):
                   event: str = "pull_request", classifier_flag: bool = True):
         temp = Path(self.directory.name) / "depth"
         temp.mkdir(exist_ok=True)
+        if event == "pull_request":
+            self.git("update-ref", "refs/remotes/origin/main", self.git("rev-parse", f"{sha}^1"))
         output = temp / "github_output"
         output.write_text("")
         bin_dir = temp / "bin"
@@ -671,6 +693,7 @@ class CheapLaneStepTests(StepHarness):
             env=dict(os.environ, GITHUB_SHA=sha, GITHUB_OUTPUT=str(output), GITHUB_EVENT_NAME=event,
                      GITHUB_REPOSITORY="o/r", RUNNER_TEMP=str(temp), PR_NUMBER="7", GH_TOKEN="x",
                      PAYLOAD_LABELS=payload, PROOF_MODE=mode, PR_GATING=self.gating,
+                     BASE_REF="main",
                      PATH=f"{bin_dir}:{os.environ['PATH']}"),
         )
         return result, output.read_text()

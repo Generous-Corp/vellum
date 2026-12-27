@@ -88,11 +88,20 @@ class RetryTests(unittest.TestCase):
         self.assertTrue(outcome.startswith("declined: no failed job"), outcome)
         self.assertEqual(posted, [])
 
-    def test_a_deferred_pull_request_run_is_not_a_failed_gpu_proof(self) -> None:
+    def test_a_deferred_pull_request_retries_infrastructure_failures(self) -> None:
         jobs = [{"id": 1, "name": "gpu-macos-arm64", "conclusion": "failure", "steps": [
             {"name": "Report deferred Mac proof", "conclusion": "success"},
         ]}]
         self.assertEqual(self.attempt(run(event="pull_request"), jobs, {"1": NETWORK}),
+                         ("retried: 1 failed job(s) failed on infrastructure",
+                          [f"repos/{REPO}/actions/runs/9/rerun-failed-jobs"]))
+
+    def test_a_deferred_pull_request_still_declines_a_real_failure(self) -> None:
+        jobs = [{"id": 1, "name": "gpu-macos-arm64", "conclusion": "failure", "steps": [
+            {"name": "Report deferred Mac proof", "conclusion": "success"},
+            {"name": "Run native", "conclusion": "failure"},
+        ]}]
+        self.assertEqual(self.attempt(run(event="pull_request"), jobs, {"1": REAL}),
                          ("declined: the pull request deferred Mac proof to the queue", []))
 
     def test_an_unreadable_log_is_not_evidence(self) -> None:
@@ -170,6 +179,28 @@ class AlarmTests(unittest.TestCase):
         queue["run_started_at"] = "2026-12-27T02:30:00Z"
         replies[f"repos/{REPO}/actions/runs/3/attempts/2/jobs?per_page=100"] = {"jobs": []}
         self.assertFalse(guard.deferred_pr_for_group(replies.__getitem__, REPO, queue))
+
+    def test_deferred_alarm_reads_an_earlier_attempt_under_the_same_run_id(self) -> None:
+        head, group = "a" * 40, "b" * 40
+        queue = dict(queue_run(1, "failure"), head_sha=group, run_started_at="2026-12-27T01:30:00Z")
+        current = {"id": 2, "run_attempt": 2, "path": guard.WORKFLOW_PATH, "head_sha": head,
+                   "event": "pull_request", "head_repository": {"full_name": REPO},
+                   "conclusion": "success", "run_started_at": "2026-12-27T02:00:00Z"}
+        replies = {
+            f"repos/{REPO}/git/commits/{group}": {"parents": [{"sha": "c" * 40}, {"sha": head}]},
+            f"repos/{REPO}/actions/workflows/{guard.WORKFLOW_FILE}/runs"
+            f"?event=pull_request&head_sha={head}&per_page=100": {"workflow_runs": [current]},
+            f"repos/{REPO}/actions/runs/2/attempts?per_page=100": [
+                {"id": 2, "run_attempt": 1, "run_started_at": "2026-12-27T01:00:00Z"},
+                current,
+            ],
+            f"repos/{REPO}/actions/runs/2/attempts/1/jobs?per_page=100": {"jobs": [
+                {"name": "gpu-macos-arm64", "steps": [
+                    {"name": "Report deferred Mac proof", "conclusion": "success"},
+                ]},
+            ]},
+        }
+        self.assertTrue(guard.deferred_pr_for_group(replies.__getitem__, REPO, queue))
 
     def test_more_than_one_ejection_a_day_alarms(self) -> None:
         queue = [queue_run(n, "success") for n in range(1, 40)]

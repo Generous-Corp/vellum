@@ -295,6 +295,7 @@ DECIDE_SKELETON = """\
         shell: bash
         env:
           MAC_SKIP: ${{ vars.VELLUM_PR_MAC_SKIP }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
 """ + COPIED_RUN + """
       - name: Reuse an identical-tree proof
         id: reuse
@@ -3497,7 +3498,7 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertNotIn("        if: ", checkout)
         self.assertIn("persist-credentials: false", checkout)
         self.assertIn('base="$GITHUB_SHA^1"', audit)
-        self.assertIn("scripts/timing_tests.py check", audit)
+        self.assertIn('"$RUNNER_TEMP/base-timing-tests.py" check', audit)
         self.assertNotIn("continue-on-error", audit)
 
     def test_each_stress_step_runs_before_a_deferred_change_lands(self) -> None:

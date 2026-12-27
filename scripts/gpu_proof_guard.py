@@ -144,8 +144,7 @@ def retry(*, repository: str, run_id: int, api: Api, text: Text, post: Post) -> 
     if run.get("run_attempt") != 1:
         return "declined: a retry was already used"
     jobs = api(f"repos/{repository}/actions/runs/{run_id}/jobs?per_page=100").get("jobs", [])
-    if run.get("event") == "pull_request" and reported_no_mac(jobs):
-        return "declined: the pull request deferred Mac proof to the queue"
+    deferred = run.get("event") == "pull_request" and reported_no_mac(jobs)
     # Only the proof jobs: a failed helper (decide is continue-on-error and
     # changes nothing a proof concludes) must not decline the one retry.
     failed = [job for job in jobs if job.get("conclusion") == "failure" and job.get("name") in PROOF_JOBS]
@@ -157,6 +156,8 @@ def retry(*, repository: str, run_id: int, api: Api, text: Text, post: Post) -> 
         except Exception as error:  # an unreadable log is never evidence of infrastructure
             return f"declined: the log of {job.get('name')} is unreadable ({error})"
         if not is_infrastructure_failure(job, log):
+            if deferred:
+                return "declined: the pull request deferred Mac proof to the queue"
             return f"declined: {job.get('name')} failed on the change, not on infrastructure"
     post(f"repos/{repository}/actions/runs/{run_id}/rerun-failed-jobs", None)
     return f"retried: {len(failed)} failed job(s) failed on infrastructure"
@@ -206,7 +207,7 @@ def deferred_pr_for_group(api: Api, repository: str, queue_run: dict[str, Any]) 
                f"?event=pull_request&head_sha={head}&per_page=100").get("workflow_runs", [])
     if not isinstance(runs, list) or not all(isinstance(run, dict) for run in runs):
         return False
-    matching = []
+    candidates: list[tuple[datetime, int, int]] = []
     for run in runs:
         if (run.get("event") != "pull_request" or run.get("head_sha") != head
                 or run.get("path") != WORKFLOW_PATH
@@ -219,16 +220,46 @@ def deferred_pr_for_group(api: Api, repository: str, queue_run: dict[str, Any]) 
             parsed = datetime.strptime(started, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
         except ValueError:
             continue
-        if parsed > queue_time:
+        run_id, attempt = run.get("id"), run.get("run_attempt")
+        if type(run_id) is not int or run_id < 1 or type(attempt) is not int or attempt < 1:
             continue
-        matching.append((parsed, run))
-    if not matching:
+        if parsed <= queue_time:
+            candidates.append((parsed, run_id, attempt))
+        # GitHub's workflow-run listing exposes only the latest attempt. When
+        # that attempt started after the queue, inspect the immutable attempt
+        # records so an earlier deferred attempt is not lost under the same ID.
+        if parsed > queue_time or attempt > 1:
+            try:
+                listed = api(f"repos/{repository}/actions/runs/{run_id}/attempts?per_page=100")
+            except Exception:
+                listed = []
+            attempts = listed if isinstance(listed, list) else listed.get("workflow_runs", [])
+            if isinstance(attempts, list):
+                for record in attempts:
+                    if not isinstance(record, dict) or record.get("id") != run_id:
+                        continue
+                    number = record.get("run_attempt")
+                    started_value = record.get("run_started_at")
+                    if type(number) is not int or number < 1 or not isinstance(started_value, str):
+                        continue
+                    try:
+                        started_at = datetime.strptime(started_value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+                    except ValueError:
+                        continue
+                    if started_at <= queue_time:
+                        candidates.append((started_at, run_id, number))
+    if not candidates:
         return False
-    run = max(matching, key=lambda item: item[0])[1]
-    run_id, attempt = run.get("id"), run.get("run_attempt")
-    if type(run_id) is not int or run_id < 1 or type(attempt) is not int or attempt < 1:
+    latest: dict[int, tuple[datetime, int, int]] = {}
+    for candidate in candidates:
+        _, run_id, _ = candidate
+        if run_id not in latest or candidate > latest[run_id]:
+            latest[run_id] = candidate
+    _, run_id, attempt = max(latest.values())
+    try:
+        jobs = api(f"repos/{repository}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100").get("jobs", [])
+    except Exception:
         return False
-    jobs = api(f"repos/{repository}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100").get("jobs", [])
     return reported_no_mac(jobs)
 
 
