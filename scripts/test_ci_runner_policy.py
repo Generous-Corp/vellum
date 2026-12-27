@@ -88,6 +88,7 @@ EXPECTED_RUNNERS = {
         "ubuntu-24.04-arm",
     ),
     "version-at-land.yml": ("__hosted__", "ubuntu-latest"),
+    "web-linux.yml": ("__hosted__", "ubuntu-24.04"),
     "windows.yml": ("__hosted__", "windows-2022"),
     "workflow-lint.yml": ("__hosted__", "ubuntu-latest"),
 }
@@ -7022,6 +7023,65 @@ class ReviewVerdictProducerTests(unittest.TestCase):
         if shutil.which("ruby") is None:
             self.skipTest("ruby is not installed; the PyYAML path is checked above")
         self.assertEqual(review_verdict_producer_problems(workflow_texts(), allow_pyyaml=False), [])
+
+
+class WebLinuxTests(unittest.TestCase):
+    """The browser payload's Linux job uses the Mac job's tools and runs when an input changes."""
+
+    def setUp(self) -> None:
+        self.text = (WORKFLOWS / "web-linux.yml").read_text(encoding="utf-8")
+        self.gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
+        self.inputs = self.text.split("  WEB_INPUTS: >-\n", 1)[1].split("\n\n", 1)[0].split()
+        sys.path.insert(0, str(ROOT / "scripts"))
+
+    def test_it_runs_the_mac_jobs_own_steps_and_browser(self) -> None:
+        import extract_workflow_step
+        steps = [match["step"] for match in GpuPackageOffslotTests.CALL.finditer(self.text)]
+        self.assertEqual(steps, [
+            "Build the installed TypeScript and JSX Phase 3 fixture",
+            "Install the pinned Emscripten SDK",
+            "Export the pinned Chrome browser path",
+            "Record exact Chrome browser provenance",
+            "Build the source-matched browser payload",
+        ])
+        for step in steps:
+            with self.subTest(step=step):
+                self.assertTrue(extract_workflow_step.step_script(self.gpu, "gpu-macos-arm64", step).strip())
+        browser = re.findall(r"chrome-version: (\S+)", self.text)
+        self.assertEqual(len(browser), 1)
+        self.assertEqual(set(browser), set(re.findall(r"chrome-version: (\S+)", self.gpu)))
+
+    def test_a_pull_request_runs_it_only_when_an_input_changes(self) -> None:
+        import extract_workflow_step
+        script = extract_workflow_step.step_script(
+            self.text, "web-linux", "See whether the change reaches the browser payload")
+        for name in self.inputs:
+            self.assertTrue((ROOT / name).exists(), name)
+        cases = {"docs/guide.md": "", "cli/vellum_browser.py.md": "",
+                 "web/src/web_runtime.cpp": "affected=true\n", "graphics/src/new.cpp": "affected=true\n"}
+        for path, expected in cases.items():
+            with self.subTest(path=path), tempfile.TemporaryDirectory() as temporary:
+                root, output = Path(temporary) / "repo", Path(temporary) / "output"
+                root.mkdir()
+                output.write_text("", encoding="utf-8")
+                git = ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+                subprocess.run([*git, "init", "-q"], check=True)
+                subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "base"], check=True)
+                (root / path).parent.mkdir(parents=True)
+                (root / path).write_text("x", encoding="utf-8")
+                subprocess.run([*git, "add", "-A"], check=True)
+                subprocess.run([*git, "commit", "-q", "-m", "change"], check=True)
+                environment = {**os.environ, "GITHUB_EVENT_NAME": "pull_request", "GITHUB_SHA": "HEAD",
+                               "GITHUB_OUTPUT": str(output), "RUNNER_TEMP": temporary,
+                               "WEB_INPUTS": " ".join(self.inputs)}
+                subprocess.run(["bash", "-c", script], cwd=root, env=environment, check=True, capture_output=True)
+                self.assertEqual(output.read_text(encoding="utf-8"), expected)
+
+    def test_a_skipped_browser_test_fails_the_job(self) -> None:
+        guard = re.search(r"grep -Eq '([^']+)' \"\$log\"", self.text)
+        self.assertIsNotNone(guard)
+        self.assertRegex("104/116 Test #104: vellum.web.editor-session ...***Skipped   0.01 sec", guard.group(1))
+        self.assertNotRegex("104/116 Test #104: vellum.web.editor-session ...   Passed    0.01 sec", guard.group(1))
 
 
 class GpuPackageOffslotTests(unittest.TestCase):
