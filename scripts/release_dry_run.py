@@ -135,6 +135,8 @@ SOURCE_STEP = "Check out the release matrix controls for source run {} attempt {
 # The step that names the signed tag object its run checked. It outlives the
 # dry run's tag, which clean-dry-run deletes.
 TAG_STEP = re.compile(r"Signed tag object ([0-9a-f]{64}|[0-9a-f]{40})")
+# The step of a validation job that names the producer run and attempt whose SDK it checked.
+PRODUCER_STEP = "SDK of producer run {} attempt {}"
 SIGN_JOB = "sign-dry-run-tag"
 # sdk-release.yml's legacy_boundary: the last commit before the Intel job.
 LEGACY_BOUNDARY = "ba6155af35c659356d557b55a5def33d598f64b6"
@@ -397,6 +399,21 @@ def unfinished(run: dict, rows: list[dict], required: tuple[str, ...]) -> tuple[
     return waiting, failed
 
 
+def stale_validations(desktop: dict | None, finalizer: dict, rows: list[dict],
+                      required: tuple[str, ...]) -> list[str]:
+    """The desktop validation jobs that checked an SDK of another attempt than `desktop`'s own."""
+    if desktop is None:
+        return []
+    import sdk_release_matrix as sdk  # noqa: PLC0415
+
+    step = PRODUCER_STEP.format(desktop["id"], desktop["run_attempt"])
+    names = {f"{VALIDATE_JOB}{platform})" for platform in sdk.DESKTOP_RELEASE_LEGS} & set(required)
+    return [f"{row['name']} did not check the SDK of desktop producer run {desktop['id']} attempt "
+            f"{desktop['run_attempt']}; re-run all jobs of {finalizer['html_url']}"
+            for row in rows if row["name"] in names and not any(
+                found["name"] == step and found.get("conclusion") == "success" for found in row.get("steps") or [])]
+
+
 def judge(tag: str, runs: list[dict], required: dict[str, tuple[str, ...]],
           read: Callable[[str, str], list[dict]]) -> tuple[str, str]:
     """`passed`, `failed` or `pending` for one dry run, and the jobs that decided it.
@@ -428,6 +445,11 @@ def judge(tag: str, runs: list[dict], required: dict[str, tuple[str, ...]],
             if finalizer:
                 objects.append(tag_objects(finalizer[1]))
                 found = unfinished(*finalizer, required[FINALIZER_PATH])
+                if not any(found):
+                    import sdk_release_matrix as sdk  # noqa: PLC0415
+                    desktop = max((row for row in runs if row["path"] == sdk.DESKTOP_WORKFLOW
+                                   and sdk.DESKTOP_WORKFLOW in required), key=lambda row: row["id"], default=None)
+                    found = [], stale_validations(desktop, *finalizer, required[FINALIZER_PATH])
             else:
                 found = [f"the SDK finalizer (no run of it names GPU run {run['id']} attempt {run['run_attempt']})"], []
         waiting += found[0]

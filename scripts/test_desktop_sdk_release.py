@@ -87,6 +87,7 @@ class FakeApi(unittest.TestCase):
         self.temp.mkdir()
         self.env = {**os.environ, "PATH": f"{tool.parent}:{os.environ['PATH']}", "RUNNER_TEMP": str(self.temp),
                     "GITHUB_REPOSITORY": REPOSITORY, "RELEASE_TAG": TAG, "SOURCE_COMMIT": SOURCE,
+                    "GITHUB_OUTPUT": str(self.root / "output"),
                     "SOURCE_RUN_ID": str(GPU_RUN), "DESKTOP_RUN_ID": str(RUN), "LEGACY_ONLY": "false"}
 
     def answer(self, endpoint: str, value: object) -> None:
@@ -407,6 +408,8 @@ class Reruns(FakeApi):
     LEGS = {"darwin-x64": ("sdk-intel-release", "Locked macOS GPU proof", GPU_RUN, "vellum-gpu-macos-intel-evidence"),
             "linux-x64": ("sdk-linux-x64-release", "Desktop SDK producer", RUN, "vellum-gpu-linux-x64-evidence")}
 
+    relisted: dict = {}  # What the listing by name says instead.
+
     def job(self, attempt: int, ran_in: int | None = None, **changes) -> dict:
         """The leg's row in `attempt`; a rerun that left it out copies the attempt it ran in."""
         ran = ran_in or attempt
@@ -436,7 +439,7 @@ class Reruns(FakeApi):
         self.answer(f"{endpoint}/artifacts?per_page=100", [{"artifacts": self.rows}, {"artifacts": [{"name": "vellum-x"}]}])
         for row in self.rows:
             self.answer(f"{endpoint}/artifacts?name={row['name']}&per_page=100",
-                        [{"artifacts": [other for other in self.rows if other["name"] == row["name"]]}])
+                        [{"artifacts": [{**other, **self.relisted} for other in self.rows if other["name"] == row["name"]]}])
         rows = [{"platform": "darwin-arm64", "source_artifact": "vellum-gpu-macos-arm64-evidence"},
                 {"platform": self.platform, "source_artifact": self.artifact}]
         done = self.command("download-source", "--platform", self.platform, *extra,
@@ -470,6 +473,24 @@ class Reruns(FakeApi):
                     self.assertEqual((done.returncode, self.taken), (0, expected), done.stderr)
                     identity = json.loads((self.temp / "trusted-source-artifact.json").read_text())
                     self.assertEqual(identity["name"], self.artifact + expected)
+                    self.assertEqual((self.root / "output").read_text().splitlines()[-2:],
+                                     [f"run-id={self.run}", f"run-attempt={len(jobs)}"])
+
+    def test_an_artifact_that_changed_after_its_check_is_refused(self) -> None:
+        """The listing by name must show the artifact whose upload time was checked."""
+        for _ in self.legs():
+            for extra in ((), ("--validated",)):
+                for changes in ({"id": 7}, {"digest": "sha256:" + "0" * 64}):
+                    with self.subTest(extra=extra, changes=changes):
+                        self.relisted = {}
+                        self.assertEqual(self.take([self.job(1)], ["-attempt-1"]).returncode, 0)
+                        other = {**self.rows[0], **changes}
+                        trusted = release.trusted_leg(self.temp, self.platform)
+                        trusted.mkdir(parents=True, exist_ok=True)
+                        (trusted / "trusted-source-artifact.json").write_text(json.dumps(
+                            {**{key: other[key] for key in ("id", "digest", "name")}, "source_run_id": self.run}))
+                        self.relisted = changes
+                        self.refused(self.take([self.job(1)], ["-attempt-1"], *extra), "changed after it was checked")
 
     def test_a_newer_failure_or_a_wrong_artifact_is_refused(self) -> None:
         for _ in self.legs():

@@ -1604,12 +1604,17 @@ if "issues" == args[3].rsplit("/", 1)[-1] and "GET" in args:
     if os.environ["TITLE"] == os.environ["OPEN"]:
         print(9)
 elif args[2].endswith("/jobs?per_page=100"):
-    print(os.environ["SIGNED"])
+    if os.environ["JOBS"] == "null":
+        print(os.environ["SIGNED"])
+    else:
+        import subprocess
+        subprocess.run(["jq", "-r", args[args.index("--jq") + 1]], check=True, text=True,
+                       input='{"jobs": ' + os.environ["JOBS"] + "}")
 """
 
     def run_step(self, workflow: str = "Locked macOS GPU proof", conclusion: str = "failure", event: str = "push",
                  branch: str = DRY_TAG, opened: str = "", report: str = "- **sdk-intel-release** differs",
-                 signed: str = "", exits: int = 0) -> tuple[list[list[str]], str]:
+                 signed: str = "", exits: int = 0, jobs: list[dict] | None = None) -> tuple[list[list[str]], str]:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / "bin").mkdir()
@@ -1623,7 +1628,7 @@ elif args[2].endswith("/jobs?per_page=100"):
             done = subprocess.run(
                 ["bash", "-e", "-c", step_script("release-watchdog.yml", "Maintain the tracking issue")], cwd=root,
                 env={**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}", "CALLS": str(root / "calls"),
-                     "OPEN": opened, "SIGNED": signed, "RUNNER_TEMP": str(root), "GITHUB_REPOSITORY": REPOSITORY,
+                     "OPEN": opened, "SIGNED": signed, "JOBS": json.dumps(jobs), "RUNNER_TEMP": str(root), "GITHUB_REPOSITORY": REPOSITORY,
                      "WORKFLOW": workflow, "CONCLUSION": conclusion, "EVENT": event, "HEAD_BRANCH": branch,
                      "RUN_URL": "https://example/runs/5", "RUN_ID": "5", "HEAD_SHA": "a" * 40, "OWNER": "the owner"},
                 capture_output=True, text=True, check=False)
@@ -1693,6 +1698,15 @@ elif args[2].endswith("/jobs?per_page=100"):
         for signed, closes in (("", False), ("sign-dry-run-tag", True)):
             writes, _ = self.run_step("Sign the release tag", "success", branch="main", opened=opened, signed=signed)
             self.assertEqual(any("state=closed" in call for call in writes), closes)
+
+    def test_a_desktop_run_that_built_nothing_closes_nothing(self) -> None:
+        opened = "Release rehearsal failed: Desktop SDK producer"
+        select = {"name": "Select desktop SDKs", "conclusion": "success"}
+        for jobs, closes in (([], False), ([{"name": "sdk-linux-x64-release", "conclusion": "skipped"}], False),
+                             ([{"name": "sdk-linux-x64-release", "conclusion": "success"}], True)):
+            with self.subTest(jobs=jobs):
+                writes, _ = self.run_step("Desktop SDK producer", "success", opened=opened, jobs=[select, *jobs])
+                self.assertEqual(any("state=closed" in call for call in writes), closes)
 
     def test_the_watchdog_admits_the_nightly_and_can_read_runs(self) -> None:
         text = (WORKFLOWS / "release-watchdog.yml").read_text()
@@ -1776,7 +1790,7 @@ class GreenRehearsal(unittest.TestCase):
                 for name, result in found if result != "absent"]
 
     def finalizer(self, source: int, status: str = "completed", extra: tuple[str, ...] = (), attempt: int = 1,
-                  **conclusions: str | None) -> int:
+                  producer: tuple[int, int] = (102, 1), **conclusions: str | None) -> int:
         """A finalizer run started by GPU run `source`; `conclusions` as for dry_run."""
         number = 500 + len(self.finalizers)
         failed = status == "completed" and set(conclusions.values()) - {"success"}
@@ -1786,6 +1800,9 @@ class GreenRehearsal(unittest.TestCase):
         self.jobs[number] = [{"name": dry.SOURCE_JOB, "status": "completed", "conclusion": "success", "steps": [
             {"name": dry.SOURCE_STEP.format(source, attempt), "conclusion": "success"}]},
             *self.rows((*dry.FINALIZER_JOBS, *extra), conclusions)]
+        for row in self.jobs[number]:
+            if row["name"] in extra:
+                row["steps"].append({"name": dry.PRODUCER_STEP.format(*producer), "conclusion": "success"})
         self.name_tag(number)
         return number
 
@@ -2138,6 +2155,33 @@ class GreenRehearsal(unittest.TestCase):
         self.runs, self.finalizers = [], []
         self.dry_run(required={path: names for path, names in required.items() if path != matrix.DESKTOP_WORKFLOW})
         self.assertIn(f"has not finished {matrix.DESKTOP_WORKFLOW}", self.refusal())
+
+    def test_a_validation_of_another_producer_attempt_does_not_count(self) -> None:
+        required = self.enable_desktop_legs("linux-x64", "windows-arm64")
+        checks = ("validate-sdk-artifacts (linux-x64)", "validate-sdk-artifacts (windows-arm64)")
+        for attempt, checked, passes in ((1, (102, 1), True), (2, (102, 2), True), (2, (102, 1), False),
+                                         (1, (102, 2), False), (1, (7, 1), False)):
+            with self.subTest(attempt=attempt, checked=checked):
+                self.runs, self.finalizers = [], []
+                self.dry_run(required=required)
+                desktop = next(run for run in self.runs if run["path"] == matrix.DESKTOP_WORKFLOW)
+                self.assertEqual(desktop["id"], 102)
+                desktop["run_attempt"] = attempt
+                self.finalizers = []
+                number = self.finalizer(100, extra=checks, producer=checked)
+                if passes:
+                    self.assertEqual(self.require(), DRY_TAG)
+                    continue
+                message = self.refusal()
+                for name in checks:
+                    self.assertIn(f"{name} did not check the SDK of desktop producer run 102 attempt {attempt}", message)
+                self.assertIn(f"re-run all jobs of https://example/runs/{number}", message)
+                self.assertIsNone(self.green())
+        # The workflow writes that step's name from what the download reported.
+        text = (ROOT / dry.FINALIZER_PATH).read_text()
+        outputs = (f"${{{{ steps.source-sdk.outputs.{key} }}}}" for key in ("run-id", "run-attempt"))
+        self.assertEqual(text.count(f"      - name: {dry.PRODUCER_STEP.format(*outputs)}\n"), 1)
+        self.assertIn("        id: source-sdk\n", text)
 
     def test_an_unreadable_desktop_table_refuses(self) -> None:
         self.enable_desktop_legs("linux-x64")

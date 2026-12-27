@@ -3731,6 +3731,25 @@ class RunnerPolicyTests(unittest.TestCase):
             "vellum-sterile-consumer-evidence-attempt-2": "success",
         })
 
+    def test_a_retry_can_upload_every_required_gpu_artifact(self) -> None:
+        """A retry finds the earlier attempt's artifacts: it needs another name, or it must replace them."""
+        jobs = load_workflow_strict((WORKFLOWS / "gpu-macos.yml").read_text())["jobs"]
+        kept = {}
+        for attempt in ("1", "2"):
+            for job, body in jobs.items():
+                for step in body.get("steps", []):
+                    if not str(step.get("uses")).startswith("actions/upload-artifact@") or step.get("continue-on-error"):
+                        continue
+                    if "failure()" in step.get("if", ""):
+                        continue  # Diagnostics of a job that has already failed.
+                    name = step["with"]["name"].replace("${{ github.run_attempt }}", attempt)
+                    if not step["with"].get("overwrite"):
+                        self.assertNotIn(name, kept, f"{job}: a retry of {step['name']!r} cannot upload")
+                    kept[name] = attempt
+        # Their readers look these up by one name, so the retry's receipt has to be the only one.
+        for name in ("vellum-parity-proof-execution", "vellum-gpu-proof-tree", "vellum-gpu-classifier-skip"):
+            self.assertEqual(kept[name], "2")
+
     @mock.patch.dict(os.environ, GITHUB_WORKSPACE=str(ROOT))
     def test_release_selects_intel_from_the_tagged_source(self) -> None:
         from test_release_dry_run import add_desktop_policy, matrix as release_matrix
@@ -5589,6 +5608,7 @@ class ReleaseShapeTests(unittest.TestCase):
                "TRIGGER_SOURCE_COMMIT": self.commit, "TRIGGER_RELEASE_TAG": self.tag, "TRIGGER_RUN_ID": "1",
                "GITHUB_REPOSITORY": "Generous-Corp/vellum", "SOURCE_ZIP": str(source_zip),
                "SOURCE_COMMIT": self.commit, "SOURCE_ATTEMPT": str(attempt),
+               "GITHUB_OUTPUT": str(self.root / "source-output"),
                "SOURCE_LISTING": str(listing), "DOWNLOAD_LOG": str(download_log)}
         validation = Path(tempfile.mkdtemp(prefix="source-validation-", dir=self.root))
         downloaded = subprocess.run(["bash", "-c", run_block(finalizer, "Download the exact source-run GPU artifact")],

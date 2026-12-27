@@ -108,6 +108,12 @@ jobs:
                   --jq '.jobs[] | select((.name | test("^sign-")) and .conclusion == "success") | .name')"
                 [ -n "$signed" ] || existing=""
               fi
+              # A desktop run with no leg enabled builds nothing, which proves nothing either.
+              if [ -n "$existing" ] && [ "$WORKFLOW" = "Desktop SDK producer" ]; then
+                built="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" \
+                  --jq '.jobs[] | select((.name | test("^sdk-.+-release$")) and .conclusion == "success") | .name')"
+                [ -n "$built" ] || existing=""
+              fi
               if [ -n "$existing" ]; then
                 gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$existing/comments" \
                   -f body="$WORKFLOW succeeded again: $RUN_URL (\`$HEAD_SHA\`). Closing." > /dev/null

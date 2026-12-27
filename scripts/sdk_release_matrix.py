@@ -367,7 +367,11 @@ def download_validation(root: Path, platforms: list[str], repository: str, run_i
 
 
 def download_source(root: Path, repository: str, run_id: int, name: str, platform: str,
-                    *, validated: bool, missing_ok: bool = False) -> bool:
+                    *, validated: bool, missing_ok: bool = False, selected: dict | None = None) -> bool:
+    """Download one artifact of a run and check its bytes.
+
+    `selected` is the row the caller has already checked; this listing must show the same artifact.
+    """
     endpoint = f"repos/{repository}/actions"
     identity_name = "trusted-source-artifact.json"
     listing = subprocess.check_output([
@@ -394,6 +398,8 @@ def download_source(root: Path, repository: str, run_id: int, name: str, platfor
             or workflow_run["id"] != run_id or not isinstance(row.get("digest"), str)
             or not re.fullmatch(r"sha256:[0-9a-f]{64}", row["digest"])):
         raise ValueError(f"source artifact listing is not bound to run {run_id}")
+    if selected is not None and any(row[key] != selected.get(key) for key in ("id", "digest", "name")):
+        raise ValueError(f"source artifact {name} changed after it was checked")
     if validated:
         identity = read_json(trusted_leg(root, platform) / identity_name)
         if (identity.get("id") != row["id"] or identity.get("digest") != row["digest"]
@@ -1265,8 +1271,8 @@ def run_attempts(repository: str, run: dict) -> list:
             for attempt in range(1, count + 1)]
 
 
-def source_artifact(repository: str, run_id: int, name: str, job: dict) -> str:
-    """The name of the artifact that this run of a leg's job uploaded.
+def source_artifact(repository: str, run_id: int, name: str, job: dict) -> dict:
+    """The listing row of the artifact that this run of a leg's job uploaded.
 
     A partial rerun leaves earlier attempts' artifacts in the run. They are
     allowed and never used. Any other artifact under the leg's name is refused.
@@ -1290,11 +1296,12 @@ def source_artifact(repository: str, run_id: int, name: str, job: dict) -> str:
     wanted = f"{name}-attempt-{attempt}"
     if len(names) != len(set(names)) or wanted not in names:
         raise ValueError(f"expected exactly one source artifact {wanted}")
-    created = rows[names.index(wanted)].get("created_at")
+    row = rows[names.index(wanted)]
+    created = row.get("created_at")
     if (not isinstance(created, str) or not re.fullmatch(TIMESTAMP, created)
             or not job["started_at"] <= created <= job["completed_at"]):
         raise ValueError(f"source artifact {wanted} was not uploaded while attempt {attempt} ran its job")
-    return wanted
+    return row
 
 
 def verify_renderer_binding(root: Path, platform: str, source: str, lock_path: Path,
@@ -1441,8 +1448,13 @@ def main() -> int:
             if not isinstance(run, dict) or run.get("id") != run_id:
                 raise ValueError(f"GitHub did not return run {run_id}")
             job = newest_job(run_attempts(repository, run), args.platform, run_id, os.environ["SOURCE_COMMIT"])
-            name = source_artifact(repository, run_id, dict(matrix)[args.platform], job)
-            download_source(root, repository, run_id, name, args.platform, validated=args.validated)
+            row = source_artifact(repository, run_id, dict(matrix)[args.platform], job)
+            download_source(root, repository, run_id, row["name"], args.platform, validated=args.validated,
+                            selected=row)
+            if not args.validated:
+                # The next step's name shows both; release_dry_run.judge reads it there.
+                with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                    output.write(f"run-id={run_id}\nrun-attempt={run['run_attempt']}\n")
             return 0
         if args.command == "download-validation":
             download_validation(root, platforms, os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_RUN_ID"])

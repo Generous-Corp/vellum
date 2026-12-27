@@ -1850,6 +1850,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-parity-proof-execution
+          overwrite: true  # A retry replaces the earlier attempt's.
           path: ${{ runner.temp }}/vellum-parity-proof-execution.json
           if-no-files-found: error
           retention-days: 14
@@ -2092,6 +2093,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-gpu-proof-tree
+          overwrite: true  # A retry replaces the earlier attempt's.
           path: ${{ runner.temp }}/gpu-proof-tree/gpu-proof-tree.json
           if-no-files-found: error
           retention-days: 14
@@ -2312,6 +2314,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-gpu-classifier-skip
+          overwrite: true  # A retry replaces the earlier attempt's.
           path: ${{ runner.temp }}/gpu-classifier-skip/gpu-classifier-skip.json
           if-no-files-found: warn
           retention-days: 14
@@ -2557,6 +2560,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-sterile-consumer-in-proof-vm-evidence
+          overwrite: true  # A retry replaces the earlier attempt's.
           path: |
             ${{ runner.temp }}/vellum-sterile-vm/out/sdk-installed-validation.json
             ${{ runner.temp }}/vellum-sterile-vm/out/sdk-installed-validation.stdout.json
@@ -3022,6 +3026,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-sterile-journey-pair
+          overwrite: true  # A retry replaces the earlier attempt's.
           path: ${{ runner.temp }}/sterile-journey-pair.json
           if-no-files-found: error
           retention-days: 90
