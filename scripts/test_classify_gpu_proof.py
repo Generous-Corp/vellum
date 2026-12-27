@@ -291,6 +291,7 @@ if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
     git merge-base --is-ancestor "$base" "$GITHUB_SHA" || base=""
 """
 GUARD_STEP = "Prove a skipped proof was allowed"
+PIN_STEP = "Take the rules from the commit of main decide used"
 SKIP_GUARD_STEP = "Prove a skipped job was allowed"
 
 
@@ -400,7 +401,17 @@ class MacDeferralTests(StepHarness):
                      RUNNER_TEMP=str(temp), TEST_LABELS="", PROOF_MODE="", PR_GATING="merge-queue",
                      BASE_REF="main", GITHUB_REPOSITORY="owner/repo", PR_NUMBER="1", PAYLOAD_LABELS="[]") | env,
         )
-        return result.returncode, output.read_text()
+        return result.returncode, re.sub("main=.*\n", "", output.read_text())
+
+    def test_the_proof_job_uses_the_commit_of_main_decide_used(self):
+        tip, sha = self.git("rev-parse", "HEAD"), self.merge({"docs/note.md": "x"})
+        self.run_mac_step(self.MAC_STEP, GITHUB_SHA=sha, MAC_SKIP="all")
+        self.assertIn(f"main={tip}\n", (Path(self.directory.name) / "mac-output").read_text())
+        for main, named, expected in ((sha, tip, (0, tip)), (tip, sha, (1, tip)), (tip, "no-commit", (128, tip))):
+            self.assertEqual((self.run_mac_step(PIN_STEP, main=main, GITHUB_SHA=sha, MAIN_TIP=named)[0],
+                              self.git("rev-parse", "refs/remotes/origin/main")), expected)
+        self.assertRegex(self.text, r"persist-credentials: false\n\n.*\n      - name: " + PIN_STEP + r"\n        if: needs\.decide\."
+                         r"outputs\.main_tip != ''\n        env:\n          MAIN_TIP: \$\{\{ needs\.decide\.outputs\.main_tip \}\}\n")
 
     def test_exact_modes_use_the_base_list_and_honor_mac_proof(self):
         docs = self.merge({"docs/note.md": "x"})
@@ -957,7 +968,7 @@ class CheapLaneWorkflowTests(unittest.TestCase):
 
     # The steps the cheap lane runs; every other proof step must skip when it is chosen.
     CHEAP_KEEPS = {
-        "Validate the Mac routing decision", "Report deferred Mac proof",
+        "Validate the Mac routing decision", "Report deferred Mac proof", PIN_STEP,
         CLASSIFY_STEP, DEPTH_STEP, "Derive the release identity from CMakeLists.txt",
         "Check changed tests that read a clock",
         "Check out full preserved Vellum history without credentials",
@@ -988,12 +999,10 @@ class CheapLaneWorkflowTests(unittest.TestCase):
 
     def test_a_deferred_run_cannot_build_or_emit_receipts(self) -> None:
         steps = self.workflow["jobs"]["gpu-macos-arm64"]["steps"]
-        report_steps = {"Validate the Mac routing decision", "Report deferred Mac proof", DEPTH_STEP,
+        report_steps = {"Validate the Mac routing decision", "Report deferred Mac proof", DEPTH_STEP, PIN_STEP,
                         "Check changed tests that read a clock", "Derive the release identity from CMakeLists.txt",
                         "Check out full preserved Vellum history without credentials"}
-        for step in steps:
-            if step["name"] in report_steps:
-                continue
+        for step in (step for step in steps if step["name"] not in report_steps):
             condition = step.get("if", "")
             with self.subTest(step=step["name"]):
                 self.assertTrue(any(guard in condition for guard in (

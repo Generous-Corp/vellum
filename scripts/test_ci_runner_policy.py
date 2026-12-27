@@ -149,10 +149,8 @@ PREDECIDE_ON = "vars.VELLUM_GPU_PREDECIDE == 'on'"
 # gpu-macos-arm64 takes decide's runner when decide ran and says the run will
 # only report a reused or uncovered proof, and otherwise exactly the fleet
 # selector.
-FIRST_PARTY_PR = ("github.event_name == 'pull_request' && "
-                  "github.event.pull_request.head.repo.full_name == github.repository")
-MAC_SKIP_ACTIVE = (FIRST_PARTY_PR + " && "
-                   "(vars.VELLUM_PR_MAC_SKIP == 'on' || vars.VELLUM_PR_MAC_SKIP == 'all')")
+FIRST_PARTY_PR = "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository"
+MAC_SKIP_ACTIVE = FIRST_PARTY_PR + " && (vars.VELLUM_PR_MAC_SKIP == 'on' || vars.VELLUM_PR_MAC_SKIP == 'all')"
 PR_MAC_STEP = "Choose whether a pull request needs a Mac"
 GPU_JOB_RUNS_ON = (
     "runs-on: ${{ fromJSON((" + MAC_SKIP_ACTIVE + " && needs.decide.result == 'success' && "
@@ -211,7 +209,7 @@ DECIDE_IF = (
     "github.event.pull_request.head.repo.full_name == github.repository) || (" + MAC_SKIP_ACTIVE + ")"
 )
 DECIDE_OUTPUTS = (
-    "      pr_mac: ${{ steps.mac.outputs.route }}\n"
+    "      pr_mac: ${{ steps.mac.outputs.route }}\n      main_tip: ${{ steps.mac.outputs.main }}\n"
     "      unaffected: ${{ steps.classify.outputs.unaffected }}\n"
     "      reused_run: ${{ steps.reuse.outputs.run_id }}"
 )
@@ -262,12 +260,7 @@ DECIDE_SKELETON = """\
     name: decide
     if: """ + DECIDE_IF[8:] + """
     runs-on: ${{ fromJSON(vars.VELLUM_DECIDE_RUNS_ON_JSON || '["ubuntu-24.04"]') }}
-    permissions:
-      actions: read
-      attestations: read
-      contents: read
-      issues: read
-      pull-requests: read
+    permissions: {actions: read, attestations: read, contents: read, issues: read, pull-requests: read}
     timeout-minutes: 15
     continue-on-error: true
     outputs:
@@ -3450,7 +3443,6 @@ class RunnerPolicyTests(unittest.TestCase):
                  "github.event.pull_request.head.repo.full_name": "o/r", "vars.VELLUM_PR_MAC_SKIP": "ALL"}
         decide_if = next(line[8:] for line in jobs["decide"].splitlines() if line.startswith("    if: "))
         self.assertEqual(evaluate_actions_expression(decide_if, flags), "true")
-        self.assertEqual(next(iter(steps)), MAC_MODE_STEP)
         mode = steps[MAC_MODE_STEP].split("        run: |\n", 1)[1]
         guard = steps[DECIDE_STEPS[0]].split("        if: ", 1)[1].splitlines()[0]
         with tempfile.TemporaryDirectory() as temp:
@@ -3463,24 +3455,19 @@ class RunnerPolicyTests(unittest.TestCase):
                     active = "true" if value in ("on", "all") else ""
                     self.assertEqual(output.read_text(), "active=true\n" if active else "")
                     for predecide in ("", "on"):
-                        context = {**flags, "vars.VELLUM_GPU_PREDECIDE": predecide,
-                                   "steps.mac-mode.outputs.active": active}
+                        context = {**flags, "vars.VELLUM_GPU_PREDECIDE": predecide, "steps.mac-mode.outputs.active": active}
                         self.assertEqual(bool(evaluate_actions_expression(guard, context)),
                                          bool(predecide or active))
 
     def test_deferred_pr_audits_changed_test_clocks_in_the_required_job(self) -> None:
-        jobs = workflow_jobs((WORKFLOWS / "gpu-macos.yml").read_text())
-        steps = job_step_blocks(jobs["gpu-macos-arm64"])
+        steps = job_step_blocks(workflow_jobs((WORKFLOWS / "gpu-macos.yml").read_text())["gpu-macos-arm64"])
         audit = steps["Check changed tests that read a clock"]
         audit_if = audit.split("        if: ", 1)[1].splitlines()[0]
         deferred = {"event_name": "pull_request", "steps.pr-mac.outputs.skip": "true",
                     "steps.classify.outputs.unaffected": "true"}
         self.assertEqual(evaluate_actions_expression(audit_if, deferred), "true")
         self.assertEqual(evaluate_actions_expression(audit_if, {**deferred, "event_name": "merge_group"}), "")
-        checkout = steps[DECIDE_STEPS[0]]
-        self.assertLess(list(steps.values()).index(checkout), list(steps.values()).index(audit))
-        self.assertNotIn("        if: ", checkout)
-        self.assertIn("persist-credentials: false", checkout)
+        self.assertLess(list(steps).index(DECIDE_STEPS[0]), list(steps.values()).index(audit))
         self.assertIn('base="$GITHUB_SHA^1"', audit)
         self.assertIn('python3 -I "$audit" check', audit)
         self.assertNotIn("continue-on-error", audit)

@@ -97,12 +97,7 @@ jobs:
     # name a local lane, which must never check out a fork's head.
     if: vars.VELLUM_GPU_PREDECIDE == 'on' && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (vars.VELLUM_PR_MAC_SKIP == 'on' || vars.VELLUM_PR_MAC_SKIP == 'all'))
     runs-on: ${{ fromJSON(vars.VELLUM_DECIDE_RUNS_ON_JSON || '["ubuntu-24.04"]') }}
-    permissions:
-      actions: read
-      attestations: read
-      contents: read
-      issues: read
-      pull-requests: read
+    permissions: {actions: read, attestations: read, contents: read, issues: read, pull-requests: read}
     timeout-minutes: 15
     # A failure here only loses the early decision: gpu-macos-arm64 runs on
     # its usual runner and proves as before. It must not redden the run,
@@ -111,6 +106,7 @@ jobs:
     continue-on-error: true
     outputs:
       pr_mac: ${{ steps.mac.outputs.route }}
+      main_tip: ${{ steps.mac.outputs.main }}
       unaffected: ${{ steps.classify.outputs.unaffected }}
       reused_run: ${{ steps.reuse.outputs.run_id }}
     steps:
@@ -309,7 +305,7 @@ jobs:
                [ -z "$timing" ]; }; then
             route=full
           fi
-          printf 'route=%s\n' "$route" >> "$GITHUB_OUTPUT"
+          printf 'route=%s\nmain=%s\n' "$route" "$(git rev-parse -q --verify refs/remotes/origin/main)" >> "$GITHUB_OUTPUT"
 
   gpu-macos-arm64:
     name: gpu-macos-arm64
@@ -519,6 +515,14 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      # decide and this job must judge by the same rules, even if main moved in between.
+      - name: Take the rules from the commit of main decide used
+        if: needs.decide.outputs.main_tip != ''
+        env:
+          MAIN_TIP: ${{ needs.decide.outputs.main_tip }}
+        run: |
+          git merge-base --is-ancestor "$MAIN_TIP" refs/remotes/origin/main && git update-ref refs/remotes/origin/main "$MAIN_TIP"
 
       - name: Derive the release identity from CMakeLists.txt
         id: release-identity
