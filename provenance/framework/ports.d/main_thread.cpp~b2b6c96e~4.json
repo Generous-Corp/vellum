@@ -1,0 +1,20 @@
+{
+  "change": "scoped",
+  "framework_blob": null,
+  "framework_path": "framework/core/platform/src/main_thread.cpp",
+  "origin": "pulp",
+  "platforms": [
+    "linux-arm64",
+    "linux-x64",
+    "macos-arm64",
+    "windows-arm64",
+    "windows-x64"
+  ],
+  "pulp_commits": [
+    "fc9d03229e474dd30edeb08e8af9a1abb340d2ab",
+    "3da8e088da5daae6be8c297936c9b4a1320b8e8d"
+  ],
+  "pulp_path": "core/platform/src/main_thread.cpp",
+  "reason": "The indexed Windows ARM64 closure compiles this platform source.",
+  "target": "pulp-platform"
+}

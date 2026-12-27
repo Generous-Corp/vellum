@@ -68,6 +68,12 @@ MAX_CAPTURE_ASSETS = 128
 MAX_CAPTURE_ASSET_BYTES = 8 * 1024 * 1024
 MAX_CAPTURE_ATTRIBUTE_BYTES = 64 * 1024
 MAX_CAPTURE_GRADIENTS = 8
+# The complete computed row stays in the snapshot. Only nondefault mask
+# geometry and text transforms affect the imported node.
+_CAPTURE_DEFAULT_STYLES = {
+    "mask": "none", "clip-path": "none", "transform": "none",
+    "rotate": "none", "scale": "none", "zoom": "1", "text-transform": "none",
+}
 
 
 
@@ -838,16 +844,28 @@ def _lower_layout_boxes(
     # and a root width/height would override the scenario viewport (800x600 by
     # default). Children are placed by their parent-relative boxes alone.
     root_rect = boxes[root_index]
-    pending = [(child, root_rect) for child in tree_children.get(root_index, [])]
+    pending = [(child, root_rect, False) for child in tree_children.get(root_index, [])]
     while pending:
-        index, parent = pending.pop()
-        properties = source_nodes[index]["properties"]  # type: ignore[index]
+        index, parent, transformed = pending.pop()
+        node = source_nodes[index]
+        assert node is not None
+        properties = node["properties"]
+        styles = properties.get("computedStyles", {})
+        transformed = transformed or any(key in styles for key in ("transform", "rotate", "scale", "zoom"))
         if boxed(index):
             rect = boxes[index]
             properties["layout"] = {
                 "x": rounded(rect[0] - parent[0]), "y": rounded(rect[1] - parent[1]),
                 "width": rounded(rect[2]), "height": rounded(rect[3]),
             }
+            # A browser mask only affects paint. A retained clip on an
+            # interactive group could also change its descendants' hit area.
+            mask = styles.get("mask")
+            if (mask and not transformed and node["kind"] == "view" and not node["children"]
+                    and not properties.get("authoredEvents")
+                    and rect[2] == rect[3] and not styles.get("clip-path") and properties.get("paint")):
+                if clip := _radial_mask_clip(mask, rect[2]):
+                    properties["paint"]["clipPath"] = clip
         elif contains_box[index]:
             rect = parent
             properties["layout"] = {
@@ -856,7 +874,7 @@ def _lower_layout_boxes(
         else:
             properties["layout"] = {"display": "none"}
             continue
-        pending.extend((child, rect) for child in tree_children.get(index, []))
+        pending.extend((child, rect, transformed) for child in tree_children.get(index, []))
 
 
 _CSS_NUMBER = r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)"
@@ -942,6 +960,40 @@ def _css_components(value: str) -> list[str]:
             start = index + 1
     parts.append(value[start:].strip())
     return parts
+
+
+def _radial_mask_clip(mask: str, size: float) -> str | None:
+    """Lower one centered, hard-edged alpha hole in the default CSS mask box."""
+    # The shorthand includes nondefault size, mode, origin and position.
+    # Accepting only the gradient avoids applying a clip in the wrong space.
+    gradient = re.fullmatch(r"radial-gradient\((.*)\)(?: no-repeat)?(?: alpha)?", mask)
+    if not gradient or not 1 <= size <= 65536:
+        return None
+    parts = _css_components(gradient[1])
+    if len(parts) != 3 or parts[0] not in {"farthest-side", "circle farthest-side"}:
+        return None
+    positions = []
+    for stop, opacity in zip(parts[1:], (0, 1)):
+        color = _CSS_RGB.match(stop)
+        if (not color or float(color[4] or 1) != opacity or not stop[color.end():].startswith(" ")
+                or not all(0 <= float(channel) <= 255 for channel in color.groups()[:3])):
+            return None
+        positions.append(stop[color.end():].strip())
+    position, second = positions
+    if position != second:
+        return None
+    center = size / 2
+    radius = _computed_length(position)
+    if (percent := _computed_length(position, "%")) is not None:
+        radius = center * percent / 100
+    if offset := re.fullmatch(rf"calc\(100% - ({_CSS_NUMBER})px\)", position):
+        radius = center - float(offset[1])
+    if radius is None or not 0 < radius < center:
+        return None
+    # Opposite winding leaves the center transparent under a nonzero fill.
+    arc = f"A{radius:.12g} {radius:.12g} 0 0 0 "
+    return (f"M0 0H{size:.12g}V{size:.12g}H0ZM{center-radius:.12g} {center:.12g}"
+            f"{arc}{center+radius:.12g} {center:.12g}{arc}{center-radius:.12g} {center:.12g}Z")
 
 
 def _computed_gradient(layer: str, box: tuple[float, ...] | None = None) -> dict[str, Any] | None:
@@ -1530,6 +1582,8 @@ def lower_dom_snapshot(
     if isinstance(layout, dict):
         boxes = _snapshot_layout_boxes(layout, included)
         layout_styles = layout.get("styles")
+        layout_text = layout.get("text")
+        transformed_labels: dict[int, str | None] = {}
         if layout_indices is not None or layout_styles is not None:
             if not isinstance(layout_indices, list) or not isinstance(layout_styles, list) or len(layout_indices) != len(layout_styles):
                 raise BackendFailure("DOMSnapshot layout arrays are malformed", status="test_failed")
@@ -1546,15 +1600,29 @@ def lower_dom_snapshot(
                         snapshot, string_index, f"computed style[{node_index}]", allow_absent=True
                     )
                     replaced, found = _replace_data_urls(value, records)
-                    computed[CAPTURE_STYLE_NAMES[style_index]] = replaced
+                    key = CAPTURE_STYLE_NAMES[style_index]
+                    if key in _CAPTURE_DEFAULT_STYLES and replaced in ("", _CAPTURE_DEFAULT_STYLES[key]):
+                        continue
+                    computed[key] = replaced
                     refs.extend(found)
                 node = source_nodes[node_index]
                 assert node is not None
+                if node["kind"] == "text" and computed.get("text-transform") and layout_text is not None:
+                    if not isinstance(layout_text, list) or len(layout_text) != len(layout_indices):
+                        raise BackendFailure("DOMSnapshot layout text is malformed", status="test_failed")
+                    rendered = _snapshot_string(snapshot, layout_text[row_index], "layout text", allow_absent=True)
+                    if rendered and transformed_labels.setdefault(node_index, rendered) != rendered:
+                        transformed_labels[node_index] = None
                 node["properties"]["computedStyles"] = computed
                 _lower_computed_material(node, computed, boxes.get(node_index))
                 if refs:
                     existing = source_nodes[node_index]["properties"].get("assetRefs", [])  # type: ignore[index]
                     source_nodes[node_index]["properties"]["assetRefs"] = sorted(set(existing + refs))  # type: ignore[index]
+            # Chromium already applied language-specific case mappings. Keep
+            # the DOM value for missing or ambiguous layout fragments.
+            for index, label in transformed_labels.items():
+                if label:
+                    source_nodes[index]["text"] = label  # type: ignore[index]
     else:
         boxes = {}
     if not included:
@@ -1623,6 +1691,7 @@ def browser_capture_loss_diagnostics(root: dict[str, Any]) -> list[dict[str, Any
         return " ".join(text)[:160]
 
     counts = {"svg": 0, "button": 0}
+    lost_masks = 0
     lost_box_shadows = 0
     buttons = []
     controls = []
@@ -1633,10 +1702,14 @@ def browser_capture_loss_diagnostics(root: dict[str, Any]) -> list[dict[str, Any
         layout = properties.get("layout", {})
         x, y = parent_x + layout.get("x", 0), parent_y + layout.get("y", 0)
         pending.extend((child, x, y) for child in reversed(node.get("children", [])))
+        styles = properties.get("computedStyles", {})
+        if (styles.get("mask") and not properties.get("paint", {}).get("clipPath")
+                and styles.get("visibility") not in {"hidden", "collapse"}
+                and layout.get("width", 0) > 0 and layout.get("height", 0) > 0):
+            lost_masks += 1
         if node.get("kind") != "view":
             continue
         name = node.get("name")
-        styles = properties.get("computedStyles", {})
         shadow = styles.get("box-shadow", "none")
         if layout.get("width", 0) > 0 and layout.get("height", 0) > 0 and shadow != "none":
             lost_box_shadows += len(_css_components(shadow)) - len(
@@ -1665,6 +1738,13 @@ def browser_capture_loss_diagnostics(root: dict[str, Any]) -> list[dict[str, Any
                     detail["label"] = label
                 buttons.append(detail)
     losses = []
+    if lost_masks:
+        losses.append({
+            "code": "browser-mask-unmaterialized",
+            "severity": "warning",
+            "disposition": "unsupported",
+            "message": f"{lost_masks} visible CSS masks have no native clip.",
+        })
     if lost_box_shadows:
         losses.append({
             "code": "browser-box-shadow-unmaterialized",
