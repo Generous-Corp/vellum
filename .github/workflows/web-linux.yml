@@ -5,8 +5,9 @@ name: Browser payload on Linux
 # text pages with it. The other browser tests run nowhere else.
 #
 # Chrome draws in software here. vellum.web.vector-canvas-oracle stays on the
-# Mac: it compares the page with a picture that Vellum's native Metal renderer
-# makes in the same run.
+# Mac, because the program that prints its plans builds only there. The test
+# vellum.web.vector-canvas-core-oracle checks the same pixels here, with the
+# plans of the WebAssembly core.
 #
 # Advisory: not a required check. It never runs on merge groups.
 on:
@@ -36,7 +37,7 @@ env:
   WEB_INPUTS: >-
     CMakeLists.txt cmake foundation graphics runtime web
     authoring/src/rendered_tree_materializer.mm components/wasm
-    fixtures/authoring-phase3 packages/vellum-design-ir packages/vellum-ui
+    fixtures/authoring-phase3 fixtures/vector-assets packages/vellum-design-ir packages/vellum-ui
     cli/vellum_browser.py cli/vellum_cdp.py cli/vellum_cdp_client.py cli/vellum_interaction.py
     scripts/build_web_payload.py scripts/create_browser_provenance.py
     scripts/ctest_classes.json scripts/extract_workflow_step.py
