@@ -35,6 +35,7 @@
     "provenance/framework/ports.d/gpu_proc_installer_registry.hpp~ccf072b5~1.json": "39b49d862b8c750eff45409a7785b818832b027f39ec5d733f8afbd94de76b37",
     "provenance/framework/ports.d/gpu_readback.cpp~22501a9c~1.json": "84a27b1de03ed985567c9f3936e4a846a71e4de721261253396bdbe44645b1c2",
     "provenance/framework/ports.d/gpu_readback.cpp~22501a9c~2.json": "8241fb2a339e86904de074a32bd398b33df4ee65f466fb983a5ba449aff7ec9e",
+    "provenance/framework/ports.d/gpu_start.hpp~ad9fa76e~1.json": "df83ba97ee60dbddf9ff479e53f88f1bf878e091790fcbdca2d4e3f92c8c0a71",
     "provenance/framework/ports.d/gpu_surface_dawn.cpp~b41bad83~1.json": "de48bd6411393a5a99006c67ad359c1f5c9d7e07c51c09519ad667d94e1f9fd8",
     "provenance/framework/ports.d/hit_test.hpp~f4bc609d~1.json": "a4066743018f27758ac7812ad054aa035f1999cb2984e39e99643bbc99b680f5",
     "provenance/framework/ports.d/host_window_scale.hpp~4fbb1eac~1.json": "cf4824655436dce3546b59d4162c2a5473e1300c881a210474e99dcc2ac000ec",
