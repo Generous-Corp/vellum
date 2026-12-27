@@ -107,6 +107,15 @@ LEGACY_BODY = (
 )
 
 
+# What a script or an application sees differently from the release before, by
+# tag. CHANGELOG.md says the same.
+CHANGED_BEHAVIOR = {
+    "v0.2.14": (
+        "- In a script that uses strict mode, `this` in an `on()` handler is now `undefined`, not `null`. "
+        "In other scripts it is still the global object."
+    ),
+}
+
 
 def package_contents(path: Path) -> str:
     """Describe the components present in the archive being published."""
@@ -246,6 +255,8 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
     if len(available_packages) > 1:
         sections.append("Use matching versions when combining packages." if contents_required else
                         "Use the same version of all three.")
+    if tag in CHANGED_BEHAVIOR:
+        sections.append("Changed behavior:\n\n" + CHANGED_BEHAVIOR[tag])
     if not contents_required and any(f"vellum-sdk-{tag[1:]}-darwin-arm64.{ext}" in assets for ext in ARCHIVE_EXTENSIONS):
         sections.append(
             f"The Apple silicon SDK libraries target macOS {MACOS_SDK_MINIMUM} or later. "

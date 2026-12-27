@@ -360,6 +360,13 @@ void z_order() {
     CHECK(!pick_interactive(scene, 75.0F, 75.0F, back_only));
     CHECK(pick_interactive(scene, 25.0F, 25.0F, back_only) == "back");
 
+    const std::unordered_set<NodeId> ignored{"front"};
+    scene.root.children.back().children.push_back(rect("ink", {0, 0, 50, 50}));
+    CHECK(pick_at(scene, 75, 75) == "ink");
+    CHECK(pick(scene, {75, 75}, {.interactive = &back_only, .ignore_subtrees = &ignored}) == "back");
+    CHECK(!pick(scene, {125, 125}, {.ignore_subtrees = &ignored}));
+    CHECK(pick_at(scene, 75, 75) == "ink");
+
     auto nested = make_scene();
     SceneNode button = rect("button", {10.0F, 10.0F, 100.0F, 40.0F});
     SceneNode label;
@@ -388,6 +395,9 @@ void masks() {
     parent.children.push_back(mask);
     scene.root.children.push_back(parent);
     CHECK(pick_at(scene, 25.0F, 25.0F) == "content");
+    const std::unordered_set<NodeId> ignored{"mask"};
+    CHECK(pick(scene, {25, 25}, {.ignore_subtrees = &ignored}) == "content");
+    CHECK(!pick(scene, {75, 75}, {.ignore_subtrees = &ignored}));
     CHECK(!pick_at(scene, 75.0F, 75.0F));
     CHECK(!pick_at(scene, 25.0F, 75.0F));
 }
