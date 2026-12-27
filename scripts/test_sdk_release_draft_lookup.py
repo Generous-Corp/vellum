@@ -662,7 +662,8 @@ class ReleaseNotesTest(unittest.TestCase):
                     notes = self.render_fixture(f"v{version}", set(shipped))
                     for arch, name in zip(("x64", "arm64"), both):
                         self.assertEqual(notes.count(heading.format(arch)), int(name in shipped))
-                    for text in ("takes mouse, wheel and keyboard input and runs animations, but no dropped files", "Build your program with `/MT`"):
+                    for text in ("takes mouse, wheel and keyboard input and runs animations, but no dropped files", "Build your program with `/MT`",
+                                 "The SDK has no C interface to the app host, packaged Node runtime, design debug runner"):
                         self.assertEqual(notes.count(text), len(shipped), text)
                     self.assertEqual("The GPU and plug-in editor tests did not run on ARM64" in notes, both[1] in shipped)
                     self.assertEqual("Windows Server 2022" in notes, both[0] in shipped)

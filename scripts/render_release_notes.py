@@ -116,6 +116,8 @@ _WINDOWS_LIMITS = (
     "`WindowHost::set_factory()`, `PopupWindow::open()` always returns null, and `SdlWindowHost` is not in the SDK.",
     "The static libraries use the static release runtime. Build your program with `/MT`; `/MD` and debug builds do not link.",
     "Your program needs the SDK's DLLs, its ICU data file and fonts beside it. `vellum_copy_windows_runtime` copies them.",
+    "The SDK has no C interface to the app host, packaged Node runtime, design debug runner, service discovery library "
+    "or timeline editor library, and it cannot decode Draco-compressed meshes.",
     "Drawing was tested with Microsoft's software graphics adapter, not on graphics hardware. Plug-in editors were not "
     "tested in a DAW.",
 )
