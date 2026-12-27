@@ -33,6 +33,8 @@ MIRROR_FILES = {
 PROBE_FILE = {"sdk/bin/vellum-gpu-adapter-probe": b"probe\n",
               "sdk/bin/vellum-gpu-adapter-probe.exe": b"probe\n"}
 MIRROR_FILES |= PROBE_FILE
+# The SDKs that carry the GPU adapter probe. An iOS SDK has no command-line tools.
+PROBED = tuple(target for target in LAYOUTS if target.startswith(("linux-", "windows-")))
 
 
 class FakeToolchain:
@@ -79,14 +81,16 @@ class FakeToolchain:
             self.probe_directory_was_empty = cwd is not None and not any(Path(cwd).iterdir())
             control = "--simulate-empty-adapter" in arguments
             suffix = ".exe" if arguments[0].endswith(".cmd") else ""
+            # The CLI finds the probe beside its launcher.
+            probe = str(Path(arguments[0]).with_name("vellum-gpu-adapter-probe" + suffix))
             if not self.has_adapter:
                 return subprocess.CompletedProcess(arguments, 4, json.dumps({
                     "ok": False, "status": "capability_unavailable",
-                    "data": {"probe": env["VELLUM_SDK_ROOT"] + "/sdk/bin/vellum-gpu-adapter-probe" + suffix,
+                    "data": {"probe": probe,
                              "verdict": "unavailable"}}), "")
             return subprocess.CompletedProcess(arguments, 5 if control else 0, json.dumps({
                 "ok": not control, "status": "gpu_probe_failed" if control else "ok",
-                "data": {"probe": env["VELLUM_SDK_ROOT"] + "/sdk/bin/vellum-gpu-adapter-probe" + suffix,
+                "data": {"probe": probe,
                          "reason": "empty-adapter" if control else "ok"}}), "")
         if "--output" in arguments:
             Path(arguments[arguments.index("--output") + 1]).write_text('{"inert": true}', encoding="utf-8")
@@ -122,15 +126,17 @@ class GpuMirrorValidation(unittest.TestCase):
                 evidence = consumer["validate_gpu_mirror_sdk"](verification_of(archive), archive, root / "work")
                 self.assertTrue(all(evidence["checks"].values()), evidence["checks"])
                 self.assertEqual((evidence["target"], evidence["mirror"]["origin_commit"]), (target, ORIGIN))
-                # The Linux and Windows SDKs carry the GPU adapter probe.
-                self.assertTrue(toolchain.mentions("diagnose-gpu"))
-                self.assertIn("installed_diagnose_gpu", evidence["checks"])
-                # It must not find a library through the caller's search path or directory.
-                self.assertTrue(toolchain.probe_directory_was_empty)
-                self.assertNotIn("LD_LIBRARY_PATH", toolchain.environments["probe"])
-                self.assertEqual(toolchain.environments["probe"]["PATH"],
-                                 str(Path(sys.executable).parent) if target.startswith("windows-")
-                                 else os.environ["PATH"])
+                self.assertEqual(toolchain.mentions("diagnose-gpu"), target in PROBED)
+                self.assertEqual("installed_diagnose_gpu" in evidence["checks"], target in PROBED)
+                if target in PROBED:
+                    # It must not find a library through the caller's search path or directory.
+                    self.assertTrue(toolchain.probe_directory_was_empty)
+                    self.assertNotIn("LD_LIBRARY_PATH", toolchain.environments["probe"])
+                    # The launcher in an archive sets no root, so the check must not lend it one.
+                    self.assertIsNone(toolchain.environments["probe"].get("VELLUM_SDK_ROOT"))
+                    self.assertEqual(toolchain.environments["probe"]["PATH"],
+                                     str(Path(sys.executable).parent) if target.startswith("windows-")
+                                     else os.environ["PATH"])
                 # No shell installer, no activation, no macOS image or probe.
                 self.assertFalse(toolchain.mentions("install.sh"))
                 self.assertFalse(toolchain.mentions(".dylib"))
@@ -142,7 +148,7 @@ class GpuMirrorValidation(unittest.TestCase):
                 self.assertIn(provider_dir, toolchain.environments["consumer"]["PATH"].split(os.pathsep))
 
     def test_an_sdk_without_the_gpu_adapter_probe_is_refused(self):
-        for target in LAYOUTS:
+        for target in PROBED:
             with self.subTest(target=target), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 (root / "archive").mkdir()
@@ -156,7 +162,7 @@ class GpuMirrorValidation(unittest.TestCase):
                     consumer["validate_gpu_mirror_sdk"](verification_of(archive), archive, root / "work")
 
     def test_an_sdk_whose_probe_finds_no_adapter_is_refused(self):
-        for target in LAYOUTS:
+        for target in PROBED:
             with self.subTest(target=target), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 (root / "archive").mkdir()

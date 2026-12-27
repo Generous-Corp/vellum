@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-30af59e3f64e8d42e67b0865e50306239f550495",
+  "kind": "resolution",
+  "created_at": "2026-12-27T13:04:56Z",
+  "resolves": "vellum-30af59e3f64e8d42e67b0865e50306239f550495",
+  "disposition": "framework-only",
+  "rationale": "Adds a pixel oracle for the Vellum WebAssembly core and moves its vector builder test registration. The oracle exercises Vellum's browser shell and its C entry points. Pulp main da5d07ff7bbb38aece8b771fb18bb7d7a00ca661. File counts from git grep -IlwF: vellum_web_begin_frame (0), vellum_web_lowering_loss_count (0), vellum.web.vector-canvas-core-oracle (0). Control GpuSurface (185).",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "30af59e3f64e8d42e67b0865e50306239f550495"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}

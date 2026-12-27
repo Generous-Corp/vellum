@@ -48,6 +48,7 @@ ALLOWED_COMMANDS = {
     "Input.dispatchMouseEvent",
     "Input.insertText",
     "Page.enable",
+    "Page.getFrameTree",
     "Page.getLayoutMetrics",
     "Page.navigate",
     "DOMSnapshot.captureSnapshot",
@@ -394,10 +395,14 @@ class CdpClient:
     def navigate(self, url: str) -> dict[str, Any]:
         _loopback_url(url)
         self.command("Page.enable")
+        previous, _ = self._document()
         result = self.command("Page.navigate", {"url": url})
         error_text = result.get("errorText")
         if isinstance(error_text, str) and error_text:
             raise CdpClientError(f"browser navigation failed: {error_text}")
+        # No loader id: the navigation stayed in the same document.
+        if result.get("loaderId"):
+            self.wait_for_document(previous)
         return result
 
     def viewport(self) -> dict[str, int]:
@@ -589,6 +594,30 @@ class CdpClient:
                 return
             time.sleep(0.05)
         raise CdpClientError("browser DOM did not become ready before the bounded timeout")
+
+    def _document(self) -> tuple[object, object]:
+        """The loader id and URL of the document the page shows now."""
+        tree = self.command("Page.getFrameTree").get("frameTree")
+        frame = tree.get("frame") if isinstance(tree, dict) else None
+        return (frame.get("loaderId"), frame.get("url")) if isinstance(frame, dict) else (None, None)
+
+    def wait_for_document(self, previous: object = None, timeout: float = 20.0) -> None:
+        """Wait until the page shows a document other than `previous` and the blank first one.
+
+        A blank page is complete and never changes, so without this a slow
+        navigation can be captured as an empty page. The URL is not compared:
+        Chrome normalizes it, and a page may change its own.
+        """
+        if timeout <= 0 or timeout > 120:
+            raise CdpClientError("navigation timeout is outside the bounded range")
+        deadline = time.monotonic() + timeout
+        while True:
+            loader, url = self._document()
+            if loader and loader != previous and url and url != "about:blank":
+                return
+            if time.monotonic() >= deadline:
+                raise CdpClientError(f"browser still showed {url!r} after waiting {timeout:g}s for the page")
+            time.sleep(0.05)
 
     @staticmethod
     def _node_id(value: object, label: str = "DOM node") -> int:

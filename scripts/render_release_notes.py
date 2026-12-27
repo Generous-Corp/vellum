@@ -98,6 +98,8 @@ LINUX_LIMITS = (
     "glibc and libstdc++ requirements before distributing it to another Linux distribution.",
     "The SDK has no app host, JavaScript app runtime, @vellum/ui, RmlUi package or design import tools. "
     "The `vellum` CLI cannot build, run, test, capture or package apps there, and it cannot import HTML or Claude Design files.",
+    "The SDK also has no C interface to the app host, packaged Node runtime, design debug runner, service discovery "
+    "library or timeline editor library, and it cannot decode Draco-compressed meshes.",
     "Linux plug-in editors are supported at display scale 1. Other X11 display scales are not qualified.",
     "Accessibility uses the SDK's libdbus-1.so.3 at runtime. A plug-in editor does not start that connection, "
     "so accessibility in plug-in editors remains a known limit.",
@@ -128,8 +130,7 @@ PACKAGES = (
     ("vellum-gpu-runtime", "GPU runtime", "Dawn with a simple surface and compute API, safe to share across plug-ins in one host. For GPU work without Vellum, such as an audio plug-in that processes on the GPU and has no UI."),
     ("vellum-rmlui-sdk", "RmlUi SDK", "[RmlUi](https://mikke89.github.io/RmlUiDoc/), an HTML/CSS-style UI library, with a Metal renderer of our own, so it needs neither Vellum nor Dawn. Pulp supports it as a second UI option beside Vellum."),
 )
-# Platforms whose SDK has no design import tools. A test holds this to
-# sdk_platform_differences.json, because this file runs on its own in the finalizer.
+# Platforms whose SDK has no design import tools.
 WITHOUT_DESIGN_TOOLS = ("Linux", "Windows")
 
 
