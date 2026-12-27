@@ -20,6 +20,8 @@
 
 #include <vellum/view/geometry.hpp>      // Point
 #include <vellum/view/input_events.hpp>  // Modifier flags
+#include <vellum/view/pointer_dispatch.hpp>  // HostPointerSession button bits
+#include <vellum/view/view.hpp>  // CursorStyle
 
 #include <cstdint>
 
@@ -215,6 +217,14 @@ constexpr bool drag_continues(uint32_t wparam, MouseButton button) noexcept {
     return mask != 0 && (wparam & mask) != 0;
 }
 
+// The buttons a mouse message says are down, as HostPointerSession held bits.
+inline uint8_t held_buttons(uint32_t wparam) noexcept {
+    uint8_t held = 0;
+    for (const MouseButton button : {MouseButton::left, MouseButton::right, MouseButton::middle})
+        if (wparam & button_mask(button)) held |= HostPointerSession::button_bit(button);
+    return held;
+}
+
 constexpr MouseButton mouse_button_from_message(uint32_t message) noexcept {
     switch (message) {
         case kWmLButtonDown:
@@ -234,6 +244,32 @@ constexpr float wheel_steps(uint32_t wparam, bool horizontal) noexcept {
     const auto raw = static_cast<int16_t>(static_cast<uint16_t>(wparam >> 16));
     const float steps = static_cast<float>(raw) / 120.0f;
     return horizontal ? steps : -steps;
+}
+
+// ── Cursor ───────────────────────────────────────────────────────────────
+
+// The system cursor for a style, as the resource number behind the IDC_*
+// constants. 0 means no cursor at all. A style Windows has no cursor for
+// shows the arrow.
+constexpr uint16_t system_cursor(View::CursorStyle style) noexcept {
+    using Style = View::CursorStyle;
+    switch (style) {
+        case Style::invisible: return 0;
+        case Style::text: return 32513;                                   // IDC_IBEAM
+        case Style::crosshair: return 32515;                              // IDC_CROSS
+        case Style::top_left_resize:
+        case Style::bottom_right_resize: return 32642;                    // IDC_SIZENWSE
+        case Style::top_right_resize:
+        case Style::bottom_left_resize: return 32643;                     // IDC_SIZENESW
+        case Style::horizontal_resize: return 32644;                      // IDC_SIZEWE
+        case Style::vertical_resize: return 32645;                        // IDC_SIZENS
+        case Style::grab:
+        case Style::grabbing:
+        case Style::multi_directional_resize: return 32646;               // IDC_SIZEALL
+        case Style::not_allowed: return 32648;                            // IDC_NO
+        case Style::pointer: return 32649;                                // IDC_HAND
+        default: return 32512;                                            // IDC_ARROW
+    }
 }
 
 constexpr uint16_t key_modifiers(bool shift_down, bool control_down,

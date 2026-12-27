@@ -178,6 +178,7 @@ set(_vellum_web_view_sources
     view/src/screenshot_compare.cpp
     view/src/screenshot_skia.cpp
     view/src/screenshot_stub.cpp
+    view/src/script_event_dispatch.cpp
     view/src/selectable_text.cpp
     view/src/slider_core.cpp
     view/src/svg_fragment.cpp
@@ -226,7 +227,9 @@ set_source_files_properties("${_vellum_web_framework}/core/canvas/src/font_resol
 add_library(vellum-web-view STATIC
     ${_vellum_web_view_sources}
     src/clipboard_web.cpp
+    src/input_router.cpp
     src/render_loop_web.cpp
+    src/skia_surface_web.cpp
 )
 foreach(_unit IN ITEMS platform runtime events simd state dataplane canvas render view)
     target_include_directories(vellum-web-view PUBLIC "${_vellum_web_framework}/core/${_unit}/include")
@@ -243,6 +246,10 @@ target_compile_definitions(vellum-web-view
     PRIVATE PULP_HAS_TEXT_SHAPING=1 PULP_HAS_YOGA=1 PULP_ENABLE_JS=0 PULP_VIEW_HAS_RENDER_LOOP=1)
 target_link_libraries(vellum-web-view PUBLIC
     vellum-value pulp-bundled-fonts yogacore vellum-web-skia)
+# WebGL2 for every consumer. Browsers refuse uploads from a growable buffer,
+# which Emscripten otherwise uses when memory may grow.
+target_link_options(vellum-web-view INTERFACE
+    "-sMIN_WEBGL_VERSION=2" "-sMAX_WEBGL_VERSION=2" "-sGROWABLE_ARRAYBUFFERS=0")
 # Emscripten aborts at a throw unless every file that catches is compiled with
 # this, and the link has it too. -fwasm-exceptions needs a Skia built for it: the PNG,
 # JPEG and FreeType code in this archive calls Emscripten's own longjmp, which emcc

@@ -339,8 +339,8 @@ protects `main`. The job `defer` decides this from GitHub alone: the variable, a
 queue in `main`'s rules, and no `mac-proof` label. If it fails or cannot read one of
 them, the pull request keeps its Mac. To run the Mac on one pull request, add the
 label `mac-proof` and re-run all jobs. A fault that only a Mac finds then first shows
-in the queue and ejects the entry. Two things run on no queue run: the full Mac build
-with V8 off, and the early proof of a GPU change. Delete the variable to go back.
+in the queue and ejects the entry. The queue does not build the whole tree with V8 off
+on a Mac; the nightly run does. Delete the variable to go back.
 
 ### Roll back
 
