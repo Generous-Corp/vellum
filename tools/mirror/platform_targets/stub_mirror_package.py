@@ -5,7 +5,8 @@ The real planner fetches and digest-checks every pinned input, which a probe of
 the mirror's platform rules must not need. This writes the smallest plan that
 makes VellumMirror.cmake create the targets whose platform properties the probe
 reads: view-core (the plug-in editor host sources), view-script (the V8
-provider path) and canvas (the Skia unit that links the provider). Foundation and state-core
+provider path), canvas (the Skia unit that links the provider) and
+render-2d (pulp-render's device interface). Foundation and state-core
 exist because the module's runtime image list names them.
 """
 import argparse
