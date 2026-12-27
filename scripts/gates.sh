@@ -639,6 +639,8 @@ PY
 # observatory_verify <cursor_sha> <upstream_root>: the CI verify call. When it
 # fails on a coverage gap (a mapped commit with no observation event, the most
 # common provenance-verify failure), print the reconcile command that fixes it.
+# Its Pulp target is the cursor's own commit: a later one would also record
+# every Pulp commit since, which main's receiver does.
 observatory_verify() {
   local cursor_sha="$1" upstream_root="$2" out="$WORK/observatory-verify.out" rc=0
   # A pull request run: time budgets are reported, pending events are judged by
@@ -655,8 +657,7 @@ observatory_verify() {
     --output "$WORK/observatory-health-report.json" >"$out" 2>&1 || rc=$?
   cat "$out"
   if [[ $rc -ne 0 ]] && grep -q 'cursor-event-coverage-gap' "$out"; then
-    local upstream_main now
-    upstream_main="$(git -C "$UPSTREAM_SRC" rev-parse --verify --quiet 'refs/remotes/origin/main^{commit}' || true)"
+    local now
     now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     cat <<MSG
 
@@ -669,7 +670,7 @@ It records events for the exact head, so any later commit needs it run again.
   python3 -I tools/provenance/observatory.py reconcile \\
     --pulp-repo ${UPSTREAM_SRC} \\
     --vellum-repo . \\
-    --pulp-target ${upstream_main:-<pulp origin/main sha>} \\
+    --pulp-target ${cursor_sha} \\
     --vellum-target ${HEAD_SHA} \\
     --now ${now} --write --events-only
 
