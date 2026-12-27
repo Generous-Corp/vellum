@@ -9,9 +9,9 @@ python3 web/bench/run_bench.py --build /path/to/editor-build --out results.json
 
 `--build` is a folder with `PulpSuperConvolverUi.js` and `.wasm`. It is not in
 this repository. The runner works on macOS only (it asks Chrome for ANGLE on
-Metal). It needs Python 3.10 or later, `ps`, and the Chrome that the other
-browser proofs use (`VELLUM_CHROME_PATH` or an installed one). It serves on
-127.0.0.1 only and gives each launch its own profile.
+Metal). It needs Python 3.9 or later, `ps`, and the Chrome that the other
+browser proofs use (`VELLUM_CHROME_PATH` or an installed one). Each launch has
+its own profile and is served on 127.0.0.1 below a secret path of its own.
 
 ## Scenes and variants
 
@@ -67,7 +67,8 @@ not paint a new picture on every frame, or a 1-minute load above `--max-load`
 
 Before the first launch the runner copies its own folder and every scene and
 build folder to a private temporary one, and serves and hashes only that copy.
-Later edits do not affect the run. Only relative links within a folder work.
+Later edits do not affect the run. Links are served only if they are relative
+and lead to a file in the same folder.
 
 ## Not measured
 

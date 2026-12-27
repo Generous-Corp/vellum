@@ -7,7 +7,8 @@ const nextFrame = globalThis.requestAnimationFrame.bind(globalThis);
 const now = performance.now.bind(performance);
 const frame = () => new Promise(nextFrame);
 
-const post = (path, body) => fetch(path, { method: "POST", body: JSON.stringify(body) });
+// The runner serves everything of a launch below one secret prefix.
+const post = (path, body) => fetch(`..${path}`, { method: "POST", body: JSON.stringify(body) });
 const fail = (error) => post("/result", { error: String((error && error.stack) || error) });
 addEventListener("error", (event) => fail(event.error || event.message));
 addEventListener("unhandledrejection", (event) => fail(event.reason));
@@ -158,17 +159,8 @@ async function run() {
         dropped += Math.max(0, Math.round((stamps[i] - stamps[i - 1]) / interval) - 1);
     }
     return post("/result", {
-        adapter,
-        userAgent: navigator.userAgent,
-        crossOriginIsolated,
-        intervalMs: interval,
-        firstFrameMs,
-        times,
-        shown: times.length,
-        dropped,
-        allocations,
-        collectedFrames: collected,
-        gpuTimes,
+        adapter, userAgent: navigator.userAgent, crossOriginIsolated, intervalMs: interval, firstFrameMs,
+        times, shown: times.length, dropped, allocations, collectedFrames: collected, gpuTimes,
     });
 }
 

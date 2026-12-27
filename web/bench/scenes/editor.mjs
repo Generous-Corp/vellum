@@ -1,9 +1,5 @@
-// A scene is one default export:
-//   prepare(canvas, { assets }) -> { draw(tMs), readPixels(), dispose() }
-// `assets` is the URL of the build folder given to the runner. draw() must paint
-// one whole frame before it returns. tMs only moves forward, and the same
-// sequence of times should paint the same frames. readPixels() is called in
-// the same task as draw() and may return a promise.
+// The contract of a scene is in ../README.md. `assets` is the URL of the build
+// folder. tMs only moves forward, and the same times should paint the same frames.
 //
 // This one is the complete SuperConvolver editor, mounted through the module's
 // exported C functions with a fixed impulse response and a moving spectrum.

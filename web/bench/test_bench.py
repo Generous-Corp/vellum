@@ -15,10 +15,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from html import unescape
 from unittest import mock
 from urllib.error import HTTPError
-from urllib.parse import parse_qs, urlsplit
-from urllib.request import urlopen
+from urllib.parse import parse_qs, urljoin, urlsplit
+from urllib.request import url2pathname, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import run_bench  # noqa: E402
@@ -43,8 +44,8 @@ define("addEventListener", () => {});
 define("requestAnimationFrame", (callback) => setImmediate(() => callback(performance.now())));
 define("fetch", async (path, { body }) => {
     const sent = JSON.parse(body);
-    if (path === "/mark") globalThis.mark = sent.at;
-    if (path === "/result") process.stdout.write(body, () => process.exit(0));
+    if (path === "../mark") globalThis.mark = sent.at;
+    if (path === "../result") process.stdout.write(body, () => process.exit(0));
 });
 await import(page);
 """
@@ -146,7 +147,8 @@ class MeasureTests(unittest.TestCase):
         for name in sources:
             (root / name).parent.mkdir(parents=True, exist_ok=True)
             (root / name).write_text(name)
-        (root / "scene/link.mjs").symlink_to(root / "other/m.wasm")
+        with contextlib.suppress(OSError):  # Windows may not allow links; then nothing is there to serve
+            (root / "assets/link.mjs").symlink_to("../scene/shared.mjs")
         served = set()
 
         def edit(limit: float) -> float:  # runs before every launch and after the last one
@@ -155,19 +157,26 @@ class MeasureTests(unittest.TestCase):
             return 1.0
 
         def browse(progress: object, process: mock.Mock, **unused: object) -> None:
-            page = urlsplit(process.url)
+            start = Path(url2pathname(urlsplit(process.url).path)).read_text()
+            page = urlsplit(unescape(start.split("url=")[1].split('"')[0]))
             query = parse_qs(page.query)
+            prefix = page.path[:-len("/bench/page.html")]
+            self.assertGreater(len(prefix), 40)
             def fetch(path: str, body: dict | None = None) -> str:
                 with urlopen(f"http://{page.netloc}{path}", body and json.dumps(body).encode()) as reply:
                     return reply.read().decode()
-            for path in (page.path, query["scene"][0], "/scene/shared.mjs", "/assets/m.wasm"):
-                served.add((path, fetch(path)))
-            with self.assertRaises(HTTPError) as refused:
-                fetch("/scene/link.mjs")
-            refused.exception.close()
-            fetch("/mark", {"at": "start"})
-            fetch("/mark", {"at": "end"})
-            fetch("/result", self.launch("", {"delay": float(query["delay"][0])}, "", None))
+            for path in (page.path, urljoin(page.path, query["scene"][0]), prefix + "/scene/shared.mjs",
+                         query["assets"][0] + "m.wasm"):
+                served.add((path[len(prefix):], fetch(path)))
+            for path, body in ((prefix + "/assets/link.mjs", None), (prefix + "/scene/../../x", None),
+                               ("/bench/page.html", None), ("/x/bench/page.html", None),
+                               ("/mark", {"at": "start"}), ("/x/result", {"error": "forged"})):
+                with self.subTest(path=path), self.assertRaises(HTTPError) as refused:
+                    fetch(path, body)
+                refused.exception.close()
+            fetch(prefix + "/mark", {"at": "start"})
+            fetch(prefix + "/mark", {"at": "end"})
+            fetch(prefix + "/result", self.launch("", {"delay": float(query["delay"][0])}, "", None))
 
         run_bench.launch.side_effect = self.real_launch
         run_bench.check_load.side_effect = edit
@@ -183,7 +192,8 @@ class MeasureTests(unittest.TestCase):
                          | {("/assets/m.wasm", "other/m.wasm")})
         base = {name: hashlib.sha256(name.encode()).hexdigest() for name in sources[:4]}
         other = {**base, "assets/m.wasm": hashlib.sha256(b"other/m.wasm").hexdigest()}
-        self.assertEqual(json.loads(self.out.read_text())["sha256"], {"base": base, "other": other})
+        self.assertEqual(json.loads(self.out.read_text())["sha256"],
+                         {"base": base, "other": other, "control": base})
 
     def test_a_refusal_at_any_point_leaves_no_old_results(self) -> None:
         def refuse(*unused: object) -> float:
@@ -236,8 +246,6 @@ class VerdictTests(unittest.TestCase):
                 (REFERENCE, [5.0, 8.0, 3.0, 5.1], "tie")):
             with self.subTest(reference=reference, other=other):
                 self.assertEqual(verdict(reference, other)["outcome"], outcome)
-
-    def test_one_launch_cannot_be_judged(self) -> None:
         with self.assertRaises(ValueError):
             verdict([4.0], [5.0])
 
@@ -256,11 +264,9 @@ class RunnerTests(unittest.TestCase):
         self.assertTrue(all(len(set(turn)) == 4 for turn in rounds))
         self.assertEqual(len(set(rounds)), 4)
 
-    def test_processor_time_formats(self) -> None:
+    def test_processor_time_and_load(self) -> None:
         self.assertEqual(run_bench.cpu_seconds("1:02.50"), 62.5)
         self.assertEqual(run_bench.cpu_seconds("1-01:00:01"), 90001)
-
-    def test_a_busy_machine_is_refused(self) -> None:
         with self.assertRaises(run_bench.Refused):
             run_bench.check_load(-1.0)
 

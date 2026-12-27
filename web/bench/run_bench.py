@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
@@ -17,6 +18,7 @@ import mimetypes
 import os
 from pathlib import Path
 import platform
+import secrets
 import shutil
 import signal
 from statistics import median
@@ -95,24 +97,24 @@ def launch_order(variants: list[str], rounds: int) -> list[tuple[int, str, str]]
     return order
 
 
-def copy_served_files(variants: dict, copy: Path) -> dict:
+def copy_served_files(variants: dict, copy: Path) -> None:
     """Copy what each variant serves into a folder of its own, reading every source
-    folder once, and return the SHA-256 of the copies."""
+    folder once. The variant's "sha256" lists the copies, and only those are served."""
     copied: dict[Path, Path] = {}
-    digests = {}
-    for name, variant in variants.items():
-        root = variant["files"] = copy / str(len(digests))
+    for number, variant in enumerate(variants.values()):
+        variant.update(files=copy / str(number), sha256={})
         for prefix, source in (("bench", HERE), ("scene", variant["scene"].parent),
                                ("assets", variant["build"])):
-            # Links stay links, so nothing outside the copy can be served. The copy
-            # itself is left out in case it lies inside the source.
-            shutil.copytree(copied.get(source, source), root / prefix, symlinks=True,
+            folder = variant["files"] / prefix
+            # The copy itself is left out in case it lies inside the source. Links stay
+            # links, and one that leaves its folder is not served.
+            shutil.copytree(copied.get(source, source), folder, symlinks=True,
                             ignore=shutil.ignore_patterns(copy.name, "__pycache__"))
-            copied.setdefault(source, root / prefix)
-        digests[name] = {path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
-                         for path in sorted(root.rglob("*"))
-                         if path.is_file() and path.resolve().is_relative_to(root)}
-    return digests
+            copied.setdefault(source, folder)
+            variant["sha256"].update({
+                path.relative_to(variant["files"]).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in sorted(folder.rglob("*"))
+                if path.is_file() and path.resolve().is_relative_to(folder)})
 
 
 def launch(chrome: str, variant: dict, mode: str, args: argparse.Namespace) -> dict:
@@ -120,11 +122,22 @@ def launch(chrome: str, variant: dict, mode: str, args: argparse.Namespace) -> d
     progress = ProofProgress()
     result: dict = {}
     marks: dict[str, float] = {}
+    # Any program on this machine can reach the port. Only the browser learns this
+    # prefix, from a file in its private profile: others can read its arguments.
+    key = secrets.token_urlsafe(32)
+    profile = Path(tempfile.mkdtemp(prefix="vellum-bench-"))
     process = None
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *unused: object) -> None:
             pass
+
+        def route(self) -> str | None:
+            prefix, _, path = self.path[1:].partition("/")
+            if prefix != key:
+                return None
+            progress.request(path)
+            return unquote(urlsplit(path).path)
 
         def reply(self, status: int, body: bytes = b"", kind: str = "text/plain") -> None:
             self.send_response(status)
@@ -137,48 +150,50 @@ def launch(chrome: str, variant: dict, mode: str, args: argparse.Namespace) -> d
             self.wfile.write(body)
 
         def do_GET(self) -> None:  # noqa: N802 - stdlib handler API
-            progress.request(self.path)
-            path = (variant["files"] / unquote(urlsplit(self.path).path).lstrip("/")).resolve()
-            if not path.is_file() or not path.is_relative_to(variant["files"]):
+            name = self.route()
+            if name not in variant["sha256"]:
                 return self.reply(404)
-            kind = {".mjs": "text/javascript", ".js": "text/javascript",
-                    ".wasm": "application/wasm"}.get(path.suffix) or mimetypes.guess_type(path)[0]
-            self.reply(200, path.read_bytes(), kind or "application/octet-stream")
+            kind = mimetypes.guess_type(name)[0] or "application/octet-stream"
+            self.reply(200, (variant["files"] / name).read_bytes(), kind)
 
         def do_POST(self) -> None:  # noqa: N802 - stdlib handler API
-            progress.request(self.path)
-            body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+            data = self.rfile.read(int(self.headers["content-length"]))
+            name = self.route()
+            if name not in ("mark", "result"):
+                return self.reply(404)
+            body = json.loads(data)
             # Sampled before replying, while the page waits.
-            if self.path == "/mark":
+            if name == "mark":
                 marks[body["at"]] = tree_cpu_seconds(process.pid)
             self.reply(204)
-            if self.path == "/result":
+            if name == "result":
                 result.update(body)
                 progress.deliver()
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        with tempfile.TemporaryDirectory(prefix="vellum-bench-", ignore_cleanup_errors=True) as profile:
-            query = urlencode({
-                "scene": f"/scene/{quote(variant['scene'].name, safe='')}", "assets": "/assets/",
-                "mode": mode, "delay": variant["delay"],
-                "warmup": args.warmup, "frames": args.frames,
-            })
-            process = subprocess.Popen(
-                [chrome, *headless_mode_arguments(chrome), *BROWSER_FLAGS, *args.chrome_arg,
-                 f"--user-data-dir={profile}",
-                 f"http://127.0.0.1:{server.server_port}/bench/page.html?{query}"],
-                env={"HOME": profile, "PATH": "/usr/bin:/bin", "TMPDIR": tempfile.gettempdir()},
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-            try:
-                wait_for_proof(progress, process, idle_timeout=90.0, total_timeout=300.0)
-                total = tree_cpu_seconds(process.pid)
-            finally:
-                stop_browser(process, process_group=process.pid)
+        query = urlencode({
+            "scene": f"../scene/{quote(variant['scene'].name, safe='')}", "assets": f"/{key}/assets/",
+            "mode": mode, "delay": variant["delay"], "warmup": args.warmup, "frames": args.frames,
+        })
+        start = profile / "start.html"
+        start.write_text('<meta http-equiv="refresh" content="0;url='
+                         f'http://127.0.0.1:{server.server_port}/{key}/bench/page.html?{escape(query)}">')
+        process = subprocess.Popen(
+            [chrome, *headless_mode_arguments(chrome), *BROWSER_FLAGS, *args.chrome_arg,
+             f"--user-data-dir={profile}", start.as_uri()],
+            env={"HOME": str(profile), "PATH": "/usr/bin:/bin", "TMPDIR": tempfile.gettempdir()},
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            wait_for_proof(progress, process, idle_timeout=90.0, total_timeout=300.0)
+            total = tree_cpu_seconds(process.pid)
+        finally:
+            stop_browser(process, process_group=process.pid)
     finally:
         server.shutdown()
         server.server_close()
+        shutil.rmtree(profile, ignore_errors=True)
     if "refused" in result:
         raise Refused(f"{result['refused']} (adapter {json.dumps(result['adapter'])})")
     if "error" in result:
@@ -195,10 +210,8 @@ def summarize_launch(raw: dict) -> dict:
     return {
         "drawMs": {"median": median(times), "p95": times[math.ceil(0.95 * len(times)) - 1],
                    "worst": times[-1]},
-        "cpuSecondsTotal": raw["cpuSecondsTotal"],
-        "cpuSecondsMeasured": raw["cpuSecondsMeasured"],
-        "framesShown": raw["shown"],
-        "framesDropped": raw["dropped"],
+        "cpuSecondsTotal": raw["cpuSecondsTotal"], "cpuSecondsMeasured": raw["cpuSecondsMeasured"],
+        "framesShown": raw["shown"], "framesDropped": raw["dropped"],
         "jsBytesPerFrame": sum(allocations) / len(allocations) if allocations else "not available",
         "collectedFrames": raw["collectedFrames"],
         "firstFrameMs": raw["firstFrameMs"],
@@ -209,12 +222,10 @@ def summarize_launch(raw: dict) -> dict:
 
 def summarize_cell(launches: list[dict]) -> dict:
     """Median over launches, with the range between launches as the spread."""
+    rows = [{**{f"draw {key}": value for key, value in one["drawMs"].items()}, **one} for one in launches]
     summary = {}
-    columns = {f"draw {key}": [one["drawMs"][key] for one in launches]
-               for key in ("median", "p95", "worst")}
-    columns |= {key: [one[key] for one in launches] for key in launches[0] if key != "drawMs"}
-    for key, values in columns.items():
-        numbers = [value for value in values if value != "not available"]
+    for key in [key for key in rows[0] if key != "drawMs"]:
+        numbers = [row[key] for row in rows if row[key] != "not available"]
         summary[key] = ({"median": median(numbers), "spread": spread(numbers)}
                         if numbers else "not available")
     return summary
@@ -248,7 +259,7 @@ def measure(args: argparse.Namespace, copy: Path) -> int:
         variants[name] = {"scene": Path(scene).resolve(), "build": Path(build).resolve(), "delay": 0}
         if not variants[name]["scene"].is_file() or not variants[name]["build"].is_dir():
             raise SystemExit(f"variant {name}: missing scene file or build folder")
-    files = copy_served_files(variants, copy)
+    copy_served_files(variants, copy)
     variants["control"] = {**variants["base"], "delay": CONTROL_DELAY_MS}
 
     trials: dict = {}
@@ -272,14 +283,12 @@ def measure(args: argparse.Namespace, copy: Path) -> int:
         "settings": {"rounds": args.rounds, "warmup": args.warmup, "frames": args.frames,
                      "maxLoad": args.max_load, "extraChromeArgs": args.chrome_arg},
         "browser": command_output(chrome, "--version"),
-        "userAgent": raw["userAgent"],
-        "adapter": raw["adapter"],
-        "crossOriginIsolated": raw["crossOriginIsolated"],
+        **{key: raw[key] for key in ("userAgent", "adapter", "crossOriginIsolated")},
         "machine": {"model": command_output("sysctl", "-n", "hw.model"),
                     "chip": command_output("sysctl", "-n", "machdep.cpu.brand_string"),
                     "cores": os.cpu_count(), "system": platform.platform()},
         "load": {"before": load_before, "after": load_after},
-        "sha256": files,
+        "sha256": {name: variant["sha256"] for name, variant in variants.items()},
     }
     args.out.write_text(json.dumps(results, indent=1) + "\n")
     control = results["control"]
@@ -303,10 +312,8 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--max-load", type=float, default=28.0)
     parser.add_argument("--chrome-arg", action="append", default=[])
     args = parser.parse_args(argv)
-    if args.rounds < MIN_ROUNDS or args.frames < 1 or args.warmup < 0:
-        parser.error(f"needs at least {MIN_ROUNDS} rounds, 1 measured frame and no negative warm-up")
-    if max(args.frames, args.warmup) > MAX_FRAMES:
-        parser.error(f"--frames and --warmup are limited to {MAX_FRAMES}")
+    if args.rounds < MIN_ROUNDS or not 1 <= args.frames <= MAX_FRAMES or not 0 <= args.warmup <= MAX_FRAMES:
+        parser.error(f"needs {MIN_ROUNDS} rounds, and frames and a warm-up of at most {MAX_FRAMES}")
     names = ["base", "control", *(name for name, _, _ in args.variant)]
     if len(names) != len(set(names)):
         parser.error("two variants have the same name (base and control are taken)")
