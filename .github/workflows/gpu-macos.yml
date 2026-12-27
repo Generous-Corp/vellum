@@ -2727,7 +2727,8 @@ jobs:
           # no record of the four, is the tool's problem, not the consumer's,
           # so the result is `error`.
           if [ "$UNCHANGED" = true ]; then
-            names="$(awk '{print $2}' "$stage/inputs.sha256" | LC_ALL=C sort | tr '\n' ' ')" || names=
+            # shasum skips a row it cannot parse, so only whole rows count.
+            names="$(grep -Ex '[0-9a-f]{64}  [^ ]+' "$stage/inputs.sha256" | awk '{print $2}' | LC_ALL=C sort | tr '\n' ' ')" || names=
             wanted="$(printf '%s\n' create_browser_provenance.py "$VELLUM_RELEASE_ARCHIVE" \
               vellum-sterile-acceptance.tar.gz vellum_browser.py | LC_ALL=C sort | tr '\n' ' ')"
             if [ "$names" != "$wanted" ] || ! (cd "$input" && shasum -a 256 -c "$stage/inputs.sha256"); then
