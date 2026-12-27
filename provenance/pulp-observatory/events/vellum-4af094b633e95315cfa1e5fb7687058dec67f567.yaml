@@ -1,0 +1,75 @@
+{
+  "class": "schema",
+  "contract_keys": [
+    "canvas-kernel",
+    "capture-primitives",
+    "design-schema-compiler",
+    "macos-shell",
+    "render-skia-dawn",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "direction": "framework-to-Pulp",
+  "discovered_at": "2026-12-27T04:17:58Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "vellum-4af094b633e95315cfa1e5fb7687058dec67f567",
+  "include_dependency_deltas": [
+    "apps/app-host/include/vellum/app_host/application_host.hpp",
+    "graphics/include/vellum/graphics/skia_dawn_surface.hpp",
+    "graphics/tests/support/software_adapter.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "canvas-kernel",
+    "capture-primitives",
+    "design-schema-compiler",
+    "macos-shell",
+    "render-skia-dawn",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "apps/app-host/include/vellum/app_host/application_host.hpp",
+    "apps/app-host/main.mm",
+    "apps/app-host/test_embedded_view.mm",
+    "graphics/include/vellum/graphics/skia_dawn_surface.hpp",
+    "graphics/src/skia_dawn_surface.cpp",
+    "graphics/tests/effect_gpu_test.cpp",
+    "graphics/tests/gpu_test_environment_test.cpp",
+    "graphics/tests/support/software_adapter.hpp",
+    "packages/vellum-design-ir/test/support/pathological-svg.js",
+    "packages/vellum-design-ir/test/svg-asset-sanitize.test.js",
+    "packages/vellum-design-ir/test/svg-asset-work.test.js",
+    "packages/vellum-ui/scripts/source-map.mjs",
+    "packages/vellum-ui/test/source-map.test.js"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": null,
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "44e23a3382ed33129ba116336b85e9c5ea7a2ab9",
+    "to_commit": "8955eae039af9645b63757f16d0158cdf1af7348"
+  },
+  "schema_api_deltas": [
+    "packages/vellum-design-ir/test/support/pathological-svg.js",
+    "packages/vellum-design-ir/test/svg-asset-sanitize.test.js",
+    "packages/vellum-design-ir/test/svg-asset-work.test.js"
+  ],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "4af094b633e95315cfa1e5fb7687058dec67f567",
+  "source_repository": "Generous-Corp/vellum",
+  "transitive_paths": []
+}

@@ -143,6 +143,20 @@ static bool checkReload(
         incoming->back() != R"({"pressure":2.25,"held":false})" ||
         outgoing->size() != held + 2) return false;
 
+    // Two siblings occupy the same point. The label must pass the press
+    // through only while its imported pointer policy requests that behavior.
+    auto taps = std::make_shared<std::vector<std::string>>();
+    const auto tap = [&](std::string_view state, std::string_view expected) {
+        return reload(state, [taps](auto data) { taps->emplace_back(data); }) &&
+               move(PointerPhase::down, 15) && move(PointerPhase::up, 15) &&
+               !taps->empty() && taps->back() == expected;
+    };
+    if (!tap(R"({"pressure":0,"label":"none"})", R"({"pressure":1,"held":false})") ||
+        !tap(R"({"pressure":0,"label":"auto"})", R"({"pressure":0,"held":false})")) {
+        std::cerr << "overlaid text intercepted the wrong press: " << error << '\n';
+        return false;
+    }
+
     // A retained accessibility action with a reused ID must not target the new field.
     constexpr auto input = R"({"pressure":0.6,"input":true})";
     const auto focus = [&]() -> NSAccessibilityCustomAction* {
@@ -199,6 +213,7 @@ int main() {
             let held = false;
             let pressure = 0;
             let keyboard = "paired";
+            let label;
             let input = false;
             let cancelled = false;
             const protocol = "vellum.authoring-host.v1";
@@ -212,7 +227,12 @@ int main() {
                 primitiveVersion: 1, value: "test",
                 events: {change: "change"}, style: {width: 80, height: 30},
                 children: []
-              }] : []
+              }] : label ? [
+                {type: "view", id: "pad", events: {press: "tap"}, children: [],
+                  style: {x: 0, y: 0, width: 50, height: 35, backgroundColor: "#993366"}},
+                {type: "text", id: "overlay", text: "One", children: [],
+                  style: {x: 0, y: 0, width: 40, height: 30, pointerEvents: label}}
+              ] : []
             }});
             globalThis.__vellum = {
               protocol,
@@ -222,12 +242,14 @@ int main() {
                 pressure = state.pressure;
                 keyboard = state.keyboard ?? "paired";
                 input = state.input ?? false;
+                label = state.label;
                 cancelled = state.cancelled ?? false;
                 held = keyboard === "up";
                 return render();
               },
               dispatchJSON(raw) { const {action, payload} = JSON.parse(raw);
                 if (action === "adjust") pressure += payload.deltaY / 100;
+                if (action === "tap") pressure += 1;
                 if (action === "up") input = false;
                 if (action === "cancel") cancelled = true;
                 held = action === "down"; return render(); },
