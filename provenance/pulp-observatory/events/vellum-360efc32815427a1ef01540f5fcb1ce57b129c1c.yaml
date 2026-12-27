@@ -1,0 +1,40 @@
+{
+  "class": "rendering",
+  "contract_keys": [
+    "canvas-kernel"
+  ],
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "direction": "framework-to-Pulp",
+  "discovered_at": "2026-12-27T06:50:07Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "vellum-360efc32815427a1ef01540f5fcb1ce57b129c1c",
+  "include_dependency_deltas": [],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "canvas-kernel"
+  ],
+  "mapped_paths": [
+    "graphics/src/skia_dawn_surface.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "acddea6fe34c973737106039468dfe669d90b4f3",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "adac66903eb64400cf1378b49d44fa84c3adc815",
+    "to_commit": "360efc32815427a1ef01540f5fcb1ce57b129c1c"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "360efc32815427a1ef01540f5fcb1ce57b129c1c",
+  "source_repository": "Generous-Corp/vellum",
+  "transitive_paths": []
+}

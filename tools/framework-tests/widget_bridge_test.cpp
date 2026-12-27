@@ -10,6 +10,7 @@
 #include <vellum/dataplane/value_channel_set.hpp>
 #include <vellum/runtime/log_sink.hpp>
 #include <vellum/state/store.hpp>
+#include <vellum/view/css_gradient.hpp>
 #include <vellum/view/design_codegen.hpp>
 #include <vellum/view/design_ir.hpp>
 #include <vellum/view/font_container.hpp>
@@ -27,8 +28,10 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <memory>
 #include <stdexcept>
@@ -42,6 +45,13 @@
 #include <process.h>
 #else
 #include <unistd.h>
+#endif
+
+// For a thread with little stack.
+#ifdef _WIN32
+#include <vellum/platform/win32_sane.hpp>
+#else
+#include <pthread.h>
 #endif
 
 namespace {
@@ -338,6 +348,64 @@ FRAMEWORK_TEST(script_creates_a_label_and_sets_its_text) {
     CHECK(label->parent() == &h.root);
     CHECK(label->text() == "hello");
     CHECK(h.js_string("getText('title')") == "hello");
+}
+
+// The bridge uses its default color, white, for a color it cannot read.
+FRAMEWORK_TEST(malformed_script_colors_use_the_default) {
+    for (const char* color : {"#zzzzzz", "#zzz", "#112233zz", "#-1-1-1", "#+1+1+1ff", "#ff0000-", "#ff0000ff0",
+                              "rgb(x,0,0)", "rgb(1,,3)", "rgb(0,255,inf)", "rgb(255px,0,0)",
+                              "rgb(255,0)", "rgb(255,0,0,)", "rgb(255,0,0,1,1)", "rgb(0xff,0,0)",
+                              "hsl(x,100%,50%)", "hsl(0,,50%)"}) {
+        Harness h;
+        bool threw = false;
+        try {
+            h.bridge.load_script(std::string("createPanel('panel', ''); setBackground('panel', '") + color +
+                                 "'); createLabel('after', 0, 0, 10, 10);");
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        if (threw)
+            std::fprintf(stderr, "  %s threw\n", color);
+        CHECK(!threw);
+        CHECK(h.bridge.widget("after") != nullptr);
+        auto* panel = h.bridge.widget("panel");
+        CHECK(panel != nullptr);
+        if (panel) {
+            const auto background = panel->background_color();
+            CHECK(background.r == 1.0f && background.g == 1.0f && background.b == 1.0f && background.a == 1.0f);
+        }
+    }
+}
+
+FRAMEWORK_TEST(gradient_colors_use_the_default_for_malformed_hex) {
+    for (const char* color : {"#-1-1-1", "#+1+1+1ff", "#1122zz", "#zzz", "#ff0000-", "#ff0000ff0"}) {
+        const auto parsed = view::parse_css_color(color);
+        CHECK(parsed.r == 1.0f && parsed.g == 1.0f && parsed.b == 1.0f && parsed.a == 1.0f);
+    }
+    const auto clear_green = view::parse_css_color("#00ff0000");
+    CHECK(clear_green.r == 0.0f && clear_green.g == 1.0f && clear_green.a == 0.0f);
+}
+
+FRAMEWORK_TEST(malformed_hover_values_are_ignored) {
+    const auto hovered = [](const std::string& property, const std::string& value) {
+        Harness h;
+        try {
+            h.bridge.load_script("createPanel('panel', ''); setStateStyle('panel', 'hover', '" + property + "', '" +
+                                 value + "');");
+        } catch (const std::exception&) {
+            return -1.0f;
+        }
+        auto* panel = h.bridge.widget("panel");
+        if (!panel) return -1.0f;
+        if (panel->on_hover_enter) panel->on_hover_enter();
+        return property == "scale" ? panel->scale() : panel->opacity();
+    };
+    for (const char* value : {"", "x", ".", "nan", "inf"}) {
+        CHECK(hovered("scale", value) == 1.0f);
+        CHECK(hovered("opacity", value) == 1.0f);
+    }
+    CHECK(hovered("scale", "1.5") == 1.5f);
+    CHECK(hovered("opacity", "0.5") == 0.5f);
 }
 
 FRAMEWORK_TEST(sealed_font_api_is_available_without_filesystem) {
@@ -1773,6 +1841,20 @@ FRAMEWORK_TEST(sealed_font_registration_has_a_process_quota) {
     CHECK(refused);
 }
 
+FRAMEWORK_TEST(endless_script_recursion_is_a_script_error) {
+    // The engine has to stop before the thread's own stack ends. A Windows
+    // thread has 1MB by default, so a limit of 1MB crashed the process there.
+    Harness h;
+    bool threw = false;
+    try {
+        h.engine.evaluate("(function again() { return again() + 1; })()");
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    CHECK(threw);
+    CHECK(h.js_string("1 + 1") == "2");
+}
+
 FRAMEWORK_TEST(a_dispatch_nested_past_the_depth_cap_is_refused_and_reported) {
     Harness h;
     h.bridge.load_script(R"(
@@ -1795,6 +1877,157 @@ FRAMEWORK_TEST(a_dispatch_nested_past_the_depth_cap_is_refused_and_reported) {
     CHECK(h.js_string("__pulpLastDispatchError__.indexOf('dispatch nested more than') >= 0") ==
           "true");
     CHECK(h.js_string("__pulpDispatchDepth__") == "0");
+}
+
+FRAMEWORK_TEST(dispatch_on_callbacks_preserve_their_strictness_receiver) {
+    Harness h;
+    h.bridge.load_script(R"(
+        globalThis.strictReceiver = 'unset';
+        globalThis.sloppyReceiver = 'unset';
+        on('w1', 'strict', function () {
+            'use strict';
+            strictReceiver = this;
+        });
+        on('w1', 'sloppy', function () {
+            sloppyReceiver = this;
+        });
+    )");
+
+    h.engine.evaluate("__dispatch__('w1', 'strict', {})");
+    h.engine.evaluate("__dispatch__('w1', 'sloppy', {})");
+
+    CHECK(h.js_string("strictReceiver === undefined") == "true");
+    CHECK(h.js_string("sloppyReceiver === globalThis") == "true");
+}
+
+#if defined(_MSC_VER)
+#define FRAMEWORK_TEST_NOINLINE __declspec(noinline)
+#else
+#define FRAMEWORK_TEST_NOINLINE __attribute__((noinline))
+#endif
+
+// ASan's frames are several times larger.
+#if defined(__SANITIZE_ADDRESS__)
+constexpr std::size_t kSmallStack = 1024 * 1024;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+constexpr std::size_t kSmallStack = 1024 * 1024;
+#else
+constexpr std::size_t kSmallStack = 256 * 1024;
+#endif
+#else
+constexpr std::size_t kSmallStack = 256 * 1024;
+#endif
+
+// Runs `body` with at least `bytes` of this thread's stack already in use.
+template <typename Body>
+FRAMEWORK_TEST_NOINLINE void with_stack_used(std::size_t bytes, const Body& body) {
+    volatile char used[16 * 1024];
+    used[0] = 1;
+    if (bytes > sizeof(used)) with_stack_used(bytes - sizeof(used), body);
+    else body();
+    used[sizeof(used) - 1] = used[0];
+}
+
+FRAMEWORK_TEST(nested_dispatches_fit_after_the_host_used_part_of_the_stack) {
+    // A plug-in host chooses the thread and calls in from its own frames. A
+    // Windows thread has 1MB by default; a quarter of that is gone here.
+    with_stack_used(256 * 1024, [] {
+        Harness h;
+        h.bridge.load_script(R"(
+            globalThis.runs = 0;
+            globalThis.errors_before = __pulpDispatchErrorCount__;
+            on('w1', 'click', function () {
+                runs += 1;
+                __dispatch__('w1', 'click', {});
+            });
+        )");
+        h.engine.evaluate("__dispatch__('w1', 'click', {})");
+        CHECK(h.js_string("runs") == "32");
+        CHECK(h.js_string("__pulpDispatchErrorCount__ - errors_before") == "1");
+        CHECK(h.js_string("__pulpLastDispatchError__.indexOf('dispatch nested more than') >= 0") ==
+              "true");
+
+        bool threw = false;
+        try {
+            h.engine.evaluate("(function again() { return again() + 1; })()");
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        CHECK(threw);
+    });
+}
+
+// Runs `body` on a thread with `bytes` of stack and waits for it. `body` must
+// not throw.
+void on_thread_with_stack(std::size_t bytes, std::function<void()> body) {
+#if defined(_WIN32)
+    const auto entry = [](void* context) -> DWORD {
+        (*static_cast<std::function<void()>*>(context))();
+        return 0;
+    };
+    HANDLE thread = CreateThread(nullptr, bytes, entry, &body, STACK_SIZE_PARAM_IS_A_RESERVATION,
+                                 nullptr);
+    CHECK(thread != nullptr);
+    if (thread == nullptr) return;
+    CHECK(WaitForSingleObject(thread, INFINITE) == WAIT_OBJECT_0);
+    CloseHandle(thread);
+#else
+    pthread_attr_t attributes;
+    pthread_t thread;
+    CHECK(pthread_attr_init(&attributes) == 0);
+    CHECK(pthread_attr_setstacksize(&attributes, bytes) == 0);
+    const auto entry = [](void* context) -> void* {
+        (*static_cast<std::function<void()>*>(context))();
+        return nullptr;
+    };
+    const bool started = pthread_create(&thread, &attributes, entry, &body) == 0;
+    CHECK(started);
+    if (started) CHECK(pthread_join(thread, nullptr) == 0);
+    pthread_attr_destroy(&attributes);
+#endif
+}
+
+FRAMEWORK_TEST(a_thread_with_little_stack_gets_a_script_error) {
+    // An early script error is right where the stack is this small. Ending the
+    // process is not.
+    const auto recurse = [] {
+        bool threw = false;
+        try {
+            view::ScriptEngine engine;
+            engine.evaluate("(function again() { return again() + 1; })()");
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        CHECK(threw);
+    };
+    on_thread_with_stack(kSmallStack, recurse);
+    on_thread_with_stack(kSmallStack, [&] { with_stack_used(kSmallStack / 4, recurse); });
+    on_thread_with_stack(kSmallStack, [&] { with_stack_used(kSmallStack / 8 * 5, recurse); });
+
+    // The dispatch may stop before its cap of 32 here, but it has to report why
+    // and leave the engine usable.
+    on_thread_with_stack(kSmallStack, [] {
+        try {
+            Harness h;
+            h.bridge.load_script(R"(
+                globalThis.runs = 0;
+                on('w1', 'click', function () {
+                    runs += 1;
+                    __dispatch__('w1', 'click', {});
+                });
+            )");
+            h.engine.evaluate("__dispatch__('w1', 'click', {})");
+            CHECK(h.js_string("runs > 0 && runs <= 32") == "true");
+            CHECK(h.js_string("__pulpDispatchErrorCount__ > 0") == "true");
+            CHECK(h.js_string("__pulpDispatchDepth__") == "0");
+            CHECK(h.js_string("1 + 1") == "2");
+        } catch (const std::exception& error) {
+            // Setting up the bridge has to fit, or nothing above was checked.
+            std::printf("  the bridge failed on a small stack: %s\n", error.what());
+            CHECK(false);
+        }
+    });
 }
 
 FRAMEWORK_TEST(a_nested_callback_only_dispatch_past_the_depth_cap_is_refused) {

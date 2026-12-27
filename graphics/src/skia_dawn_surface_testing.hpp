@@ -2,11 +2,29 @@
 
 #include <vellum/graphics/paint_command.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace vellum::graphics::testing {
+
+/// Pumps an asynchronous readback and sleeps only when completion is still
+/// pending. The callbacks make the completion-before-sleep ordering directly
+/// testable without requiring a live GPU.
+template <typename Pump, typename Sleep>
+[[nodiscard]] bool wait_for_readback(std::atomic_bool& finished,
+                                     std::chrono::steady_clock::time_point deadline,
+                                     Pump&& pump, Sleep&& sleep) {
+    while (!finished.load(std::memory_order_acquire) &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::forward<Pump>(pump)();
+        if (finished.load(std::memory_order_acquire)) break;
+        std::forward<Sleep>(sleep)();
+    }
+    return finished.load(std::memory_order_acquire);
+}
 
 /// Which content the Skia surface redraws whole when partial damage meets it.
 /// Every rule is on in production; tests turn one off to show what it guards.
@@ -78,6 +96,10 @@ void fail_surface_rebuilds(std::uint32_t count) noexcept;
 
 /// Makes the device lost while each of the next `count` frames is submitted.
 void lose_device_during_frames(std::uint32_t count) noexcept;
+
+/// The address of the material registry the renderer reads, to compare with
+/// `&MaterialRegistry::shared()` in the caller's own module.
+[[nodiscard]] const void* renderer_material_registry() noexcept;
 
 /// Applies the surface's rule that a layer holding a plot is unbounded below
 /// scale 0.25, to commands lowered without a scale.

@@ -14,12 +14,23 @@ NAMESPACE = "Vellum"
 
 
 def all_notice_sections(text: str) -> dict[str, str]:
+    """Each heading's text up to the next heading of its level or above. A heading
+    inside a quoted license text is part of that text."""
+    headings: list[tuple[int, int, str]] = []
+    quoted, position = False, 0
+    for line in text.splitlines(keepends=True):
+        match = re.match(r"(#{2,4}) (.+?)\s*$", line)
+        if line.startswith("```"):
+            quoted = not quoted
+        elif match and not quoted:
+            headings.append((position, len(match[1]), match[2]))
+        position += len(line)
+    if quoted:
+        raise ValueError("NOTICE.md has an unclosed license text")
     sections: dict[str, str] = {}
-    for match in re.finditer(r"(?m)^##{1,3} (.+?)\s*$", text):
-        start = match.start()
-        end_match = re.search(r"(?m)^### ", text[match.end():])
-        end = match.end() + end_match.start() if end_match else len(text)
-        sections[match.group(1).strip()] = text[start:end].rstrip() + "\n"
+    for index, (start, level, name) in enumerate(headings):
+        end = next((at for at, other, _ in headings[index + 1:] if other <= level), len(text))
+        sections[name] = text[start:end].rstrip() + "\n"
     return sections
 
 
@@ -38,6 +49,9 @@ def _feature(row: dict[str, Any]) -> str:
 
 
 def _required_by(row: dict[str, Any], bundled: bool = False) -> list[str]:
+    # Named in the lock when a browser target and native ones share a component.
+    if "required_by" in row:
+        return row["required_by"]
     name = row["name"].lower()
     if bundled:
         archive = row.get("parent_archive", "")
@@ -84,6 +98,8 @@ def _heading(name: str, bundled: bool) -> str:
 
 
 def _license(value: str) -> str:
+    if re.fullmatch(r"[A-Za-z0-9.+-]+( OR [A-Za-z0-9.+-]+)+", value):
+        return value  # an SPDX choice: naming one license would drop the other
     text = value.lower()
     if "bsd" in text:
         return "BSD-3-Clause"

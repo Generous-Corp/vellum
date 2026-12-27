@@ -175,7 +175,8 @@
       "license": "ISC",
       "source": "https://github.com/danielraffel/choc",
       "commit": "b586f33d1c9e8bee98c2b420a5b20bf525c3c7be",
-      "surface": "web/view: containers and JSON headers, compiled into the View library for browsers"
+      "surface": "web/view: containers and JSON headers, compiled into the View library for browsers",
+      "required_by": ["Vellum::WebView", "Vellum::MirrorFoundation", "Vellum::MirrorState_core", "Vellum::MirrorView_core", "Vellum::MirrorDesign_import", "Vellum::MirrorView_script"]
     },
     {
       "name": "Yoga",
@@ -183,14 +184,16 @@
       "license": "MIT",
       "source": "https://github.com/facebook/yoga",
       "commit": "042f5013152eb81c1552dec945b88f7b95ca350f",
-      "surface": "web/view: layout library"
+      "surface": "web/view: layout library",
+      "required_by": ["Vellum::WebView", "Vellum::MirrorView_core"]
     },
     {
       "name": "NanoSVG",
       "version": "vendored snapshot",
       "license": "zlib",
       "source": "https://github.com/memononen/nanosvg",
-      "surface": "web/view: SVG parser compiled into the View library for browsers; bytes under framework/external/nanosvg"
+      "surface": "web/view: SVG parser compiled into the View library for browsers; bytes under framework/external/nanosvg",
+      "required_by": ["Vellum::WebView", "Vellum::MirrorCanvas"]
     },
     {
       "name": "FreeType in Skia for browsers",
@@ -210,7 +213,7 @@
     {
       "name": "Emscripten",
       "version": "7.0.0",
-      "license": "MIT and University of Illinois/NCSA",
+      "license": "MIT OR NCSA",
       "source": "https://github.com/emscripten-core/emscripten",
       "commit": "777e6e5db7b4990bcaeb1b9998ed642cc84e6629",
       "surface": "web/vellum_web_core: JavaScript and WebAssembly runtime"
@@ -454,9 +457,7 @@
         "Archive membership proves packaged object code, not that every member is retained by the static linker's dead-code selection in a particular provider or frontend binary."
       ]
     },
-    "not_yet_required_by_the_active_slice": [
-      "Yoga"
-    ],
+    "not_yet_required_by_the_active_slice": [],
     "developer_supplied_prerequisites": [
       "CMake >= 3.24",
       "C++20 compiler",

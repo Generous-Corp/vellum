@@ -34,20 +34,30 @@ class NoticesManifestTest(unittest.TestCase):
         )
         generator.validate_installed_package(self.output / "notices.json", ROOT / "provenance/third-party-lock.json")
 
-    def test_browser_components_carry_their_text_and_name_the_browser_target(self) -> None:
+    def test_a_section_ends_at_the_next_heading_of_its_level_or_above(self) -> None:
+        text = "## Module\n\n### Part\n\n```text\n## Quoted\n```\n\n## Appended group\n\nIntro.\n\n### Other\n\nEnd.\n"
+        sections = generator.all_notice_sections(text)
+        self.assertEqual(sections["Part"], "### Part\n\n```text\n## Quoted\n```\n")
+        self.assertEqual(sections["Appended group"], "## Appended group\n\nIntro.\n\n### Other\n\nEnd.\n")
+        self.assertNotIn("Quoted", sections)
+
+    def test_components_carry_their_text_and_name_every_target_that_uses_them(self) -> None:
         entries = {entry["name"]: entry for entry in json.loads((self.output / "notices.json").read_text())["entries"]}
-        for name, target, words in (
-            ("CHOC", "Vellum::WebView", "Tracktion Corporation"),
-            ("Yoga", "Vellum::WebView", "Facebook, Inc."),
-            ("NanoSVG", "Vellum::WebView", "Mikko Mononen"),
-            ("FreeType in Skia for browsers", "Vellum::WebView", "The FreeType Project LICENSE"),
-            ("Brotli in Skia for browsers", "Vellum::WebView", "the Brotli Authors"),
-            ("Emscripten", "vellum_web_core", "Emscripten authors"),
-            ("musl", "vellum_web_core", "Rich Felker"),
+        for name, targets, words in (
+            ("CHOC", ["Vellum::WebView", "Vellum::MirrorFoundation", "Vellum::MirrorState_core", "Vellum::MirrorView_core",
+                      "Vellum::MirrorDesign_import", "Vellum::MirrorView_script"], "Tracktion Corporation"),
+            ("Yoga", ["Vellum::WebView", "Vellum::MirrorView_core"], "Facebook, Inc."),
+            ("NanoSVG", ["Vellum::WebView", "Vellum::MirrorCanvas"], "Mikko Mononen"),
+            ("FreeType in Skia for browsers", ["Vellum::WebView"], "The FreeType Project LICENSE"),
+            ("Brotli in Skia for browsers", ["Vellum::WebView"], "the Brotli Authors"),
+            ("Emscripten", ["vellum_web_core"], "Emscripten authors"),
+            ("musl", ["vellum_web_core"], "Rich Felker"),
         ):
             with self.subTest(name):
-                self.assertEqual(entries[name]["required_by"], [target])
+                self.assertEqual(entries[name]["required_by"], targets)
                 self.assertIn(words, (self.output / entries[name]["license_text"]).read_text(encoding="utf-8"))
+
+        self.assertEqual(entries["Emscripten"]["license"], "MIT OR NCSA")
 
     def test_installed_package_check_rejects_planted_license_gap(self) -> None:
         manifest = json.loads((self.output / "notices.json").read_text())
