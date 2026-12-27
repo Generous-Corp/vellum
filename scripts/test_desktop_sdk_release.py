@@ -480,7 +480,7 @@ class Reruns(FakeApi):
                     identity = json.loads((self.temp / "trusted-source-artifact.json").read_text())
                     self.assertEqual(identity["name"], self.artifact + expected)
                     self.assertEqual((self.root / "output").read_text().splitlines()[-2:],
-                                     [f"run-id={self.run}", f"run-attempt={len(jobs)}"])
+                                     [f"run-id={self.run}", f"run-attempt={expected.removeprefix('-attempt-')}"])
 
     def test_an_artifact_that_changed_after_its_check_is_refused(self) -> None:
         """The listing by name must show the artifact whose upload time was checked."""

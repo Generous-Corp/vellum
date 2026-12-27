@@ -1479,9 +1479,10 @@ def main() -> int:
             download_source(root, repository, run_id, row["name"], args.platform, validated=args.validated,
                             selected=row)
             if not args.validated:
-                # The next step's name shows both; release_dry_run.judge reads it there.
+                # The next step's name shows both; release_dry_run.judge reads it there. The attempt is the one that
+                # built this SDK, not the run's newest, which a rerun of another leg raises.
                 with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-                    output.write(f"run-id={run_id}\nrun-attempt={run['run_attempt']}\n")
+                    output.write(f"run-id={run_id}\nrun-attempt={job['run_attempt']}\n")
             return 0
         if args.command == "download-validation":
             download_validation(root, platforms, os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_RUN_ID"])
