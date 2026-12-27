@@ -5280,17 +5280,29 @@ class SterileProofVmWiringTests(unittest.TestCase):
 
     def test_a_download_that_is_not_what_was_compared_is_a_tool_error(self) -> None:
         name = "Run the complete installed journey without a framework checkout"
-        for held, refused in ((b"compared", False), (b"other", True)):
-            with self.subTest(held), tempfile.TemporaryDirectory() as directory:
+        names = ("vellum-sterile-acceptance.tar.gz", "create_browser_provenance.py", "vellum_browser.py", "sdk.tar.gz")
+        rows = [f"{hashlib.sha256(b'compared').hexdigest()}  {file}\n" for file in names]
+        for case, unchanged, held, record, refused in (
+                ("the compared files", "true", b"compared", rows, False),
+                ("another file", "true", b"other", rows, True),
+                ("no record", "true", b"compared", None, True),
+                ("an empty record", "true", b"compared", [], True),
+                ("a record without one of them", "true", b"compared", rows[1:], True),
+                ("nothing was compared", "", b"other", None, False)):
+            with self.subTest(case), tempfile.TemporaryDirectory() as directory:
                 stage = Path(directory) / "vellum-sterile-vm"
                 (stage / "input").mkdir(parents=True)
                 (stage / "out").mkdir()
                 (stage / "tmpdir").write_text(directory)
-                (stage / "input/bundle").write_bytes(held)
-                (stage / "inputs.sha256").write_text(f"{hashlib.sha256(b'compared').hexdigest()}  bundle\n")
+                for file in names:
+                    (stage / "input" / file).write_bytes(b"compared" if file != names[0] else held)
+                if record is not None:
+                    (stage / "inputs.sha256").write_text("".join(record))
                 # No tool: the first journey command fails, which is not a refusal.
                 completed = run_extracted_step("gpu-macos-arm64", name, {
-                    "RUNNER_TEMP": directory, "VELLUM_RELEASE_ARCHIVE": "sdk.tar.gz", "VELLUM_CHROME_PATH": "/x"})
+                    "RUNNER_TEMP": directory, "VELLUM_RELEASE_ARCHIVE": "sdk.tar.gz", "VELLUM_CHROME_PATH": "/x",
+                    "UNCHANGED": unchanged})
+                self.assertIn("UNCHANGED: ${{ steps.sterile-trust.outputs.unchanged }}\n", gpu_steps("gpu-macos-arm64")[name])
                 self.assertNotEqual(completed.returncode, 0)
                 self.assertEqual((stage / "out/isolation-refused").exists(), refused, completed.stderr)
 
