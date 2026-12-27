@@ -68,4 +68,15 @@ inline bool is_within_directory(const std::filesystem::path& directory,
     return true;
 }
 
+/// True if @p status, as `symlink_status()` reports it, belongs to an entry that
+/// leads to another path: a symlink or, on Windows, a directory junction, which
+/// `std::filesystem::is_symlink()` does not count.
+inline bool is_filesystem_link(const std::filesystem::file_status& status) {
+#if defined(_WIN32)
+    if (status.type() == std::filesystem::file_type::junction)
+        return true;
+#endif
+    return std::filesystem::is_symlink(status);
+}
+
 } // namespace vellum::runtime
