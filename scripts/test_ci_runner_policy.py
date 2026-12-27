@@ -91,6 +91,7 @@ EXPECTED_RUNNERS = {
     "web-linux.yml": ("__hosted__", "ubuntu-24.04"),
     "windows.yml": ("__hosted__", "windows-2022"),
     "workflow-lint.yml": ("__hosted__", "ubuntu-latest"),
+    "web-view-linux.yml": ("__hosted__", "ubuntu-24.04"),
 }
 
 HOSTED_LABELS = (
@@ -1282,6 +1283,7 @@ ARCHIVE_PROOF_SCRIPTS = (
 # decides whether they do.
 CCACHE_BUILD_STEPS = (
     "Build the cheap pull-request slice",
+    "Build the tree without V8",
     "Build the release GPU slice",
     "Stress parallel text shaping with AddressSanitizer",
     "Build and check the tracing-ON foundation and trace consumer",
@@ -3383,6 +3385,24 @@ class RunnerPolicyTests(unittest.TestCase):
                                                      "vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON": local}),
             local)
 
+    def test_release_evidence_rejects_a_successful_pull_request(self) -> None:
+        # A green pull-request run may have left its Mac proof to the queue.
+        jobs = workflow_jobs((WORKFLOWS / "sdk-release.yml").read_text())
+        for name, job in jobs.items():
+            if "github.event.workflow_run.conclusion == 'success'" in job:
+                with self.subTest(job=name):
+                    self.assertIn("github.event.workflow_run.event == 'push'", job)
+        self.assertIn("github.event.workflow_run.event == 'push'", jobs["finalize-sdk-release"])
+
+    def test_the_nightly_run_builds_what_the_cheap_lane_builds(self) -> None:
+        steps = job_step_blocks(workflow_jobs((WORKFLOWS / "gpu-macos.yml").read_text())["gpu-macos-arm64"])
+        nightly, cheap = steps["Build the tree without V8"], steps["Build the cheap pull-request slice"]
+        self.assertIn(" && github.event_name == 'schedule'\n", nightly)
+        options = lambda step: set(re.findall(r"-D[A-Z_]+=\S+", step))
+        self.assertEqual(options(nightly), options(cheap))
+        self.assertGreater(len(options(cheap)), 10)
+        self.assertNotIn("VELLUM_ENABLE_V8", nightly)
+
     def test_decide_runner_reads_its_variable_with_a_hosted_default(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
         lines = [line.strip() for line in workflow_jobs(gpu)["decide"].splitlines()
@@ -3758,6 +3778,16 @@ class RunnerPolicyTests(unittest.TestCase):
         # Their readers look these up by one name, so the retry's receipt has to be the only one.
         for name in ("vellum-parity-proof-execution", "vellum-gpu-proof-tree", "vellum-gpu-classifier-skip"):
             self.assertEqual(kept[name], "2")
+
+    def test_linux_release_validation_cannot_fall_through_to_the_mac_runner(self) -> None:
+        name = "sdk-release.yml"
+        workflow = (WORKFLOWS / name).read_text()
+        self.assertEqual(intel_runner_scope_errors({name: workflow}), [])
+        for platform, runner in (("linux-x64", "ubuntu-24.04"), ("linux-arm64", "ubuntu-24.04-arm")):
+            with self.subTest(platform=platform):
+                clause = f"""matrix.platform == '{platform}' && '["{runner}"]' || """
+                self.assertIn(clause, workflow)
+                self.assertTrue(intel_runner_scope_errors({name: workflow.replace(clause, "", 1)}))
 
     @mock.patch.dict(os.environ, GITHUB_WORKSPACE=str(ROOT))
     def test_release_selects_intel_from_the_tagged_source(self) -> None:
@@ -5073,7 +5103,7 @@ class NonInteractiveGitTests(unittest.TestCase):
     fails within its own timeout rather than the job's."""
 
     BUILD_WORKFLOWS = ("gpu-macos.yml", "rmlui.yml", "linux.yml", "windows.yml", "android.yml",
-                       "sdk-desktop-release.yml")
+                       "sdk-desktop-release.yml", "web-view-linux.yml")
     GIT_ENV = (
         '  GIT_TERMINAL_PROMPT: "0"\n',
         "  GIT_ASKPASS: /usr/bin/false\n",
@@ -5085,6 +5115,7 @@ class NonInteractiveGitTests(unittest.TestCase):
     )
     STEP_TIMEOUTS = {
         "Build the cheap pull-request slice": 30,
+        "Build the tree without V8": 30,
         "Build the release GPU slice": 45,
         "Stress parallel text shaping with AddressSanitizer": 30,
         "Install the pinned Emscripten SDK": 60,
@@ -7345,17 +7376,17 @@ class WebEmsdkPinTests(unittest.TestCase):
                 versions.append(version)
 
         self.assertEqual(len(set(versions)), 1, "locked wasm archives require different Emscripten versions")
-        step = extract_workflow_step.step_script(
-            (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8"),
-            "gpu-macos-arm64", "Install the pinned Emscripten SDK",
-        )
-        lines = [line.strip() for line in step.splitlines()]
-        fetch = 'git -C "$emsdk" fetch --depth=1 origin \\'
-        self.assertEqual(lines.count(fetch), 1)
-        self.assertEqual(lines[lines.index(fetch) + 1], "1693ce7359fc9694f198694f902a2cc061239b86")
-        self.assertEqual(lines.count('git -C "$emsdk" checkout --detach FETCH_HEAD'), 1)
-        commands = re.findall(r'^\s*"\$emsdk/emsdk" (install|activate) (\S+)$', step, re.MULTILINE)
-        self.assertEqual(commands, [("install", versions[0]), ("activate", versions[0])])
+        for name, job in (("gpu-macos.yml", "gpu-macos-arm64"), ("web-view-linux.yml", "web-view-library")):
+            with self.subTest(name):
+                step = extract_workflow_step.step_script(
+                    (WORKFLOWS / name).read_text(encoding="utf-8"), job, "Install the pinned Emscripten SDK")
+                lines = [line.strip() for line in step.splitlines()]
+                fetch = 'git -C "$emsdk" fetch --depth=1 origin \\'
+                self.assertEqual(lines.count(fetch), 1)
+                self.assertEqual(lines[lines.index(fetch) + 1], "1693ce7359fc9694f198694f902a2cc061239b86")
+                self.assertEqual(lines.count('git -C "$emsdk" checkout --detach FETCH_HEAD'), 1)
+                commands = re.findall(r'^\s*"\$emsdk/emsdk" (install|activate) (\S+)$', step, re.MULTILINE)
+                self.assertEqual(commands, [("install", versions[0]), ("activate", versions[0])])
 
 
 class ChocParserStepTests(unittest.TestCase):
@@ -7406,6 +7437,32 @@ class ChocParserStepTests(unittest.TestCase):
                 step = self.run_step(**missing)
                 self.assertNotEqual(step.returncode, 0)
                 self.assertNotIn("Ran 1 test", step.stdout)
+
+
+class WebViewLinuxTests(unittest.TestCase):
+    """The advisory check runs for every file the browser View library is built from."""
+
+    @staticmethod
+    def covered(path: str, patterns: list[str]) -> bool:
+        # GitHub's own rules: ** crosses folders and * does not.
+        return any(re.fullmatch(re.escape(p).replace(r"\*\*", ".*").replace(r"\*", "[^/]*"), path) for p in patterns)
+
+    def test_it_runs_when_an_input_of_the_library_changes(self) -> None:
+        text = (WORKFLOWS / "web-view-linux.yml").read_text(encoding="utf-8")
+        patterns = re.findall(r"(?m)^      - '([^']+)'$", text.split("\n    paths:\n", 1)[1].split("\n  workflow_dispatch:", 1)[0])
+        recipe = (ROOT / "web/host/CMakeLists.txt").read_text(encoding="utf-8")
+        listed = recipe.split("set(_vellum_web_view_sources\n", 1)[1].split("\n)", 1)[0].split()
+        self.assertGreater(len(listed), 100)
+        units = recipe.split("foreach(_unit IN ITEMS ", 1)[1].split(")", 1)[0].split()
+        inputs = [f"framework/core/{source}" for source in listed]
+        inputs += [f"framework/core/{unit}/include/vellum/{unit}/a.hpp" for unit in units]
+        inputs += ["framework/external/fonts/Inter-Regular.ttf", "framework/tools/cmake/PulpEmbedData.cmake",
+                   "gpu-runtime/renderer-lock.json", "web/host/CMakeLists.txt", "web/CMakeLists.txt",
+                   "cmake/VellumTestClasses.cmake", "scripts/ctest_classes.json"]
+        self.assertEqual([path for path in inputs if not self.covered(path, patterns)], [])
+        for path in ("framework/core/view/platform/mac/view.mm", "docs/web/browser-wasm-proof.md", "web/hosted.cpp"):
+            with self.subTest(path):
+                self.assertFalse(self.covered(path, patterns))
 
 
 if __name__ == "__main__":

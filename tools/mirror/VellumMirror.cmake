@@ -84,6 +84,15 @@ set(VELLUM_RUNTIME_IDENTITY_TAG "${VELLUM_RUNTIME_IDENTITY_TAG}" CACHE INTERNAL
     "Identity of the Vellum runtime closure" FORCE)
 set(VELLUM_RUNTIME_IDENTITY_SUFFIX "-${VELLUM_RUNTIME_IDENTITY_TAG}")
 set(VELLUM_RUNTIME_OBJC_SUFFIX "_${VELLUM_RUNTIME_IDENTITY_TAG}")
+# The iOS classes an app's own copy of Pulp would define too. The macOS ones take
+# the suffix in their headers.
+set(_vellum_runtime_ios_objc_names)
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    foreach(_class IN ITEMS PulpEnvironmentObserverIos PulpRenderLoopDisplayLinkTarget
+            VellumMirrorMetalView)
+        list(APPEND _vellum_runtime_ios_objc_names "${_class}=${_class}${VELLUM_RUNTIME_OBJC_SUFFIX}")
+    endforeach()
+endif()
 if(_vellum_runtime_source MATCHES "\\|modified=")
     message(STATUS "Vellum: runtime closure identity ${VELLUM_RUNTIME_IDENTITY_TAG} "
                    "(modified source tree)")
@@ -409,7 +418,8 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
         if(APPLE)
             target_compile_definitions("${_vellum_mirror_target}" PRIVATE
                 PULP_VIEW_OBJC_SUFFIX=${VELLUM_RUNTIME_OBJC_SUFFIX}
-                VellumMirrorEnvironmentObserver=VellumMirrorEnvironmentObserver_${VELLUM_RUNTIME_IDENTITY_TAG})
+                VellumMirrorEnvironmentObserver=VellumMirrorEnvironmentObserver_${VELLUM_RUNTIME_IDENTITY_TAG}
+                ${_vellum_runtime_ios_objc_names})
         endif()
         # VELLUM_ENABLE_TRACING: every mirrored target compiles with the same
         # trace switch and Perfetto header, so no two objects disagree on

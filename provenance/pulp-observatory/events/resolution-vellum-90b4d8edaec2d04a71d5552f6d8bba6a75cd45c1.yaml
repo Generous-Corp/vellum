@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-90b4d8edaec2d04a71d5552f6d8bba6a75cd45c1",
+  "kind": "resolution",
+  "created_at": "2026-12-27T13:04:56Z",
+  "resolves": "vellum-90b4d8edaec2d04a71d5552f6d8bba6a75cd45c1",
+  "disposition": "superseded",
+  "rationale": "Vellum main includes 13a66991cb06577c2b37f39a91bc17e200f0cf94, which restores the exact pre-change tree. The temporary provider object-target change leaves no port obligation.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "13a66991cb06577c2b37f39a91bc17e200f0cf94",
+    "90b4d8edaec2d04a71d5552f6d8bba6a75cd45c1"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}

@@ -51,7 +51,7 @@ jobs:
         run: |
           set -euo pipefail
           input="$RUNNER_TEMP/flake-input"
-          if ! gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name vellum-flake-input --dir "$input"; then
+          if ! gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name "vellum-flake-input-attempt-$RUN_ATTEMPT" --dir "$input"; then
             echo "::notice::Run $RUN_ID uploaded no flake input; nothing to judge"
             exit 0
           fi

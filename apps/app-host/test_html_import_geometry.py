@@ -125,7 +125,16 @@ console.log(mount(app).renderJSON());
     return by_anchor
 
 
-def material_values(tree: dict) -> dict:
+def material_values(tree: dict, envelope: dict | None = None) -> dict:
+    required = ("semantic:html-proof-root", "semantic:html-proof-title",
+                "semantic:html-proof-copy", "semantic:html-proof-button")
+    missing = [anchor for anchor in required if anchor not in tree]
+    if missing:
+        capture = (envelope or {}).get("diagnostics", [])
+        anchors = sorted(anchor for anchor in tree if anchor)
+        raise AssertionError(
+            f"materialized design missing anchors {missing}; found anchors {anchors}; "
+            f"capture diagnostics {capture}")
     panel = tree["semantic:html-proof-root"]["style"]
     title = tree["semantic:html-proof-title"]["children"][0]["style"]
     copy = tree["semantic:html-proof-copy"]["children"][0]["style"]
@@ -147,7 +156,7 @@ def material_values(tree: dict) -> dict:
     }
 
 
-def check_material(node: str, design: Path, work: Path) -> None:
+def check_material(node: str, design: Path, work: Path, envelope: dict) -> None:
     expected = {
         "pageFill": "#f4f0e8",
         "panelFill": "#ffffff",
@@ -168,7 +177,7 @@ def check_material(node: str, design: Path, work: Path) -> None:
             ]},
         ],
     }
-    actual = material_values(retained_material(node, design))
+    actual = material_values(retained_material(node, design), envelope)
     mismatches = {key: (value, actual[key]) for key, value in expected.items() if actual[key] != value}
     assert not mismatches, mismatches
 
@@ -445,7 +454,7 @@ def main() -> int:
         work = Path(temporary)
 
         envelope, design = import_case("fixture", node, work)
-        check_material(node, design, work)
+        check_material(node, design, work, envelope)
         check_strict_svg_paint(work)
         if material_only:
             return 0

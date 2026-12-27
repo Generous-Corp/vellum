@@ -96,11 +96,16 @@ class FakeApi(unittest.TestCase):
 
     def answer_run(self, run: dict, *jobs: dict) -> None:
         self.answer(RUNS, run)
+        self.listing(run)
         self.answer(f"{RUNS}/jobs?per_page=100", [{"jobs": list(jobs)}])
         self.answer(f"{RUNS}/attempts/1/jobs?per_page=100", [{"jobs": list(jobs)}])
 
-    def command(self, *args: str, **env: str) -> subprocess.CompletedProcess:
-        return subprocess.run([sys.executable, "-I", str(ROOT / "scripts/sdk_release_matrix.py"), *args],
+    def listing(self, *runs: dict) -> None:
+        self.answer(f"repos/{REPOSITORY}/actions/workflows/sdk-desktop-release.yml/runs?event=push&head_sha={SOURCE}"
+                    "&branch=dry-run%2Fv0.2.13%2F7-1&per_page=100", [{"workflow_runs": list(runs)}])
+
+    def command(self, *args: str, script: str = "sdk_release_matrix.py", **env: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "-I", str(ROOT / "scripts" / script), *args],
                               cwd=ROOT, env={**self.env, **env}, capture_output=True, text=True)
 
     def refused(self, done: subprocess.CompletedProcess, message: str) -> None:
@@ -290,9 +295,28 @@ class ProducerRun(FakeApi):
         self.refused(self.command("verify-desktop-run", "--platform", "linux-arm64", RELEASE_MATRIX=matrix_of("linux-x64")),
                      "outside the release matrix")
 
-    def listing(self, *runs: dict) -> None:
-        self.answer(f"repos/{REPOSITORY}/actions/workflows/sdk-desktop-release.yml/runs?event=push&head_sha={SOURCE}"
-                    "&branch=dry-run%2Fv0.2.13%2F7-1&per_page=100", [{"workflow_runs": list(runs)}])
+    def test_both_linux_legs_require_the_same_unique_producer_at_finalization(self) -> None:
+        platforms = ("linux-x64", "linux-arm64")
+        self.answer_run(producer_run(), *(producer_job(name, id=index + 1) for index, name in enumerate(platforms)))
+        for listed, error in (
+                ([], "no longer listed"),
+                ([producer_run(), producer_run(id=42)], "more than one"),
+                ([producer_run(id=42)], "differs from selected run"),
+                ([producer_run(conclusion="failure")], "no longer successful")):
+            for platform in (*platforms, None):
+                with self.subTest(platform=platform, error=error):
+                    self.listing(*listed)
+                    args = ("--platform", platform) if platform else ()
+                    done = self.command("verify-selected-run", *args, script="desktop_sdk_producer.py",
+                                        RELEASE_MATRIX=matrix_of(*platforms))
+                    self.refused(done, error)
+                    self.assertFalse((self.temp / "desktop-run.json").exists())
+        self.listing(producer_run())
+        done = self.command("verify-selected-run", script="desktop_sdk_producer.py",
+                            RELEASE_MATRIX=matrix_of(*platforms))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        done = self.command("verify-selected-run", script="desktop_sdk_producer.py", RELEASE_MATRIX=matrix_of())
+        self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_the_locating_step_outputs_only_a_successful_run(self) -> None:
         output = self.temp / "output"
@@ -398,6 +422,24 @@ class Artifacts(FakeApi):
                 done = self.download(platform, "--validated")
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertEqual((self.temp / "gpu" / platform / "SHA256SUMS").read_text(), platform)
+
+    def test_universal_validation_reads_only_the_two_mac_inputs(self) -> None:
+        matrix = json.loads(matrix_of("linux-x64", "linux-arm64"))
+        intel = {"platform": "darwin-x64", "source_artifact": "vellum-gpu-macos-intel-evidence"}
+        matrix["include"].append(intel)
+        run = step_script(FINALIZER, "Assemble and validate universal SDK")
+        download = "python3 -I scripts/sdk_release_matrix.py download-validation"
+        prefix, rest = run.split(download, 1)
+        self.assertIn("select-validation", rest)
+
+        def selected(value: str) -> subprocess.CompletedProcess:
+            return subprocess.run(["bash", "-c", prefix + 'printf "%s" "$RELEASE_MATRIX"'], cwd=ROOT,
+                                  env={**self.env, "RELEASE_MATRIX": value}, capture_output=True, text=True)
+
+        done = selected(json.dumps(matrix))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout), {"include": [matrix["include"][0], intel]})
+        self.refused(selected(matrix_of("linux-arm64")), "requires both macOS legs")
 
     def test_a_leg_without_a_validation_bundle_refuses_the_release(self) -> None:
         release.trusted_leg(self.temp, "darwin-arm64").with_name(
@@ -982,6 +1024,27 @@ class Workflows(unittest.TestCase):
         self.assertIn('--platform "$SDK_PLATFORM" ', fetch)
         self.assertNotIn("--check", fetch)
 
+    def test_linux_runs_natively_without_browser_setup_and_retains_validation(self) -> None:
+        workflow = FINALIZER.read_text()
+        job = workflow.split("\n  validate-sdk-artifacts:\n", 1)[1].split("\n  validate-universal-sdk:\n", 1)[0]
+        for platform, runner in (("linux-x64", "ubuntu-24.04"), ("linux-arm64", "ubuntu-24.04-arm")):
+            with self.subTest(platform=platform):
+                self.assertIn(f"""matrix.platform == '{platform}' && '["{runner}"]'""", job)
+                self.assertFalse(release.DESKTOP_RELEASE_LEGS[platform]["enabled"])
+                self.assertFalse(producer.DESKTOP_RELEASE_LEGS[platform]["enabled"])
+        for name in ("Install the pinned Chrome browser", "Export the pinned Chrome browser path"):
+            step = job.split(f"      - name: {name}\n", 1)[1].split("\n      - name: ", 1)[0]
+            self.assertIn("!startsWith(matrix.platform, 'linux-')", step)
+        setup = job.split("      - name: Prepare the Linux SDK check\n", 1)[1].split("\n      - name: ", 1)[0]
+        self.assertIn('install_linux_sdk_deps.sh "$RELEASE_PLATFORM" --validate', setup)
+        self.assertLess(job.index("Bind the artifact run to an owner-signed tag"),
+                        job.index("Download the exact source-run GPU artifact"))
+        retained = job.split("      - name: Retain trusted SDK validation\n", 1)[1]
+        for name in ("trusted-source-artifact.json", "trusted-sdk-verification.json",
+                     "trusted-sdk-installed-validation.json", "trusted-installed-rendering.json",
+                     "validation-release-trust.json"):
+            self.assertIn(name, retained)
+
     def test_every_validator_step_names_bash(self) -> None:
         # A Windows runner's default shell is PowerShell.
         job = FINALIZER.read_text().split("\n  validate-sdk-artifacts:\n", 1)[1].split("\n  validate-universal-sdk:\n", 1)[0]
@@ -1011,9 +1074,9 @@ class Workflows(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertEqual((root / "seen").read_text(), "tagged evidence\n" * len(PLATFORMS))
         source = step_script(FINALIZER, "Bind the exact successful build run and signed tag")
-        self.assertIn("sdk_release_matrix.py verify-desktop-run\n", source)
+        self.assertIn("desktop_sdk_producer.py verify-selected-run\n", source)
         download = step_script(FINALIZER, "Download the exact source-run GPU artifact")
-        self.assertLess(download.index("verify-desktop-run"), download.index("download-source"))
+        self.assertLess(download.index("verify-selected-run"), download.index("download-source"))
 
     def test_enabled_desktop_validation_prepares_dependencies_before_installed_validation(self) -> None:
         steps = yaml.safe_load(FINALIZER.read_text())["jobs"]["validate-sdk-artifacts"]["steps"]

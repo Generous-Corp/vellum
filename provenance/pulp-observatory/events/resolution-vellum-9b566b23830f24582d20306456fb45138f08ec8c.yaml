@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-9b566b23830f24582d20306456fb45138f08ec8c",
+  "kind": "resolution",
+  "created_at": "2026-12-27T13:04:56Z",
+  "resolves": "vellum-9b566b23830f24582d20306456fb45138f08ec8c",
+  "disposition": "framework-only",
+  "rationale": "Tests frame deferral and first-mouse fallback by switching the host mode of Vellum's application view. Pulp implements its plug-in and standalone input policies in separate native hosts. Pulp main da5d07ff7bbb38aece8b771fb18bb7d7a00ca661. File counts from git grep -IlwF: VellumFrameTestWindow (0), tickSourceActive (0), create_application_view (0). Control GpuSurface (185).",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "9b566b23830f24582d20306456fb45138f08ec8c"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}

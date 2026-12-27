@@ -876,6 +876,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET
         SOURCES skia_surface_frames_test.cpp
         UNITS Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
     target_include_directories(vellum-framework-skia-surface-frames-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/view/platform/ios"
         "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
     vellum_framework_gpu_probe(skia-surface-frames)
     # Canvas path fills and strokes rasterized on the device and read back.
@@ -1409,9 +1410,15 @@ if(WIN32)
         SOURCES windows_accessibility_test.cpp
         UNITS Vellum::MirrorView_core)
     target_link_libraries(vellum-framework-windows-accessibility-test PRIVATE ole32 oleaut32)
+    vellum_add_framework_test(windows-editor-pointer
+        SOURCES windows_editor_pointer_test.cpp
+        UNITS Vellum::MirrorView_core)
+    # These share the desktop's cursor, focus and topmost windows.
+    set_tests_properties(vellum.framework.windows-editor-pointer
+        PROPERTIES RESOURCE_LOCK windows-desktop)
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
-        windows_accessibility_test.cpp)
+        windows_accessibility_test.cpp windows_editor_pointer_test.cpp)
 endif()
 
 # The Windows editor's pointer, keyboard and surface-lifecycle logic carries no
@@ -1424,6 +1431,9 @@ vellum_add_framework_test(host-window-input
     SOURCES host_window_input_test.cpp
     UNITS Vellum::MirrorView_core)
 
+vellum_add_framework_test(editor-keyboard
+    SOURCES editor_keyboard_test.cpp
+    UNITS Vellum::MirrorView_core)
 vellum_add_framework_test(win-pointer-input
     SOURCES win_pointer_input_test.cpp
     UNITS Vellum::MirrorView_core)

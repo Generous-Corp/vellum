@@ -25,7 +25,10 @@
 #                                          authority protocol tests
 #   provenance.yml:      observatory-verify two-way observatory with the right
 #                                          --git-base
-# Not covered: gpu-macos, sterile-consumer (need a GPU VM), renderer eligibility
+#   gpu-macos.yml: ctest                   only the tests that need no build and
+#                                          have a part Linux skips, when the
+#                                          change touches a file they read
+# Not covered: the rest of gpu-macos, sterile-consumer (need a GPU VM), renderer eligibility
 # (downloads builder release assets), live open-PR audits (release tags only).
 #
 # The --full checks read Pulp from a clone this script owns: it clones over
@@ -639,6 +642,8 @@ PY
 # observatory_verify <cursor_sha> <upstream_root>: the CI verify call. When it
 # fails on a coverage gap (a mapped commit with no observation event, the most
 # common provenance-verify failure), print the reconcile command that fixes it.
+# Its Pulp target is the cursor's own commit: a later one would also record
+# every Pulp commit since, which main's receiver does.
 observatory_verify() {
   local cursor_sha="$1" upstream_root="$2" out="$WORK/observatory-verify.out" rc=0
   # A pull request run: time budgets are reported, pending events are judged by
@@ -655,8 +660,7 @@ observatory_verify() {
     --output "$WORK/observatory-health-report.json" >"$out" 2>&1 || rc=$?
   cat "$out"
   if [[ $rc -ne 0 ]] && grep -q 'cursor-event-coverage-gap' "$out"; then
-    local upstream_main now
-    upstream_main="$(git -C "$UPSTREAM_SRC" rev-parse --verify --quiet 'refs/remotes/origin/main^{commit}' || true)"
+    local now
     now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     cat <<MSG
 
@@ -669,7 +673,7 @@ It records events for the exact head, so any later commit needs it run again.
   python3 -I tools/provenance/observatory.py reconcile \\
     --pulp-repo ${UPSTREAM_SRC} \\
     --vellum-repo . \\
-    --pulp-target ${upstream_main:-<pulp origin/main sha>} \\
+    --pulp-target ${cursor_sha} \\
     --vellum-target ${HEAD_SHA} \\
     --now ${now} --write --events-only
 
@@ -729,6 +733,39 @@ check_release_rehearsal() {
   python3 "${!PLANNING_VAR}/vellum-move/tools/rehearse_tag_pipeline.py" --change "$ROOT" --simulate --tag "$tag"
 }
 
+# ---- tests with a part that runs only on a Mac -------------------------------
+# These ctest tests need cmake, Python or a compiler but no build, and skip a
+# part of themselves on Linux. Pull requests take no Mac, so without this a
+# failure in that part first shows in the merge queue. Each runs when the change
+# touches a file it reads. The other such tests run in the product-quality lane.
+PLATFORM_SELECTION_RE='^(CMakeLists\.txt|(apps/gpu-adapter-probe|apps/gpu-native|graphics|graphics/tests)/CMakeLists\.txt|cmake/[^/]*[Ss]kia_?[Dd]awn[^/]*|gpu-runtime/.*|scripts/framework_test_architecture/.*|scripts/test_skia_dawn_[^/]*\.cmake|tools/framework-tests/.*|tools/mirror/VellumMirror\.cmake)$'
+MIRROR_MAC_RE='^(cmake/.*|gpu-runtime/.*|graphics/CMakeLists\.txt|integrations/.*|provenance/framework/platforms/.*|tools/framework-tests/.*|tools/mirror/.*|tools/provenance/mirror_edge_patterns\.json)$'
+DRACO_RE='^(CMakeLists\.txt|DEPENDENCIES\.md|provenance/third-party-lock\.json|tools/draco/.*)$'
+
+check_platform_selection() {
+  cmake "-DWORK_DIR=$RUNNER_TEMP" -P scripts/test_skia_dawn_platform_selection.cmake
+}
+
+# The mirror test modules that skip tests off a Mac.
+check_mirror_mac() {
+  python3 -m unittest tools.mirror.test_check_libcxx_availability tools.mirror.test_mirror_platform_targets \
+    tools.mirror.test_unexports_relink tools.mirror.test_verify_mirror_inertness
+}
+
+check_draco() {
+  python3 -I tools/draco/test_check_draco.py
+}
+
+# run_when_touched <name> <function> <path pattern>: a renamed file counts under
+# its old name too, since a check may still read that one.
+run_when_touched() {
+  if git diff --name-only --no-renames "$GIT_BASE" HEAD | grep -E -- "$3" >/dev/null; then
+    run_or_skip_check "$1" "$2"
+  else
+    skip_check "$1" "the change touches no file it reads"
+  fi
+}
+
 # ---- run -------------------------------------------------------------------
 printf 'gates: base=%s merge-base=%s head=%s mode=%s\n' "$BASE" "$GIT_BASE" "$HEAD_SHA" "$([[ $FULL -eq 1 ]] && echo full || echo fast)"
 
@@ -751,6 +788,9 @@ else
 fi
 run_or_skip_check release-policy check_release_policy_lane
 run_or_skip_check release-policy-base check_release_policy_base
+run_when_touched platform-selection check_platform_selection "$PLATFORM_SELECTION_RE"
+run_when_touched mirror-mac check_mirror_mac "$MIRROR_MAC_RE"
+run_when_touched draco-check check_draco "$DRACO_RE"
 if [[ $FULL -eq 1 ]]; then
   run_or_skip_check forbidden-deps check_forbidden_deps
   run_or_skip_check provenance-verify check_provenance_verify
