@@ -327,10 +327,8 @@ class TimingStepTests(unittest.TestCase):
         sha = self.repo.merge({TIMED: CLOCK_SOURCE + "// changed\n"})
         audit = self.repo.root / "scripts/timing_tests.py"
         audit.write_text("raise SystemExit('the change ran its own audit')\n")
-
         def check(sha: str, cheap: str = "true", ref: str = "main") -> int:
             return self.run_step(CHECK_STEP, sha, extra_env={"BASE_REF": ref, "CHEAP": cheap}).returncode
-
         self.assertEqual(check(sha), 0)
         self.assertEqual(check(sha, ref="topic-base"), 1)
         self.repo.git("checkout", "-q", "--", ".")

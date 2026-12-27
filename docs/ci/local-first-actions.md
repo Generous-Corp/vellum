@@ -339,8 +339,7 @@ and requires `VELLUM_GPU_PR_GATING=merge-queue` with `VELLUM_PR_GPU_PROOF` other
 than `full`. Add the `mac-proof` label and rerun the workflow to run the full
 Mac proof on that pull request. Forks keep their existing runner policy, and
 the values are case-sensitive. The clock audit still runs, on Linux.
-With `all`, a change to a test on the `timing` list is not deferred, because the
-merge queue does not run the 100x timing stress.
+With `all`, a changed `timing` test is not deferred: the queue never stresses it.
 
 The rules that may skip or defer a proof, and the clock audit, come from `main`'s
 tip. A pull request whose base has not landed on `main`, or that edits
@@ -352,8 +351,7 @@ A Mac-only fault can then first surface in the queue and eject its merge group.
 
 Set the repository variable `VELLUM_PR_GPU_PROOF` to `full`. Every pull request
 then takes the early full proof again, in merge-queue mode too. Delete the
-variable to return to the cheap lane. Unset `VELLUM_PR_MAC_SKIP` as well.
-Nothing else changes: the required context names, the merge group
+variable to return to the cheap lane. Unset `VELLUM_PR_MAC_SKIP` as well. Nothing else changes: the required context names, the merge group
 and the receipts are the same either way.
 
 ### Retry and alarms

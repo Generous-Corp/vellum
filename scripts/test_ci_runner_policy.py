@@ -3500,6 +3500,10 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn("        if: github.event_name == 'pull_request' && ", depth)
         self.assertIn('if [ "${MAC_ROUTE:-}" = full ]; then exit 0; fi', depth)
 
+    def test_only_the_pr_fast_step_reads_its_test_list_from_the_base(self) -> None:
+        reads = re.findall(r'show "(\S+):scripts/(classify_gpu_proof|timing_tests|ctest_classes)\.', (WORKFLOWS / "gpu-macos.yml").read_text())
+        self.assertEqual([read for read in reads if read[0] != "refs/remotes/origin/main"], [("$base", "ctest_classes")])
+
     def test_decide_runner_reads_its_variable_with_a_hosted_default(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
         lines = [line.strip() for line in workflow_jobs(gpu)["decide"].splitlines()
