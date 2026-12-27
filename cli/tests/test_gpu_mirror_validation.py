@@ -70,10 +70,12 @@ class FakeToolchain:
             return SimpleNamespace(stdout="mirror consumer: ok\n")
         return SimpleNamespace(stdout="")
 
-    def subprocess_run(self, arguments, *, env=None, **_):
+    def subprocess_run(self, arguments, *, env=None, cwd=None, **_):
         arguments = [str(item) for item in arguments]
         self.commands.append(arguments)
         if "diagnose-gpu" in arguments:
+            self.environments["probe"] = env
+            self.probe_directory_was_empty = cwd is not None and not any(Path(cwd).iterdir())
             control = "--simulate-empty-adapter" in arguments
             suffix = ".exe" if arguments[0].endswith(".cmd") else ""
             if not self.has_adapter:
@@ -122,6 +124,12 @@ class GpuMirrorValidation(unittest.TestCase):
                 # The Linux and Windows SDKs carry the GPU adapter probe.
                 self.assertTrue(toolchain.mentions("diagnose-gpu"))
                 self.assertIn("installed_diagnose_gpu", evidence["checks"])
+                # It must not find a library through the caller's search path or directory.
+                self.assertTrue(toolchain.probe_directory_was_empty)
+                self.assertNotIn("LD_LIBRARY_PATH", toolchain.environments["probe"])
+                self.assertEqual(toolchain.environments["probe"]["PATH"],
+                                 str(Path(sys.executable).parent) if target.startswith("windows-")
+                                 else os.environ["PATH"])
                 # No shell installer, no activation, no macOS image or probe.
                 self.assertFalse(toolchain.mentions("install.sh"))
                 self.assertFalse(toolchain.mentions(".dylib"))
@@ -159,6 +167,39 @@ class GpuMirrorValidation(unittest.TestCase):
                 (root / "work").mkdir()
                 with self.assertRaisesRegex(consumer["ValidationError"], "found no GPU adapter"):
                     consumer["validate_gpu_mirror_sdk"](verification_of(archive), archive, root / "work")
+
+    def test_a_result_that_its_exit_code_contradicts_is_refused(self):
+        consumer = runpy.run_path(str(CONSUMER))
+        validate = consumer["validate_diagnose_gpu"]
+        with tempfile.TemporaryDirectory() as temporary:
+            probe = Path(temporary) / "vellum-gpu-adapter-probe"
+            probe.write_bytes(b"probe\n")
+            good = (0, True, "ok", probe), (5, False, "gpu_probe_failed", probe)
+            other = probe.with_name("other-probe")
+            cases = {
+                "control: both agree": (good, None),
+                "a pass with a failing exit": (((1, True, "ok", probe), good[1]), "contradicts"),
+                "a pass that is not ok": (((0, False, "ok", probe), good[1]), "contradicts"),
+                "a control that exits zero": ((good[0], (0, False, "gpu_probe_failed", probe)), "contradicts"),
+                "a control of another probe": ((good[0], (5, False, "gpu_probe_failed", other)),
+                                               "did not run the installed probe"),
+            }
+            for name, (runs, refusal) in cases.items():
+                with self.subTest(case=name):
+                    answers = iter(runs)
+
+                    def answer(arguments, **_):
+                        code, ok, status, ran = next(answers)
+                        return subprocess.CompletedProcess(arguments, code, json.dumps({
+                            "ok": ok, "status": status,
+                            "data": {"probe": str(ran), "reason": "ok" if ok else "empty-adapter"}}), "")
+
+                    validate.__globals__["subprocess"] = SimpleNamespace(run=answer)
+                    if refusal is None:
+                        self.assertTrue(validate(Path("vellum"), probe, {}))
+                        continue
+                    with self.assertRaisesRegex(consumer["ValidationError"], refusal):
+                        validate(Path("vellum"), probe, {})
 
     @unittest.skipUnless(os.name == "posix", "runs the shell launcher")
     def test_the_installed_probe_must_run_and_answer(self):
