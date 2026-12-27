@@ -342,13 +342,11 @@ the values are case-sensitive. The clock audit still runs, on Linux.
 With `all`, a change to a test on the `timing` list is not deferred, because the
 merge queue does not run the 100x timing stress.
 
-The rules that may skip or defer a proof, and the clock audit, always come from
-landed `main`. Whatever these variables say, a pull request runs the full proof
-when its base has not landed on `main`, or when it edits
-`scripts/timing_tests.py`: the new audit can only be run from the change itself.
+The rules that may skip or defer a proof, and the clock audit, come from `main`'s
+tip. A pull request whose base has not landed on `main`, or that edits
+`scripts/timing_tests.py`, runs the full proof in every mode.
 
 A Mac-only fault can then first surface in the queue and eject its merge group.
-Unset `VELLUM_PR_MAC_SKIP` to roll back.
 
 ### Roll back
 

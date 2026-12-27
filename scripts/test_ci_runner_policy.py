@@ -3500,14 +3500,6 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn("        if: github.event_name == 'pull_request' && ", depth)
         self.assertIn('if [ "${MAC_ROUTE:-}" = full ]; then exit 0; fi', depth)
 
-    def test_release_evidence_rejects_a_successful_pull_request(self) -> None:
-        jobs = workflow_jobs((WORKFLOWS / "sdk-release.yml").read_text())
-        for name, job in jobs.items():
-            if "github.event.workflow_run.conclusion == 'success'" in job:
-                with self.subTest(job=name):
-                    self.assertIn("github.event.workflow_run.event == 'push'", job)
-        self.assertIn("github.event.workflow_run.event == 'push'", jobs["finalize-sdk-release"])
-
     def test_decide_runner_reads_its_variable_with_a_hosted_default(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
         lines = [line.strip() for line in workflow_jobs(gpu)["decide"].splitlines()

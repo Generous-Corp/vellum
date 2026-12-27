@@ -196,8 +196,7 @@ class SelectorTests(unittest.TestCase):
                 for run_id in (RUN_ID - 1, RUN_ID + 1):
                     with self.subTest(reason=reason, start=start, run_id=run_id):
                         github = FakeGitHub()
-                        newer = dict(github.runs[0], id=run_id, status=status, conclusion=conclusion,
-                                     run_started_at=start)
+                        newer = dict(github.runs[0], id=run_id, status=status, conclusion=conclusion, run_started_at=start)
                         github.runs.append(newer)
                         github.jobs[run_id] = [dict(job, steps=[
                             {"name": "Report deferred Mac proof", "conclusion": "success"}]) for job in github.jobs[RUN_ID]]

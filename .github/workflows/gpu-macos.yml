@@ -157,14 +157,14 @@ jobs:
             base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
               [ "$base" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
               git merge-base --is-ancestor "$base" "$GITHUB_SHA" || base=""
-          # A pull request's base must have landed on main before its code may run.
+          # A pull request's base must have landed on main; the rules are main's tip's.
           elif [ "${BASE_REF:-}" != main ] || ! git merge-base --is-ancestor "$base" refs/remotes/origin/main; then
             base=""
           fi
           classifier="$RUNNER_TEMP/base-classify-gpu-proof.py"
           verdict=""
           if [ -n "$base" ] &&
-             git show "$base:scripts/classify_gpu_proof.py" > "$classifier" 2>/dev/null &&
+             git show "refs/remotes/origin/main:scripts/classify_gpu_proof.py" > "$classifier" 2>/dev/null &&
              git diff --name-only -z --no-renames "$base" "$GITHUB_SHA" \
                > "$RUNNER_TEMP/changed-paths" &&
              answer="$(python3 -I "$classifier" --files0-from "$RUNNER_TEMP/changed-paths")"; then
@@ -290,7 +290,7 @@ jobs:
             route=skip
           elif [ "$PROOF_MODE" != full ] && [ "$PR_GATING" = merge-queue ]; then
             classifier="$RUNNER_TEMP/base-mac-classify-gpu-proof.py"
-            if git show "$base:scripts/classify_gpu_proof.py" > "$classifier" 2>/dev/null &&
+            if git show "refs/remotes/origin/main:scripts/classify_gpu_proof.py" > "$classifier" 2>/dev/null &&
                git diff --name-only -z --no-renames "$base" "$GITHUB_SHA" > "$RUNNER_TEMP/mac-paths" &&
                verdict="$(python3 -I "$classifier" --pr-mac --files0-from "$RUNNER_TEMP/mac-paths")" &&
                [ "$verdict" = no-mac ]; then
@@ -301,8 +301,8 @@ jobs:
           # that step would stress is not deferred. Any doubt counts as one.
           if [ "$route" = skip ] && ! {
                git diff --quiet "$base" "$GITHUB_SHA" -- scripts/timing_tests.py &&
-               git show "$base:scripts/timing_tests.py" > "$RUNNER_TEMP/base-timing-tests.py" &&
-               git show "$base:scripts/ctest_classes.json" > "$RUNNER_TEMP/base-timing-classes.json" &&
+               git show "refs/remotes/origin/main:scripts/timing_tests.py" > "$RUNNER_TEMP/base-timing-tests.py" &&
+               git show "refs/remotes/origin/main:scripts/ctest_classes.json" > "$RUNNER_TEMP/base-timing-classes.json" &&
                git diff --name-only --diff-filter=d -z --no-renames "$base" "$GITHUB_SHA" > "$RUNNER_TEMP/timing-paths" &&
                timing="$(python3 -I "$RUNNER_TEMP/base-timing-tests.py" select --manifest scripts/ctest_classes.json \
                  --base-manifest "$RUNNER_TEMP/base-timing-classes.json" --files0-from "$RUNNER_TEMP/timing-paths")" &&
@@ -577,14 +577,14 @@ jobs:
             base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
               [ "$base" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
               git merge-base --is-ancestor "$base" "$GITHUB_SHA" || base=""
-          # A pull request's base must have landed on main before its code may run.
+          # A pull request's base must have landed on main; the rules are main's tip's.
           elif [ "${BASE_REF:-}" != main ] || ! git merge-base --is-ancestor "$base" refs/remotes/origin/main; then
             base=""
           fi
           classifier="$RUNNER_TEMP/base-classify-gpu-proof.py"
           verdict=""
           if [ -n "$base" ] &&
-             git show "$base:scripts/classify_gpu_proof.py" > "$classifier" 2>/dev/null &&
+             git show "refs/remotes/origin/main:scripts/classify_gpu_proof.py" > "$classifier" 2>/dev/null &&
              git diff --name-only -z --no-renames "$base" "$GITHUB_SHA" \
                > "$RUNNER_TEMP/changed-paths" &&
              answer="$(python3 -I "$classifier" --files0-from "$RUNNER_TEMP/changed-paths")"; then
@@ -662,10 +662,10 @@ jobs:
             classifier="$RUNNER_TEMP/base-early-classify-gpu-proof.py"
             classes="$RUNNER_TEMP/base-ctest-classes.json"
             verdict=""
-            # The base's test class manifest: without one the cheap lane has
+            # The test class manifest of main's tip: without one the cheap lane has
             # no pr-fast tests to run, so the full proof runs.
-            git show "$base:scripts/ctest_classes.json" > "$classes" 2>/dev/null || : > "$classes"
-            if git show "$base:scripts/classify_gpu_proof.py" > "$classifier" 2>/dev/null &&
+            git show "refs/remotes/origin/main:scripts/ctest_classes.json" > "$classes" 2>/dev/null || : > "$classes"
+            if git show "refs/remotes/origin/main:scripts/classify_gpu_proof.py" > "$classifier" 2>/dev/null &&
                git diff --name-only -z --no-renames "$base" "$GITHUB_SHA" > "$RUNNER_TEMP/depth-paths" &&
                answer="$(python3 -I "$classifier" --early-proof --classes-file "$classes" --files0-from "$RUNNER_TEMP/depth-paths")"; then
               # Only a classifier that exited 0 gives a verdict.
@@ -825,7 +825,7 @@ jobs:
         run: |
           set -uo pipefail
           base="$GITHUB_SHA^1"
-          # The audit comes from landed main. The change's own copy runs only
+          # The audit comes from main's tip. The change's own copy runs only
           # beside the full proof: when it edits the audit, or has another base.
           audit="$RUNNER_TEMP/base-timing-audit.py"
           if [ "${BASE_REF:-}" != main ] || ! git merge-base --is-ancestor "$base" refs/remotes/origin/main ||
@@ -833,10 +833,10 @@ jobs:
             [ "${CHEAP:-}" != true ] || { echo "::error::this change needs the full proof"; exit 1; }
             audit=scripts/timing_tests.py
           else
-            git show "$base:scripts/timing_tests.py" > "$audit" || exit 1
+            git show "refs/remotes/origin/main:scripts/timing_tests.py" > "$audit" || exit 1
           fi
           git diff --name-only --diff-filter=d -z --no-renames "$base" "$GITHUB_SHA" > "$RUNNER_TEMP/timing-paths" || exit 1
-          git show "$base:scripts/ctest_classes.json" > "$RUNNER_TEMP/base-timing-classes.json" 2>/dev/null ||
+          git show "refs/remotes/origin/main:scripts/ctest_classes.json" > "$RUNNER_TEMP/base-timing-classes.json" 2>/dev/null ||
             : > "$RUNNER_TEMP/base-timing-classes.json"
           python3 -I "$audit" check --manifest scripts/ctest_classes.json \
             --base-manifest "$RUNNER_TEMP/base-timing-classes.json" --files0-from "$RUNNER_TEMP/timing-paths"
@@ -1155,9 +1155,9 @@ jobs:
             echo "VELLUM_GPU_PR_GATING=merge-queue: every pull request takes the cheap lane"; exit 0
           fi
           guard="$RUNNER_TEMP/guard-early-classify-gpu-proof.py"
-          git show "$GITHUB_SHA^1:scripts/classify_gpu_proof.py" > "$guard"
+          git show "refs/remotes/origin/main:scripts/classify_gpu_proof.py" > "$guard"
           git diff --name-only -z --no-renames "$GITHUB_SHA^1" "$GITHUB_SHA" > "$RUNNER_TEMP/guard-early-paths"
-          git show "$GITHUB_SHA^1:scripts/ctest_classes.json" > "$RUNNER_TEMP/guard-ctest-classes.json" 2>/dev/null ||
+          git show "refs/remotes/origin/main:scripts/ctest_classes.json" > "$RUNNER_TEMP/guard-ctest-classes.json" 2>/dev/null ||
             : > "$RUNNER_TEMP/guard-ctest-classes.json"
           verdict="$(python3 -I "$guard" --early-proof --classes-file "$RUNNER_TEMP/guard-ctest-classes.json" --files0-from "$RUNNER_TEMP/guard-early-paths")"
           if [ "$verdict" != cheap ]; then
@@ -2397,7 +2397,7 @@ jobs:
             base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
               [ "$base" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
               git merge-base --is-ancestor "$base" "$GITHUB_SHA" || base=""
-          # A pull request's base must have landed on main before its code may run.
+          # A pull request's base must have landed on main; the rules are main's tip's.
           elif [ "${BASE_REF:-}" != main ] || ! git merge-base --is-ancestor "$base" refs/remotes/origin/main; then
             base=""
           fi
@@ -2405,7 +2405,7 @@ jobs:
             echo "::error::a run without landed main as its base may not skip the proof"; exit 1
           fi
           guard="$RUNNER_TEMP/guard-classify-gpu-proof.py"
-          git show "$base:scripts/classify_gpu_proof.py" > "$guard"
+          git show "refs/remotes/origin/main:scripts/classify_gpu_proof.py" > "$guard"
           git diff --name-only -z --no-renames "$base" "$GITHUB_SHA" > "$RUNNER_TEMP/guard-paths"
           verdict="$(python3 -I "$guard" --files0-from "$RUNNER_TEMP/guard-paths")"
           if [ "$verdict" != not-required ]; then
@@ -2950,14 +2950,7 @@ jobs:
 
       - name: Report the cheap pull-request lane
         if: needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap == 'true'
-        env:
-          NO_MAC: ${{ needs.gpu-macos-arm64.outputs.no_mac }}
-        run: |
-          if [ "$NO_MAC" = true ]; then
-            echo "sterile-consumer: not run here; the merge queue runs the full proof" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "::notice::gpu-macos-arm64 ran the cheap pull-request lane; the merge group runs the sterile-consumer journey on the merged tree"
-          fi
+        run: echo "::notice::gpu-macos-arm64 ${{ needs.gpu-macos-arm64.outputs.no_mac == 'true' && 'left its Mac proof to the queue' || 'ran the cheap pull-request lane' }}; the merge group runs the sterile-consumer journey on the merged tree"
 
       # gpu-macos-arm64 ran the journey in its own VM, behind the quarantine
       # scripts/sterile_proof_vm.py builds, and it passed. Hold its evidence to

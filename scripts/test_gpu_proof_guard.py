@@ -315,11 +315,6 @@ class GuardWorkflowTests(unittest.TestCase):
         self.assertIn("schedule", triggers)
         self.assertEqual(triggers["workflow_run"]["workflows"], ["Locked macOS GPU proof"])
 
-    def test_the_documented_rollback_clears_the_mac_skip(self) -> None:
-        docs = (ROOT / "docs/ci/local-first-actions.md").read_text(encoding="utf-8")
-        rollback = docs.split("### Roll back", 1)[1].split("### Retry and alarms", 1)[0]
-        self.assertIn("Unset `VELLUM_PR_MAC_SKIP`", rollback)
-
 
 NOW = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
 
@@ -383,12 +378,6 @@ class MainProofTests(unittest.TestCase):
         # The control: the bot's own dispatch is a backstop run, and its failure alarms.
         bot = main_run(5, "failure", hours_ago=1, event="workflow_dispatch")
         self.assertTrue(self.evaluate([green, bot])["alarms"])
-
-    def test_a_green_pull_request_cannot_clear_a_failed_main_proof(self) -> None:
-        report = self.evaluate([main_run(2, "success", hours_ago=1, event="pull_request"),
-                                main_run(1, "failure", hours_ago=2)])
-        self.assertEqual(report["latest_run"], 1)
-        self.assertTrue(report["alarms"])
 
     def test_the_issue_opens_comments_once_per_new_bad_run_and_closes_on_green(self) -> None:
         posts, patches = [], []

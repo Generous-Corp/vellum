@@ -427,6 +427,10 @@ class MacDeferralTests(StepHarness):
                 with self.subTest(mode=mode, settings=settings):
                     self.assertEqual(self.run_mac_step(self.MAC_STEP, GITHUB_SHA=sha, MAC_SKIP=mode, **settings),
                                      (0, f"route={expected}\n"))
+        # Main has moved on: its newest classifier and timing list count, not the base's.
+        self.write("scripts/classify_gpu_proof.py", SCRIPT.read_text())
+        self.commit("stricter main")
+        self.assertEqual(self.run_mac_step(self.MAC_STEP, main="main", GITHUB_SHA=sha, MAC_SKIP="on"), (0, "route=mac\n"))
 
     def test_a_change_the_timing_stress_would_run_is_not_deferred(self):
         # The queue never runs it. The change drops its test from the list; the base's list still counts.
@@ -713,6 +717,18 @@ class CheapLaneStepTests(StepHarness):
                 self.assertFalse(mark.exists())
         self.assertEqual(self.run_step(CLASSIFY_STEP, sha)[1], "unaffected=true\n")
         self.assertTrue(mark.exists())
+
+    def test_mains_newest_rules_judge_a_pull_request_with_an_older_base(self) -> None:
+        rules = "scripts/classify_gpu_proof.py"
+        self.write(rules, "import sys\nprint('cheap' if '--early-proof' in sys.argv else 'not-required')\n")
+        self.commit("older rules")
+        sha = self.merge({SDK: "int changed;\n"})
+        self.write(rules, "print('early')\n")
+        self.commit("newer rules")
+        for step in (CLASSIFY_STEP, GUARD_STEP, CHEAP_GUARD_STEP):
+            result, output = self.run_step(step, sha, origin_main="main")
+            self.assertEqual((result.returncode, output), (int(step != CLASSIFY_STEP), ""), step)
+        self.assertEqual(self.run_depth(sha, origin_main="main")[1], "")
 
     def test_a_change_to_the_clock_audit_runs_the_full_proof(self) -> None:
         self.assertEqual(self.run_depth(self.merge({"scripts/timing_tests.py": "x = 1\n"}))[1], "")

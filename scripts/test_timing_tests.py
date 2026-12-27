@@ -284,6 +284,7 @@ class TimingStepTests(unittest.TestCase):
             TIMED: "int x;\n",
             "build-gpu/.keep": "",
         }, "base")
+        self.repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
         self.temp = self.dir / "runner-temp"
         self.temp.mkdir()
         self.bin = self.dir / "bin"
@@ -324,7 +325,6 @@ class TimingStepTests(unittest.TestCase):
 
     def test_the_clock_audit_comes_from_landed_main_or_runs_beside_the_full_proof(self) -> None:
         sha = self.repo.merge({TIMED: CLOCK_SOURCE + "// changed\n"})
-        self.repo.git("update-ref", "refs/remotes/origin/main", sha + "^1")
         audit = self.repo.root / "scripts/timing_tests.py"
         audit.write_text("raise SystemExit('the change ran its own audit')\n")
 
