@@ -12,6 +12,7 @@ function(vellum_add_web_view_test name)
 endfunction()
 
 vellum_add_web_view_test(page-services)
+vellum_add_web_view_test(input-router)
 
 vellum_add_web_view_test(view-tree)
 target_include_directories(vellum-web-view-tree-test PRIVATE
@@ -45,6 +46,7 @@ add_test(NAME vellum.web.skia-surface
 
 add_custom_target(vellum-web-view-tests DEPENDS
     vellum-web-page-services-test
+    vellum-web-input-router-test
     vellum-web-view-tree-test
     vellum-web-skia-surface-test
 )
