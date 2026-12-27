@@ -1981,10 +1981,7 @@ public:
 
     void show() override {
         if (close_state_.reopen()) render_dispatch_queued_.store(false, std::memory_order_release);
-        if (!skia_surface_) {
-            gpu_start_.allow_retries(render::GpuStart::Clock::now());
-            schedule_gpu_start();
-        }
+        allow_gpu_start();
         // A standalone shows its window before entering the event loop, so the
         // application object may not exist yet. Establish the foreground role
         // first so this is the only time the window becomes visible.
@@ -2312,7 +2309,8 @@ public:
             // frame callback from the common run loop in that mode so idle
             // work, Inspector publication, and frame-delayed capture remain
             // deterministic. Visible windows stay paced by real vsync.
-            close_state_.reopen(); // a window closed earlier drives frames again
+            // A window closed earlier drives frames again, and starts its GPU if need be.
+            if (close_state_.reopen()) allow_gpu_start();
             if (options_initially_hidden_)
                 start_hidden_frame_timer();
             else
@@ -2643,6 +2641,13 @@ private:
         }
     }
 
+    // The window opens, or opens again: a GPU that has not started gets its tries back.
+    void allow_gpu_start() {
+        if (skia_surface_) return;
+        gpu_start_.allow_retries(render::GpuStart::Clock::now());
+        schedule_gpu_start();
+    }
+
     void schedule_gpu_start() {
         if (!gpu_start_.pending() || gpu_start_scheduled_) return;
         gpu_start_scheduled_ = true;
@@ -2651,6 +2656,7 @@ private:
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay), dispatch_get_main_queue(), ^{
             if (!alive->load(std::memory_order_acquire)) return;
             gpu_start_scheduled_ = false;
+            if (close_state_.closed()) return;  // reopening the window schedules it again
             if (gpu_start_.take_due(render::GpuStart::Clock::now()))
                 try_gpu_start();
             else
