@@ -377,6 +377,7 @@ jobs:
       # A Linux or Windows SDK comes from the desktop producer's run, which is
       # held to the same tag and commit before anything is downloaded from it.
       - name: Download the exact source-run GPU artifact
+        id: source-sdk
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -386,6 +387,12 @@ jobs:
           set -euo pipefail
           python3 -I scripts/sdk_release_matrix.py verify-desktop-run --platform "$RELEASE_PLATFORM"
           python3 -I scripts/sdk_release_matrix.py download-source --platform "$RELEASE_PLATFORM"
+
+      # The producer run this job checks; release_dry_run.judge reads it here.
+      - name: SDK of producer run ${{ steps.source-sdk.outputs.run-id }} attempt ${{ steps.source-sdk.outputs.run-attempt }}
+        shell: bash
+        run: |
+          true
 
       # The pinned verifier reads the tagged commit's view-audio pin because
       # that pin was used to build the SDK archive.
