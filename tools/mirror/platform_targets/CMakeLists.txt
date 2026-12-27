@@ -31,7 +31,9 @@ set(VELLUM_ENABLE_ADDRESS_SANITIZER OFF)
 add_library(vellum-value INTERFACE)
 add_library(Vellum::Value ALIAS vellum-value)
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/provider.cpp" "int vellum_provider_probe;\n")
-add_library(vellum-skia-dawn-provider SHARED "${CMAKE_CURRENT_BINARY_DIR}/provider.cpp")
+add_library(vellum-skia-dawn-provider-objects OBJECT "${CMAKE_CURRENT_BINARY_DIR}/provider.cpp")
+add_library(vellum-skia-dawn-provider SHARED
+    $<TARGET_OBJECTS:vellum-skia-dawn-provider-objects>)
 # A host compiler may produce Mach-O while this configure-only probe targets
 # Linux. Avoid an install-time relink that would require an ELF binary.
 set_target_properties(vellum-skia-dawn-provider PROPERTIES BUILD_WITH_INSTALL_RPATH ON)

@@ -496,9 +496,10 @@ endif()
 
 if(TARGET vellum-skia-dawn-provider)
     vellum_runtime_source_checked(vellum-skia-dawn-provider)
+    vellum_runtime_source_checked(vellum-skia-dawn-provider-objects)
     set_target_properties(vellum-skia-dawn-provider PROPERTIES
         OUTPUT_NAME "vellum-skia-dawn-provider${VELLUM_RUNTIME_IDENTITY_SUFFIX}")
-    target_compile_definitions(vellum-skia-dawn-provider PRIVATE
+    target_compile_definitions(vellum-skia-dawn-provider-objects PRIVATE
         PULP_VIEW_OBJC_SUFFIX=${VELLUM_RUNTIME_OBJC_SUFFIX}
         VellumMirrorEnvironmentObserver=VellumMirrorEnvironmentObserver_${VELLUM_RUNTIME_IDENTITY_TAG})
 endif()

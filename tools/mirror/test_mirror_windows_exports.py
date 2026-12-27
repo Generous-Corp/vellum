@@ -69,6 +69,13 @@ class MirrorWindowsExportsTest(unittest.TestCase):
                      '"LINKER:/DEF:${export_def}"'):
             self.assertIn(part, text)
 
+    def test_the_provider_export_rule_reads_a_provider_object_target(self) -> None:
+        text = FUNCTION.read_text(encoding="utf-8")
+        self.assertIn('add_library(vellum-skia-dawn-provider-objects OBJECT',
+                      (CMAKE.parent.parent.parent / "cmake" / "VellumSkiaDawn.cmake").read_text(encoding="utf-8"))
+        self.assertIn('TARGET_OBJECTS:${image}-objects', text)
+        self.assertNotIn('TARGET_OBJECTS:${image}>', text)
+
     def test_the_check_refuses_the_per_unit_provider_call(self) -> None:
         # Control: the first repair called the function once per Skia unit.
         text = ("    elseif(_skia)\n        vellum_mirror_windows_provider_export_def(vellum-skia-dawn-provider x)\n"
