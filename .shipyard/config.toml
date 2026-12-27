@@ -74,13 +74,16 @@ name = "vellum"
 type = "python"
 platforms = ["macos"]
 
-# `shipyard pr` validates through a declared target. Vellum's local validation
+# `shipyard run --targets mac` runs the local target. Vellum's local validation
 # is scripts/gates.sh: the required checks that need no GPU, run against the
 # committed range. The GPU and sterile-consumer lanes run only in CI.
 [validation.default]
 command = "scripts/gates.sh --full origin/main"
 
+# Opt-in: the required checks decide whether a pull request lands, so
+# `shipyard pr` does not run the gate again on the host that opened it.
 [targets.mac]
+default = false
 backend = "local"
 platform = "macos-arm64"
 
