@@ -405,19 +405,26 @@ def unfinished(run: dict, rows: list[dict], required: tuple[str, ...]) -> tuple[
     return waiting, failed
 
 
-def stale_validations(desktop: dict | None, finalizer: dict, rows: list[dict],
-                      required: tuple[str, ...]) -> list[str]:
-    """The desktop validation jobs that checked an SDK of another attempt than `desktop`'s own."""
+def stale_validations(desktop: dict | None, finalizer: dict, rows: list[dict], required: tuple[str, ...],
+                      read: Callable[[str, str], list[dict]]) -> list[str]:
+    """The desktop validation jobs that did not check the SDK `desktop` holds now.
+
+    A partial rerun leaves some legs with the SDK of an earlier attempt, so each leg is held to the attempt that
+    built it, which newest_job finds as it does for the finalizer.
+    """
     if desktop is None:
         return []
     import sdk_release_matrix as sdk  # noqa: PLC0415
 
-    names = {f"{VALIDATE_JOB}{platform})" for platform in sdk.DESKTOP_RELEASE_LEGS} & set(required)
-    expected = (desktop["id"], desktop["run_attempt"], "success")
+    platforms = {name: platform for platform in sdk.DESKTOP_RELEASE_LEGS
+                 if (name := f"{VALIDATE_JOB}{platform})") in required}
+    attempts = [[{"jobs": attempt_jobs({**desktop, "run_attempt": number}, read)}]
+                for number in range(1, desktop["run_attempt"] + 1)]
     found = []
     for row in rows:
-        if row["name"] not in names:
+        if row["name"] not in platforms:
             continue
+        built = sdk.newest_job(attempts, platforms[row["name"]], desktop["id"], desktop["head_sha"])["run_attempt"]
         markers = []
         for step in row.get("steps") or []:
             name = step.get("name")
@@ -428,9 +435,9 @@ def stale_validations(desktop: dict | None, finalizer: dict, rows: list[dict],
                 markers.append(None)
             else:
                 markers.append((int(match[1]), int(match[2]), step.get("conclusion")))
-        if markers != [expected]:
+        if markers != [(desktop["id"], built, "success")]:
             found.append(f"{row['name']} did not check the SDK of desktop producer run {desktop['id']} attempt "
-                         f"{desktop['run_attempt']}: {finalizer['html_url']}. To start a new dry run, re-run all jobs "
+                         f"{built}: {finalizer['html_url']}. To start a new dry run, re-run all jobs "
                          "of the Sign the release tag run")
     return found
 
@@ -444,7 +451,7 @@ def judge(tag: str, runs: list[dict], required: dict[str, tuple[str, ...]],
     asked for until the deadline. The desktop producer checks no tag, so it is
     held to the tag's name and commit, as the finalizer holds it.
     """
-    waiting, failed, objects = [], [], []
+    waiting, failed, objects, finalizer = [], [], [], None
     for path, names in required.items():
         if path == FINALIZER_PATH:
             continue  # Judged with the GPU run that starts it.
@@ -466,15 +473,16 @@ def judge(tag: str, runs: list[dict], required: dict[str, tuple[str, ...]],
             if finalizer:
                 objects.append(tag_objects(finalizer[1]))
                 found = unfinished(*finalizer, required[FINALIZER_PATH])
-                if not any(found):
-                    import sdk_release_matrix as sdk  # noqa: PLC0415
-                    desktop = max((row for row in runs if row["path"] == sdk.DESKTOP_WORKFLOW
-                                   and sdk.DESKTOP_WORKFLOW in required), key=lambda row: row["id"], default=None)
-                    found = [], stale_validations(desktop, *finalizer, required[FINALIZER_PATH])
             else:
                 found = [f"the SDK finalizer (no run of it names GPU run {run['id']} attempt {run['run_attempt']})"], []
         waiting += found[0]
         failed += found[1]
+    if finalizer and not waiting and not failed:
+        # Every leg succeeded, so each has an attempt that built its SDK.
+        import sdk_release_matrix as sdk  # noqa: PLC0415
+        desktop = max((row for row in runs if row["path"] == sdk.DESKTOP_WORKFLOW
+                       and sdk.DESKTOP_WORKFLOW in required), key=lambda row: row["id"], default=None)
+        failed += stale_validations(desktop, *finalizer, required[FINALIZER_PATH], read)
     if failed:
         return "failed", f"{tag}: " + "; ".join(failed)
     if waiting:

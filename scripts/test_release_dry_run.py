@@ -1865,6 +1865,7 @@ class GreenRehearsal(unittest.TestCase):
         self.runs: list[dict] = []
         self.finalizers: list[dict] = []
         self.jobs: dict[int, list[dict]] = {}
+        self.earlier: dict[tuple[int, int], list[dict]] = {}  # An attempt whose jobs differ from the run's newest.
         self.slept, self.asked = 0, self.commit
         self.sign("completed", "success")
 
@@ -1895,6 +1896,12 @@ class GreenRehearsal(unittest.TestCase):
                               "status": status, "created_at": created, "html_url": f"https://example/runs/{number}",
                               "conclusion": None if status != "completed" else "success" if green else "failure"})
             self.jobs[number] = self.rows(names, conclusions)
+            if path == matrix.DESKTOP_WORKFLOW:
+                for row in self.jobs[number]:
+                    platform = next(name for name in matrix.DESKTOP_RELEASE_LEGS if matrix.desktop_job(name) == row["name"])
+                    row.update(id=1000 + len(self.jobs), workflow_name=matrix.DESKTOP_WORKFLOW_NAME, runner_id=7, runner_name="hosted 7",
+                               labels=[matrix.DESKTOP_RELEASE_LEGS[platform]["runner"]], created_at="2026-12-24T01:02:00Z",
+                               started_at="2026-12-24T01:02:05Z", completed_at="2026-12-24T01:30:00Z")
             if path in dry.REQUIRED_JOBS:
                 self.name_tag(number)
             if path == GPU_RUN and green:
@@ -1939,7 +1946,8 @@ class GreenRehearsal(unittest.TestCase):
             number, attempt = (int(part) for part in re.fullmatch(
                 r"runs/(\d+)/attempts/(\d+)/jobs\?per_page=100", path).groups())
             head = next((run["head_sha"] for run in self.runs + self.finalizers if run["id"] == number), self.asked)
-            return [{"run_id": number, "run_attempt": attempt, "head_sha": head, **row} for row in self.jobs[number]]
+            return [{"run_id": number, "run_attempt": attempt, "head_sha": head, **row}
+                    for row in self.earlier.get((number, attempt), self.jobs[number])]
         if path.startswith("workflows/"):
             self.assertRegex(path, r"^workflows/sdk-release\.yml/runs\?event=workflow_run&created=%3E%3D2026-12-24T")
             return self.finalizers
@@ -2310,6 +2318,39 @@ class GreenRehearsal(unittest.TestCase):
         outputs = (f"${{{{ steps.source-sdk.outputs.{key} }}}}" for key in ("run-id", "run-attempt"))
         self.assertEqual(text.count(f"      - name: {dry.PRODUCER_STEP.format(*outputs)}\n"), 1)
         self.assertIn("        id: source-sdk\n", text)
+
+    def test_a_rerun_of_one_leg_keeps_the_others_to_the_attempt_that_built_them(self) -> None:
+        required = self.enable_desktop_legs("linux-x64", "windows-arm64")
+        checks = ("validate-sdk-artifacts (linux-x64)", "validate-sdk-artifacts (windows-arm64)")
+        # Attempt 2 ran only the Windows leg, so the Linux SDK is still the one of attempt 1.
+        for linux, windows, refused in ((1, 2, ()), (2, 2, ("linux",)), (1, 1, ("windows",)), (2, 1, ("linux", "windows"))):
+            with self.subTest(linux=linux, windows=windows):
+                self.runs, self.finalizers = [], []
+                self.dry_run(required=required)
+                desktop = next(run for run in self.runs if run["path"] == matrix.DESKTOP_WORKFLOW)
+                desktop["run_attempt"] = 2
+                first = self.jobs[desktop["id"]]
+                self.earlier = {(desktop["id"], 1): first}
+                later = {"id": 2001, "created_at": "2026-12-24T03:00:00Z"}
+                self.jobs[desktop["id"]] = [
+                    {**row, **later} if "linux" in row["name"] else
+                    {**row, "id": 2002, "created_at": "2026-12-24T03:00:00Z", "started_at": "2026-12-24T03:00:05Z",
+                     "completed_at": "2026-12-24T03:30:00Z", "runner_id": 8} for row in first]
+                self.finalizers = []
+                number = self.finalizer(100, extra=checks)
+                for row in self.jobs[number]:
+                    if row["name"] in checks:
+                        row["steps"][-1]["name"] = dry.PRODUCER_STEP.format(
+                            desktop["id"], linux if "linux" in row["name"] else windows)
+                if not refused:
+                    self.assertEqual(self.require(), DRY_TAG)
+                    continue
+                message = self.refusal()
+                for name, built in (("linux", 1), ("windows", 2)):
+                    check = next(check for check in checks if name in check)
+                    said = f"{check} did not check the SDK of desktop producer run {desktop['id']} attempt {built}"
+                    (self.assertIn if name in refused else self.assertNotIn)(said, message)
+                self.assertIsNone(self.green())
 
     def test_conflicting_producer_markers_do_not_count(self) -> None:
         required = self.enable_desktop_legs("linux-x64")
