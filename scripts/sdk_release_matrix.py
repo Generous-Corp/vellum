@@ -729,6 +729,7 @@ installed_gpu_package relocatable_cmake_package sterile_consumer_configure steri
 sterile_consumer_test installed_mirror_consumer installed_mirror_phase6_debts_inert
 installed_mirror_single_skia_provider""".split())
 INTEL_GPU_MIRROR_CHECKS = GPU_MIRROR_CHECKS | {"installed_x64_binaries", "installed_cli_identity"}
+LINUX_GPU_MIRROR_CHECKS = GPU_MIRROR_CHECKS | {"installed_diagnose_gpu"}
 NATIVE_RELEASE_COMMANDS = ("build", "run", "test", "capture", "package")
 INERT_CHECKS = set("""no-widgets-gate-definition no-audio-headers no-audio-symbols
 name-only-forward-declarations no-pulp-kept-references plugin-view-host-exports""".split())
@@ -962,7 +963,8 @@ def assess_sdk(record: dict, schema: str, digest: str, version: str, platform: s
             raise ValueError("SDK receipt claims differ from the verified artifact")
         check_mirror(record["mirror"])
         if not application:
-            required = INTEL_GPU_MIRROR_CHECKS if platform == "darwin-x64" else GPU_MIRROR_CHECKS
+            required = (INTEL_GPU_MIRROR_CHECKS if platform == "darwin-x64"
+                        else LINUX_GPU_MIRROR_CHECKS if platform.startswith("linux-") else GPU_MIRROR_CHECKS)
             if not success_checks(record.get("checks"), required):
                 raise ValueError("SDK receipt has incomplete installed checks")
             return
@@ -1494,9 +1496,10 @@ def main() -> int:
             download_source(root, repository, run_id, row["name"], args.platform, validated=args.validated,
                             selected=row)
             if not args.validated:
-                # The next step's name shows both; release_dry_run.judge reads it there.
+                # The next step's name shows both; release_dry_run.judge reads it there. The attempt is the one that
+                # built this SDK, not the run's newest, which a rerun of another leg raises.
                 with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-                    output.write(f"run-id={run_id}\nrun-attempt={run['run_attempt']}\n")
+                    output.write(f"run-id={run_id}\nrun-attempt={job['run_attempt']}\n")
             return 0
         if args.command == "download-validation":
             download_validation(root, platforms, os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_RUN_ID"])
