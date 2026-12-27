@@ -88,12 +88,12 @@ class RetryTests(unittest.TestCase):
         self.assertTrue(outcome.startswith("declined: no failed job"), outcome)
         self.assertEqual(posted, [])
 
-    def test_a_deferred_pull_request_run_is_not_a_failed_gpu_proof(self) -> None:
+    def test_a_deferred_pull_request_run_is_retried_after_an_infrastructure_failure(self) -> None:
         jobs = [{"id": 1, "name": "gpu-macos-arm64", "conclusion": "failure", "steps": [
             {"name": "Report deferred Mac proof", "conclusion": "success"},
         ]}]
         self.assertEqual(self.attempt(run(event="pull_request"), jobs, {"1": NETWORK}),
-                         ("declined: the pull request deferred Mac proof to the queue", []))
+                         ("retried: 1 failed job(s) failed on infrastructure", [f"repos/{REPO}/actions/runs/9/rerun-failed-jobs"]))
 
     def test_an_unreadable_log_is_not_evidence(self) -> None:
         jobs = [{"id": 1, "name": "gpu-macos-arm64", "conclusion": "failure", **FAILED_STEP}]

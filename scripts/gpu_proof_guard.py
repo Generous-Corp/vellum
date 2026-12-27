@@ -144,8 +144,6 @@ def retry(*, repository: str, run_id: int, api: Api, text: Text, post: Post) -> 
     if run.get("run_attempt") != 1:
         return "declined: a retry was already used"
     jobs = api(f"repos/{repository}/actions/runs/{run_id}/jobs?per_page=100").get("jobs", [])
-    if run.get("event") == "pull_request" and reported_no_mac(jobs):
-        return "declined: the pull request deferred Mac proof to the queue"
     # Only the proof jobs: a failed helper (decide is continue-on-error and
     # changes nothing a proof concludes) must not decline the one retry.
     failed = [job for job in jobs if job.get("conclusion") == "failure" and job.get("name") in PROOF_JOBS]

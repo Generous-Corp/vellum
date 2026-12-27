@@ -432,8 +432,8 @@ class MacDeferralTests(StepHarness):
         # The queue never runs it. The change drops its test from the list; the base's list still counts.
         timed = self.merge({self.TIMED: "int x;\n", "scripts/ctest_classes.json": CLASSES})
         other = self.merge_again({"tools/framework-tests/other_test.mm": "int x;\n"})
+        audit = self.merge_again({"scripts/timing_tests.py": (self.root / "scripts/timing_tests.py").read_text() + "#\n"})
         broken = self.merge_again({"scripts/ctest_classes.json": "{"})
-        audit = self.merge_again({"scripts/ctest_classes.json": CLASSES, "scripts/timing_tests.py": "print()\n"})
         # With `on` the change keeps the Mac lane it has today; nothing is deferred.
         for sha, mode, expected in ((timed, "all", "full"), (timed, "on", "mac"), (other, "all", "skip"),
                                     (broken, "all", "full"), (audit, "all", "full")):
