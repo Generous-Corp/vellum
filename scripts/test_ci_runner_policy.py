@@ -7058,7 +7058,8 @@ class WebLinuxTests(unittest.TestCase):
         for name in self.inputs:
             self.assertTrue((ROOT / name).exists(), name)
         cases = {"docs/guide.md": "", "cli/vellum_browser.py.md": "",
-                 "web/src/web_runtime.cpp": "affected=true\n", "graphics/src/new.cpp": "affected=true\n"}
+                 "web/src/web_runtime.cpp": "affected=true\n", "graphics/src/new.cpp": "affected=true\n",
+                 "cli/vellum_interaction.py": "affected=true\n"}
         for path, expected in cases.items():
             with self.subTest(path=path), tempfile.TemporaryDirectory() as temporary:
                 root, output = Path(temporary) / "repo", Path(temporary) / "output"
@@ -7076,6 +7077,29 @@ class WebLinuxTests(unittest.TestCase):
                                "WEB_INPUTS": " ".join(self.inputs)}
                 subprocess.run(["bash", "-c", script], cwd=root, env=environment, check=True, capture_output=True)
                 self.assertEqual(output.read_text(encoding="utf-8"), expected)
+
+    def test_every_script_the_tests_import_is_an_input(self) -> None:
+        # The build step sees what the compiler reads; this follows Python and JavaScript imports.
+        pending = [ROOT / "scripts/build_web_payload.py", ROOT / "scripts/create_browser_provenance.py",
+                   ROOT / "scripts/extract_workflow_step.py"]
+        pending += [path for path in (ROOT / "web").rglob("*") if path.suffix in {".py", ".js", ".mjs"}]
+        seen: set[Path] = set()
+        while pending:
+            path = pending.pop()
+            if path in seen:
+                continue
+            seen.add(path)
+            text = path.read_text(encoding="utf-8")
+            if path.suffix == ".py":
+                names = re.findall(r"^ *(?:from|import) (\w+)", text, re.M)
+                found = [folder / f"{name}.py" for name in names for folder in (path.parent, ROOT / "cli", ROOT / "scripts")]
+            else:
+                found = [(path.parent / name).resolve() for name in re.findall(r"""(?:from|import) ?\(?["'](\.[^"']+)["']""", text)]
+            pending += [other for other in found if other.is_file()]
+        self.assertIn(ROOT / "cli/vellum_interaction.py", seen)
+        listed = [ROOT / name for name in self.inputs]
+        self.assertEqual([str(path.relative_to(ROOT)) for path in sorted(seen)
+                          if not any(path == entry or entry in path.parents for entry in listed)], [])
 
     def test_a_skipped_browser_test_fails_the_job(self) -> None:
         guard = re.search(r"grep -Eq '([^']+)' \"\$log\"", self.text)

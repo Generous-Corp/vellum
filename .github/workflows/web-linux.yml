@@ -36,8 +36,8 @@ env:
   WEB_INPUTS: >-
     CMakeLists.txt cmake foundation graphics runtime web
     authoring/src/rendered_tree_materializer.mm components/wasm
-    fixtures/authoring-phase3 packages/vellum-ui
-    cli/vellum_browser.py cli/vellum_cdp.py cli/vellum_cdp_client.py
+    fixtures/authoring-phase3 packages/vellum-design-ir packages/vellum-ui
+    cli/vellum_browser.py cli/vellum_cdp.py cli/vellum_cdp_client.py cli/vellum_interaction.py
     scripts/build_web_payload.py scripts/create_browser_provenance.py
     scripts/ctest_classes.json scripts/extract_workflow_step.py
     .github/workflows/gpu-macos.yml .github/workflows/web-linux.yml
