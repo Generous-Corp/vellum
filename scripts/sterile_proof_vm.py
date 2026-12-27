@@ -93,7 +93,7 @@ SYSTEM_EXECUTABLES = ("/System/", "/usr/libexec/", "/usr/sbin/")
 # owner nor the time says whose a file is. One there is refused unless it is
 # named here: JOB_FILES are the build's and move away, SYSTEM_FILES are
 # macOS's and stay. Whole paths below the home (`~/`) or the directory.
-JOB_FILES: tuple[str, ...] = ()
+JOB_FILES: tuple[str, ...] = (r"vellum-trial-marker",)
 SYSTEM_FILES: tuple[str, ...] = ()
 # How long processes the job started may take to end by themselves.
 SETTLE_SECONDS = 15
@@ -513,9 +513,8 @@ def write_json(path: Path, value: object) -> None:
 
 def unsealable(found: dict[str, list[str]]) -> list[str]:
     """Why the journey could read something of the job that no move takes away."""
-    # TRIAL: `ambiguous` is written down, not refused, to learn SYSTEM_FILES.
-    reasons = {"changed": "files that were there before the job changed",
-               "hidden": "directories that cannot be listed but can be read from"}
+    # TRIAL: all of it is written down, not refused, to learn both lists.
+    reasons: dict[str, str] = {}
     return [f"{reason}: {found[kind][:20]}" for kind, reason in reasons.items() if found[kind]]
 
 
@@ -660,7 +659,7 @@ def execute(args: argparse.Namespace) -> int:
     findings.extend({"rule": "build-process-alive", "detail": process} for process in leftover_processes(
         [*trees, str(receipt["quarantine"])], read_processes(args.processes), sealed_at))
     report = {"schema": CHECK_SCHEMA, "ok": not findings, "findings": findings,
-              "step": args.step, "command": Path(args.command[0]).name, "trial_ambiguous": found["ambiguous"]}
+              "step": args.step, "command": Path(args.command[0]).name, "trial": {kind: found[kind] for kind in ("changed", "ambiguous", "hidden")}}
     if args.report:
         reports = []
         if args.report.exists():
