@@ -53,6 +53,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -372,6 +373,8 @@ PLATFORM_BUILD_INFO_VERSIONS = {
     "1a5a21161cc746a9b67f67b3ff438ead0602dbc6": "1.305.2",
     # The Linux m161 exports and their view-audio archives.
     "c7de27c5224eaa47fce71ec8cdb49b636b593318": "1.307.0",
+    # The iOS and Android m161 exports.
+    "b104a6d518524813fc22565af31a4cbf8484cd9e": "1.306.0",
     "5634b008db55543aa9a1e6812317198356ed88da": "1.300.0",
     "6b15ff0b5db9c3c38179f0993ecfc6cf025f168d": "1.288.3",
     "f93601aef1049ea1266b91dbfd4fb0b5d7b98df8": "1.294.3",
@@ -775,6 +778,15 @@ def reusable_checkout(destination: Path, pin: str, patched: set[str]) -> bool:
 # One git command of a dependency fetch. A shallow fetch of one pinned commit
 # takes seconds; a server that stops answering must fail the plan, not hold it.
 GIT_FETCH_TIMEOUT_SECONDS = 900
+# Waits between attempts when git reports a network fault. A runner that cannot
+# resolve a host for a few seconds must not fail a release build an hour in.
+GIT_RETRY_DELAYS_SECONDS = (5, 20, 60)
+GIT_TRANSIENT_FAULT = re.compile(
+    r"could not resolve (?:host|proxy)|failed to connect|connection (?:timed out|reset|refused)|"
+    r"operation timed out|early eof|unexpected disconnect|the remote end hung up|"
+    # curl 22 is any HTTP error; only its status says whether waiting can help.
+    r"RPC failed; (?:curl (?!22\b)\d+|HTTP (?:5\d\d|429))|requested URL returned error: (?:5\d\d|429)\b",
+    re.IGNORECASE)
 
 
 def fetch_git(name: str, source: str, pin: str, destination: Path, *, submodules: bool,
@@ -803,6 +815,17 @@ def fetch_git(name: str, source: str, pin: str, destination: Path, *, submodules
                                 f"git {' '.join(args)}") from None
         if process.returncode:
             raise PlanError(f"fetching {name} failed: git {' '.join(args)}\n{stderr.strip()}")
+
+    def git_network(*args: str) -> None:
+        for delay in (*GIT_RETRY_DELAYS_SECONDS, None):
+            try:
+                return git(*args, cwd=destination)
+            except PlanError as error:
+                if delay is None or not GIT_TRANSIENT_FAULT.search(str(error).partition("\n")[2]):
+                    raise
+                print(f"vellum-mirror-package: {error}\nretrying in {delay}s", file=sys.stderr)
+                time.sleep(delay)
+
     if reusable_checkout(destination, pin, patched):
         return
     if destination.exists():
@@ -810,13 +833,13 @@ def fetch_git(name: str, source: str, pin: str, destination: Path, *, submodules
     destination.mkdir(parents=True)
     git("init", "-q", cwd=destination)
     git("remote", "add", "origin", source, cwd=destination)
-    git("fetch", "-q", "--depth", "1", "origin", pin, cwd=destination)
+    git_network("fetch", "-q", "--depth", "1", "origin", pin)
     git("-c", "advice.detachedHead=false", "checkout", "-q", "FETCH_HEAD", cwd=destination)
     head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=destination, capture_output=True, text=True, check=False)
     if head.stdout.strip() != pin:
         raise PlanError(f"{name} checked out {head.stdout.strip()!r}, not the pinned {pin}")
     if submodules:
-        git("submodule", "update", "--init", "--recursive", "--depth", "1", cwd=destination)
+        git_network("submodule", "update", "--init", "--recursive", "--depth", "1")
 
 
 CHOC_V8_ITERATE_BEFORE = (
