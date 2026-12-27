@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -385,6 +386,155 @@ class DarwinTopologyProbe(unittest.TestCase):
                 result = self.probe(arch)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(f"gpu.dylib ({arch}) has incorrect dawn::native::GetProcs ownership", result.stderr)
+
+
+class ElfTopologyProbe(unittest.TestCase):
+    """The probe's ELF rules, on made-up symbol tables."""
+
+    def setUp(self):
+        path = REPO / "graphics/tests/test_dawn_provider_topology.py"
+        spec = importlib.util.spec_from_file_location("dawn_provider_topology", path)
+        self.probe = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.probe)
+
+    def duplicates(self, *slots: tuple[str, str]) -> list[str]:
+        rows = "\n".join(f"{number:016x}  0000000100000401 {kind} 0000000000000000 {name} + 0"
+                         for number, (kind, name) in enumerate(slots))
+        with (
+            mock.patch.object(self.probe, "run_text", return_value="Relocation section '.rela.dyn'\n" + rows),
+            mock.patch.object(self.probe, "elf_imports", return_value=["cos", "puts"]),
+        ):
+            return self.probe.elf_duplicate_got_binds(Path("provider.so"))
+
+    def test_an_import_that_is_called_and_has_its_address_taken_is_no_duplicate(self):
+        # The real ARM64 provider binds cos@GLIBC_2.17 and 33 other imports this way.
+        for arch in ("R_AARCH64_", "R_X86_64_"):
+            self.assertEqual(self.duplicates((arch + "GLOB_DAT", "cos@GLIBC_2.17"),
+                                             (arch + "JUMP_SLOT", "cos@GLIBC_2.17"),
+                                             (arch + "RELATIVE", "0")), [])
+
+    def test_two_slots_of_one_kind_are_a_duplicate(self):
+        for kind in ("R_AARCH64_GLOB_DAT", "R_AARCH64_JUMP_SLOT", "R_X86_64_GLOB_DAT", "R_X86_64_JUMP_SLO"):
+            self.assertEqual(self.duplicates((kind, "cos@V1"), (kind, "puts"), (kind, "cos@V1")), [f"{kind} cos"])
+
+    def test_stripped_non_provider_is_rejected_before_ownership_checks(self):
+        host, gpu, provider = map(Path, ("host.so", "gpu.so", "provider.so"))
+        with mock.patch.object(
+            self.probe,
+            "has_symbol_table",
+            side_effect=lambda path: path != host,
+        ):
+            with self.assertRaisesRegex(SystemExit, "host.so has no full symbol table"):
+                self.probe.elf_main(host, gpu, provider, [])
+
+    def test_stripped_provider_still_rejects_exact_symbols_in_other_images(self):
+        host, gpu, provider = map(Path, ("host.so", "gpu.so", "provider.so"))
+        definitions = {
+            host: {"dawnProcSetProcs"},
+            gpu: set(),
+            provider: set(),
+        }
+        with (
+            mock.patch.object(self.probe, "has_symbol_table", side_effect=lambda path: path != provider),
+            mock.patch.object(self.probe, "elf_defined_symbols", side_effect=lambda path, **_: definitions[path]),
+            mock.patch.object(self.probe, "elf_imports", return_value=["imported_symbol"]),
+            mock.patch.object(self.probe, "elf_duplicate_got_binds", return_value=[]),
+        ):
+            with self.assertRaisesRegex(SystemExit, "host.so defines a second dawnProcSetProcs"):
+                self.probe.elf_main(host, gpu, provider, [])
+
+    def check_stripped_provider(self, exports: set[str], host_symbols: frozenset[str] = frozenset()) -> int:
+        """Run the probe on a stripped provider whose ownership, import and GOT checks all pass."""
+        host, gpu, provider = map(Path, ("host.so", "gpu.so", "provider.so"))
+        definitions = {host: {"main", *host_symbols}, gpu: {"gpu_entry"}, provider: {"public_entry", *exports}}
+        with (
+            mock.patch.object(self.probe, "has_symbol_table", side_effect=lambda path: path != provider),
+            mock.patch.object(self.probe, "elf_defined_symbols", side_effect=lambda path, **_: definitions[path]),
+            mock.patch.object(self.probe, "elf_imports", return_value=["cos"]),
+            mock.patch.object(self.probe, "elf_duplicate_got_binds", return_value=[]),
+        ):
+            return self.probe.elf_main(host, gpu, provider, [])
+
+    def test_a_stripped_provider_is_the_one_that_exports_the_bootstrap(self):
+        bootstrap = self.probe.ELF_DAWN_BOOTSTRAP
+        self.assertEqual(self.check_stripped_provider({bootstrap}), 0)
+        similar = bootstrap.replace("23register_dawn_bootstrap", "34register_dawn_bootstrap_for_bundle")
+        self.assertNotEqual(similar, bootstrap)
+        for exports in (set(), {"register_dawn_bootstrap"}, {similar}):
+            with self.subTest(exports=exports), self.assertRaisesRegex(
+                    SystemExit, "provider.so has incorrect Dawn bootstrap coordinator ownership"):
+                self.check_stripped_provider(exports)
+        # A similar name does not make another image an owner. The real one does.
+        self.assertEqual(self.check_stripped_provider({bootstrap}, frozenset({similar})), 0)
+        with self.assertRaisesRegex(SystemExit, "host.so has incorrect Dawn bootstrap coordinator ownership"):
+            self.check_stripped_provider({bootstrap}, frozenset({bootstrap}))
+
+    def test_one_file_in_two_roles_is_refused(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            names = ("host.so", "gpu.so", "provider.so", "canvas.so")
+            host, gpu, provider, canvas = images = [root / name for name in names]
+            for image in images:
+                image.write_bytes(b"same bytes")
+            symlink, hard_link = root / "symlink.so", root / "hard-link.so"
+            symlink.symlink_to(provider)
+            os.link(gpu, hard_link)
+
+            def check(*arguments: Path) -> list[Path]:
+                judged: list[Path] = []
+                with (
+                    mock.patch.object(sys, "argv", ["probe", *map(str, arguments)]),
+                    mock.patch.object(sys, "platform", "linux"),
+                    mock.patch.object(self.probe, "elf_main", side_effect=lambda *roles: judged.extend(roles[:3]) or 0),
+                ):
+                    self.assertEqual(self.probe.main(), 0)
+                return judged
+
+            self.assertEqual(check(*images), [host, gpu, provider])
+            for arguments in ((provider, gpu, provider), (host, provider, provider), (host, gpu, provider, gpu),
+                              (host, symlink, provider), (hard_link, gpu, provider, canvas)):
+                with self.subTest(arguments=[path.name for path in arguments]), self.assertRaisesRegex(
+                        SystemExit, "one image is given in several roles"):
+                    check(*arguments)
+
+    def test_an_import_of_two_versions_is_refused(self):
+        host, gpu, provider = map(Path, ("host.so", "gpu.so", "provider.so"))
+        definitions = {host: set(), gpu: set(), provider: {self.probe.ELF_DAWN_BOOTSTRAP}}
+
+        def check(imports: str) -> int:
+            with (
+                mock.patch.object(self.probe, "has_symbol_table", side_effect=lambda path: path != provider),
+                mock.patch.object(self.probe, "elf_defined_symbols", side_effect=lambda path, **_: definitions[path]),
+                mock.patch.object(self.probe, "run_text", return_value=imports),
+                mock.patch.object(self.probe, "elf_duplicate_got_binds", return_value=[]),
+            ):
+                return self.probe.elf_main(host, gpu, provider, [])
+
+        self.assertEqual(check("                 U cos@GLIBC_2.17\n                 U puts@GLIBC_2.17\n"), 0)
+        with self.assertRaisesRegex(SystemExit, "provider.so imports two versions of: cos"):
+            check("                 U cos@GLIBC_2.17\n                 U cos@GLIBC_2.38\n")
+
+    def test_unrelated_get_procs_symbol_does_not_prove_dawn_ownership(self):
+        host, gpu, provider = map(Path, ("host.so", "gpu.so", "provider.so"))
+        definitions = {
+            host: set(),
+            gpu: set(),
+            provider: {
+                "dawnProcSetProcs",
+                "dawnProcGetVersion",
+                "_ZN6SkFont7setSizeEf",
+                "SomeOtherGetProcs",
+                self.probe.ELF_DAWN_BOOTSTRAP,
+            },
+        }
+        with (
+            mock.patch.object(self.probe, "has_symbol_table", return_value=True),
+            mock.patch.object(self.probe, "elf_defined_symbols", side_effect=lambda path, **_: definitions[path]),
+            mock.patch.object(self.probe, "elf_imports", return_value=["imported_symbol"]),
+            mock.patch.object(self.probe, "elf_duplicate_got_binds", return_value=[]),
+        ):
+            with self.assertRaisesRegex(SystemExit, "provider.so has incorrect dawn::native::GetProcs ownership"):
+                self.probe.elf_main(host, gpu, provider, [])
 
 
 class GpuMirrorReleaseReceipt(unittest.TestCase):
