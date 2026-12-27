@@ -350,7 +350,8 @@ The measured baseline was 6 failed runs out of 151. Unset
 
 Set the repository variable `VELLUM_PR_GPU_PROOF` to `full`. Every pull request
 then takes the early full proof again, in merge-queue mode too. Delete the
-variable to return to the cheap lane. Nothing else changes: the required context names, the merge group
+variable to return to the cheap lane. Unset `VELLUM_PR_MAC_SKIP` as well.
+Nothing else changes: the required context names, the merge group
 and the receipts are the same either way.
 
 ### Retry and alarms

@@ -186,6 +186,13 @@ def stopped_destroyed_group(jobs: list[dict[str, Any]]) -> bool:
 
 
 def deferred_pr_for_group(api: Api, repository: str, queue_run: dict[str, Any]) -> bool:
+    queue_started = queue_run.get("run_started_at")
+    if not isinstance(queue_started, str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", queue_started):
+        return False
+    try:
+        queue_time = datetime.strptime(queue_started, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return False
     group_sha = queue_run.get("head_sha")
     if not isinstance(group_sha, str) or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", group_sha):
         return False
@@ -211,6 +218,8 @@ def deferred_pr_for_group(api: Api, repository: str, queue_run: dict[str, Any]) 
         try:
             parsed = datetime.strptime(started, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
         except ValueError:
+            continue
+        if parsed > queue_time:
             continue
         matching.append((parsed, run))
     if not matching:

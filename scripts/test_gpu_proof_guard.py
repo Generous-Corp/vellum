@@ -127,7 +127,7 @@ class AlarmTests(unittest.TestCase):
 
     def test_a_queue_failure_after_deferral_alarms_on_its_own(self) -> None:
         head, group = "a" * 40, "b" * 40
-        queue = dict(queue_run(1, "failure"), head_sha=group)
+        queue = dict(queue_run(1, "failure"), head_sha=group, run_started_at="2026-12-27T01:30:00Z")
         run = {"id": 2, "run_attempt": 3, "path": guard.WORKFLOW_PATH, "head_sha": head,
                "event": "pull_request", "head_repository": {"full_name": REPO}, "conclusion": "success",
                "run_started_at": "2026-12-27T01:00:00Z"}
@@ -145,9 +145,9 @@ class AlarmTests(unittest.TestCase):
         run["head_repository"]["full_name"] = "fork/repo"
         self.assertFalse(guard.deferred_pr_for_group(replies.__getitem__, REPO, queue))
 
-    def test_deferred_alarm_uses_latest_run_start_when_api_order_is_old(self) -> None:
+    def test_deferred_alarm_uses_evidence_available_when_queue_started(self) -> None:
         head, group = "a" * 40, "b" * 40
-        queue = dict(queue_run(1, "failure"), head_sha=group)
+        queue = dict(queue_run(1, "failure"), head_sha=group, run_started_at="2026-12-27T01:30:00Z")
         deferred = {"id": 2, "run_attempt": 1, "path": guard.WORKFLOW_PATH, "head_sha": head,
                     "event": "pull_request", "head_repository": {"full_name": REPO},
                     "conclusion": "success", "run_started_at": "2026-12-27T01:00:00Z"}
@@ -159,8 +159,14 @@ class AlarmTests(unittest.TestCase):
             f"repos/{REPO}/actions/workflows/{guard.WORKFLOW_FILE}/runs"
             f"?event=pull_request&status=success&head_sha={head}&per_page=100":
                 {"workflow_runs": [deferred, current]},
-            f"repos/{REPO}/actions/runs/3/attempts/2/jobs?per_page=100": {"jobs": []},
+            f"repos/{REPO}/actions/runs/2/attempts/1/jobs?per_page=100": {"jobs": [
+                {"name": "gpu-macos-arm64", "steps": [{"name": "Report deferred Mac proof", "conclusion": "success"}]},
+            ]},
         }
+        self.assertTrue(guard.deferred_pr_for_group(replies.__getitem__, REPO, queue))
+
+        queue["run_started_at"] = "2026-12-27T02:30:00Z"
+        replies[f"repos/{REPO}/actions/runs/3/attempts/2/jobs?per_page=100"] = {"jobs": []}
         self.assertFalse(guard.deferred_pr_for_group(replies.__getitem__, REPO, queue))
 
     def test_more_than_one_ejection_a_day_alarms(self) -> None:
@@ -314,6 +320,11 @@ class GuardWorkflowTests(unittest.TestCase):
         triggers = self.workflow.get("on") or self.workflow.get(True)
         self.assertIn("schedule", triggers)
         self.assertEqual(triggers["workflow_run"]["workflows"], ["Locked macOS GPU proof"])
+
+    def test_the_documented_rollback_clears_the_mac_skip(self) -> None:
+        docs = (ROOT / "docs/ci/local-first-actions.md").read_text(encoding="utf-8")
+        rollback = docs.split("### Roll back", 1)[1].split("### Retry and alarms", 1)[0]
+        self.assertIn("Unset `VELLUM_PR_MAC_SKIP`", rollback)
 
 
 NOW = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
