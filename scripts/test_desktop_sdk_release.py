@@ -402,6 +402,11 @@ class Artifacts(FakeApi):
                 self.refused(self.download(platform), "digest mismatch")
                 self.assertFalse((self.temp / "gpu").exists())
 
+    def test_artifact_identity_types_are_strictly_bound(self) -> None:
+        self.publish("linux-x64")
+        self.answer(f"{RUNS}/artifacts?per_page=100", [{"artifacts": [{**self.row, "id": 9.0}]}])
+        self.refused(self.download("linux-x64"), "changed after it was checked")
+
     def test_the_finalizer_takes_only_the_validated_artifact(self) -> None:
         for platform in PLATFORMS:
             with self.subTest(platform=platform):
@@ -409,7 +414,8 @@ class Artifacts(FakeApi):
                 trusted.mkdir(parents=True)
                 self.publish(platform)
                 identity = {"id": 9, "name": self.row["name"], "digest": self.row["digest"], "source_run_id": RUN}
-                for changes in ({"digest": "sha256:" + "0" * 64}, {"source_run_id": GPU_RUN}, {"id": 8}):
+                for changes in ({"digest": "sha256:" + "0" * 64}, {"source_run_id": GPU_RUN},
+                                 {"id": 8}, {"id": 9.0}, {"id": True}):
                     (trusted / "trusted-source-artifact.json").write_text(json.dumps({**identity, **changes}))
                     self.refused(self.download(platform, "--validated"), "identity differs")
                 (trusted / "trusted-source-artifact.json").write_text(json.dumps(identity))
@@ -557,11 +563,16 @@ class Reruns(FakeApi):
                 with self.subTest(name):
                     self.refused(self.take(jobs, suffixes), message)
             for changes, message in (*(({"created_at": when}, "was not uploaded while attempt 1 ran") for when in (
-                                         "2026-12-24T01:00:04Z", "2026-12-24T01:30:01Z", "2026-12-24 01:10", None)),
+                                         "2026-12-24T01:00:04Z", "2026-12-24T01:30:01Z", "2026-02-30T01:10:00Z",
+                                         "2026-12-24 01:10", None)),
                                      ({"workflow_run": {"id": 7}}, "not bound to run"),
                                      ({"expired": True}, "one active source artifact")):
                 with self.subTest(changes=changes):
                     self.refused(self.take(first, ["-attempt-1"], **changes), message)
+            jobs = [self.job(1, created_at="2026-02-28T22:00:00Z",
+                             started_at="2026-02-28T23:00:00Z", completed_at="2026-03-01T01:00:00Z")]
+            self.refused(self.take(jobs, ["-attempt-1"], created_at="2026-02-30T00:00:00Z"),
+                         "was not uploaded while attempt 1 ran")
 
     def test_a_rerun_after_validation_refuses_the_validated_artifact(self) -> None:
         for platform in self.legs():

@@ -2271,6 +2271,18 @@ class GreenRehearsal(unittest.TestCase):
         self.assertEqual(text.count(f"      - name: {dry.PRODUCER_STEP.format(*outputs)}\n"), 1)
         self.assertIn("        id: source-sdk\n", text)
 
+    def test_conflicting_producer_markers_do_not_count(self) -> None:
+        required = self.enable_desktop_legs("linux-x64")
+        checks = ("validate-sdk-artifacts (linux-x64)",)
+        self.dry_run(required=required)
+        self.finalizers = []
+        number = self.finalizer(100, extra=checks)
+        for row in self.jobs[number]:
+            if row["name"] in checks:
+                row["steps"].append({"name": dry.PRODUCER_STEP.format(7, 1), "conclusion": "success"})
+        message = self.refusal()
+        self.assertIn(f"{checks[0]} did not check the SDK of desktop producer run 102 attempt 1", message)
+
     def test_an_unreadable_desktop_table_refuses(self) -> None:
         self.enable_desktop_legs("linux-x64")
         self.history.branch(self.commit)
