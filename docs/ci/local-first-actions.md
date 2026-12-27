@@ -217,7 +217,8 @@ keeps the separate VM.
   every check passed, a clean isolation check for each of the journey's
   commands, and the negative control). A queue entry that carries a change to
   the seal, `gpu-macos.yml` or any input of the validation bundle keeps the
-  separate VM.
+  separate VM, and so does a proof whose packaged validation files are not
+  byte for byte the committed ones.
   When the in-VM journey fails, `sterile-consumer` runs the journey in its own
   VM exactly as before and annotates the disagreement if that run passes.
 

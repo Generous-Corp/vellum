@@ -25,7 +25,9 @@ tool gives a journey run at the end of the proof job the same view:
   restore  puts everything back, so later steps and post-job actions find
            the tree where they left it.
   unchanged  says whether two commits have the same seal, journey and
-           validation inputs. Run from the base's copy of this file.
+           validation inputs, and whether the proof packaged those inputs
+           and not a file a build step rewrote. Run from the base's copy of
+           this file.
 
 The isolation check fails when an original path is reachable, the quarantine
 can be listed, a file from before the seal that the job added is anywhere in
@@ -47,6 +49,7 @@ import re
 import stat
 import subprocess
 import sys
+import tarfile
 import time
 from typing import Iterable
 
@@ -100,6 +103,7 @@ JOURNEY_FILES = (
     "scripts/create_browser_provenance.py",
     "scripts/sterile_proof_vm.py",
 )
+JOURNEY_BUNDLE = "vellum-sterile-acceptance.tar.gz"
 PS_START = "%a %b %d %H:%M:%S %Y"
 # pid, ppid, uid, start time as `ps -o lstart` prints it, command
 Row = tuple[int, int, int, str, str]
@@ -707,8 +711,34 @@ def record(args: argparse.Namespace) -> int:
     return 0
 
 
+def as_committed(used: Path, inputs: dict[str, str], provenance_tool: str) -> bool:
+    """Whether the files the proof made for the journey hold exactly the committed inputs."""
+    top = "vellum-sterile-acceptance/"
+    expected = {(name.removeprefix("scripts/") if name.startswith("scripts/") else f"sterile-support/{name}"): value
+                for name, value in inputs.items()}
+    held = {}
+    with tarfile.open(used / JOURNEY_BUNDLE) as bundle:
+        for member in bundle:
+            if member.isfile() and member.name.startswith(top) and member.name not in held:
+                stream = bundle.extractfile(member)
+                assert stream is not None
+                held[member.name] = hashlib.sha256(stream.read()).hexdigest()
+            elif not member.isdir():
+                return False
+    held.pop(top + "manifest.json", None)  # names and digests of the others; the journey reads none of it
+    return held == {top + name: value for name, value in expected.items()} and \
+        sha256(used / "create_browser_provenance.py") == provenance_tool and \
+        sha256(used / "vellum_browser.py") == inputs["cli/vellum_browser.py"]
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def unchanged(args: argparse.Namespace) -> int:
-    """Whether `head` runs the seal and the journey `base` has, on the same validation inputs."""
+    """Whether `head` runs the seal and the journey `base` has, on the same
+    validation inputs, and `used` holds those inputs. `sums` then gets their
+    digests, for the journey to check what it downloads."""
     def git(*arguments: str) -> str:
         return subprocess.run(["git", "-C", str(args.repo), *arguments],
                               check=True, capture_output=True, text=True).stdout
@@ -719,6 +749,15 @@ def unchanged(args: argparse.Namespace) -> int:
     inputs = bundle["git_bundle_input_hashes"]
     same = not git("diff", "--name-only", args.base, args.head, "--", *JOURNEY_FILES) and \
         inputs(args.base, args.repo) == inputs(args.head, args.repo)  # type: ignore[operator]
+    if same:
+        provenance_tool = subprocess.run(
+            ["git", "-C", str(args.repo), "show", f"{args.head}:scripts/create_browser_provenance.py"],
+            check=True, capture_output=True).stdout
+        same = as_committed(args.used, inputs(args.head, args.repo),  # type: ignore[operator]
+                            hashlib.sha256(provenance_tool).hexdigest())
+    if same:
+        args.sums.write_text("".join(f"{sha256(args.used / name)}  {name}\n" for name in (
+            JOURNEY_BUNDLE, "create_browser_provenance.py", "vellum_browser.py", args.archive)))
     print("true" if same else "false")
     return 0
 
@@ -759,6 +798,9 @@ def main(argv: list[str] | None = None) -> int:
     comparer.add_argument("--repo", type=Path, required=True)
     comparer.add_argument("--base", required=True)
     comparer.add_argument("--head", required=True)
+    comparer.add_argument("--used", type=Path, required=True)
+    comparer.add_argument("--archive", required=True)
+    comparer.add_argument("--sums", type=Path, required=True)
     args = parser.parse_args(argv)
     if args.action == "exec" and args.command[:1] == ["--"]:
         args.command = args.command[1:]
