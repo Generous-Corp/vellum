@@ -89,3 +89,6 @@
 
 @end
 #endif
+
+// Named by the package's link options; see CMakeLists.txt.
+extern "C" void vellum_ios_auv3_anchor() {}
