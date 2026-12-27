@@ -23,6 +23,12 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "provenance"))
+
+from git_test_environment import disable_auto_maintenance  # noqa: E402
+
+disable_auto_maintenance()
+
 import parity_harness as ph  # noqa: E402
 
 CLI_DIR = Path(__file__).resolve().parents[2] / "cli"
@@ -205,14 +211,54 @@ class HarnessFixture(unittest.TestCase):
 
 
 class TemporaryGitRepositoryTests(unittest.TestCase):
+    def controlled_env(self) -> dict[str, str]:
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_COUNT="0")
+        return env
+
+    def test_production_import_preserves_git_environment(self) -> None:
+        code = """
+import os, sys
+before = dict(os.environ)
+import parity_harness
+assert dict(os.environ) == before, "production import changed the environment"
+assert "git_test_environment" not in sys.modules, "production imported a fixture helper"
+"""
+        subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parent,
+                       env=self.controlled_env(), check=True)
+
     def test_temporary_git_repositories_disable_automatic_maintenance(self) -> None:
+        code = """
+import pathlib, runpy, subprocess, sys
+suite = runpy.run_path(sys.argv[1])
+repo = pathlib.Path(sys.argv[2])
+(repo / "fixture").write_text("fixture")
+suite["git_commit"](repo)
+for key, expected in (("maintenance.auto", "false"), ("gc.auto", "0")):
+    value = subprocess.check_output(["git", "-C", str(repo), "config", "--get", key], text=True).strip()
+    assert value == expected, (key, value)
+"""
         with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp) / "repo"
-            subprocess.run(["git", "init", "-q", str(repo)], check=True)
-            for key, expected in (("maintenance.auto", "false"), ("gc.auto", "0")):
-                value = subprocess.check_output(["git", "-C", str(repo), "config", "--get", key],
-                                                text=True).strip()
-                self.assertEqual(value, expected, key)
+            subprocess.run([sys.executable, "-c", code, str(Path(__file__).resolve()), tmp],
+                           env=self.controlled_env(), check=True)
+
+    def test_duplicate_inherited_settings_are_disabled(self) -> None:
+        env = self.controlled_env()
+        settings = (("maintenance.auto", "true"), ("gc.auto", "256"),
+                    ("maintenance.auto", "true"), ("gc.auto", "512"), ("user.name", "retained"))
+        env["GIT_CONFIG_COUNT"] = str(len(settings))
+        for index, (key, value) in enumerate(settings):
+            env[f"GIT_CONFIG_KEY_{index}"] = key
+            env[f"GIT_CONFIG_VALUE_{index}"] = value
+        code = """
+import subprocess
+import git_test_environment
+for key, expected in (("maintenance.auto", "false"), ("gc.auto", "0"), ("user.name", "retained")):
+    value = subprocess.check_output(["git", "config", "--get", key], text=True).strip()
+    assert value == expected, (key, value)
+"""
+        subprocess.run([sys.executable, "-c", code],
+                       cwd=Path(__file__).resolve().parents[1] / "provenance", env=env, check=True)
 
 
 class CalibrationTests(HarnessFixture):

@@ -47,11 +47,6 @@ import time
 from typing import Any, Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "cli"))
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "provenance"))
-
-from git_test_environment import disable_auto_maintenance  # noqa: E402
-
-disable_auto_maintenance()
 
 from vellum_image_compare import compare_images  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))

@@ -121,6 +121,25 @@ def git(repo: Path, *args: str) -> str:
                           env=env).stdout.strip()
 
 
+class TemporaryGitRepositoryTests(unittest.TestCase):
+    def test_fixture_git_disables_automatic_maintenance(self) -> None:
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_COUNT="0")
+        code = """
+import pathlib, runpy, sys
+suite = runpy.run_path(sys.argv[1])
+repo = pathlib.Path(sys.argv[2])
+git = suite["git"]
+git(repo, "init", "-q")
+for key, expected in (("maintenance.auto", "false"), ("gc.auto", "0")):
+    value = git(repo, "config", "--get", key)
+    assert value == expected, (key, value)
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run([sys.executable, "-c", code, str(Path(__file__).resolve()), tmp],
+                           env=env, check=True)
+
+
 class BindingTests(unittest.TestCase):
     """The identity and the package must describe the same export."""
 
