@@ -42,6 +42,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import check_release_hooks  # noqa: E402
+import ios_static_provider  # noqa: E402
 import pinned_cmake  # noqa: E402
 import provider_exports  # noqa: E402
 from install_core import (  # noqa: E402
@@ -1011,6 +1012,12 @@ def android_toolchain_options(target: str, ndk: Path | None) -> list[str]:
             "-DANDROID_PLATFORM=android-26"]
 
 
+def check_ios_archives(install_tree: Path) -> None:
+    """Refuse an iOS install tree whose archives an app could not link together."""
+    if errors := ios_static_provider.check(install_tree):
+        raise ArtifactError("the iOS SDK's archives do not form one SDK:\n  " + "\n  ".join(errors))
+
+
 def generator_options(target: str) -> list[str]:
     """Ninja where it is on PATH, except on Windows, which uses the Visual Studio generator."""
 
@@ -1385,6 +1392,8 @@ def build(args: argparse.Namespace) -> dict[str, object]:
                 normalize_darwin_binaries(install_tree, commit, target, profile)
                 if problems := provider_exports.release_problems(provider_binary):
                     raise ArtifactError("SDK is not fit for release: " + "; ".join(problems))
+            if profile and target.startswith("ios-"):
+                check_ios_archives(install_tree)
             if profile:
                 check_profile_install(install_tree, profile, target)
             metadata = copy_payload(
