@@ -1281,6 +1281,7 @@ ARCHIVE_PROOF_SCRIPTS = (
 # decides whether they do.
 CCACHE_BUILD_STEPS = (
     "Build the cheap pull-request slice",
+    "Build the tree without V8",
     "Build the release GPU slice",
     "Stress parallel text shaping with AddressSanitizer",
     "Build and check the tracing-ON foundation and trace consumer",
@@ -3382,6 +3383,24 @@ class RunnerPolicyTests(unittest.TestCase):
                                                      "vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON": local}),
             local)
 
+    def test_release_evidence_rejects_a_successful_pull_request(self) -> None:
+        # A green pull-request run may have left its Mac proof to the queue.
+        jobs = workflow_jobs((WORKFLOWS / "sdk-release.yml").read_text())
+        for name, job in jobs.items():
+            if "github.event.workflow_run.conclusion == 'success'" in job:
+                with self.subTest(job=name):
+                    self.assertIn("github.event.workflow_run.event == 'push'", job)
+        self.assertIn("github.event.workflow_run.event == 'push'", jobs["finalize-sdk-release"])
+
+    def test_the_nightly_run_builds_what_the_cheap_lane_builds(self) -> None:
+        steps = job_step_blocks(workflow_jobs((WORKFLOWS / "gpu-macos.yml").read_text())["gpu-macos-arm64"])
+        nightly, cheap = steps["Build the tree without V8"], steps["Build the cheap pull-request slice"]
+        self.assertIn(" && github.event_name == 'schedule'\n", nightly)
+        options = lambda step: set(re.findall(r"-D[A-Z_]+=\S+", step))
+        self.assertEqual(options(nightly), options(cheap))
+        self.assertGreater(len(options(cheap)), 10)
+        self.assertNotIn("VELLUM_ENABLE_V8", nightly)
+
     def test_decide_runner_reads_its_variable_with_a_hosted_default(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
         lines = [line.strip() for line in workflow_jobs(gpu)["decide"].splitlines()
@@ -5024,6 +5043,7 @@ class NonInteractiveGitTests(unittest.TestCase):
     )
     STEP_TIMEOUTS = {
         "Build the cheap pull-request slice": 30,
+        "Build the tree without V8": 30,
         "Build the release GPU slice": 45,
         "Stress parallel text shaping with AddressSanitizer": 30,
         "Install the pinned Emscripten SDK": 60,

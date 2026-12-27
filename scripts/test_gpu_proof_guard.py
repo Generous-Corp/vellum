@@ -334,6 +334,12 @@ class MainProofTests(unittest.TestCase):
         bot = main_run(5, "failure", hours_ago=1, event="workflow_dispatch")
         self.assertTrue(self.evaluate([green, bot])["alarms"])
 
+    def test_a_green_pull_request_cannot_clear_a_failed_main_proof(self) -> None:
+        report = self.evaluate([main_run(2, "success", hours_ago=1, event="pull_request"),
+                                main_run(1, "failure", hours_ago=2)])
+        self.assertEqual(report["latest_run"], 1)
+        self.assertTrue(report["alarms"])
+
     def test_the_issue_opens_comments_once_per_new_bad_run_and_closes_on_green(self) -> None:
         posts, patches = [], []
         post = lambda path, payload: posts.append((path, payload))
