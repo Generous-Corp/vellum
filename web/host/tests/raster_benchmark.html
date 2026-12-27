@@ -1,0 +1,43 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Raster benchmark</title>
+<script type="module">
+const errors = [];
+addEventListener('error', (event) => errors.push(String(event.message)));
+addEventListener('unhandledrejection', (event) => errors.push(String(event.reason)));
+const width = 768, height = 480;
+
+// One trial in a module of its own. `variant` is the folder it is served from.
+async function measure(variant, trial) {
+  const start = performance.now();
+  const { default: create } = await import(`./${variant}/vellum-web-raster-benchmark.js?${trial}`);
+  const module = await create();
+  const draw = (frame) => {
+    const at = module._raster_frame(frame);
+    if (!at) throw new Error('a frame has no pixels');
+    return module.HEAPU8.subarray(at, at + width * height * 4);
+  };
+  const first = draw(0);
+  const startup = performance.now() - start;
+  // Beside a panel only its blur shows, and only glyphs are this light.
+  const beside = (14 * width + 128) * 4;
+  const painted = [0, 1, 2].some((i) => first[beside + i] !== first[i])
+    && first.some((value, i) => i % 4 === 0 && value > 180);
+
+  for (let frame = 0; frame < 12; ++frame) draw(frame);
+  const frames = [];
+  for (let frame = 0; frame < 60; ++frame) {
+    await new Promise(requestAnimationFrame);
+    const from = performance.now();
+    draw(frame);
+    frames.push(performance.now() - from);
+  }
+  const hashes = [];
+  for (const frame of [0, 1, 2]) {
+    const digest = await crypto.subtle.digest('SHA-256', draw(frame));
+    hashes.push(Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join(''));
+  }
+  return { startup, frames, hashes, painted };
+}
+window.__editorFixture = { booted: true, errors, measure };
+</script>

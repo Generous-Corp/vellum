@@ -91,6 +91,7 @@ EXPECTED_RUNNERS = {
     "web-linux.yml": ("__hosted__", "ubuntu-24.04"),
     "windows.yml": ("__hosted__", "windows-2022"),
     "workflow-lint.yml": ("__hosted__", "ubuntu-latest"),
+    "web-view-linux.yml": ("__hosted__", "ubuntu-24.04"),
 }
 
 HOSTED_LABELS = (
@@ -4986,7 +4987,7 @@ class NonInteractiveGitTests(unittest.TestCase):
     fails within its own timeout rather than the job's."""
 
     BUILD_WORKFLOWS = ("gpu-macos.yml", "rmlui.yml", "linux.yml", "windows.yml", "android.yml",
-                       "sdk-desktop-release.yml")
+                       "sdk-desktop-release.yml", "web-view-linux.yml")
     GIT_ENV = (
         '  GIT_TERMINAL_PROMPT: "0"\n',
         "  GIT_ASKPASS: /usr/bin/false\n",
@@ -5002,6 +5003,7 @@ class NonInteractiveGitTests(unittest.TestCase):
         "Stress parallel text shaping with AddressSanitizer": 30,
         "Install the pinned Emscripten SDK": 60,
         "Build the source-matched browser payload": 20,
+        "Test the browser View library": 20,
         "Prove the installed SDK artifact is reproducible": 40,
         "Prove and install the gpu-runtime package for mirror consumers": 20,
         "Prove the RmlUi SDK archive is reproducible and consumable": 20,
@@ -5369,9 +5371,10 @@ class ReleaseShapeTests(unittest.TestCase):
         first.mkdir()
         sidecar = f"vellum-sdk-{self.version}-{self.platform}-provider.dSYM.zip"
         (first / sidecar).write_bytes(b"provider dsym")
-        self.manifest = {"schema": "vellum.web-payload.v1", "source_commit": self.commit,
-                         "compiler": "emcc", "backend": "wasm",
-                         "files": {"index.html": {"sha256": "0" * 64, "size": 1}}}
+        import test_build_web_payload
+        # The payload builder's own record, so a field it adds is one the finalizer must know.
+        self.evidence = test_build_web_payload.stand_in_build(self.root.resolve() / "web-payload", self.commit)
+        self.manifest = {key: value for key, value in self.evidence.items() if key != "output"}
         intel = self.platform == "darwin-x64"
         self.write_archive(first / self.ARCHIVE, None if intel else "web/manifest.json", self.manifest)
         self.gpu_output.mkdir()
@@ -5382,7 +5385,7 @@ class ReleaseShapeTests(unittest.TestCase):
                  "sidecar_present": "true"})
         if not intel:
             (self.gpu_output / "web-payload.json").write_text(
-                json.dumps({**self.manifest, "output": "/runner/web-payload"}))
+                json.dumps(self.evidence))
             (self.gpu_output / "pulp-view-audio-archive.json").write_text(json.dumps(self.fetch_receipt))
 
     def write_archive(self, path: Path, member: str | None, manifest: dict[str, object] | bytes) -> None:
@@ -5995,7 +5998,7 @@ class ReleaseShapeTests(unittest.TestCase):
         self.assertEqual((self.runner / "trusted/SHA256SUMS").read_bytes(), source)
         self.assertEqual(
             json.loads((self.runner / "trusted/vellum-trusted-sdk-validation-darwin-arm64/web-payload.json").read_text()),
-            {**self.manifest, "output": "/runner/web-payload"})
+            self.evidence)
 
     def test_validation_materializes_only_a_full_commit_and_a_valid_receipt_path(self) -> None:
         workflow = (WORKFLOWS / "sdk-release.yml").read_text(encoding="utf-8")
@@ -6086,6 +6089,20 @@ class ReleaseShapeTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("published web payload evidence differs from SDK archive", result.stderr)
         self.assertFalse((self.runner / "trusted/vellum-trusted-sdk-validation-darwin-arm64/web-payload.json").exists())
+
+    def test_a_payload_without_the_view_library_is_refused(self) -> None:
+        without = {key: value for key, value in self.manifest.items() if key != "view"}
+        for manifest, message in ((without, "web payload evidence fields differ"),
+                                  ({**without, "view": {}}, "web payload evidence has no View library")):
+            with self.subTest(message):
+                self.rewrite_gpu_archive("web/manifest.json", manifest)
+                (self.gpu_output / "web-payload.json").write_text(
+                    json.dumps({**manifest, "output": self.evidence["output"]}))
+                for leftover in ("runner", "bin"):
+                    shutil.rmtree(self.root / leftover, ignore_errors=True)
+                result = self.run_finalizer()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
 
     def test_a_web_manifest_that_differs_from_the_evidence_is_refused(self) -> None:
         self.rewrite_gpu_archive("web/manifest.json", {**self.manifest, "backend": "other"})
@@ -7192,6 +7209,97 @@ class GpuPackageOffslotTests(unittest.TestCase):
         self.assertIn("      receipt_sha256: ${{ steps.receipt.outputs.sha256 }}\n", self.body)
         self.assertIn('echo "sha256=$sha256" >> "$GITHUB_OUTPUT"', self.body)
         self.assertIn("scripts/gpu_package_receipt.py verify", self.body)
+
+
+class WebViewTestStepTests(unittest.TestCase):
+    def test_a_skipped_test_fails_the_step(self) -> None:
+        workflow = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
+        script = "set -euo pipefail\n" + script_span(
+            run_block(workflow, "Test the browser View library"), "ctest --test-dir", "fi")
+        for output, status, passes in (("Test #1: a ... Passed", 0, True), ("Test #1: a ...***Skipped 0.1 sec", 0, False),
+                                       ("Test #1: a ...***Failed", 8, False)):
+            with self.subTest(output=output), tempfile.TemporaryDirectory() as temporary:
+                fake = Path(temporary) / "ctest"
+                fake.write_text(f"#!/bin/sh\necho '{output}'\nexit {status}\n")
+                fake.chmod(0o755)
+                result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False,
+                                        env={"PATH": f"{temporary}:/usr/bin:/bin", "RUNNER_TEMP": temporary})
+                self.assertEqual(result.returncode == 0, passes, result.stdout + result.stderr)
+
+
+class WebEmsdkPinTests(unittest.TestCase):
+    """The web payload builds with the Emscripten of the locked wasm Skia archives."""
+
+    # Read from the emsdk-toolchain manifests of both locked wasm archives. A
+    # lock move fails here until both identities are checked again.
+    RELEASE = "chrome/m161-attested.3"
+    VERSIONS_BY_ARCHIVE_AND_TOOLCHAIN = {
+        ("da554f54e2d71bb829e7cf2b29042d5d5c2582cfdcc5ba15152dc568e03a96c3",
+         "4890c170cf4e805fe20c71aec0c311d5b5f1028cd6be8cd4229ee8c347c15f5c"): "7.0.0",
+        ("9bb0712ee6d487aee3b387a05927b00d9f86c34ba8bb171eae5af4fb0dcf2912",
+         "1fb921faeb8e7a20ebce2652751283ea480ed6c997a27aed3300074f153835a1"): "7.0.0",
+    }
+
+    def test_workflow_installs_the_toolchain_of_the_locked_wasm_archives(self) -> None:
+        lock = json.loads((ROOT / "gpu-runtime" / "renderer-lock.json").read_text(encoding="utf-8"))
+        evidence = json.loads((ROOT / "provenance" / "renderer-platform-evidence.json").read_text(encoding="utf-8"))
+        for row in ("wasm32", "wasm32-simd"):
+            locked = lock["platforms"][row]
+            recorded = evidence["platforms"][row]
+            with self.subTest(platform=row):
+                self.assertEqual(locked["release"], self.RELEASE)
+                self.assertEqual(recorded["asset"], locked["asset"])
+                self.assertEqual(recorded["sha256"], locked["sha256"])
+                manifest = recorded["toolchain_manifest"]
+                self.assertTrue(manifest["name"].startswith(locked["asset"].removesuffix(".zip") + ".emsdk-toolchain.sha256-"))
+                version_key = (locked["sha256"], manifest["sha256"])
+                self.assertIn(version_key, self.VERSIONS_BY_ARCHIVE_AND_TOOLCHAIN)
+
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import extract_workflow_step
+        expected_versions = {self.VERSIONS_BY_ARCHIVE_AND_TOOLCHAIN[(
+            lock["platforms"][row]["sha256"],
+            evidence["platforms"][row]["toolchain_manifest"]["sha256"],
+        )] for row in ("wasm32", "wasm32-simd")}
+        self.assertEqual(expected_versions, {"7.0.0"})
+        for name, job in (("gpu-macos.yml", "gpu-macos-arm64"), ("web-view-linux.yml", "web-view-library")):
+            with self.subTest(name):
+                step = extract_workflow_step.step_script(
+                    (WORKFLOWS / name).read_text(encoding="utf-8"), job, "Install the pinned Emscripten SDK")
+                lines = [line.strip() for line in step.splitlines()]
+                fetch = 'git -C "$emsdk" fetch --depth=1 origin \\'
+                self.assertEqual(lines.count(fetch), 1)
+                self.assertEqual(lines[lines.index(fetch) + 1], "1693ce7359fc9694f198694f902a2cc061239b86")
+                self.assertEqual(lines.count('git -C "$emsdk" checkout --detach FETCH_HEAD'), 1)
+                commands = re.findall(r'^\s*"\$emsdk/emsdk" (install|activate) (\S+)$', step, re.MULTILINE)
+                self.assertEqual([command for command, _ in commands], ["install", "activate"])
+                self.assertEqual({version for _, version in commands}, expected_versions)
+
+
+class WebViewLinuxTests(unittest.TestCase):
+    """The advisory check runs for every file the browser View library is built from."""
+
+    @staticmethod
+    def covered(path: str, patterns: list[str]) -> bool:
+        # GitHub's own rules: ** crosses folders and * does not.
+        return any(re.fullmatch(re.escape(p).replace(r"\*\*", ".*").replace(r"\*", "[^/]*"), path) for p in patterns)
+
+    def test_it_runs_when_an_input_of_the_library_changes(self) -> None:
+        text = (WORKFLOWS / "web-view-linux.yml").read_text(encoding="utf-8")
+        patterns = re.findall(r"(?m)^      - '([^']+)'$", text.split("\n    paths:\n", 1)[1].split("\n  workflow_dispatch:", 1)[0])
+        recipe = (ROOT / "web/host/CMakeLists.txt").read_text(encoding="utf-8")
+        listed = recipe.split("set(_vellum_web_view_sources\n", 1)[1].split("\n)", 1)[0].split()
+        self.assertGreater(len(listed), 100)
+        units = recipe.split("foreach(_unit IN ITEMS ", 1)[1].split(")", 1)[0].split()
+        inputs = [f"framework/core/{source}" for source in listed]
+        inputs += [f"framework/core/{unit}/include/vellum/{unit}/a.hpp" for unit in units]
+        inputs += ["framework/external/fonts/Inter-Regular.ttf", "framework/tools/cmake/PulpEmbedData.cmake",
+                   "gpu-runtime/renderer-lock.json", "web/host/CMakeLists.txt", "web/CMakeLists.txt",
+                   "cmake/VellumTestClasses.cmake", "scripts/ctest_classes.json"]
+        self.assertEqual([path for path in inputs if not self.covered(path, patterns)], [])
+        for path in ("framework/core/view/platform/mac/view.mm", "docs/web/browser-wasm-proof.md", "web/hosted.cpp"):
+            with self.subTest(path):
+                self.assertFalse(self.covered(path, patterns))
 
 
 if __name__ == "__main__":

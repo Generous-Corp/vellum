@@ -44,6 +44,9 @@ def _required_by(row: dict[str, Any], bundled: bool = False) -> list[str]:
         if archive == "libdawn_combined.a":
             return ["VellumGpuRuntime::Dawn", "Vellum::SkiaDawnProvider"]
         return ["VellumGpuRuntime::SkiaLogBridge", "Vellum::SkiaDawnProvider", "Vellum::MirrorCanvas"]
+    for folder, target in {"web/view:": "Vellum::WebView", "web/vellum_web_core:": "vellum_web_core"}.items():
+        if row.get("surface", "").startswith(folder):
+            return [target]
     if name == "v8":
         return ["Vellum::SkiaDawnProvider", "Vellum::MirrorView_script"]
     if name == "perfetto":
