@@ -183,9 +183,9 @@ tags that already exist, and finalizing one of those does not come through here.
 
 The finalizer run is matched by the GPU run id and attempt in the first step name of its `release-platforms` job, so
 an earlier attempt's finalizer never counts. A Linux or Windows validation counts
-only when exactly one step of its job names a producer run, and it is the judged run and attempt. After a producer
-rerun, start a new dry run: re-run all jobs of the Sign the release tag run, because the old dry run's tag may already
-be deleted. The GPU run, the provenance run and the finalizer each check the tag's
+only when exactly one step of its job names a producer run, and it is the judged run and the attempt that built that
+SDK. After a rerun of that leg, start a new dry run: re-run all jobs of the Sign the release tag run, because the old
+dry run's tag may already be deleted. The GPU run, the provenance run and the finalizer each check the tag's
 signature and then run a step named `Signed tag object <sha>`, which stays readable after the tag is deleted. All
 three must name the same object, on the same commit. Evidence that is missing or does not match counts as unfinished,
 so the tag is refused at the deadline. `clean-dry-run` is not required: it
