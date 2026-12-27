@@ -23,7 +23,7 @@ import subprocess
 import sys
 import tempfile
 import threading
-from urllib.parse import unquote, urlencode, urlsplit
+from urllib.parse import quote, unquote, urlencode, urlsplit
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "tests"))
@@ -36,8 +36,6 @@ from verdict import control_is_valid, spread, verdict  # noqa: E402
 MODES = ("steady", "paced")
 CONTROL_DELAY_MS = 2.0
 MIN_ROUNDS = 5
-# The page is silent while it warms up and while it measures, and a launch is
-# given up after 90 s of silence. This many frames take 30 s at 60 Hz.
 MAX_FRAMES = 1800
 BROWSER_FLAGS = [
     "--use-angle=metal", "--window-size=1400,900", "--force-device-scale-factor=1",
@@ -61,7 +59,6 @@ def check_load(limit: float) -> float:
 
 
 def cpu_seconds(text: str) -> float:
-    """Parse ps cputime: [[days-]hours:]minutes:seconds."""
     days, _, clock = text.rpartition("-")
     total = 0.0
     for part in clock.split(":"):
@@ -70,12 +67,9 @@ def cpu_seconds(text: str) -> float:
 
 
 def tree_cpu_seconds(root: int) -> float:
-    """Processor time used so far by `root` and everything it started."""
     listing = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,pgid=,time="],
                              capture_output=True, text=True, check=True).stdout
     rows = [line.split() for line in listing.splitlines()]
-    # The group catches helpers that were re-parented, the parent links catch
-    # helpers that left the group.
     ours = {root} | {int(pid) for pid, _, group, _ in rows if int(group) == root}
     while True:
         children = {int(pid) for pid, parent, _, _ in rows if int(parent) in ours} - ours
@@ -86,8 +80,7 @@ def tree_cpu_seconds(root: int) -> float:
 
 
 def launch_order(variants: list[str], rounds: int) -> list[tuple[int, str, str]]:
-    """Every variant in every mode each round, rotated and reversed between rounds
-    so that no variant always runs first or always follows the same neighbour."""
+    """Rotate and reverse variants between rounds."""
     cells = [(name, mode) for mode in MODES for name in variants]
     order = []
     for index in range(rounds):
@@ -100,7 +93,7 @@ def launch_order(variants: list[str], rounds: int) -> list[tuple[int, str, str]]
 
 
 def launch(chrome: str, variant: dict, mode: str, args: argparse.Namespace) -> dict:
-    """One fresh browser with its own profile, one scene, one mode."""
+    """Run one fresh browser with its own profile."""
     progress = ProofProgress()
     result: dict = {}
     marks: dict[str, float] = {}
@@ -114,7 +107,6 @@ def launch(chrome: str, variant: dict, mode: str, args: argparse.Namespace) -> d
 
         def reply(self, status: int, body: bytes = b"", kind: str = "text/plain") -> None:
             self.send_response(status)
-            # Isolation is what gives the page a fine-grained clock.
             self.send_header("cross-origin-opener-policy", "same-origin")
             self.send_header("cross-origin-embedder-policy", "require-corp")
             self.send_header("content-type", kind)
@@ -130,7 +122,7 @@ def launch(chrome: str, variant: dict, mode: str, args: argparse.Namespace) -> d
             if path is None or not path.is_file() or not path.is_relative_to(root):
                 return self.reply(404)
             data = path.read_bytes()
-            key, digest = f"{prefix}/{name}", hashlib.sha256(data).hexdigest()
+            key, digest = str(path), hashlib.sha256(data).hexdigest()
             if served.setdefault(key, digest) != digest:
                 served[key] = "changed during a launch"
             kind = {".mjs": "text/javascript", ".js": "text/javascript",
@@ -140,7 +132,6 @@ def launch(chrome: str, variant: dict, mode: str, args: argparse.Namespace) -> d
         def do_POST(self) -> None:  # noqa: N802 - stdlib handler API
             progress.request(self.path)
             body = json.loads(self.rfile.read(int(self.headers["content-length"])))
-            # Sampled before replying, while the page waits.
             if self.path == "/mark":
                 marks[body["at"]] = tree_cpu_seconds(process.pid)
             self.reply(204)
@@ -153,7 +144,7 @@ def launch(chrome: str, variant: dict, mode: str, args: argparse.Namespace) -> d
     try:
         with tempfile.TemporaryDirectory(prefix="vellum-bench-", ignore_cleanup_errors=True) as profile:
             query = urlencode({
-                "scene": f"/scene/{variant['scene'].name}", "assets": "/assets/",
+                "scene": f"/scene/{quote(variant['scene'].name, safe='')}", "assets": "/assets/",
                 "mode": mode, "delay": variant["delay"],
                 "warmup": args.warmup, "frames": args.frames,
             })
@@ -161,7 +152,6 @@ def launch(chrome: str, variant: dict, mode: str, args: argparse.Namespace) -> d
                 [chrome, *headless_mode_arguments(chrome), *BROWSER_FLAGS, *args.chrome_arg,
                  f"--user-data-dir={profile}",
                  f"http://127.0.0.1:{server.server_port}/bench/page.html?{query}"],
-                # Nothing from the caller's environment reaches the browser.
                 env={"HOME": profile, "PATH": "/usr/bin:/bin", "TMPDIR": tempfile.gettempdir()},
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
             try:
@@ -174,6 +164,9 @@ def launch(chrome: str, variant: dict, mode: str, args: argparse.Namespace) -> d
         server.server_close()
     if "changed during a launch" in served.values():
         raise SystemExit("a served file changed during a launch")
+    for path, digest in served.items():
+        if hashlib.sha256(Path(path).read_bytes()).hexdigest() != digest:
+            raise SystemExit(f"{path} changed after it was served")
     if "refused" in result:
         raise Refused(f"{result['refused']} (adapter {json.dumps(result['adapter'])})")
     if "error" in result:
@@ -221,7 +214,6 @@ def summarize_cell(launches: list[dict]) -> dict:
 def judge(trials: dict, names: list[str], control: str) -> tuple[dict, bool]:
     medians = {cell: [one["drawMs"]["median"] for one in launches]
                for cell, launches in trials.items()}
-    # Only steady mode holds the processor clock still enough to judge draw time.
     verdicts = {f"{name} steady": verdict(medians[names[0], "steady"], medians[name, "steady"])
                 for name in names[1:]}
     valid = control_is_valid(medians[names[0], "steady"], medians[control, "steady"],
@@ -235,7 +227,6 @@ def command_output(*command: str) -> str:
 
 
 def measure(args: argparse.Namespace) -> int:
-    # An older results file must not pass for this run's, however the run ends.
     if not args.out.parent.is_dir():
         raise SystemExit(f"--out: no such folder: {args.out.parent}")
     args.out.unlink(missing_ok=True)
@@ -256,7 +247,7 @@ def measure(args: argparse.Namespace) -> int:
         raw = launch(chrome, variants[name], mode, args)
         trial = summarize_launch(raw)
         trials.setdefault((name, mode), []).append(trial)
-        recorded = files.setdefault(name, {})
+        recorded = files
         for path, digest in raw["files"].items():
             if digest == "changed during a launch":
                 raise SystemExit(f"variant {name}: {path} changed during a launch")
@@ -265,7 +256,6 @@ def measure(args: argparse.Namespace) -> int:
         print(f"{number}/{len(order)} round {index + 1} {name} {mode}: "
               f"draw {trial['drawMs']['median']:.3f} ms, load {load:.1f}", flush=True)
 
-    # The last launch ran under this load too.
     load_after = check_load(args.max_load)
     names = [name for name in variants if name != "control"] + ["control"]
     verdicts, valid = judge(trials, names, "control")
@@ -322,7 +312,6 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main() -> int:
-    # Unwinding on SIGTERM runs the cleanup that stops the browser.
     signal.signal(signal.SIGTERM, lambda number, _: sys.exit(128 + number))
     try:
         return measure(parse())

@@ -22,7 +22,6 @@ from verdict import control_is_valid, verdict  # noqa: E402
 
 REFERENCE = [4.0, 4.2, 3.9, 4.1]
 
-# Runs the real page.mjs against a made-up browser and prints what it posts.
 FAKE_BROWSER = r"""
 const [page, scene, mode] = process.argv.slice(2);
 const query = new URLSearchParams({ mode, delay: "0", warmup: "2", frames: "3", scene });
@@ -45,8 +44,6 @@ define("fetch", async (path, { body }) => {
 await import(page);
 """
 
-# `paints` decides from the call number whether a frame is painted. A skipped
-# frame keeps the old picture, or reads back cleared like a WebGL canvas.
 FAKE_SCENE = """
 export default async function prepare() {
     const pixels = new Uint8Array(8);
@@ -104,7 +101,6 @@ class PageTests(unittest.TestCase):
 
 
 class MeasureTests(unittest.TestCase):
-    """measure() with the browser and the machine replaced."""
 
     def setUp(self) -> None:
         folder = tempfile.TemporaryDirectory()
@@ -149,6 +145,17 @@ class MeasureTests(unittest.TestCase):
             self.assertFalse(self.out.exists())
         self.hashes = lambda number: "changed during a launch"
         with self.assertRaisesRegex(SystemExit, "changed during a launch"):
+            self.measure()
+
+    def test_a_shared_file_change_between_variants_fails(self) -> None:
+        original = self.launch
+        def launch(*args: object) -> dict:
+            result = original(*args)
+            if args[1]["delay"]:
+                result["files"]["assets/module.wasm"] = "new"
+            return result
+        run_bench.launch.side_effect = launch
+        with self.assertRaisesRegex(SystemExit, "changed"):
             self.measure()
 
     def test_a_refusal_before_any_launch_leaves_no_old_results(self) -> None:
@@ -203,9 +210,9 @@ class ArgumentTests(unittest.TestCase):
         self.assert_rejected("--frames", "1801")
         self.assert_rejected("--warmup", "1801")
 
+    @unittest.skipUnless(os.name == "posix", "needs POSIX signals")
     def test_sigterm_unwinds(self) -> None:
         self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
-        # Ignored until main() installs its own, so a missing handler fails the test.
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         with mock.patch.object(run_bench, "parse"), mock.patch.object(
                 run_bench, "measure", lambda args: os.kill(os.getpid(), signal.SIGTERM)):
