@@ -44,6 +44,13 @@ class LinuxArm64SdkWorkflowTest(unittest.TestCase):
         self.assertLess(names.index("Fetch and verify the pinned Pulp view-audio archive"),
                         names.index("Build and validate the SDK"))
 
+    def test_the_adapter_probe_check_has_a_vulkan_driver(self):
+        steps = self.workflow["jobs"]["build-and-validate"]["steps"]
+        names = [step.get("name") for step in steps]
+        install = names.index("Install Linux ARM64 SDK dependencies")
+        self.assertEqual(steps[install]["run"], "bash scripts/install_linux_sdk_deps.sh linux-arm64 --validate")
+        self.assertLess(install, names.index("Build and validate the SDK"))
+
 
 if __name__ == "__main__":
     unittest.main()
