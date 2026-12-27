@@ -1,6 +1,6 @@
 #if defined(__ANDROID__)
 
-#include <pulp/platform/android/jni.hpp>
+#include <vellum/platform/android/jni.hpp>
 #include <android/asset_manager.h>
 #include <android/asset_manager_jni.h>
 #include <android/log.h>
@@ -12,7 +12,7 @@
 #define PULP_LOGI(...) __android_log_print(ANDROID_LOG_INFO, PULP_LOG_TAG, __VA_ARGS__)
 #define PULP_LOGE(...) __android_log_print(ANDROID_LOG_ERROR, PULP_LOG_TAG, __VA_ARGS__)
 
-namespace pulp::android {
+namespace vellum::android {
 
 // ── Asset Reader ──────────────────────────────────────────────────────────
 // Reads bundled assets from the APK via AAssetManager.
@@ -76,13 +76,13 @@ const std::string& app_data_dir() {
     return g_app_data_dir;
 }
 
-} // namespace pulp::android
+} // namespace vellum::android
 
 // JNI exports for file provider initialization
 extern "C" JNIEXPORT void JNICALL
 Java_com_pulp_PulpFileProvider_nativeInitAssets(JNIEnv* env, jobject thiz, jobject context) {
     try {
-        pulp::android::init_asset_manager(env, context);
+        vellum::android::init_asset_manager(env, context);
     } catch (const std::exception& e) {
         env->ThrowNew(env->FindClass("java/lang/RuntimeException"), e.what());
     } catch (...) {
@@ -96,7 +96,7 @@ Java_com_pulp_PulpFileProvider_nativeSetAppDataDir(JNIEnv* env, jobject thiz, js
     try {
         const char* dir_str = env->GetStringUTFChars(dir, nullptr);
         if (dir_str) {
-            pulp::android::set_app_data_dir(dir_str);
+            vellum::android::set_app_data_dir(dir_str);
             env->ReleaseStringUTFChars(dir, dir_str);
         }
     } catch (const std::exception& e) {

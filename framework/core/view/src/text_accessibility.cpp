@@ -6,14 +6,14 @@
 // backend gives text-paint sites a stable API surface to call against and gives
 // tests a snapshot they can introspect.
 
-#include <pulp/view/text_accessibility.hpp>
+#include <vellum/view/text_accessibility.hpp>
 
 #include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
-namespace pulp::view {
+namespace vellum::view {
 
 namespace {
 
@@ -67,4 +67,4 @@ std::vector<TextAccessibilityNode> snapshot_accessibility_nodes() {
     return out;
 }
 
-}  // namespace pulp::view
+}  // namespace vellum::view

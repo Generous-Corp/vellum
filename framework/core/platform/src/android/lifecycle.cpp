@@ -5,7 +5,7 @@
 #define PULP_LOG_TAG "Pulp"
 #define PULP_LOGI(...) __android_log_print(ANDROID_LOG_INFO, PULP_LOG_TAG, __VA_ARGS__)
 
-namespace pulp::android {
+namespace vellum::android {
 
 // Tiered memory release for Low Memory Killer survival.
 // Called from Java_com_pulp_PulpActivity_nativeOnMemoryPressure.
@@ -37,6 +37,6 @@ void on_memory_pressure(int level) {
     }
 }
 
-} // namespace pulp::android
+} // namespace vellum::android
 
 #endif // __ANDROID__

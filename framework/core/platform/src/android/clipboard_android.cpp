@@ -1,6 +1,6 @@
 #if defined(__ANDROID__)
 
-#include <pulp/platform/clipboard.hpp>
+#include <vellum/platform/clipboard.hpp>
 
 #include <mutex>
 #include <optional>
@@ -15,7 +15,7 @@
 // intentional behavior so Android callers never mistake a missing
 // Kotlin bridge for successful clipboard access.
 
-namespace pulp::platform {
+namespace vellum::platform {
 
 namespace {
     std::mutex               g_bridge_mu;
@@ -66,6 +66,6 @@ std::optional<std::vector<uint8_t>> Clipboard::get_data(
     return std::nullopt;
 }
 
-} // namespace pulp::platform
+} // namespace vellum::platform
 
 #endif // __ANDROID__

@@ -1,12 +1,12 @@
-// Android backend for pulp::platform::permissions.
+// Android backend for vellum::platform::permissions.
 //
-// Bridges the cross-platform API in core/platform/include/pulp/platform/permissions.hpp
+// Bridges the cross-platform API in core/platform/include/vellum/platform/permissions.hpp
 // onto the existing Kotlin permission-request flow in core/platform/src/android/permissions.cpp
-// (the `pulp::android::` JNI surface).
+// (the `vellum::android::` JNI surface).
 //
 // The JNI callback `Java_com_pulp_PulpActivity_nativeOnPermissionResult` still
 // lives in permissions.cpp; this TU subscribes to it via `set_permission_callback`
-// and fans results out to pending pulp::platform callbacks.
+// and fans results out to pending vellum::platform callbacks.
 //
 // PULP_PERMISSIONS_HAS_BACKEND is set via the build system on Android so that
 // core/platform/src/permissions.cpp's desktop fallback is suppressed and this
@@ -16,21 +16,21 @@
 
 #include "permissions_internal.hpp"
 #include "../permissions_detail.hpp"
-#include <pulp/platform/permissions.hpp>
+#include <vellum/platform/permissions.hpp>
 
 #include <mutex>
 #include <optional>
 #include <vector>
 
-namespace pulp::platform {
+namespace vellum::platform {
 
 namespace {
 
 // Map the cross-platform `Permission` enum onto the subset exposed by the
 // Kotlin flow. Returns std::nullopt for classes the Android backend doesn't
 // gate (e.g. LocalNetwork — Android has no runtime prompt for mDNS).
-std::optional<pulp::android::Permission> to_android(Permission p) {
-    using A = pulp::android::Permission;
+std::optional<vellum::android::Permission> to_android(Permission p) {
+    using A = vellum::android::Permission;
     switch (p) {
         case Permission::Microphone:        return A::RecordAudio;
         case Permission::BluetoothMidi:     return A::BluetoothMidi;
@@ -45,7 +45,7 @@ std::optional<pulp::android::Permission> to_android(Permission p) {
 }
 
 struct Pending {
-    pulp::android::Permission android_perm;
+    vellum::android::Permission android_perm;
     Permission perm;
     RequestCallback cb;
 };
@@ -60,7 +60,7 @@ std::vector<Pending>& pending_queue() {
     return q;
 }
 
-void on_permission_result(pulp::android::Permission ap, bool granted) {
+void on_permission_result(vellum::android::Permission ap, bool granted) {
     // Dispatch every pending request for this permission, not just
     // the first match. Multiple callers can race to request the same
     // permission before the OS result returns; each registered
@@ -89,7 +89,7 @@ void on_permission_result(pulp::android::Permission ap, bool granted) {
 
 struct BridgeInstaller {
     BridgeInstaller() {
-        pulp::android::set_permission_callback(&on_permission_result);
+        vellum::android::set_permission_callback(&on_permission_result);
     }
 };
 
@@ -153,6 +153,6 @@ void request(Permission p, RequestCallback cb) {
 
 bool has_platform_backend() { return true; }
 
-}  // namespace pulp::platform
+}  // namespace vellum::platform
 
 #endif  // __ANDROID__
