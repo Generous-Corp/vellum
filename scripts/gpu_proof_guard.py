@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keep the cheap pull-request lane honest: one retry for infrastructure and queue alarms.
+"""Keep the cheap pull-request lane honest: one retry for infrastructure, three alarms.
 
     gpu_proof_guard.py retry  --repository R --run-id N
     gpu_proof_guard.py alarms --repository R [--hours 24] [--issue]
@@ -122,13 +122,6 @@ def is_infrastructure_failure(job: dict[str, Any], log: str) -> bool:
     return any(rule.search(tail) for rule in INFRA_SIGNATURES)
 
 
-def reported_no_mac(jobs: list[dict[str, Any]]) -> bool:
-    return any(job.get("name") == "gpu-macos-arm64"
-               and any(step.get("name") == "Report deferred Mac proof" and step.get("conclusion") == "success"
-                       for step in job.get("steps") or [])
-               for job in jobs)
-
-
 def retry(*, repository: str, run_id: int, api: Api, text: Text, post: Post) -> str:
     """Re-run the failed jobs of one run, once, if all of them failed on infrastructure."""
     run = api(f"repos/{repository}/actions/runs/{run_id}")
@@ -183,47 +176,6 @@ def stopped_destroyed_group(jobs: list[dict[str, Any]]) -> bool:
         for job in failed)
 
 
-def run_start(run: dict[str, Any]) -> datetime | None:
-    try:
-        return datetime.strptime(run.get("run_started_at"), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-    except (TypeError, ValueError):
-        return None
-
-
-def deferred_pr_for_group(api: Api, repository: str, queue_run: dict[str, Any]) -> bool:
-    queue_time = run_start(queue_run)
-    if queue_time is None:
-        return False
-    parents = api(f"repos/{repository}/git/commits/{queue_run.get('head_sha')}").get("parents", [])
-    if len(parents) != 2:
-        return False
-    head = parents[1]["sha"]
-    runs = api(f"repos/{repository}/actions/workflows/{WORKFLOW_FILE}/runs"
-               f"?event=pull_request&head_sha={head}&per_page=100").get("workflow_runs", [])
-    matching = []
-    for run in runs:
-        if (run.get("event") != "pull_request" or run.get("head_sha") != head
-                or run.get("path") != WORKFLOW_PATH
-                or (run.get("head_repository") or {}).get("full_name") != repository):
-            continue
-        run_id, attempt = run.get("id"), run.get("run_attempt")
-        if type(run_id) is not int or run_id < 1 or type(attempt) is not int or attempt < 1:
-            continue
-        started = run_start(run)
-        # The listing shows only a run's last attempt. A rerun after the queue
-        # started hides the attempt the queue admitted, so read back to it.
-        while started and started > queue_time and attempt > 1:
-            attempt -= 1
-            started = run_start(api(f"repos/{repository}/actions/runs/{run_id}/attempts/{attempt}"))
-        if started and started <= queue_time:
-            matching.append((started, run_id, attempt))
-    if not matching:
-        return False
-    _, run_id, attempt = max(matching)
-    jobs = api(f"repos/{repository}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100").get("jobs", [])
-    return reported_no_mac(jobs)
-
-
 def completed_runs(api: Api, repository: str, event: str, since: datetime) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
     for page in range(1, 11):
@@ -238,9 +190,8 @@ def completed_runs(api: Api, repository: str, event: str, since: datetime) -> li
 
 
 def evaluate(queue_runs: list[dict[str, Any]], main_runs: list[dict[str, Any]],
-             jobs_of: Callable[[int], list[dict[str, Any]]],
-             deferred: Callable[[dict[str, Any]], bool] = lambda _: False) -> dict[str, Any]:
-    """The alarms over completed queue runs and completed pushes to main."""
+             jobs_of: Callable[[int], list[dict[str, Any]]]) -> dict[str, Any]:
+    """The three alarms over completed queue runs and completed pushes to main."""
     cache: dict[int, list[dict[str, Any]]] = {}
 
     def jobs(run_id: int) -> list[dict[str, Any]]:
@@ -268,8 +219,7 @@ def evaluate(queue_runs: list[dict[str, Any]], main_runs: list[dict[str, Any]],
         for failure in gpu_only_failures(jobs(run["id"])):
             if failure not in main_breaks:
                 escapes.append(f"run {run['id']}: {failure}")
-    alarms = [f"queue run {run['id']} failed after Mac proof was deferred"
-              for run in ejected if deferred(run)]
+    alarms = []
     if len(ejected) > 1:
         alarms.append(f"{len(ejected)} queue entries were ejected in the window (limit 1)")
     if escapes:
@@ -289,8 +239,7 @@ def alarms(*, repository: str, hours: int, api: Api, now: datetime | None = None
     main = [run for run in completed_runs(api, repository, "push", since)
             if run.get("head_branch") == "main"]
     return evaluate(queue, main,
-                    lambda run_id: api(f"repos/{repository}/actions/runs/{run_id}/jobs?per_page=100").get("jobs", []),
-                    lambda run: deferred_pr_for_group(api, repository, run))
+                    lambda run_id: api(f"repos/{repository}/actions/runs/{run_id}/jobs?per_page=100").get("jobs", []))
 
 
 def sync_issue(repository: str, report: dict[str, Any], api: Api, post: Post) -> str:
@@ -299,7 +248,7 @@ def sync_issue(repository: str, report: dict[str, Any], api: Api, post: Post) ->
               if not issue.get("pull_request") and issue.get("title") == ISSUE_TITLE]
     body = ("The cheap pull-request lane's alarms fired:\n\n"
             + "\n".join(f"- {line}" for line in report["alarms"])
-            + "\n\nRollback: unset VELLUM_PR_MAC_SKIP if set and set VELLUM_PR_GPU_PROOF to `full` "
+            + "\n\nRollback: set the repository variable VELLUM_PR_GPU_PROOF to `full` "
               "(docs/ci/local-first-actions.md).\n\n```json\n"
             + json.dumps(report, indent=2, sort_keys=True) + "\n```\n")
     if report["alarms"]:

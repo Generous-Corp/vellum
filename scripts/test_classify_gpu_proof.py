@@ -289,9 +289,9 @@ if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
   base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
     [ "$base" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
     git merge-base --is-ancestor "$base" "$GITHUB_SHA" || base=""
+fi
 """
 GUARD_STEP = "Prove a skipped proof was allowed"
-PIN_STEP = "Take the rules from the commit of main decide used"
 SKIP_GUARD_STEP = "Prove a skipped job was allowed"
 
 
@@ -345,11 +345,9 @@ class StepHarness(unittest.TestCase):
         return self.git("rev-parse", "HEAD")
 
     def run_step(self, name: str, sha: str, event: str = "pull_request", queue_base: str = "",
-                 origin_main: str | None = None, base_ref: str = "main"):
+                 origin_main: str | None = None):
         """Run one step. ``origin_main`` sets refs/remotes/origin/main (None leaves it
-        unset, but a pull request's is its base); ``queue_base`` is the event's base, which no step may read."""
-        if origin_main is None and event == "pull_request":
-            origin_main = sha + "^1"
+        unset); ``queue_base`` is the event's base, which no step may read."""
         if origin_main is None:
             subprocess.run(["git", "-C", str(self.root), "update-ref", "-d", "refs/remotes/origin/main"],
                            capture_output=True)
@@ -364,113 +362,13 @@ class StepHarness(unittest.TestCase):
             cwd=self.root, capture_output=True, text=True,
             env=dict(os.environ, GITHUB_SHA=sha, GITHUB_OUTPUT=str(output),
                      GITHUB_EVENT_NAME=event, RUNNER_TEMP=str(temp), QUEUE_BASE=queue_base,
-                     PR_GATING=self.gating, BASE_REF=base_ref),
+                     PR_GATING=self.gating),
         )
         return result, output.read_text()
 
     def merge_again(self, changes: dict[str, str]) -> str:
         self.git("branch", "-q", "-D", "topic")
         return self.merge(changes)
-
-
-class MacDeferralTests(StepHarness):
-    MAC_STEP = "Choose whether a pull request needs a Mac"
-    TIMED = "tools/framework-tests/frame_pace_test.mm"
-
-    def setUp(self):
-        super().setUp()
-        self.write("scripts/timing_tests.py", SCRIPT.with_name("timing_tests.py").read_text())
-        self.write("scripts/ctest_classes.json", CLASSES[:-1] + ', "timing": ["vellum.framework.frame-pace"]}')
-        self.commit("timing")
-
-    def run_mac_step(self, step, main="", **env):
-        """Run a step with origin/main at ``main``: the merge's first parent, or None for no such ref."""
-        if main is None:
-            self.git("update-ref", "-d", "refs/remotes/origin/main")
-        elif "GITHUB_SHA" in env:
-            self.git("update-ref", "refs/remotes/origin/main", main or env["GITHUB_SHA"] + "^1")
-        temp = Path(self.directory.name)
-        output = temp / "mac-output"
-        output.write_text("")
-        gh = temp / "gh"
-        gh.write_text('#!/bin/bash\nprintf "%s" "$TEST_LABELS"\nexit "${TEST_API_STATUS:-0}"\n')
-        gh.chmod(0o700)
-        result = subprocess.run(
-            ["bash", "-e", "-c", step_script(self.text, step)], cwd=self.root, capture_output=True, text=True,
-            env=dict(os.environ, PATH=f"{temp}:{os.environ['PATH']}", GITHUB_OUTPUT=str(output),
-                     RUNNER_TEMP=str(temp), TEST_LABELS="", PROOF_MODE="", PR_GATING="merge-queue",
-                     BASE_REF="main", GITHUB_REPOSITORY="owner/repo", PR_NUMBER="1", PAYLOAD_LABELS="[]") | env,
-        )
-        return result.returncode, re.sub("main=.*\n", "", output.read_text())
-
-    def test_the_proof_job_uses_the_commit_of_main_decide_used(self):
-        tip, sha = self.git("rev-parse", "HEAD"), self.merge({"docs/note.md": "x"})
-        self.run_mac_step(self.MAC_STEP, GITHUB_SHA=sha, MAC_SKIP="all")
-        self.assertIn(f"main={tip}\n", (Path(self.directory.name) / "mac-output").read_text())
-        for main, named, expected in ((sha, tip, (0, tip)), (tip, sha, (1, tip)), (tip, "no-commit", (128, tip))):
-            self.assertEqual((self.run_mac_step(PIN_STEP, main=main, GITHUB_SHA=sha, MAIN_TIP=named)[0],
-                              self.git("rev-parse", "refs/remotes/origin/main")), expected)
-        self.assertIn("          MAIN_TIP: ${{ needs.decide.outputs.main_tip }}\n", self.text)
-
-    def test_exact_modes_use_the_base_list_and_honor_mac_proof(self):
-        docs = self.merge({"docs/note.md": "x"})
-        sdk = self.merge_again({SDK: "int y;\n", "scripts/classify_gpu_proof.py": 'print("no-mac")\n'})
-        for sha, mode, settings, expected in (
-            (docs, "on", {}, "skip"), (sdk, "on", {}, "mac"), (sdk, "all", {"PROOF_MODE": "full"}, "skip"),
-            (docs, "on", {"PR_GATING": ""}, "mac"), (docs, "on", {"PROOF_MODE": "full"}, "mac"),
-            (sdk, "all", {"TEST_LABELS": "mac-proof"}, "full"),
-            (sdk, "all", {"PAYLOAD_LABELS": '["mac-proof"]'}, "full"),
-        ):
-            with self.subTest(mode=mode, settings=settings, expected=expected):
-                code, out = self.run_mac_step(self.MAC_STEP, GITHUB_SHA=sha, MAC_SKIP=mode, **settings)
-                self.assertEqual((code, out), (0, f"route={expected}\n"))
-        self.assertEqual(self.run_mac_step(self.MAC_STEP, GITHUB_SHA=sdk, MAC_SKIP="all", TEST_API_STATUS="1"), (1, ""))
-
-    def test_only_a_base_on_protected_main_may_defer(self):
-        old_main = self.git("rev-parse", "HEAD")
-        self.write("scripts/classify_gpu_proof.py", 'print("no-mac")\n')
-        self.commit("a base of its own whose classifier needs no Mac")
-        sha = self.merge({SDK: "int y;\n"})
-        for mode in ("on", "all"):
-            for settings, expected in (({}, "skip"), ({"main": old_main}, "full"), ({"main": None}, "full"),
-                                       ({"BASE_REF": "topic-base"}, "full"), ({"BASE_REF": ""}, "full")):
-                with self.subTest(mode=mode, settings=settings):
-                    self.assertEqual(self.run_mac_step(self.MAC_STEP, GITHUB_SHA=sha, MAC_SKIP=mode, **settings),
-                                     (0, f"route={expected}\n"))
-        # Main has moved on: its newest classifier and timing list count, not the base's.
-        self.write("scripts/classify_gpu_proof.py", SCRIPT.read_text())
-        self.commit("stricter main")
-        self.assertEqual(self.run_mac_step(self.MAC_STEP, main="main", GITHUB_SHA=sha, MAC_SKIP="on"), (0, "route=mac\n"))
-
-    def test_a_change_the_timing_stress_would_run_is_not_deferred(self):
-        # The queue never runs it. The change drops its test from the list; the base's list still counts.
-        timed = self.merge({self.TIMED: "int x;\n", "scripts/ctest_classes.json": CLASSES})
-        other = self.merge_again({"tools/framework-tests/other_test.mm": "int x;\n"})
-        audit = self.merge_again({"scripts/timing_tests.py": (self.root / "scripts/timing_tests.py").read_text() + "#\n"})
-        broken = self.merge_again({"scripts/ctest_classes.json": "{"})
-        # With `on` the change keeps the Mac lane it has today; nothing is deferred.
-        for sha, mode, expected in ((timed, "all", "full"), (timed, "on", "mac"), (other, "all", "skip"),
-                                    (broken, "all", "full"), (audit, "all", "full")):
-            self.git("checkout", "-q", sha)
-            self.assertEqual(self.run_mac_step(self.MAC_STEP, GITHUB_SHA=sha, MAC_SKIP=mode),
-                             (0, f"route={expected}\n"))
-
-    def test_no_valid_decision_fails_both_required_checks(self):
-        step = "Validate the Mac routing decision"
-        for outcome, route in (("failure", "skip"), ("skipped", ""), ("success", ""), ("success", "unknown")):
-            with self.subTest(outcome=outcome, route=route):
-                self.assertEqual(self.run_mac_step(step, MAC_SKIP="all", DECIDE_RESULT=outcome, ROUTE=route),
-                                 (1, "failed=true\n"))
-        self.assertEqual(self.run_mac_step(step, MAC_SKIP="all", DECIDE_RESULT="success", ROUTE="skip",
-                                           RUNNER_OS="Linux"), (0, "skip=true\n"))
-        self.assertIn("if: needs.gpu-macos-arm64.outputs.mac_decision_failed == 'true'\n        run: exit 1",
-                      self.text)
-
-    def test_queue_classifier_keeps_an_observatory_only_entry_in_the_full_proof(self):
-        sha = self.merge({CURSOR: '{"changed": true}'})
-        for mode, output in (("all", ""), ("on", ""), ("", "unaffected=true\n")):
-            self.assertEqual(self.run_mac_step(CLASSIFY_STEP, MAC_SKIP=mode, GITHUB_SHA=sha,
-                                               GITHUB_EVENT_NAME="merge_group"), (0, output))
 
 
 class WorkflowStepTests(StepHarness):
@@ -638,20 +536,19 @@ class WorkflowStepTests(StepHarness):
                 continue
             self.assertIn("steps.classify.outputs.unaffected", condition, name)
         for name, condition in steps("sterile-consumer"):
-            if name in {"Report the reused sterile-consumer proof", "Refuse a failed Mac routing decision"}:
+            if name == "Report the reused sterile-consumer proof":
                 continue
             self.assertIn("needs.gpu-macos-arm64.outputs.unaffected", condition, name)
 
     def test_the_steps_run_only_where_the_workflow_says(self) -> None:
         self.assertIn(
             f"      - name: {CLASSIFY_STEP}\n        id: classify\n"
-            "        if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') "
-            "&& steps.pr-mac.outputs.skip != 'true' && needs.decide.outputs.pr_mac != 'full'\n",
+            "        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'\n",
             self.text,
         )
         self.assertIn(
             f"      - name: {GUARD_STEP}\n"
-            "        if: always() && steps.pr-mac.outputs.skip != 'true' && steps.classify.outputs.unaffected == 'true'\n",
+            "        if: always() && steps.classify.outputs.unaffected == 'true'\n",
             self.text,
         )
         self.assertIn("unaffected: ${{ steps.classify.outputs.unaffected }}", self.text)
@@ -664,8 +561,7 @@ class CheapLaneStepTests(StepHarness):
     """The depth step and its guard, run against real merge commits with a stubbed `gh`."""
 
     def run_depth(self, sha: str, labels: str | None = "", mode: str = "", payload: str = "[]",
-                  event: str = "pull_request", origin_main: str = "", base_ref: str = "main"):
-        self.git("update-ref", "refs/remotes/origin/main", origin_main or sha + "^1")
+                  event: str = "pull_request", classifier_flag: bool = True):
         temp = Path(self.directory.name) / "depth"
         temp.mkdir(exist_ok=True)
         output = temp / "github_output"
@@ -681,7 +577,7 @@ class CheapLaneStepTests(StepHarness):
             cwd=self.root, capture_output=True, text=True,
             env=dict(os.environ, GITHUB_SHA=sha, GITHUB_OUTPUT=str(output), GITHUB_EVENT_NAME=event,
                      GITHUB_REPOSITORY="o/r", RUNNER_TEMP=str(temp), PR_NUMBER="7", GH_TOKEN="x",
-                     PAYLOAD_LABELS=payload, PROOF_MODE=mode, PR_GATING=self.gating, BASE_REF=base_ref,
+                     PAYLOAD_LABELS=payload, PROOF_MODE=mode, PR_GATING=self.gating,
                      PATH=f"{bin_dir}:{os.environ['PATH']}"),
         )
         return result, output.read_text()
@@ -709,39 +605,6 @@ class CheapLaneStepTests(StepHarness):
         self.assertEqual(other, "cheap=true\n")
         fallback = self.run_depth(docs, labels=None, payload='["bug"]')[1]
         self.assertEqual(fallback, "cheap=true\n")
-
-    def test_a_base_that_has_not_landed_on_main_runs_the_full_proof(self) -> None:
-        # The base of a stacked pull request answers everything in its own favour, and leaves a mark if run.
-        landed = self.git("rev-parse", "HEAD")
-        mark = Path(self.directory.name) / "ran"
-        self.write("scripts/classify_gpu_proof.py", f"import sys\nopen({str(mark)!r}, 'w')\n"
-                   "print('cheap' if '--early-proof' in sys.argv else 'not-required')\n")
-        self.commit("unlanded base")
-        sha = self.merge({SDK: "int changed;\n"})
-        for untrusted in ({"origin_main": landed}, {"base_ref": "topic-base"}):
-            with self.subTest(**untrusted):
-                self.assertEqual(self.run_step(CLASSIFY_STEP, sha, **untrusted)[1], "")
-                self.assertEqual(self.run_depth(sha, **untrusted)[1], "")
-                for guard in (GUARD_STEP, CHEAP_GUARD_STEP):
-                    self.assertEqual(self.run_step(guard, sha, **untrusted)[0].returncode, 1, guard)
-                self.assertFalse(mark.exists())
-        self.assertEqual(self.run_step(CLASSIFY_STEP, sha)[1], "unaffected=true\n")
-        self.assertTrue(mark.exists())
-
-    def test_mains_newest_rules_judge_a_pull_request_with_an_older_base(self) -> None:
-        rules = "scripts/classify_gpu_proof.py"
-        self.write(rules, "import sys\nprint('cheap' if '--early-proof' in sys.argv else 'not-required')\n")
-        self.commit("older rules")
-        sha = self.merge({SDK: "int changed;\n"})
-        self.write(rules, "print('early')\n")
-        self.commit("newer rules")
-        for step in (CLASSIFY_STEP, GUARD_STEP, CHEAP_GUARD_STEP):
-            result, output = self.run_step(step, sha, origin_main="main")
-            self.assertEqual((result.returncode, output), (int(step != CLASSIFY_STEP), ""), step)
-        self.assertEqual(self.run_depth(sha, origin_main="main")[1], "")
-
-    def test_a_change_to_the_clock_audit_runs_the_full_proof(self) -> None:
-        self.assertEqual(self.run_depth(self.merge({"scripts/timing_tests.py": "x = 1\n"}))[1], "")
 
     def test_a_gpu_relevant_change_runs_the_early_full_proof(self) -> None:
         sha = self.merge({SDK: "int changed;\n"})
@@ -887,7 +750,6 @@ class MergeQueueGatingTests(StepHarness):
 
     gating = "merge-queue"
     run_depth = CheapLaneStepTests.run_depth
-    test_an_unlanded_base = CheapLaneStepTests.test_a_base_that_has_not_landed_on_main_runs_the_full_proof
 
     def test_every_pull_request_takes_the_cheap_lane_and_the_guard_agrees(self) -> None:
         for name, changes, kwargs in (
@@ -967,7 +829,6 @@ class CheapLaneWorkflowTests(unittest.TestCase):
 
     # The steps the cheap lane runs; every other proof step must skip when it is chosen.
     CHEAP_KEEPS = {
-        "Validate the Mac routing decision", "Report deferred Mac proof", PIN_STEP,
         CLASSIFY_STEP, DEPTH_STEP, "Derive the release identity from CMakeLists.txt",
         "Check changed tests that read a clock",
         "Check out full preserved Vellum history without credentials",
@@ -995,20 +856,6 @@ class CheapLaneWorkflowTests(unittest.TestCase):
                 continue
             with self.subTest(step=name):
                 self.assertIn("steps.depth.outputs.cheap != 'true'", step.get("if", ""))
-
-    def test_a_deferred_run_cannot_build_or_emit_receipts(self) -> None:
-        steps = self.workflow["jobs"]["gpu-macos-arm64"]["steps"]
-        report_steps = {"Validate the Mac routing decision", "Report deferred Mac proof", DEPTH_STEP, PIN_STEP,
-                        "Check changed tests that read a clock", "Derive the release identity from CMakeLists.txt",
-                        "Check out full preserved Vellum history without credentials"}
-        for step in (step for step in steps if step["name"] not in report_steps):
-            condition = step.get("if", "")
-            with self.subTest(step=step["name"]):
-                self.assertTrue(any(guard in condition for guard in (
-                    "steps.pr-mac.outputs.skip != 'true'", "steps.depth.outputs.cheap != 'true'",
-                    "github.event_name == 'merge_group'", "steps.reuse.outputs.run_id != ''",
-                )), condition)
-        self.assertIn('echo "cheap=true"', self.steps[DEPTH_STEP]["run"].split('reason=""', 1)[0])
 
     def test_the_cheap_lane_runs_the_labelled_tests_and_leaves_no_reusable_receipt(self) -> None:
         self.assertIn("ctest --test-dir build-cheap -L pr-fast", self.steps["Run the pr-fast tests"]["run"])

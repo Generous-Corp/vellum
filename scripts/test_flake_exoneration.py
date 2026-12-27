@@ -452,11 +452,6 @@ class ControlTests(unittest.TestCase):
                 for k, v in EVIDENCE["pr_runs"].items()}
         self.assert_not_excused(judge("47309585773", api=FakeApi(pr_runs=runs)))
 
-    def test_a_deferred_run_cannot_corroborate_a_queue_failure(self) -> None:
-        runs = {k: dict(v, steps=[*v["steps"], {"name": "Report deferred Mac proof", "conclusion": "success"}])
-                for k, v in EVIDENCE["pr_runs"].items()}
-        self.assert_not_excused(judge("47309585773", api=FakeApi(pr_runs=runs)))
-
     def test_a_group_that_names_the_test_in_a_changed_line(self) -> None:
         g = json.loads(json.dumps(group("47309585773")))
         g["compare"]["files"][0]["changed_lines"] = "+    vellum_add_framework_test(plugin-view-host-reentrant-paint"

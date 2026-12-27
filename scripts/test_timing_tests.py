@@ -284,7 +284,6 @@ class TimingStepTests(unittest.TestCase):
             TIMED: "int x;\n",
             "build-gpu/.keep": "",
         }, "base")
-        self.repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
         self.temp = self.dir / "runner-temp"
         self.temp.mkdir()
         self.bin = self.dir / "bin"
@@ -322,21 +321,6 @@ class TimingStepTests(unittest.TestCase):
         self.assertNotEqual(stressed.returncode, 0, stressed.stdout)
         self.assertIn("99 passed, 1 failed of 100 runs", stressed.stdout)
         self.assertIn("frame_pace_test.mm:40: CHECK(gap >= refresh) failed", stressed.stdout)
-
-    def test_the_clock_audit_comes_from_landed_main_or_runs_beside_the_full_proof(self) -> None:
-        sha = self.repo.merge({TIMED: CLOCK_SOURCE + "// changed\n"})
-        audit = self.repo.root / "scripts/timing_tests.py"
-        audit.write_text("raise SystemExit('the change ran its own audit')\n")
-        def check(sha: str, cheap: str = "true", ref: str = "main") -> int:
-            return self.run_step(CHECK_STEP, sha, extra_env={"BASE_REF": ref, "CHEAP": cheap}).returncode
-        self.assertEqual(check(sha), 0)
-        self.assertEqual(check(sha, ref="topic-base"), 1)
-        self.repo.git("checkout", "-q", "--", ".")
-        self.assertEqual(check(sha, "", "topic-base"), 0)
-        self.repo.git("branch", "-D", "topic")
-        edited = self.repo.merge({"scripts/timing_tests.py": SCRIPT.read_text() + "# edited\n"})
-        self.repo.git("update-ref", "refs/remotes/origin/main", edited + "^1")
-        self.assertEqual((check(edited), check(edited, "")), (1, 0))
 
     def test_a_stable_timing_test_passes_after_a_hundred_runs(self) -> None:
         sha = self.repo.merge({TIMED: CLOCK_SOURCE + "// changed\n"})

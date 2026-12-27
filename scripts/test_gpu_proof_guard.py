@@ -88,13 +88,6 @@ class RetryTests(unittest.TestCase):
         self.assertTrue(outcome.startswith("declined: no failed job"), outcome)
         self.assertEqual(posted, [])
 
-    def test_a_deferred_pull_request_run_is_retried_after_an_infrastructure_failure(self) -> None:
-        jobs = [{"id": 1, "name": "gpu-macos-arm64", "conclusion": "failure", "steps": [
-            {"name": "Report deferred Mac proof", "conclusion": "success"},
-        ]}]
-        self.assertEqual(self.attempt(run(event="pull_request"), jobs, {"1": NETWORK}),
-                         ("retried: 1 failed job(s) failed on infrastructure", [f"repos/{REPO}/actions/runs/9/rerun-failed-jobs"]))
-
     def test_an_unreadable_log_is_not_evidence(self) -> None:
         jobs = [{"id": 1, "name": "gpu-macos-arm64", "conclusion": "failure", **FAILED_STEP}]
         outcome, posted = self.attempt(run(), jobs, {})
@@ -124,44 +117,6 @@ class AlarmTests(unittest.TestCase):
     def test_a_quiet_day_raises_nothing(self) -> None:
         queue = [queue_run(n, "success") for n in range(1, 12)] + [queue_run(20, "cancelled")]
         self.assertEqual(self.evaluate(queue)["alarms"], [])
-
-    def deferral(self, runs, attempts):
-        # ``attempts`` maps (run, attempt) to (start, deferred). The queue run started at 01:30 and failed.
-        head, group, base = "a" * 40, "b" * 40, f"repos/{REPO}/actions"
-        replies = {
-            f"repos/{REPO}/git/commits/{group}": {"parents": [{"sha": "c" * 40}, {"sha": head}]},
-            f"{base}/workflows/{guard.WORKFLOW_FILE}/runs?event=pull_request&head_sha={head}&per_page=100":
-                {"workflow_runs": [{
-                    "id": run_id, "run_attempt": attempt, "path": guard.WORKFLOW_PATH, "head_sha": head,
-                    "event": "pull_request", "head_repository": {"full_name": repo}, "conclusion": conclusion,
-                    "run_started_at": attempts[run_id, attempt][0]} for run_id, attempt, repo, conclusion in runs]},
-        }
-        for (run_id, attempt), (start, deferred) in attempts.items():
-            replies[f"{base}/runs/{run_id}/attempts/{attempt}"] = {"run_started_at": start}
-            replies[f"{base}/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"] = {"jobs": [
-                {"name": "gpu-macos-arm64", "steps": [{"name": "Report deferred Mac proof",
-                                                       "conclusion": "success" if deferred else "skipped"}]}]}
-        queue = dict(queue_run(1, "failure"), head_sha=group, run_started_at="2026-12-27T01:30:00Z")
-        return guard.evaluate([queue], [], lambda _: [],
-                              lambda row: guard.deferred_pr_for_group(replies.__getitem__, REPO, row))["alarms"]
-
-    def test_the_deferral_alarm_reads_the_attempt_the_queue_admitted(self) -> None:
-        early, before, after = (f"2026-12-27T{hour}:00:00Z" for hour in ("00", "01", "02"))
-        alarm = ["queue run 1 failed after Mac proof was deferred"]
-        for name, runs, attempts, expected in (
-            ("deferred", [(2, 1, REPO, "success")], {(2, 1): (before, True)}, alarm),
-            ("another job failed", [(2, 1, REPO, "failure")], {(2, 1): (before, True)}, alarm),
-            ("a fork", [(2, 1, "fork/repo", "success")], {(2, 1): (before, True)}, []),
-            ("a later run", [(2, 1, REPO, "success"), (3, 1, REPO, "success")],
-             {(2, 1): (before, True), (3, 1): (after, False)}, alarm),
-            ("a newer full run", [(2, 1, REPO, "success"), (3, 1, REPO, "success")],
-             {(2, 1): (early, True), (3, 1): (before, False)}, []),
-            ("the same run rerun after the ejection", [(2, 3, REPO, "success")],
-             {(2, 1): (early, False), (2, 2): (before, True), (2, 3): (after, False)}, alarm),
-            ("only later attempts", [(2, 1, REPO, "success")], {(2, 1): (after, True)}, []),
-        ):
-            with self.subTest(name):
-                self.assertEqual(self.deferral(runs, attempts), expected)
 
     def test_more_than_one_ejection_a_day_alarms(self) -> None:
         queue = [queue_run(n, "success") for n in range(1, 40)]

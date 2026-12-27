@@ -149,13 +149,8 @@ PREDECIDE_ON = "vars.VELLUM_GPU_PREDECIDE == 'on'"
 # gpu-macos-arm64 takes decide's runner when decide ran and says the run will
 # only report a reused or uncovered proof, and otherwise exactly the fleet
 # selector.
-FIRST_PARTY_PR = "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository"
-MAC_SKIP_ACTIVE = FIRST_PARTY_PR + " && (vars.VELLUM_PR_MAC_SKIP == 'on' || vars.VELLUM_PR_MAC_SKIP == 'all')"
-PR_MAC_STEP = "Choose whether a pull request needs a Mac"
 GPU_JOB_RUNS_ON = (
-    "runs-on: ${{ fromJSON((" + MAC_SKIP_ACTIVE + " && needs.decide.result == 'success' && "
-    "needs.decide.outputs.pr_mac == 'skip' && '[\"ubuntu-24.04\"]') || ("
-    + PREDECIDE_ON + " && needs.decide.result == 'success' && needs.decide.outputs.pr_mac != 'full' && "
+    "runs-on: ${{ fromJSON((" + PREDECIDE_ON + " && needs.decide.result == 'success' && "
     "(needs.decide.outputs.unaffected == 'true' || needs.decide.outputs.reused_run != '') && "
     + DECIDE_RUNNER + ") || " + FLEET_EXPRESSION + ") }}"
 )
@@ -172,8 +167,7 @@ STERILE_CLASS_WHEN = (
     "vars.VELLUM_LOCAL_MACOS_STERILE_RUNS_ON_JSON)"
 )
 STERILE_HOSTED_WHEN = (
-    "(needs.gpu-macos-arm64.outputs.mac_decision_failed == 'true' || "
-    "needs.gpu-macos-arm64.outputs.reused_run != '' || "
+    "(needs.gpu-macos-arm64.outputs.reused_run != '' || "
     "needs.gpu-macos-arm64.outputs.unaffected == 'true' || "
     "needs.gpu-macos-arm64.outputs.cheap == 'true' || "
     "needs.gpu-macos-arm64.outputs.sterile_in_proof_vm == 'true') && '[\"ubuntu-24.04\"]'"
@@ -206,17 +200,14 @@ DECIDE_IF = (
     "github.event_name == 'merge_group' || "
     "(github.event_name == 'push' && github.ref == 'refs/heads/main')) && "
     "(github.event_name != 'pull_request' || "
-    "github.event.pull_request.head.repo.full_name == github.repository) || (" + MAC_SKIP_ACTIVE + ")"
+    "github.event.pull_request.head.repo.full_name == github.repository)"
 )
 DECIDE_OUTPUTS = (
-    "      pr_mac: ${{ steps.mac.outputs.route }}\n      main_tip: ${{ steps.mac.outputs.main }}\n"
     "      unaffected: ${{ steps.classify.outputs.unaffected }}\n"
     "      reused_run: ${{ steps.reuse.outputs.run_id }}"
 )
 # The steps decide copies from gpu-macos-arm64, byte for byte, so its answer
 # is the answer the proof job itself reaches.
-MAC_MODE_STEP = "Check the exact Mac deferral mode"
-DECIDE_CHECKOUT_GUARD = "vars.VELLUM_GPU_PREDECIDE == 'on' || steps.mac-mode.outputs.active == 'true'"
 DECIDE_STEPS = (
     "Check out full preserved Vellum history without credentials",
     "Classify the change against the base's rules",
@@ -260,35 +251,21 @@ DECIDE_SKELETON = """\
     name: decide
     if: """ + DECIDE_IF[8:] + """
     runs-on: ${{ fromJSON(vars.VELLUM_DECIDE_RUNS_ON_JSON || '["ubuntu-24.04"]') }}
-    permissions: {actions: read, attestations: read, contents: read, issues: read, pull-requests: read}
     timeout-minutes: 15
     continue-on-error: true
     outputs:
 """ + DECIDE_OUTPUTS + """
     steps:
-      - name: """ + MAC_MODE_STEP + """
-        id: mac-mode
-        shell: bash
-        env:
-          MAC_SKIP: ${{ vars.VELLUM_PR_MAC_SKIP }}
-        run: |
-          case "$MAC_SKIP" in
-            on|all) echo "active=true" >> "$GITHUB_OUTPUT" ;;
-          esac
       - name: Check out full preserved Vellum history without credentials
-        if: """ + DECIDE_CHECKOUT_GUARD + """
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: false
       - name: Classify the change against the base's rules
         id: classify
-        if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') && (""" + DECIDE_CHECKOUT_GUARD + """)
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         timeout-minutes: 5
         shell: bash
-        env:
-          MAC_SKIP: ${{ vars.VELLUM_PR_MAC_SKIP }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
 """ + COPIED_RUN + """
       - name: Reuse an identical-tree proof
         id: reuse
@@ -308,21 +285,7 @@ DECIDE_SKELETON = """\
           GH_TOKEN: ${{ github.token }}
           EVENT_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
-""" + ORDER_RUN + """\
-      - name: Choose whether a pull request needs a Mac
-        id: mac
-        if: """ + FIRST_PARTY_PR + """ && steps.mac-mode.outputs.active == 'true'
-        timeout-minutes: 5
-        shell: bash
-        env:
-          MAC_SKIP: ${{ vars.VELLUM_PR_MAC_SKIP }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
-          PROOF_MODE: ${{ vars.VELLUM_PR_GPU_PROOF }}
-          PR_GATING: ${{ vars.VELLUM_GPU_PR_GATING }}
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PAYLOAD_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
-""" + COPIED_RUN + "\n"
+""" + ORDER_RUN
 # The workflow-wide keys every job inherits: no defaults, and only this env.
 WORKFLOW_ENV = ["VELLUM_UNLISTED_TEST_POLICY", "GIT_TERMINAL_PROMPT", "GIT_ASKPASS", "SSH_ASKPASS",
                 "GCM_INTERACTIVE", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"]
@@ -339,7 +302,7 @@ def decide_skeleton(text: str) -> str:
         if line.startswith("      - "):
             named = re.match(r"      - name: (.*)$", line)
             step = named.group(1) if named else None
-        if step in (*DECIDE_STEPS[1:], PR_MAC_STEP) and line == "        run: |":
+        if step in DECIDE_STEPS[1:] and line == "        run: |":
             out.append(COPIED_RUN)
             folding = True
             continue
@@ -364,8 +327,8 @@ def evaluate_actions_expression(expression: str, context: dict[str, str]) -> str
 
     Strings, `github.event_name`, `vars.NAME` and `needs.JOB.outputs.NAME`
     (unset reads as ''), `==`, `!=`, `&&`, `||`, parentheses and `contains` of
-    two strings, with case-insensitive string comparisons and the documented
-    semantics: `a && b` is `a` when `a` is falsy, else `b`;
+    two strings (case-insensitive), with the
+    documented semantics: `a && b` is `a` when `a` is falsy, else `b`;
     `a || b` is `a` when `a` is truthy, else `b`; the empty string is falsy;
     `==` and `!=` yield 'true' or ''.
     """
@@ -403,7 +366,7 @@ def evaluate_actions_expression(expression: str, context: dict[str, str]) -> str
             return token[1:-1].replace("''", "'")
         if token == "github.event_name":
             return context["event_name"]
-        if token.startswith(("github.", "vars.", "needs.", "steps.")):
+        if token.startswith(("vars.", "needs.")):
             return context.get(token, "")
         raise ValueError(f"unsupported token {token!r}")
 
@@ -411,7 +374,7 @@ def evaluate_actions_expression(expression: str, context: dict[str, str]) -> str
         left = primary()
         while peek() in ("==", "!="):
             equal = take() == "=="
-            left = "true" if (left.lower() == primary().lower()) == equal else ""
+            left = "true" if (left == primary()) == equal else ""
         return left
 
     def conjunction() -> str:
@@ -454,8 +417,7 @@ GPU_JOB_GUARD = (
 # check, so sterile-consumer, below decide, names one too: it runs exactly
 # when the proof job succeeded.
 STERILE_GUARD = (
-    "    if: ${{ !cancelled() && (needs.gpu-macos-arm64.result == 'success' || "
-    "needs.gpu-macos-arm64.outputs.mac_decision_failed == 'true') && ("
+    "    if: ${{ !cancelled() && needs.gpu-macos-arm64.result == 'success' && ("
     + GPU_GUARD[len("    if: "):] + ") }}"
 )
 
@@ -569,8 +531,7 @@ PULP_VIEW_AUDIO_DESKTOP_FETCH = PULP_VIEW_AUDIO_FETCH.replace("python3 tools/", 
     "Generous-Corp/pulp \\\n", 'Generous-Corp/pulp \\\n            --platform "$SDK_PLATFORM" \\\n', 1).split(
         "\n          printf ", 1)[0]
 PULP_VIEW_AUDIO_FETCHES = {
-    PULP_VIEW_AUDIO_FETCH_WORKFLOW: PULP_VIEW_AUDIO_FETCH.replace(
-        "        shell: bash", "        if: steps.pr-mac.outputs.skip != 'true'\n        shell: bash", 1),
+    PULP_VIEW_AUDIO_FETCH_WORKFLOW: PULP_VIEW_AUDIO_FETCH,
     "sdk-release.yml": PULP_VIEW_AUDIO_RELEASE_FETCH,
     "sdk-desktop-release.yml": PULP_VIEW_AUDIO_DESKTOP_FETCH,
 }
@@ -3292,14 +3253,13 @@ class RunnerPolicyTests(unittest.TestCase):
                         context)
                     # Unset, shadow, and a failed or skipped in-VM journey: the
                     # Mac the job selected before this switch existed.
-                    for value in ("", "false", "success"):
+                    for value in ("", "false", "success", "True"):
                         self.assertEqual(evaluate_actions_expression(
                             sterile_expression, {**context, reported: value}), before)
                     self.assertNotEqual(before, '["ubuntu-24.04"]')
                     # Only a passing proof-VM journey moves it to the report runner.
-                    for value in ("true", "True"):
-                        self.assertEqual(evaluate_actions_expression(
-                            sterile_expression, {**context, reported: value}), '["ubuntu-24.04"]')
+                    self.assertEqual(evaluate_actions_expression(
+                        sterile_expression, {**context, reported: "true"}), '["ubuntu-24.04"]')
         # Control: without the output, the selector is the GPU one (no local
         # sterile class), so the comparison above is not vacuous.
         self.assertEqual(evaluate_actions_expression(sterile_expression, {"event_name": "push"}),
@@ -3311,7 +3271,6 @@ class RunnerPolicyTests(unittest.TestCase):
         scope = ("(vars.VELLUM_STERILE_CONSUMER_MODE == 'shadow' || "
                  "vars.VELLUM_STERILE_CONSUMER_MODE == 'proof-vm') && "
                  "(github.event_name == 'merge_group' || github.event_name == 'pull_request')")
-        scope = f"steps.pr-mac.outputs.skip != 'true' && ({scope})"
         steps = re.split(r"(?m)^      - name: ", proof)[1:]
         by_name = {step.splitlines()[0]: step for step in steps}
         # The environment is recorded before checkout, under the switch.
@@ -3356,8 +3315,7 @@ class RunnerPolicyTests(unittest.TestCase):
         run_when = "needs.gpu-macos-arm64.outputs.sterile_in_proof_vm == 'true'"
         for step in sterile_steps:
             name = step.splitlines()[0]
-            if name.startswith("Report ") or name in {"Compare with the journey the proof VM ran",
-                                                      "Refuse a failed Mac routing decision"}:
+            if name.startswith("Report ") or name == "Compare with the journey the proof VM ran":
                 continue
             if name in ("Download the journey evidence of the proof VM",
                         "Verify the journey the proof VM ran"):
@@ -3388,12 +3346,12 @@ class RunnerPolicyTests(unittest.TestCase):
                 context = {"event_name": event, **variables}
                 fleet = evaluate_actions_expression(FLEET_EXPRESSION, context)
                 with self.subTest(event=event, variables=sorted(variables)):
-                    # With early predecision off, its outputs cannot move the job.
-                    for off in ({}, {switch: ""}, {switch: "off"}, {switch: "true"}):
+                    # Unset, or anything but exactly `on`: today's selector,
+                    # whatever decide's outputs say.
+                    for off in ({}, {switch: ""}, {switch: "off"}, {switch: "On"}, {switch: "true"}):
                         for answer in (*building, *reporting):
                             self.assertEqual(
-                                evaluate_actions_expression(expression, {**context, **off, **answer,
-                                                                         "needs.decide.result": "success"}),
+                                evaluate_actions_expression(expression, {**context, **off, **answer}),
                                 fleet)
                     on = {**context, switch: "on", "needs.decide.result": "success"}
                     # A decide that set an output but did not succeed routes nothing.
@@ -3416,80 +3374,6 @@ class RunnerPolicyTests(unittest.TestCase):
             evaluate_actions_expression(expression, {"event_name": "push",
                                                      "vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON": local}),
             local)
-
-    def test_mac_deferral_routes_only_first_party_pull_requests(self) -> None:
-        jobs = workflow_jobs((WORKFLOWS / "gpu-macos.yml").read_text())
-        route = job_step_blocks(jobs["decide"])[PR_MAC_STEP].split("        if: ", 1)[1].splitlines()[0]
-        runner = next(line.strip() for line in jobs["gpu-macos-arm64"].splitlines() if "runs-on:" in line)
-        runner = runner[len("runs-on: ${{ fromJSON("):-len(") }}")]
-        for event in ("pull_request", "merge_group", "push", "schedule", "workflow_dispatch"):
-            for repo in ("owner/repo", "fork/repo"):
-                for mode in ("", "other", "on", "all", "ON", "ALL", "aLl"):
-                    with self.subTest(event=event, repo=repo, mode=mode):
-                        context = {"event_name": event, "github.repository": "owner/repo",
-                                   "github.event.pull_request.head.repo.full_name": repo,
-                                   "vars.VELLUM_PR_MAC_SKIP": mode, "needs.decide.result": "success",
-                                   "steps.mac-mode.outputs.active": "true" if mode in ("on", "all") else "",
-                                   "needs.decide.outputs.pr_mac": "skip" if mode in ("on", "all") else ""}
-                        enabled = event == "pull_request" and repo == "owner/repo" and mode in ("on", "all")
-                        self.assertEqual(bool(evaluate_actions_expression(route, context)), enabled)
-                        expected = '["ubuntu-24.04"]' if enabled else '["macos-15"]'
-                        self.assertEqual(evaluate_actions_expression(runner, context), expected)
-
-    def test_mac_deferral_mode_must_match_case_before_checkout(self) -> None:
-        jobs = workflow_jobs((WORKFLOWS / "gpu-macos.yml").read_text())
-        steps = job_step_blocks(jobs["decide"])
-        flags = {"event_name": "pull_request", "github.repository": "o/r",
-                 "github.event.pull_request.head.repo.full_name": "o/r", "vars.VELLUM_PR_MAC_SKIP": "ALL"}
-        decide_if = next(line[8:] for line in jobs["decide"].splitlines() if line.startswith("    if: "))
-        self.assertEqual(evaluate_actions_expression(decide_if, flags), "true")
-        mode = steps[MAC_MODE_STEP].split("        run: |\n", 1)[1]
-        guard = steps[DECIDE_STEPS[0]].split("        if: ", 1)[1].splitlines()[0]
-        with tempfile.TemporaryDirectory() as temp:
-            output = Path(temp) / "output"
-            for value in ("", "on", "all", "ON", "ALL", "aLl", "other"):
-                with self.subTest(value=value):
-                    output.write_text("")
-                    subprocess.run(["bash", "-e", "-c", textwrap.dedent(mode)], check=True,
-                                   env={**os.environ, "MAC_SKIP": value, "GITHUB_OUTPUT": str(output)})
-                    active = "true" if value in ("on", "all") else ""
-                    self.assertEqual(output.read_text(), "active=true\n" if active else "")
-                    for predecide in ("", "on"):
-                        context = {**flags, "vars.VELLUM_GPU_PREDECIDE": predecide, "steps.mac-mode.outputs.active": active}
-                        self.assertEqual(bool(evaluate_actions_expression(guard, context)),
-                                         bool(predecide or active))
-
-    def test_deferred_pr_audits_changed_test_clocks_in_the_required_job(self) -> None:
-        steps = job_step_blocks(workflow_jobs((WORKFLOWS / "gpu-macos.yml").read_text())["gpu-macos-arm64"])
-        audit = steps["Check changed tests that read a clock"]
-        audit_if = audit.split("        if: ", 1)[1].splitlines()[0]
-        deferred = {"event_name": "pull_request", "steps.pr-mac.outputs.skip": "true",
-                    "steps.classify.outputs.unaffected": "true"}
-        self.assertEqual(evaluate_actions_expression(audit_if, deferred), "true")
-        self.assertEqual(evaluate_actions_expression(audit_if, {**deferred, "event_name": "merge_group"}), "")
-        self.assertLess(list(steps).index(DECIDE_STEPS[0]), list(steps.values()).index(audit))
-        self.assertIn('base="$GITHUB_SHA^1"', audit)
-        self.assertIn('python3 -I "$audit" check', audit)
-        self.assertNotIn("continue-on-error", audit)
-
-    def test_each_stress_step_runs_before_a_deferred_change_lands(self) -> None:
-        steps = job_step_blocks(workflow_jobs((WORKFLOWS / "gpu-macos.yml").read_text())["gpu-macos-arm64"])
-        contexts = {"queue": {"event_name": "merge_group"}, "full": {"event_name": "pull_request"},
-                    "deferred": {"event_name": "pull_request", "steps.depth.outputs.cheap": "true"}}
-        # The queue never runs the timing stress, so the routing step does not defer a change that needs it.
-        for name, runs in (("Stress parallel text shaping in Release", {"queue", "full"}),
-                           ("Stress parallel text shaping with AddressSanitizer", {"queue", "full"}),
-                           ("Stress the changed timing tests", {"full"})):
-            condition = steps[name].split("        if: ", 1)[1].splitlines()[0]
-            self.assertEqual({key for key, context in contexts.items()
-                              if evaluate_actions_expression(condition, context)}, runs, name)
-        depth = steps["Choose the pull-request proof depth"]
-        self.assertIn("        if: github.event_name == 'pull_request' && ", depth)
-        self.assertIn('if [ "${MAC_ROUTE:-}" = full ]; then exit 0; fi', depth)
-
-    def test_only_the_pr_fast_step_reads_its_test_list_from_the_base(self) -> None:
-        reads = re.findall(r'show "(\S+):scripts/(classify_gpu_proof|timing_tests|ctest_classes)\.', (WORKFLOWS / "gpu-macos.yml").read_text())
-        self.assertEqual([read for read in reads if read[0] != "refs/remotes/origin/main"], [("$base", "ctest_classes")])
 
     def test_decide_runner_reads_its_variable_with_a_hosted_default(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
@@ -3516,13 +3400,11 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertEqual(names.index(AGREE_STEP), names.index("Reuse an identical-tree proof") + 2)
         self.assertLess(names.index(AGREE_STEP), names.index("Size builds to this runner"))
         block = steps[AGREE_STEP]
-        self.assertIn("        if: needs.decide.result == 'success' && steps.pr-mac.outputs.skip != 'true' "
-                      "&& needs.decide.outputs.pr_mac != 'full' && (vars.VELLUM_GPU_PREDECIDE == 'on' "
-                      "|| needs.decide.outputs.pr_mac != '')\n", block)
+        self.assertIn("        if: needs.decide.result == 'success'\n", block)
         # The backstop: whatever routed the job, it builds only on a Mac.
         self.assertEqual(names.index(OFF_MAC_STEP), names.index(AGREE_STEP) + 1)
         self.assertIn("        if: runner.os != 'macOS' && steps.classify.outputs.unaffected != 'true' "
-                      "&& steps.reuse.outputs.run_id == '' && steps.pr-mac.outputs.skip != 'true'\n", steps[OFF_MAC_STEP])
+                      "&& steps.reuse.outputs.run_id == ''\n", steps[OFF_MAC_STEP])
         self.assertIn("exit 1", steps[OFF_MAC_STEP])
         script = block.split("        run: |\n", 1)[1]
         script = "\n".join(line[10:] for line in script.splitlines())
@@ -3566,20 +3448,14 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn("\n    timeout-minutes: 15\n", decide)
         self.assertIn("\n    outputs:\n" + DECIDE_OUTPUTS + "\n    steps:\n", decide)
         # Read-only: no write permission, no credentials left in the checkout.
+        self.assertNotIn("permissions:", decide)
         self.assertNotIn("write", decide)
         decide_steps = job_step_blocks(decide)
         proof_steps = job_step_blocks(jobs["gpu-macos-arm64"])
-        self.assertEqual(list(decide_steps), [MAC_MODE_STEP, *DECIDE_STEPS, ORDER_STEP, PR_MAC_STEP])
+        self.assertEqual(list(decide_steps), [*DECIDE_STEPS, ORDER_STEP])
         for name in DECIDE_STEPS:
             with self.subTest(step=name):
-                expected = proof_steps[name].replace("        uses: actions/checkout@",
-                                                     f"        if: {DECIDE_CHECKOUT_GUARD}\n        uses: actions/checkout@")
-                expected = expected.replace(
-                    "(github.event_name == 'pull_request' || github.event_name == 'merge_group')"
-                    " && steps.pr-mac.outputs.skip != 'true' && needs.decide.outputs.pr_mac != 'full'",
-                    "(github.event_name == 'pull_request' || github.event_name == 'merge_group')"
-                    f" && ({DECIDE_CHECKOUT_GUARD})")
-                self.assertEqual(decide_steps[name], expected)
+                self.assertEqual(decide_steps[name], proof_steps[name])
         # A hung API read fails its step, not the job's timeout.
         for name in DECIDE_STEPS[1:]:
             self.assertIn("        timeout-minutes: 5\n", decide_steps[name], name)
@@ -4179,7 +4055,7 @@ class RunnerPolicyTests(unittest.TestCase):
             # Without its own status check a skipped decide skips it.
             "skippable sterile job": gpu.replace(STERILE_GUARD, GPU_GUARD),
             "sterile after a failed proof": gpu.replace(
-                STERILE_GUARD, STERILE_GUARD.replace("needs.gpu-macos-arm64.result == 'success'", "true")),
+                STERILE_GUARD, STERILE_GUARD.replace(" && needs.gpu-macos-arm64.result == 'success'", "")),
         }
         for name, mutated in mutations.items():
             self.assertNotEqual(mutated, gpu, name)

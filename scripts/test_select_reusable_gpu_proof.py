@@ -69,7 +69,6 @@ class FakeGitHub:
             "conclusion": "success",
             "run_started_at": "2026-11-04T10:00:00Z",
         }]
-        self.total_count = None
         self.queries: list[str] = []
         self.jobs = {RUN_ID: [
             {"name": name, "conclusion": "success", "run_attempt": ATTEMPT}
@@ -84,13 +83,11 @@ class FakeGitHub:
     def api(self, path: str):
         self.queries.append(path)
         if "/actions/workflows/gpu-macos.yml/runs?" in path:
-            for required in (f"head_sha={HEAD}", "event=pull_request", "per_page=100"):
+            for required in (f"head_sha={HEAD}", "event=pull_request", "status=success",
+                             "per_page=100"):
                 assert required in path, path
-            # GitHub would drop the failed and unfinished runs that must block reuse.
-            assert "status=" not in path, path
             page = int(re.search(r"[?&]page=(\d+)", path).group(1))
-            return {"workflow_runs": self.runs[(page - 1) * 100:page * 100],
-                    "total_count": self.total_count or len(self.runs)}
+            return {"workflow_runs": self.runs[(page - 1) * 100:page * 100]}
         match = re.search(r"/actions/runs/(\d+)/(jobs|artifacts)\?", path)
         assert match, path
         run_id = int(match.group(1))
@@ -186,38 +183,10 @@ class SelectorTests(unittest.TestCase):
         github.archives[7] = buffer.getvalue()
         self.assert_declines(github, "receipt artifact holds")
 
-    def test_a_newer_run_that_proved_nothing_blocks_an_older_success(self) -> None:
-        for status, conclusion, reason in (
-            ("completed", "failure", "completed/failure"), ("completed", "cancelled", "completed/cancelled"),
-            ("in_progress", None, "in_progress/None"), ("completed", "success", "deferred Mac proof"),
-        ):
-            # A rerun keeps its lower ID, and GitHub reports start times in whole seconds.
-            for start in ("2026-11-04T11:00:00Z", "2026-11-04T10:00:00Z"):
-                for run_id in (RUN_ID - 1, RUN_ID + 1):
-                    with self.subTest(reason=reason, start=start, run_id=run_id):
-                        github = FakeGitHub()
-                        newer = dict(github.runs[0], id=run_id, status=status, conclusion=conclusion, run_started_at=start)
-                        github.runs.append(newer)
-                        github.jobs[run_id] = [dict(job, steps=[
-                            {"name": "Report deferred Mac proof", "conclusion": "success"}]) for job in github.jobs[RUN_ID]]
-                        self.assert_declines(github, reason)
-                        self.assertNotIn(f"/runs/{run_id}/artifacts", "".join(github.queries))
-                        # Another repository's run on the same commit says nothing about ours.
-                        newer["head_repository"] = {"full_name": "fork/vellum"}
-                        self.assertEqual(github.select(), RUN_ID)
-                        # One that names no repository may be ours.
-                        newer["head_repository"] = None
-                        self.assert_declines(github, "outside")
-
-    def test_a_listing_that_is_missing_a_run_blocks_reuse(self) -> None:
-        github = FakeGitHub()
-        github.total_count = 2
-        self.assert_declines(github, "did not list every run")
-
     def test_the_newest_matching_run_wins_and_older_failures_do_not_block(self) -> None:
         github = FakeGitHub()
         older = copy.deepcopy(github.runs[0])
-        older.update(id=RUN_ID - 5, conclusion="failure", run_started_at="2026-11-04T09:59:59Z")
+        older.update(id=RUN_ID - 5, conclusion="failure")
         github.runs.insert(0, older)
         self.assertEqual(github.select(), RUN_ID)
 
@@ -709,7 +678,6 @@ class ReasonCodeTests(unittest.TestCase):
             "wrong_head": mutate_run(head_sha="e" * 40),
             "foreign_head_repository": mutate_run(head_repository={"full_name": "x/y"}),
             "run_not_successful": mutate_run(conclusion="failure"),
-            "pr_mac_deferred": job(steps=[{"name": "Report deferred Mac proof", "conclusion": "success"}]),
             "proof_job_count": lambda g: g.jobs[RUN_ID].pop(),
             "proof_job_not_successful": job(conclusion="failure"),
             "receipt_missing": lambda g: g.artifacts.update({RUN_ID: []}),
@@ -729,7 +697,7 @@ class ReasonCodeTests(unittest.TestCase):
         # Every code the source can emit is exercised by a case here or in the
         # tests named below; a new or renamed code fails this until it is tested.
         elsewhere = {
-            "api_error", "api_shape", "git_error", "head_mismatch", "invalid_merge_group_sha", "incomplete_listing",
+            "api_error", "api_shape", "git_error", "head_mismatch", "invalid_merge_group_sha",
             "malformed_object_id", "no_reusable_proof", "too_many_candidates",
             "wrong_parent_count",
         }
@@ -740,7 +708,7 @@ class ReasonCodeTests(unittest.TestCase):
         emitted |= set(re.findall(r'code="([a-z_]+)"', source))
         self.assertEqual(emitted - elsewhere, set(cases))
         self.assertEqual(elsewhere, QUEUE_CODES | {
-            "api_error", "api_shape", "incomplete_listing", "no_reusable_proof", "too_many_candidates"})
+            "api_error", "api_shape", "no_reusable_proof", "too_many_candidates"})
 
     def test_a_malformed_api_response_keeps_the_candidate_and_is_not_an_api_error(self) -> None:
         for name, mutate, operation in (
@@ -915,9 +883,6 @@ GPU_GATE = (
 )
 # The steps the cheap pull-request lane keeps (a pull request never reuses a proof,
 # so these skip only on the classifier's verdict and the lane itself).
-PR_MAC_GATE = "steps.pr-mac.outputs.skip != 'true'"
-PR_MAC_EVIDENCE_GATE = PR_MAC_GATE + " && steps.pr-mac.outputs.failed != 'true'"
-STERILE_DECISION_GATE = "needs.gpu-macos-arm64.outputs.mac_decision_failed != 'true'"
 CHEAP_KEPT_GATE = "steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''"
 CHEAP_KEPT_STEPS = {
     "Size builds to this runner",
@@ -955,19 +920,19 @@ STERILE_GATE = (
 # sealed tree or record the outcome. The seal, download and journey steps carry
 # GPU_GATE like every proof step.
 STERILE_VM_SCOPE = (
-    f"{PR_MAC_GATE} && ((vars.VELLUM_STERILE_CONSUMER_MODE == 'shadow' || vars.VELLUM_STERILE_CONSUMER_MODE == 'proof-vm') "
-    "&& (github.event_name == 'merge_group' || github.event_name == 'pull_request'))"
+    "(vars.VELLUM_STERILE_CONSUMER_MODE == 'shadow' || vars.VELLUM_STERILE_CONSUMER_MODE == 'proof-vm') "
+    "&& (github.event_name == 'merge_group' || github.event_name == 'pull_request')"
 )
 STERILE_VM_LEADING_STEPS = (
     "Record the starting environment for the in-VM sterile journey",
     "Choose where the sterile-consumer journey runs",
 )
 STERILE_VM_TRAILING_STEPS = {
-    "Retain the in-VM journey evidence": f"always() && {PR_MAC_EVIDENCE_GATE} && {GPU_GATE} && steps.sterile-seal.outcome == 'success'",
+    "Retain the in-VM journey evidence": f"always() && {GPU_GATE} && steps.sterile-seal.outcome == 'success'",
     "Restore the sealed checkout and build outputs":
-        f"always() && {PR_MAC_EVIDENCE_GATE} && {GPU_GATE} && steps.sterile-seal.conclusion == 'success'",
+        f"always() && {GPU_GATE} && steps.sterile-seal.conclusion == 'success'",
     "Record where the sterile-consumer journey ran":
-        f"always() && {PR_MAC_EVIDENCE_GATE} && {GPU_GATE} && steps.sterile-mode.outputs.mode != ''",
+        f"always() && {GPU_GATE} && steps.sterile-mode.outputs.mode != ''",
 }
 # The classifier's own trailing guard (scripts/test_classify_gpu_proof.py).
 GUARD_STEP = "Prove a skipped proof was allowed"
@@ -985,9 +950,7 @@ DESTROYED_GROUP_STEP = "Stop a proof whose merge group no longer exists"
 def assert_reuse_wiring(test: unittest.TestCase, text: str) -> None:
     steps = job_steps(text, "gpu-macos-arm64")
     test.assertEqual(steps[0], (DESTROYED_GROUP_STEP, "github.event_name == 'merge_group'"))
-    test.assertEqual(steps[1][0], "Validate the Mac routing decision")
-    test.assertEqual(steps[2], ("Report deferred Mac proof", "steps.pr-mac.outputs.skip == 'true'"))
-    steps = steps[3:]
+    steps = steps[1:]
     # The in-VM sterile journey's starting environment is recorded before
     # checkout, only under its switch; the steps prove nothing.
     for name, condition in steps[:len(STERILE_VM_LEADING_STEPS)]:
@@ -995,7 +958,6 @@ def assert_reuse_wiring(test: unittest.TestCase, text: str) -> None:
     test.assertEqual([name for name, _ in steps[:len(STERILE_VM_LEADING_STEPS)]],
                      list(STERILE_VM_LEADING_STEPS))
     steps = steps[len(STERILE_VM_LEADING_STEPS):]
-    test.assertEqual(steps.pop(1), ("Take the rules from the commit of main decide used", "needs.decide.outputs.main_tip != ''"))
     names = [name for name, _ in steps]
     names = [name for name in names if name != TELEMETRY_STEP]
     reuse = names.index("Reuse an identical-tree proof")
@@ -1005,14 +967,11 @@ def assert_reuse_wiring(test: unittest.TestCase, text: str) -> None:
     )
     # Checkout, the release identity, the classifier and the proof depth precede the decision.
     test.assertEqual(reuse, 4)
-    # A deferred run checks out too, so the identity needs no guard the tag replay must model.
-    test.assertEqual(steps[:2], [("Check out full preserved Vellum history without credentials", ""),
-                                 ("Derive the release identity from CMakeLists.txt", "")])
     test.assertEqual(names[2], "Classify the change against the base's rules")
     test.assertEqual(names[3], DEPTH_STEP)
     for name, condition in steps[reuse + 1:]:
         if name in UNGATED_GPU_STEPS:
-            test.assertEqual(condition, PR_MAC_GATE, name)
+            test.assertEqual(condition, "", name)
             continue
         if name == RECHECK_STEP:
             test.assertEqual(condition, "steps.reuse.outputs.run_id != ''", name)
@@ -1027,44 +986,37 @@ def assert_reuse_wiring(test: unittest.TestCase, text: str) -> None:
         if name == "Refuse to build off a Mac":
             # Fails a build that would run off a Mac; it proves nothing.
             test.assertEqual(condition, "runner.os != 'macOS' && steps.classify.outputs.unaffected != 'true' "
-                             f"&& steps.reuse.outputs.run_id == '' && {PR_MAC_GATE}", name)
+                             "&& steps.reuse.outputs.run_id == ''", name)
             continue
         if name == AGREE_STEP:
             # Compares the early decision with this job's; it proves nothing.
-            test.assertEqual(condition, f"needs.decide.result == 'success' && {PR_MAC_GATE} "
-                             "&& needs.decide.outputs.pr_mac != 'full' && (vars.VELLUM_GPU_PREDECIDE == 'on' "
-                             "|| needs.decide.outputs.pr_mac != '')", name)
+            test.assertEqual(condition, "needs.decide.result == 'success'", name)
             continue
         if name in SKIP_RECEIPT_STEPS:
             test.assertEqual(condition, SKIP_RECEIPT_IF, name)
             continue
         if name in CHEAP_ONLY_STEPS:
-            expected = CHEAP_ONLY_STEPS[name]
-            if name == "Prove the cheap lane was allowed":
-                expected = expected.replace("always() && ", f"always() && {PR_MAC_GATE} && ")
-            else:
-                expected += f" && {PR_MAC_GATE}"
-            test.assertEqual(condition, expected, name)
+            test.assertEqual(condition, CHEAP_ONLY_STEPS[name], name)
             continue
         if name == JOIN_STEP:
             # Joined once per lane: the cheap lane's join, then the full proof's.
-            test.assertIn(condition, (f"{CHEAP_ONLY_STEPS['Build the cheap pull-request slice']} && {PR_MAC_GATE}", GPU_GATE), name)
+            test.assertIn(condition, (CHEAP_ONLY_STEPS["Build the cheap pull-request slice"], GPU_GATE), name)
             continue
         if name == CLOCK_STEP:
-            test.assertEqual(condition, "github.event_name == 'pull_request' && "
-                             f"(steps.pr-mac.outputs.skip == 'true' || ({CHEAP_KEPT_GATE}))", name)
+            # Pull requests only, cheap lane included, so every one meets the clock policy.
+            test.assertEqual(condition, f"{CHEAP_KEPT_GATE} && github.event_name == 'pull_request'", name)
             continue
         if name in CHEAP_KEPT_STEPS:
-            test.assertEqual(condition, f"{CHEAP_KEPT_GATE} && {PR_MAC_GATE}", name)
+            test.assertEqual(condition, CHEAP_KEPT_GATE, name)
             continue
         if name == GUARD_STEP:
-            test.assertEqual(condition, f"always() && {PR_MAC_GATE} && steps.classify.outputs.unaffected == 'true'", name)
+            test.assertEqual(condition, "always() && steps.classify.outputs.unaffected == 'true'", name)
             continue
         if name in STERILE_VM_TRAILING_STEPS:
             test.assertEqual(condition, STERILE_VM_TRAILING_STEPS[name], name)
             continue
         if name == "Upload retained GPU evidence":
-            test.assertEqual(condition, f"always() && {PR_MAC_EVIDENCE_GATE} && {GPU_GATE} && steps.destroyed-group.outcome != 'failure'", name)
+            test.assertEqual(condition, f"always() && {GPU_GATE} && steps.destroyed-group.outcome != 'failure'", name)
             continue
         # No subTest here: a mutation test must see this failure raised.
         test.assertNotIn("||", condition, f"gpu-macos-arm64 {name!r}")
@@ -1087,8 +1039,6 @@ def assert_reuse_wiring(test: unittest.TestCase, text: str) -> None:
         "reused_run: ${{ steps.reuse.outputs.run_id }}", text,
     )
     sterile = job_steps(text, "sterile-consumer")
-    test.assertEqual(sterile.pop(0), ("Refuse a failed Mac routing decision",
-                                    "needs.gpu-macos-arm64.outputs.mac_decision_failed == 'true'"))
     test.assertEqual(
         sterile[0],
         ("Report the reused sterile-consumer proof",
@@ -1103,8 +1053,8 @@ def assert_reuse_wiring(test: unittest.TestCase, text: str) -> None:
         test.assertNotIn("||", condition, f"sterile-consumer {name!r}")
         test.assertTrue(
             condition.startswith(f"{STERILE_GATE} && ")
-            or condition.startswith(f"always() && {STERILE_DECISION_GATE} && {STERILE_GATE} && ")
-            or condition in (STERILE_GATE, f"always() && {STERILE_DECISION_GATE} && {STERILE_GATE}"),
+            or condition.startswith(f"always() && {STERILE_GATE} && ")
+            or condition in (STERILE_GATE, f"always() && {STERILE_GATE}"),
             f"sterile-consumer {name!r} runs in a reused queue run: if: {condition!r}",
         )
 
@@ -1250,9 +1200,9 @@ class WorkflowWiringTests(unittest.TestCase):
             for word in ("reuse", "unaffected", "classify"):
                 self.assertNotIn(word, conditions, job)
         # Negative control: a reuse decision in sterile-consumer's guard is caught.
-        guard = "    if: ${{ !cancelled() && (needs.gpu-macos-arm64.result == 'success' || "
+        guard = "    if: ${{ !cancelled() && needs.gpu-macos-arm64.result == 'success' && "
         self.assertEqual(text.count(guard), 1)
-        mutated = text.replace(guard, guard + "needs.gpu-macos-arm64.outputs.reused_run == '' || ", 1)
+        mutated = text.replace(guard, guard + "needs.gpu-macos-arm64.outputs.reused_run == '' && ", 1)
         self.assertIn("reuse", job_conditions(mutated, "sterile-consumer"))
 
 

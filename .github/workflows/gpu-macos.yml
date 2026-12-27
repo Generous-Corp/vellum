@@ -95,34 +95,18 @@ jobs:
     # class, such as a local lane; unset, it is hosted ubuntu-24.04.
     # First-party only, like the proof jobs: VELLUM_DECIDE_RUNS_ON_JSON may
     # name a local lane, which must never check out a fork's head.
-    if: vars.VELLUM_GPU_PREDECIDE == 'on' && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (vars.VELLUM_PR_MAC_SKIP == 'on' || vars.VELLUM_PR_MAC_SKIP == 'all'))
+    if: vars.VELLUM_GPU_PREDECIDE == 'on' && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ${{ fromJSON(vars.VELLUM_DECIDE_RUNS_ON_JSON || '["ubuntu-24.04"]') }}
-    permissions: {actions: read, attestations: read, contents: read, issues: read, pull-requests: read}
     timeout-minutes: 15
     # A failure here only loses the early decision: gpu-macos-arm64 runs on
     # its usual runner and proves as before. It must not redden the run,
     # which a later push reads before it may reuse this run's proof.
-    # Deferral requires the final routing step to publish a valid answer.
     continue-on-error: true
     outputs:
-      pr_mac: ${{ steps.mac.outputs.route }}
-      main_tip: ${{ steps.mac.outputs.main }}
       unaffected: ${{ steps.classify.outputs.unaffected }}
       reused_run: ${{ steps.reuse.outputs.run_id }}
     steps:
-      # An Actions `if:` ignores case, so check the raw value before anything else.
-      - name: Check the exact Mac deferral mode
-        id: mac-mode
-        shell: bash
-        env:
-          MAC_SKIP: ${{ vars.VELLUM_PR_MAC_SKIP }}
-        run: |
-          case "$MAC_SKIP" in
-            on|all) echo "active=true" >> "$GITHUB_OUTPUT" ;;
-          esac
-
       - name: Check out full preserved Vellum history without credentials
-        if: vars.VELLUM_GPU_PREDECIDE == 'on' || steps.mac-mode.outputs.active == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
@@ -130,20 +114,11 @@ jobs:
 
       - name: Classify the change against the base's rules
         id: classify
-        if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') && (vars.VELLUM_GPU_PREDECIDE == 'on' || steps.mac-mode.outputs.active == 'true')
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         timeout-minutes: 5
         shell: bash
-        env:
-          MAC_SKIP: ${{ vars.VELLUM_PR_MAC_SKIP }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           set -uo pipefail
-          # A deferred pull request leaves the full proof to the queue.
-          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
-            case "${MAC_SKIP:-}" in
-              on|all) exit 0 ;;
-            esac
-          fi
           # A queue entry is judged against main's tip. Its first parent, like the
           # base the merge_group event names, can be an unlanded entry's group.
           # Unless main's tip is strictly below this commit, the base stays empty
@@ -153,14 +128,11 @@ jobs:
             base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
               [ "$base" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
               git merge-base --is-ancestor "$base" "$GITHUB_SHA" || base=""
-          # A pull request's base must have landed on main; the rules are main's tip's.
-          elif [ "${BASE_REF:-}" != main ] || ! git merge-base --is-ancestor "$base" refs/remotes/origin/main; then
-            base=""
           fi
           classifier="$RUNNER_TEMP/base-classify-gpu-proof.py"
           verdict=""
           if [ -n "$base" ] &&
-             git show "refs/remotes/origin/main:scripts/classify_gpu_proof.py" > "$classifier" 2>/dev/null &&
+             git show "$base:scripts/classify_gpu_proof.py" > "$classifier" 2>/dev/null &&
              git diff --name-only -z --no-renames "$base" "$GITHUB_SHA" \
                > "$RUNNER_TEMP/changed-paths" &&
              answer="$(python3 -I "$classifier" --files0-from "$RUNNER_TEMP/changed-paths")"; then
@@ -257,56 +229,6 @@ jobs:
           python3 -I "$trusted" --repository "$GITHUB_REPOSITORY" \
             --ref "$GITHUB_REF" --event-base "${EVENT_BASE:-}" --max-wait 600
 
-      - name: Choose whether a pull request needs a Mac
-        id: mac
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && steps.mac-mode.outputs.active == 'true'
-        timeout-minutes: 5
-        shell: bash
-        env:
-          MAC_SKIP: ${{ vars.VELLUM_PR_MAC_SKIP }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
-          PROOF_MODE: ${{ vars.VELLUM_PR_GPU_PROOF }}
-          PR_GATING: ${{ vars.VELLUM_GPU_PR_GATING }}
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PAYLOAD_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
-        run: |
-          set -euo pipefail
-          route=mac
-          base="$GITHUB_SHA^1"
-          labels="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels" --jq '.[].name')"
-          if printf '%s\n' "$labels" | grep -qx mac-proof ||
-               printf '%s' "$PAYLOAD_LABELS" | python3 -I -c 'import json,sys; sys.exit("mac-proof" not in json.load(sys.stdin))'; then
-            route=full
-          elif [ "$BASE_REF" != main ] ||
-               ! git merge-base --is-ancestor "$base" refs/remotes/origin/main; then
-            # Only main has the queue that runs a deferred proof.
-            route=full
-          elif [ "$MAC_SKIP" = all ]; then
-            route=skip
-          elif [ "$PROOF_MODE" != full ] && [ "$PR_GATING" = merge-queue ]; then
-            classifier="$RUNNER_TEMP/base-mac-classify-gpu-proof.py"
-            if git show "refs/remotes/origin/main:scripts/classify_gpu_proof.py" > "$classifier" 2>/dev/null &&
-               git diff --name-only -z --no-renames "$base" "$GITHUB_SHA" > "$RUNNER_TEMP/mac-paths" &&
-               verdict="$(python3 -I "$classifier" --pr-mac --files0-from "$RUNNER_TEMP/mac-paths")" &&
-               [ "$verdict" = no-mac ]; then
-              route=skip
-            fi
-          fi
-          # The queue never runs "Stress the changed timing tests", so a change
-          # that step would stress is not deferred. Any doubt counts as one.
-          if [ "$route" = skip ] && ! {
-               git diff --quiet "$base" "$GITHUB_SHA" -- scripts/timing_tests.py &&
-               git show "refs/remotes/origin/main:scripts/timing_tests.py" > "$RUNNER_TEMP/base-timing-tests.py" &&
-               git show "refs/remotes/origin/main:scripts/ctest_classes.json" > "$RUNNER_TEMP/base-timing-classes.json" &&
-               git diff --name-only --diff-filter=d -z --no-renames "$base" "$GITHUB_SHA" > "$RUNNER_TEMP/timing-paths" &&
-               timing="$(python3 -I "$RUNNER_TEMP/base-timing-tests.py" select --manifest scripts/ctest_classes.json \
-                 --base-manifest "$RUNNER_TEMP/base-timing-classes.json" --files0-from "$RUNNER_TEMP/timing-paths")" &&
-               [ -z "$timing" ]; }; then
-            route=full
-          fi
-          printf 'route=%s\nmain=%s\n' "$route" "$(git rev-parse -q --verify refs/remotes/origin/main)" >> "$GITHUB_OUTPUT"
-
   gpu-macos-arm64:
     name: gpu-macos-arm64
     needs: decide
@@ -335,15 +257,13 @@ jobs:
     # exactly what it did before. The class counts only while the local selector
     # names the fleet: when that is cleared or set back to a hosted runner, no
     # merge group may wait for the Macs that were just found unhealthy.
-    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (vars.VELLUM_PR_MAC_SKIP == 'on' || vars.VELLUM_PR_MAC_SKIP == 'all') && needs.decide.result == 'success' && needs.decide.outputs.pr_mac == 'skip' && '["ubuntu-24.04"]') || (vars.VELLUM_GPU_PREDECIDE == 'on' && needs.decide.result == 'success' && needs.decide.outputs.pr_mac != 'full' && (needs.decide.outputs.unaffected == 'true' || needs.decide.outputs.reused_run != '') && (vars.VELLUM_DECIDE_RUNS_ON_JSON || '["ubuntu-24.04"]')) || (github.event_name == 'merge_group' && contains(vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON, 'vellum-build-macos') && vars.VELLUM_LOCAL_MACOS_MERGE_GROUP_RUNS_ON_JSON) || vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
+    runs-on: ${{ fromJSON((vars.VELLUM_GPU_PREDECIDE == 'on' && needs.decide.result == 'success' && (needs.decide.outputs.unaffected == 'true' || needs.decide.outputs.reused_run != '') && (vars.VELLUM_DECIDE_RUNS_ON_JSON || '["ubuntu-24.04"]')) || (github.event_name == 'merge_group' && contains(vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON, 'vellum-build-macos') && vars.VELLUM_LOCAL_MACOS_MERGE_GROUP_RUNS_ON_JSON) || vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
     # Bounds a hung job to 2.5 h instead of the 6 h default. The slowest green
     # proof in the last 300 successful runs took 92 min.
     timeout-minutes: 150
     # $GITHUB_ENV does not cross jobs; dependent jobs read the validated
     # release identity through these outputs.
     outputs:
-      no_mac: ${{ steps.pr-mac.outputs.skip }}
-      mac_decision_failed: ${{ steps.pr-mac.outputs.failed }}
       release_archive: ${{ steps.release-identity.outputs.archive }}
       # Set only in a merge-queue run that reports an identical-tree
       # pull-request proof instead of rebuilding it.
@@ -452,35 +372,6 @@ jobs:
           echo "::error::merge group $GROUP_SHA no longer exists: $QUEUE_REF $state, and main does not contain it. The queue destroyed this group, so its proof stops here, before any build."
           exit 1
 
-      - name: Validate the Mac routing decision
-        id: pr-mac
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (vars.VELLUM_PR_MAC_SKIP == 'on' || vars.VELLUM_PR_MAC_SKIP == 'all')
-        shell: bash
-        env:
-          MAC_SKIP: ${{ vars.VELLUM_PR_MAC_SKIP }}
-          DECIDE_RESULT: ${{ needs.decide.result }}
-          ROUTE: ${{ needs.decide.outputs.pr_mac }}
-        run: |
-          set -euo pipefail
-          case "$MAC_SKIP" in
-            on|all) ;;
-            *) exit 0 ;;
-          esac
-          if [ "$DECIDE_RESULT" != success ] || [[ ! "$ROUTE" =~ ^(mac|full|skip)$ ]] ||
-             { [ "$ROUTE" = skip ] && [ "$RUNNER_OS" != Linux ]; }; then
-            echo "failed=true" >> "$GITHUB_OUTPUT"
-            echo "::error::No valid Mac routing decision"
-            exit 1
-          fi
-          if [ "$ROUTE" = skip ]; then
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Report deferred Mac proof
-        if: steps.pr-mac.outputs.skip == 'true'
-        run: |
-          echo "gpu-macos-arm64: not run here; the merge queue runs the full proof" >> "$GITHUB_STEP_SUMMARY"
-
       # VELLUM_STERILE_CONSUMER_MODE chooses where a pull-request or queue
       # run's sterile-consumer journey runs. Unset, any other value, and every
       # other event: none of the sterile steps in this job run, and
@@ -492,7 +383,7 @@ jobs:
       # before. The environment is recorded here, before checkout, so the
       # journey starts from what a fresh job on this runner starts with.
       - name: Record the starting environment for the in-VM sterile journey
-        if: steps.pr-mac.outputs.skip != 'true' && ((vars.VELLUM_STERILE_CONSUMER_MODE == 'shadow' || vars.VELLUM_STERILE_CONSUMER_MODE == 'proof-vm') && (github.event_name == 'merge_group' || github.event_name == 'pull_request'))
+        if: (vars.VELLUM_STERILE_CONSUMER_MODE == 'shadow' || vars.VELLUM_STERILE_CONSUMER_MODE == 'proof-vm') && (github.event_name == 'merge_group' || github.event_name == 'pull_request')
         # Never fails the proof: without the recording the seal refuses and
         # sterile-consumer runs the journey in its own VM.
         continue-on-error: true
@@ -504,7 +395,7 @@ jobs:
 
       - name: Choose where the sterile-consumer journey runs
         id: sterile-mode
-        if: steps.pr-mac.outputs.skip != 'true' && ((vars.VELLUM_STERILE_CONSUMER_MODE == 'shadow' || vars.VELLUM_STERILE_CONSUMER_MODE == 'proof-vm') && (github.event_name == 'merge_group' || github.event_name == 'pull_request'))
+        if: (vars.VELLUM_STERILE_CONSUMER_MODE == 'shadow' || vars.VELLUM_STERILE_CONSUMER_MODE == 'proof-vm') && (github.event_name == 'merge_group' || github.event_name == 'pull_request')
         continue-on-error: true
         env:
           MODE: ${{ vars.VELLUM_STERILE_CONSUMER_MODE }}
@@ -515,14 +406,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-
-      # decide and this job must judge by the same rules, even if main moved in between.
-      - name: Take the rules from the commit of main decide used
-        if: needs.decide.outputs.main_tip != ''
-        env:
-          MAIN_TIP: ${{ needs.decide.outputs.main_tip }}
-        run: |
-          git merge-base --is-ancestor "$MAIN_TIP" refs/remotes/origin/main && git update-ref refs/remotes/origin/main "$MAIN_TIP"
 
       - name: Derive the release identity from CMakeLists.txt
         id: release-identity
@@ -558,20 +441,11 @@ jobs:
       # proof.
       - name: Classify the change against the base's rules
         id: classify
-        if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') && steps.pr-mac.outputs.skip != 'true' && needs.decide.outputs.pr_mac != 'full'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         timeout-minutes: 5
         shell: bash
-        env:
-          MAC_SKIP: ${{ vars.VELLUM_PR_MAC_SKIP }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           set -uo pipefail
-          # A deferred pull request leaves the full proof to the queue.
-          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
-            case "${MAC_SKIP:-}" in
-              on|all) exit 0 ;;
-            esac
-          fi
           # A queue entry is judged against main's tip. Its first parent, like the
           # base the merge_group event names, can be an unlanded entry's group.
           # Unless main's tip is strictly below this commit, the base stays empty
@@ -581,14 +455,11 @@ jobs:
             base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
               [ "$base" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
               git merge-base --is-ancestor "$base" "$GITHUB_SHA" || base=""
-          # A pull request's base must have landed on main; the rules are main's tip's.
-          elif [ "${BASE_REF:-}" != main ] || ! git merge-base --is-ancestor "$base" refs/remotes/origin/main; then
-            base=""
           fi
           classifier="$RUNNER_TEMP/base-classify-gpu-proof.py"
           verdict=""
           if [ -n "$base" ] &&
-             git show "refs/remotes/origin/main:scripts/classify_gpu_proof.py" > "$classifier" 2>/dev/null &&
+             git show "$base:scripts/classify_gpu_proof.py" > "$classifier" 2>/dev/null &&
              git diff --name-only -z --no-renames "$base" "$GITHUB_SHA" \
                > "$RUNNER_TEMP/changed-paths" &&
              answer="$(python3 -I "$classifier" --files0-from "$RUNNER_TEMP/changed-paths")"; then
@@ -622,9 +493,6 @@ jobs:
         if: github.event_name == 'pull_request' && steps.classify.outputs.unaffected != 'true'
         shell: bash
         env:
-          NO_MAC: ${{ steps.pr-mac.outputs.skip }}
-          MAC_ROUTE: ${{ needs.decide.outputs.pr_mac }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PAYLOAD_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
@@ -632,18 +500,7 @@ jobs:
           PR_GATING: ${{ vars.VELLUM_GPU_PR_GATING }}
         run: |
           set -uo pipefail
-          if [ "${NO_MAC:-}" = true ]; then
-            echo "cheap=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if [ "${MAC_ROUTE:-}" = full ]; then exit 0; fi
           reason=""
-          base="$GITHUB_SHA^1"
-          if [ "${BASE_REF:-}" != main ] || ! git merge-base --is-ancestor "$base" refs/remotes/origin/main; then
-            reason="the pull request's base has not landed on main"
-          elif ! git diff --quiet "$base" "$GITHUB_SHA" -- scripts/timing_tests.py; then
-            reason="the change edits the clock audit, so its own copy runs beside the full proof"
-          fi
           if [ "$PROOF_MODE" = full ]; then
             reason="VELLUM_PR_GPU_PROOF=full restores the pull-request GPU proof"
           fi
@@ -663,13 +520,14 @@ jobs:
             fi
           fi
           if [ -z "$reason" ]; then
+            base="$GITHUB_SHA^1"
             classifier="$RUNNER_TEMP/base-early-classify-gpu-proof.py"
             classes="$RUNNER_TEMP/base-ctest-classes.json"
             verdict=""
-            # The test class manifest of main's tip: without one the cheap lane has
+            # The base's test class manifest: without one the cheap lane has
             # no pr-fast tests to run, so the full proof runs.
-            git show "refs/remotes/origin/main:scripts/ctest_classes.json" > "$classes" 2>/dev/null || : > "$classes"
-            if git show "refs/remotes/origin/main:scripts/classify_gpu_proof.py" > "$classifier" 2>/dev/null &&
+            git show "$base:scripts/ctest_classes.json" > "$classes" 2>/dev/null || : > "$classes"
+            if git show "$base:scripts/classify_gpu_proof.py" > "$classifier" 2>/dev/null &&
                git diff --name-only -z --no-renames "$base" "$GITHUB_SHA" > "$RUNNER_TEMP/depth-paths" &&
                answer="$(python3 -I "$classifier" --early-proof --classes-file "$classes" --files0-from "$RUNNER_TEMP/depth-paths")"; then
               # Only a classifier that exited 0 gives a verdict.
@@ -775,7 +633,7 @@ jobs:
       # between can turn a build into a reuse on the usual Mac, or select a
       # newer proof of the same tree, and both are valid reports.
       - name: Agree with the early decision
-        if: needs.decide.result == 'success' && steps.pr-mac.outputs.skip != 'true' && needs.decide.outputs.pr_mac != 'full' && (vars.VELLUM_GPU_PREDECIDE == 'on' || needs.decide.outputs.pr_mac != '')
+        if: needs.decide.result == 'success'
         shell: bash
         env:
           DECIDED_UNAFFECTED: ${{ needs.decide.outputs.unaffected }}
@@ -797,7 +655,7 @@ jobs:
 
       # Whatever routed this job, it builds only on a Mac.
       - name: Refuse to build off a Mac
-        if: runner.os != 'macOS' && steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == '' && steps.pr-mac.outputs.skip != 'true'
+        if: runner.os != 'macOS' && steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''
         run: |
           echo "::error::this job would build the proof, but it runs on $RUNNER_OS, not a Mac"
           exit 1
@@ -818,38 +676,25 @@ jobs:
       # say in its source why the clock it reads cannot change its result.
       # The base's timing list counts too, so a pull request cannot drop its
       # own test from it. See scripts/timing_tests.py. The check reads only
-      # the change and the manifests, so it also runs in the cheap lane and
-      # when the Mac proof is deferred.
+      # the change and the manifests, so it runs in the cheap lane too and
+      # every pull request meets it.
       - name: Check changed tests that read a clock
-        if: github.event_name == 'pull_request' && (steps.pr-mac.outputs.skip == 'true' || (steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''))
+        if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == '' && github.event_name == 'pull_request'
         timeout-minutes: 5
-        env:
-          CHEAP: ${{ steps.depth.outputs.cheap }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           set -uo pipefail
           base="$GITHUB_SHA^1"
-          # The audit comes from main's tip. The change's own copy runs only
-          # beside the full proof: when it edits the audit, or has another base.
-          audit="$RUNNER_TEMP/base-timing-audit.py"
-          if [ "${BASE_REF:-}" != main ] || ! git merge-base --is-ancestor "$base" refs/remotes/origin/main ||
-               ! git diff --quiet "$base" "$GITHUB_SHA" -- scripts/timing_tests.py; then
-            [ "${CHEAP:-}" != true ] || { echo "::error::this change needs the full proof"; exit 1; }
-            audit=scripts/timing_tests.py
-          else
-            git show "refs/remotes/origin/main:scripts/timing_tests.py" > "$audit" || exit 1
-          fi
           git diff --name-only --diff-filter=d -z --no-renames "$base" "$GITHUB_SHA" > "$RUNNER_TEMP/timing-paths" || exit 1
-          git show "refs/remotes/origin/main:scripts/ctest_classes.json" > "$RUNNER_TEMP/base-timing-classes.json" 2>/dev/null ||
+          git show "$base:scripts/ctest_classes.json" > "$RUNNER_TEMP/base-timing-classes.json" 2>/dev/null ||
             : > "$RUNNER_TEMP/base-timing-classes.json"
-          python3 -I "$audit" check --manifest scripts/ctest_classes.json \
+          python3 -I scripts/timing_tests.py check --manifest scripts/ctest_classes.json \
             --base-manifest "$RUNNER_TEMP/base-timing-classes.json" --files0-from "$RUNNER_TEMP/timing-paths"
 
       # The job owns its whole machine: a disposable fleet VM (3 to 6 cores and
       # 8 to 10 GiB, by host) or a hosted runner (3 cores, 7 GiB). Size every
       # build to it rather than to a constant, allowing 1.5 GiB per compile job.
       - name: Size builds to this runner
-        if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == '' && steps.pr-mac.outputs.skip != 'true'
+        if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''
         shell: bash
         run: |
           set -euo pipefail
@@ -894,7 +739,7 @@ jobs:
 
 
       - name: Download and verify the locked Skia and Dawn archive
-        if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == '' && steps.pr-mac.outputs.skip != 'true'
+        if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''
         shell: bash
         run: |
           set -euo pipefail
@@ -976,7 +821,7 @@ jobs:
           printf 'VELLUM_V8_ARCHIVE=%s\n' "$archive" >> "$GITHUB_ENV"
 
       - name: Set up the authoring toolchain
-        if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == '' && steps.pr-mac.outputs.skip != 'true'
+        if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: 20
@@ -984,7 +829,7 @@ jobs:
           cache-dependency-path: packages/vellum-ui/package-lock.json
 
       - name: Start the exact release source contract
-        if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == '' && steps.pr-mac.outputs.skip != 'true'
+        if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''
         shell: bash
         run: |
           set -euo pipefail
@@ -1008,7 +853,7 @@ jobs:
             python3 -I scripts/run_ci_lane.py --lane release-source --event "$GITHUB_EVENT_NAME"
 
       - name: Build the installed TypeScript and JSX Phase 3 fixture
-        if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == '' && steps.pr-mac.outputs.skip != 'true'
+        if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''
         shell: bash
         run: |
           set -euo pipefail
@@ -1046,7 +891,6 @@ jobs:
             >> "$GITHUB_ENV"
 
       - name: Fetch and verify the pinned Pulp view-audio archive
-        if: steps.pr-mac.outputs.skip != 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1070,7 +914,7 @@ jobs:
       # GPU adapter, so a compile or link error anywhere in the GPU backend
       # fails here, then every test the manifest labels pr-fast.
       - name: Build the cheap pull-request slice
-        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap == 'true' && steps.pr-mac.outputs.skip != 'true'
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap == 'true'
         timeout-minutes: 30
         run: |
           cmake -S . -B build-cheap \
@@ -1094,7 +938,7 @@ jobs:
           if [ -n "${VELLUM_CCACHE_LAUNCHER:-}" ]; then "$VELLUM_CCACHE_LAUNCHER" --show-stats || true; fi
 
       - name: Run the pr-fast tests
-        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap == 'true' && steps.pr-mac.outputs.skip != 'true'
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap == 'true'
         env:
           CTEST_PARALLEL_SETTING: ${{ (github.event_name == 'workflow_dispatch' && inputs.ctest_parallel) || vars.VELLUM_CTEST_PARALLEL || 'off' }}
         run: |
@@ -1133,7 +977,7 @@ jobs:
           exit "$status"
 
       - name: Verify the exact release source contract
-        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap == 'true' && steps.pr-mac.outputs.skip != 'true'
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap == 'true'
         run: bash scripts/background_lane.sh join release-source
 
       # Re-derive the verdict from scratch: the cheap lane may stand in for the
@@ -1141,27 +985,22 @@ jobs:
       # does not route to the early proof. The merge group still proves the
       # full GPU proof on the merged tree, so this guards only the cost.
       - name: Prove the cheap lane was allowed
-        if: always() && steps.pr-mac.outputs.skip != 'true' && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap == 'true'
+        if: always() && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap == 'true'
         shell: bash
         env:
           PR_GATING: ${{ vars.VELLUM_GPU_PR_GATING }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           set -euo pipefail
           if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
             echo "::error::a $GITHUB_EVENT_NAME run may not take the cheap lane"; exit 1
           fi
-          base="$GITHUB_SHA^1"
-          if [ "${BASE_REF:-}" != main ] || ! git merge-base --is-ancestor "$base" refs/remotes/origin/main; then
-            echo "::error::a pull request whose base has not landed on main may not take the cheap lane"; exit 1
-          fi
           if [ "${PR_GATING:-}" = merge-queue ]; then
             echo "VELLUM_GPU_PR_GATING=merge-queue: every pull request takes the cheap lane"; exit 0
           fi
           guard="$RUNNER_TEMP/guard-early-classify-gpu-proof.py"
-          git show "refs/remotes/origin/main:scripts/classify_gpu_proof.py" > "$guard"
+          git show "$GITHUB_SHA^1:scripts/classify_gpu_proof.py" > "$guard"
           git diff --name-only -z --no-renames "$GITHUB_SHA^1" "$GITHUB_SHA" > "$RUNNER_TEMP/guard-early-paths"
-          git show "refs/remotes/origin/main:scripts/ctest_classes.json" > "$RUNNER_TEMP/guard-ctest-classes.json" 2>/dev/null ||
+          git show "$GITHUB_SHA^1:scripts/ctest_classes.json" > "$RUNNER_TEMP/guard-ctest-classes.json" 2>/dev/null ||
             : > "$RUNNER_TEMP/guard-ctest-classes.json"
           verdict="$(python3 -I "$guard" --early-proof --classes-file "$RUNNER_TEMP/guard-ctest-classes.json" --files0-from "$RUNNER_TEMP/guard-early-paths")"
           if [ "$verdict" != cheap ]; then
@@ -2383,10 +2222,8 @@ jobs:
       # Re-derive the skip from scratch: a skipped proof must be one the base's
       # classifier allows for exactly this change, on an event that may skip.
       - name: Prove a skipped proof was allowed
-        if: always() && steps.pr-mac.outputs.skip != 'true' && steps.classify.outputs.unaffected == 'true'
+        if: always() && steps.classify.outputs.unaffected == 'true'
         shell: bash
-        env:
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           set -euo pipefail
           case "$GITHUB_EVENT_NAME" in pull_request|merge_group) ;; *)
@@ -2401,15 +2238,12 @@ jobs:
             base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
               [ "$base" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
               git merge-base --is-ancestor "$base" "$GITHUB_SHA" || base=""
-          # A pull request's base must have landed on main; the rules are main's tip's.
-          elif [ "${BASE_REF:-}" != main ] || ! git merge-base --is-ancestor "$base" refs/remotes/origin/main; then
-            base=""
           fi
           if [ -z "$base" ]; then
-            echo "::error::a run without landed main as its base may not skip the proof"; exit 1
+            echo "::error::a queue run without main's tip below it may not skip the proof"; exit 1
           fi
           guard="$RUNNER_TEMP/guard-classify-gpu-proof.py"
-          git show "refs/remotes/origin/main:scripts/classify_gpu_proof.py" > "$guard"
+          git show "$base:scripts/classify_gpu_proof.py" > "$guard"
           git diff --name-only -z --no-renames "$base" "$GITHUB_SHA" > "$RUNNER_TEMP/guard-paths"
           verdict="$(python3 -I "$guard" --files0-from "$RUNNER_TEMP/guard-paths")"
           if [ "$verdict" != not-required ]; then
@@ -2528,7 +2362,7 @@ jobs:
           cmp "$RUNNER_TEMP/universal-leg/SHA256SUMS" "$RUNNER_TEMP/universal-leg-second/SHA256SUMS"
 
       - name: Upload retained GPU evidence
-        if: always() && steps.pr-mac.outputs.skip != 'true' && steps.pr-mac.outputs.failed != 'true' && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.destroyed-group.outcome != 'failure'
+        if: always() && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.destroyed-group.outcome != 'failure'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-gpu-macos-arm64-evidence
@@ -2714,7 +2548,7 @@ jobs:
 
       - name: Retain the in-VM journey evidence
         id: sterile-evidence
-        if: always() && steps.pr-mac.outputs.skip != 'true' && steps.pr-mac.outputs.failed != 'true' && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.sterile-seal.outcome == 'success'
+        if: always() && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.sterile-seal.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 5
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -2732,7 +2566,7 @@ jobs:
       - name: Restore the sealed checkout and build outputs
         id: sterile-restore
         # continue-on-error: the seal's conclusion is success whenever it ran.
-        if: always() && steps.pr-mac.outputs.skip != 'true' && steps.pr-mac.outputs.failed != 'true' && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.sterile-seal.conclusion == 'success'
+        if: always() && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.sterile-seal.conclusion == 'success'
         continue-on-error: true
         timeout-minutes: 5
         shell: bash
@@ -2746,7 +2580,7 @@ jobs:
 
       - name: Record where the sterile-consumer journey ran
         id: sterile-in-vm
-        if: always() && steps.pr-mac.outputs.skip != 'true' && steps.pr-mac.outputs.failed != 'true' && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.sterile-mode.outputs.mode != ''
+        if: always() && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.sterile-mode.outputs.mode != ''
         # A broken record leaves the outputs empty: sterile-consumer then runs
         # in its own VM, and the proof is not turned red.
         continue-on-error: true
@@ -2909,8 +2743,8 @@ jobs:
     # carries down the whole needs chain unless a job names its own status
     # check, so with decide skipped (its variable unset, tags, dispatches)
     # the implicit success() would skip this required context, which reads as
-    # passing. Run after a successful proof job or to report a routing failure.
-    if: ${{ !cancelled() && (needs.gpu-macos-arm64.result == 'success' || needs.gpu-macos-arm64.outputs.mac_decision_failed == 'true') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository || vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON == '') }}
+    # passing. Run exactly when the proof job succeeded, as before.
+    if: ${{ !cancelled() && needs.gpu-macos-arm64.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository || vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON == '') }}
     # When gpu-macos-arm64 reported a reused proof or a change the proof does
     # not cover, every step below but a notice is skipped, so the job runs on
     # a hosted runner rather than waiting for a scarce Mac to print it. The
@@ -2930,14 +2764,10 @@ jobs:
     # proof is not handed to whichever PR-head or push job GitHub picks, and
     # push (main, release tags) stays on the generic class. Unset, every event
     # selects exactly what it did before.
-    runs-on: ${{ fromJSON(((needs.gpu-macos-arm64.outputs.mac_decision_failed == 'true' || needs.gpu-macos-arm64.outputs.reused_run != '' || needs.gpu-macos-arm64.outputs.unaffected == 'true' || needs.gpu-macos-arm64.outputs.cheap == 'true' || needs.gpu-macos-arm64.outputs.sterile_in_proof_vm == 'true') && '["ubuntu-24.04"]') || (contains(vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON, 'vellum-build-macos') && vars.VELLUM_LOCAL_MACOS_STERILE_RUNS_ON_JSON) || (github.event_name == 'merge_group' && contains(vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON, 'vellum-build-macos') && vars.VELLUM_LOCAL_MACOS_MERGE_GROUP_RUNS_ON_JSON) || vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
+    runs-on: ${{ fromJSON(((needs.gpu-macos-arm64.outputs.reused_run != '' || needs.gpu-macos-arm64.outputs.unaffected == 'true' || needs.gpu-macos-arm64.outputs.cheap == 'true' || needs.gpu-macos-arm64.outputs.sterile_in_proof_vm == 'true') && '["ubuntu-24.04"]') || (contains(vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON, 'vellum-build-macos') && vars.VELLUM_LOCAL_MACOS_STERILE_RUNS_ON_JSON) || (github.event_name == 'merge_group' && contains(vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON, 'vellum-build-macos') && vars.VELLUM_LOCAL_MACOS_MERGE_GROUP_RUNS_ON_JSON) || vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
     env:
       VELLUM_RELEASE_ARCHIVE: ${{ needs.gpu-macos-arm64.outputs.release_archive }}
     steps:
-      - name: Refuse a failed Mac routing decision
-        if: needs.gpu-macos-arm64.outputs.mac_decision_failed == 'true'
-        run: exit 1
-
       - name: Report the reused sterile-consumer proof
         if: needs.gpu-macos-arm64.outputs.reused_run != ''
         shell: bash
@@ -2954,7 +2784,7 @@ jobs:
 
       - name: Report the cheap pull-request lane
         if: needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap == 'true'
-        run: echo "::notice::gpu-macos-arm64 ${{ needs.gpu-macos-arm64.outputs.no_mac == 'true' && 'left its Mac proof to the queue' || 'ran the cheap pull-request lane' }}; the merge group runs the sterile-consumer journey on the merged tree"
+        run: echo "::notice::gpu-macos-arm64 ran the cheap pull-request lane; the merge group runs the sterile-consumer journey on the merged tree"
 
       # gpu-macos-arm64 ran the journey in its own VM, behind the quarantine
       # scripts/sterile_proof_vm.py builds, and it passed. Hold its evidence to
@@ -3128,7 +2958,7 @@ jobs:
             --json > "$RUNNER_TEMP/sdk-installed-validation.stdout.json"
 
       - name: Retain the source-free journey evidence
-        if: always() && needs.gpu-macos-arm64.outputs.mac_decision_failed != 'true' && needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == '' && needs.gpu-macos-arm64.outputs.sterile_in_proof_vm != 'true'
+        if: always() && needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == '' && needs.gpu-macos-arm64.outputs.sterile_in_proof_vm != 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-sterile-consumer-evidence
@@ -3152,7 +2982,7 @@ jobs:
         id: compare
         # Recording a pair must never turn the required sterile check red.
         continue-on-error: true
-        if: always() && needs.gpu-macos-arm64.outputs.mac_decision_failed != 'true' && needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == '' && needs.gpu-macos-arm64.outputs.sterile_in_proof_vm != 'true' && needs.gpu-macos-arm64.outputs.sterile_vm_mode != ''
+        if: always() && needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == '' && needs.gpu-macos-arm64.outputs.sterile_in_proof_vm != 'true' && needs.gpu-macos-arm64.outputs.sterile_vm_mode != ''
         shell: bash
         env:
           MODE: ${{ needs.gpu-macos-arm64.outputs.sterile_vm_mode }}
@@ -3184,7 +3014,7 @@ jobs:
           fi
 
       - name: Retain the journey pair record
-        if: always() && needs.gpu-macos-arm64.outputs.mac_decision_failed != 'true' && needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == '' && needs.gpu-macos-arm64.outputs.sterile_in_proof_vm != 'true' && steps.compare.outcome == 'success'
+        if: always() && needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == '' && needs.gpu-macos-arm64.outputs.sterile_in_proof_vm != 'true' && steps.compare.outcome == 'success'
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:

@@ -14,8 +14,6 @@ It prints one workflow run ID, and exits 0, only when every one of these holds:
   pull request's head.
 * A completed, successful ``pull_request`` run of this same workflow file, on
   that head, from this repository (never a fork), exists.
-* No newer run of this repository's own on that head failed, was cancelled,
-  is still going, or left its Mac proof to the queue.
 * In that run's latest attempt both proof jobs concluded ``success`` (not
   ``skipped``).
 * That attempt uploaded the tree receipt, and the receipt names this exact
@@ -160,7 +158,7 @@ def started_at(value: Any) -> datetime:
 
 def check_run(
     run: dict[str, Any], *, repository: str, head_sha: str, tree: str,
-    api: Api, download: Download, age: timedelta,
+    api: Api, download: Download, now: Clock,
 ) -> int:
     run_id = run.get("id")
     attempt = run.get("run_attempt")
@@ -168,6 +166,10 @@ def check_run(
         raise decline("invalid_run_id", "run has an invalid ID", candidate=run_id if type(run_id) is int else None)
     if not positive_int(attempt):
         raise decline("invalid_attempt", f"run {run_id} has an invalid attempt", candidate=run_id)
+    try:
+        age = now() - started_at(run.get("run_started_at"))
+    except Decline as reason:
+        raise decline(reason.code, reason.detail, candidate=run_id) from reason
     if not timedelta(0) <= age <= MAX_AGE:
         raise decline("age_out_of_range", f"run {run_id} started {age} ago, outside {MAX_AGE}", candidate=run_id)
     if run.get("event") != "pull_request":
@@ -204,10 +206,6 @@ def check_run(
                 f"run {run_id} {name} is {job.get('conclusion')} "
                 f"in attempt {job.get('run_attempt')}", candidate=run_id,
             )
-
-        if any(step.get("name") == "Report deferred Mac proof" and step.get("conclusion") == "success"
-               for step in job.get("steps") or []):
-            raise decline("pr_mac_deferred", f"run {run_id} deferred Mac proof to the queue", candidate=run_id)
 
     listing = guarded("list_artifacts", run_id, lambda: api(
         f"repos/{repository}/actions/runs/{run_id}/artifacts"
@@ -256,19 +254,19 @@ def check_run(
     raise decline("receipt_missing", f"run {run_id} attempt {attempt} uploaded no tree receipt", candidate=run_id)
 
 
-def head_runs(api: Api, repository: str, head_sha: str) -> list[dict[str, Any]]:
-    # Runs of every outcome, because a newer failure must stop reuse of an older
-    # success. Every page is read, so a fork's runs cannot hide the real one.
+def successful_runs(api: Api, repository: str, head_sha: str) -> list[dict[str, Any]]:
+    # Only successful runs can qualify, and every page is read, so other runs
+    # on the same head (a fork's, a failed attempt) cannot hide the real one.
     runs: list[dict[str, Any]] = []
     for page in range(1, 11):
         response = guarded("list_runs", None, lambda: api(
             f"repos/{repository}/actions/workflows/gpu-macos.yml/runs"
-            f"?event=pull_request&head_sha={head_sha}"
+            f"?event=pull_request&status=success&head_sha={head_sha}"
             f"&per_page=100&page={page}"
         ))
 
         def read_page() -> list[dict[str, Any]]:
-            found = response["workflow_runs"]
+            found = response.get("workflow_runs", [])
             if not all(isinstance(run, dict) for run in found):
                 raise TypeError("workflow run entry is not an object")
             return found
@@ -276,9 +274,6 @@ def head_runs(api: Api, repository: str, head_sha: str) -> list[dict[str, Any]]:
         batch = guarded("list_runs", None, read_page, code="api_shape")
         runs.extend(batch)
         if len(batch) < 100:
-            # A run that moved between pages must not go missing unnoticed.
-            if len({run.get("id") for run in runs}) != response.get("total_count"):
-                raise decline("incomplete_listing", f"GitHub did not list every run on {head_sha}")
             return runs
     raise decline("too_many_candidates", f"more than 1000 runs on {head_sha}")
 
@@ -296,7 +291,7 @@ def select(
     on_reason: Callable[[dict[str, Any]], None] | None = None,
 ) -> int:
     try:
-        runs = head_runs(api, repository, head_sha)
+        runs = successful_runs(api, repository, head_sha)
     except OperationFailed as failure:
         if on_reason:
             on_reason(decline_record(failure.candidate, failure.code, failure.operation))
@@ -312,43 +307,24 @@ def select(
         if on_reason:
             on_reason(decline_record(None, reason.code))
         raise reason
-    # A rerun keeps its ID. Compare the start of each run's latest attempt.
-    dated_runs = []
-    for run in runs:
-        try:
-            started = started_at(run.get("run_started_at"))
-        except (Decline, ValueError) as error:
-            candidate = run.get("id")
-            if not positive_int(candidate):
-                candidate = None
-            if on_reason:
-                on_reason(decline_record(candidate, "invalid_start_time"))
-            raise decline("invalid_start_time", str(error), candidate=candidate) from error
-        dated_runs.append((started, run))
-
-    checked_at = now()
-    accepted: tuple[datetime, int] | None = None
-    for started, run in sorted(dated_runs, key=lambda item: item[0], reverse=True):
-        # GitHub reports seconds. A deferred attempt in the same second
-        # must also block reuse.
-        if accepted is not None and started < accepted[0]:
-            break
+    # Newest first: a later attempt or push of the same head is the one that
+    # describes the current merge ref.
+    for run in sorted(
+        runs, key=lambda value: value.get("id") if positive_int(value.get("id")) else 0,
+        reverse=True,
+    ):
         try:
             run_id = check_run(
                 run, repository=repository, head_sha=head_sha, tree=tree,
-                api=api, download=download, age=checked_at - started,
+                api=api, download=download, now=now,
             )
-            if accepted is None:
-                accepted = started, run_id
+            if on_reason:
+                on_reason({"candidate": run_id, "decision": "accept", "reason_code": "reused"})
+            return run_id
         except Decline as reason:
             reasons.append(str(reason))
             if on_reason:
                 on_reason(decline_record(reason.candidate, reason.code, reason.operation))
-            if (run.get("head_repository") or {}).get("full_name") in (repository, None, ""):
-                # Our newest run (one that names no repository may be ours) is
-                # never passed over for an older success.
-                accepted = None
-                break
         except OperationFailed as failure:
             # Same outcome as any other unexpected error (the whole selection
             # ends and the caller runs the full proof); the record only keeps
@@ -357,11 +333,6 @@ def select(
                 on_reason(decline_record(failure.candidate, failure.code, failure.operation))
             failure.recorded = True
             raise
-    if accepted is not None:
-        run_id = accepted[1]
-        if on_reason:
-            on_reason({"candidate": run_id, "decision": "accept", "reason_code": "reused"})
-        return run_id
     raise decline("no_reusable_proof", "; ".join(reasons) or f"no pull_request run on {head_sha}")
 
 

@@ -882,8 +882,7 @@ def collect_candidates(api: Api, wanted: set[Signature], scope: Scope, now: dt.d
                 continue
             job = proof_job(api, run.get("id"))
             if (job is None or step_conclusion(job, FULL_SUITE_STEP) != "failure"
-                    or step_conclusion(job, CHEAP_STEP) not in ("skipped", None)
-                    or step_conclusion(job, "Report deferred Mac proof") == "success"):
+                    or step_conclusion(job, CHEAP_STEP) not in ("skipped", None)):
                 continue
             log = api.suite_log(job, "failure")
             if log is None:
