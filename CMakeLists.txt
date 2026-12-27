@@ -75,6 +75,10 @@ if(VELLUM_ENABLE_ADDRESS_SANITIZER)
     add_link_options(-fsanitize=address)
 endif()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    include(cmake/VellumElfUniqueSymbols.cmake)
+endif()
+
 # The minimum macOS every Vellum binary declares. It is 13.3, not the 13.0 the
 # locked Dawn archive's objects need, because the mirrored runtime formats
 # floating-point values with std::format, and libc++.dylib exports the
@@ -1108,6 +1112,10 @@ if(BUILD_TESTING)
     add_test(NAME vellum-notices-manifest
         COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_build_notices_manifest.py")
     set_tests_properties(vellum-notices-manifest PROPERTIES LABELS "pr-fast")
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND VELLUM_BUILD_TESTS)
+    vellum_test_elf_unique_symbols()
 endif()
 
 # Every test carries one of the pr-fast, gpu or slow class labels.
