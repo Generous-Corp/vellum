@@ -370,6 +370,24 @@ FRAMEWORK_TEST(a_frame_whose_submission_dawn_rejects_is_failed_and_the_device_is
     CHECK(static_cast<wgpu::Device*>(gpu->dawn_device_handle())->Get() == device.Get());
 }
 
+// A surface that is not Dawn's own has no way to give a drawable back, but it must
+// not present the drawable of a frame that failed.
+FRAMEWORK_TEST(a_failed_frame_is_not_presented_on_another_kind_of_surface) {
+    using vellum::render::FrameOutcome;
+    auto gpu = GpuSurface::create_dawn();
+    REQUIRE(gpu && gpu->initialize({.width = 64, .height = 64}));
+    TextureDrawableGpu other(*gpu);
+    auto drawable = make_drawable_texture(*gpu, 64, 64);
+    other.set_drawable(&drawable);
+    auto skia = SkiaSurface::create(other, {.width = 64, .height = 64});
+    REQUIRE(skia && skia->is_available());
+
+    CHECK(skia->present_frame(other, FrameOutcome::failed) == FrameOutcome::failed);
+    CHECK(other.presents == 0);
+    CHECK(skia->present_frame(other, FrameOutcome::presented) == FrameOutcome::presented);
+    CHECK(other.presents == 1);
+}
+
 // Dawn drops the uploads of a rejected submission too. What the frame drew for the
 // first time must be uploaded again, or every later frame lacks it.
 void next_frame_is_complete_after_a_dropped_one(bool read_during_the_frame) {

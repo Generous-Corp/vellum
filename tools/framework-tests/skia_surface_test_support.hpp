@@ -58,7 +58,7 @@ class TextureDrawableGpu final : public gpu_runtime::GpuSurface {
     bool initialize(const Config&) override { return inner_.is_initialized(); }
     void resize(uint32_t w, uint32_t h) override { inner_.resize(w, h); }
     bool begin_frame() override { return inner_.begin_frame(); }
-    void end_frame() override { inner_.end_frame(); }
+    void end_frame() override { ++presents; inner_.end_frame(); }
     bool is_initialized() const override { return inner_.is_initialized(); }
     bool has_surface() const override { return true; }
     uint32_t width() const override { return inner_.width(); }
@@ -68,6 +68,8 @@ class TextureDrawableGpu final : public gpu_runtime::GpuSurface {
     void* dawn_instance_handle() const override { return inner_.dawn_instance_handle(); }
     void* current_texture_handle() const override { return drawable_; }
     AdapterInfo adapter_info() const override { return inner_.adapter_info(); }
+
+    int presents = 0;
 
   private:
     gpu_runtime::GpuSurface& inner_;

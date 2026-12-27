@@ -1238,6 +1238,60 @@ else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES webgpu_multi_draw_test.cpp)
 endif()
 
+# The framework's own Dawn surface, which Windows and Linux ship. On macOS the
+# mirror uses gpu-runtime's surface instead, so the test compiles the
+# framework's sources itself, with its own Dawn, and never loads the provider.
+# Elsewhere it uses the mirrored libraries and SkiaSurface on top.
+if(TARGET VellumGpuRuntime::Dawn AND
+   (CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR WIN32))
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        set(_vellum_render_src "${PROJECT_SOURCE_DIR}/framework/core/render/src")
+        add_executable(vellum-framework-dawn-surface-errors-test
+            dawn_surface_errors_test.cpp
+            "${_vellum_render_src}/gpu_surface_dawn.cpp"
+            "${_vellum_render_src}/gpu_diagnostics.cpp"
+            "${_vellum_render_src}/gpu_proc_installer.cpp"
+            "${_vellum_render_src}/gpu_proc_installer_native.cpp"
+            "${_vellum_render_src}/gpu_startup_report.cpp")
+        set_source_files_properties(dawn_surface_errors_test.cpp PROPERTIES
+            LANGUAGE OBJCXX COMPILE_OPTIONS "-fobjc-arc")
+        target_include_directories(vellum-framework-dawn-surface-errors-test PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}" ${_vellum_framework_test_includes})
+        target_compile_definitions(vellum-framework-dawn-surface-errors-test PRIVATE
+            VELLUM_GPU_RUNTIME=0 VELLUM_HAS_DAWN=1)
+        # Not the diagnostics, which would then need Skia's log handler.
+        set_source_files_properties("${_vellum_render_src}/gpu_surface_dawn.cpp"
+            PROPERTIES COMPILE_DEFINITIONS VELLUM_HAS_SKIA=1)
+        target_link_libraries(vellum-framework-dawn-surface-errors-test PRIVATE
+            VellumGpuRuntime::Dawn "-framework QuartzCore")
+        set_target_properties(vellum-framework-dawn-surface-errors-test PROPERTIES
+            CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON
+            OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED ON
+            MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
+        if(TARGET vellum-tracing)
+            target_link_libraries(vellum-framework-dawn-surface-errors-test PRIVATE vellum-tracing)
+        endif()
+        add_test(NAME vellum.framework.dawn-surface-errors
+            COMMAND vellum-framework-dawn-surface-errors-test)
+        set_tests_properties(vellum.framework.dawn-surface-errors PROPERTIES LABELS framework)
+        set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES dawn_surface_errors_test.cpp)
+    else()
+        vellum_add_framework_test(dawn-surface-errors
+            SOURCES dawn_surface_errors_test.cpp
+            UNITS Vellum::MirrorRender_2d Vellum::DawnHeaders)
+        target_compile_definitions(vellum-framework-dawn-surface-errors-test PRIVATE
+            VELLUM_TEST_SKIA_SURFACE=1)
+    endif()
+    if(VELLUM_REQUIRE_GPU)
+        target_compile_definitions(vellum-framework-dawn-surface-errors-test PRIVATE
+            VELLUM_REQUIRE_GPU_DEVICE=1)
+    else()
+        set_tests_properties(vellum.framework.dawn-surface-errors PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
+else()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES dawn_surface_errors_test.cpp)
+endif()
+
 # The frame-level render pass manager is header-only; any render unit gives the
 # test the include root.
 vellum_add_framework_test(render-pass

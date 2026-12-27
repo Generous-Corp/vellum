@@ -48,8 +48,6 @@
 namespace vellum::render {
 
 #if SK_MILESTONE >= 160
-// Defined with the framework's own surface, in gpu_surface_dawn.cpp.
-std::uint64_t rejected_gpu_work(const GpuSurface& surface);
 using gpu_runtime::detail::dawn_surface_rejected;
 #endif
 

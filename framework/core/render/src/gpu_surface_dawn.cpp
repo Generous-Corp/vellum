@@ -2,6 +2,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <memory>
 #include <vellum/render/gpu_render_time.hpp>
 #include <vellum/render/gpu_startup_report.hpp>
 #include <vellum/render/gpu_surface.hpp>
@@ -40,12 +41,12 @@ namespace vellum::render {
 
 namespace {
 
-// Rejections and log throttling belong to the device that reports them.
+// What one device has reported. A caller can keep the device after its surface
+// is gone, so this belongs to the device: its loss callback holds a reference.
 struct DeviceErrors {
     std::atomic<std::uint64_t> rejected{0};
     gpu_runtime::detail::LogLimiter limiter;
 };
-
 
 double elapsed_ms(std::chrono::steady_clock::time_point since) {
     return std::chrono::duration<double, std::milli>(
@@ -329,9 +330,20 @@ public:
             device_desc.nextInChain = &toggles_desc;
         }
 
+        // Dawn retires the uncaptured-error callback before it releases the loss
+        // callback, so the state this one holds outlives every error report.
+        errors_ = std::make_shared<DeviceErrors>();
+        device_desc.SetDeviceLostCallback(
+            wgpu::CallbackMode::AllowSpontaneous,
+            [errors = errors_](const wgpu::Device&, wgpu::DeviceLostReason reason,
+                               wgpu::StringView message) {
+                if (reason == wgpu::DeviceLostReason::Unknown)
+                    runtime::log_error("GpuSurface: the GPU device was lost: {}",
+                                       dawn_string_view_to_string(message));
+            });
         device_desc.SetUncapturedErrorCallback(
             [](const wgpu::Device&, wgpu::ErrorType type, wgpu::StringView message,
-               DawnGpuSurface* self) {
+               DeviceErrors* errors) {
                 std::string msg(message.data, message.length);
                 // These two are benign ONLY on the iOS Simulator, where Skia
                 // Graphite's firstInstance>0 instanced draws validate as a
@@ -349,18 +361,17 @@ public:
                     return;
                 }
 #endif
-                auto& errors = self->errors_;
                 if (type == wgpu::ErrorType::Validation || type == wgpu::ErrorType::Internal)
-                    errors.rejected.fetch_add(1, std::memory_order_release);
+                    errors->rejected.fetch_add(1, std::memory_order_release);
                 emit_gpu_diagnostic(GpuDiagnosticSeverity::error, "dawn.uncaptured_error", msg);
-                const auto line = errors.limiter.admit(std::chrono::steady_clock::now());
+                const auto line = errors->limiter.admit(std::chrono::steady_clock::now());
                 if (!line.write) return;
                 if (line.dropped != 0)
                     runtime::log_error("GpuSurface: {} more WebGPU errors were not logged",
                                        line.dropped);
                 runtime::log_error("GpuSurface: WebGPU {} error: {}",
                                    gpu_runtime::detail::dawn_error_name(type), msg);
-            }, this);
+            }, errors_.get());
 
         adapter_.RequestDevice(
             &device_desc,
@@ -414,7 +425,9 @@ public:
     }
 
     StartupTimings startup_timings() const override { return timings_; }
-    std::uint64_t rejected_errors() const { return errors_.rejected.load(std::memory_order_acquire); }
+    std::uint64_t rejected_errors() const {
+        return errors_ ? errors_->rejected.load(std::memory_order_acquire) : 0;
+    }
 
     // Only records the size. Live resize delivers several events per frame,
     // and configuring here rebuilt the swapchain for each of them although
@@ -754,11 +767,9 @@ public:
     SwapchainStats swapchain_stats_{};
     bool initialized_ = false;
     StartupTimings timings_{};
-    DeviceErrors errors_;
+    std::shared_ptr<DeviceErrors> errors_;
 };
 
-// Read by SkiaSurface around each submission. Errors on another device do not
-// change this surface's rejection count.
 std::uint64_t rejected_gpu_work(const GpuSurface& surface) {
     const auto* dawn = dynamic_cast<const DawnGpuSurface*>(&surface);
     return dawn ? dawn->rejected_errors() : 0;
