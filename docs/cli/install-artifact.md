@@ -376,6 +376,9 @@ and on dispatch, compares the archives and retains separate per-ABI evidence.
 Releases carry no Android or iOS SDK yet. These archives do not prove
 installed consumption, lifecycle, input or Vulkan readback on a device.
 
+An Android SDK carries no emoji font of its own and draws color emoji with the
+device's font. A device with no system emoji font shows no color emoji.
+
 SDL is not a supported Android host. The SDK's libraries export no
 `JNI_OnLoad`, so an app's own hook is the only one that runs, and SDL cannot
 start without the one it defines. Drive the view from an Android `Surface`
