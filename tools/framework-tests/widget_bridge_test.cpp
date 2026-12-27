@@ -343,7 +343,9 @@ FRAMEWORK_TEST(script_creates_a_label_and_sets_its_text) {
 
 // The bridge uses its default color, white, for a color it cannot read.
 FRAMEWORK_TEST(malformed_script_colors_use_the_default) {
-    for (const char* color : {"#zzzzzz", "#zzz", "#112233zz", "#-1-1-1", "#+1+1+1ff", "rgb(x,0,0)", "rgb(1,,3)",
+    for (const char* color : {"#zzzzzz", "#zzz", "#112233zz", "#-1-1-1", "#+1+1+1ff", "#ff0000-", "#ff0000ff0",
+                              "rgb(x,0,0)", "rgb(1,,3)", "rgb(0,255,inf)", "rgb(255px,0,0)",
+                              "rgb(255,0)", "rgb(255,0,0,)", "rgb(255,0,0,1,1)", "rgb(0xff,0,0)",
                               "hsl(x,100%,50%)", "hsl(0,,50%)"}) {
         Harness h;
         bool threw = false;
@@ -367,7 +369,7 @@ FRAMEWORK_TEST(malformed_script_colors_use_the_default) {
 }
 
 FRAMEWORK_TEST(gradient_colors_use_the_default_for_malformed_hex) {
-    for (const char* color : {"#-1-1-1", "#+1+1+1ff", "#1122zz", "#zzz"}) {
+    for (const char* color : {"#-1-1-1", "#+1+1+1ff", "#1122zz", "#zzz", "#ff0000-", "#ff0000ff0"}) {
         const auto parsed = view::parse_css_color(color);
         CHECK(parsed.r == 1.0f && parsed.g == 1.0f && parsed.b == 1.0f && parsed.a == 1.0f);
     }

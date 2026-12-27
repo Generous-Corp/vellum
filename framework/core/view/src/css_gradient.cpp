@@ -5,7 +5,6 @@
 #include <cctype>
 #include <optional>
 #include <sstream>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -173,25 +172,17 @@ canvas::Color parse_css_color(const std::string& str) {
     if (str == "transparent") return canvas::Color::rgba(0.0f, 0.0f, 0.0f, 0.0f);
 
     if (str[0] == '#') {
+        if (!css_color_syntax_supported(str)) return c;
         const auto channel = [](const std::string& hex) {
-            // std::stoul also accepts a sign and leading spaces.
-            if (!std::isxdigit(static_cast<unsigned char>(hex[0])) ||
-                !std::isxdigit(static_cast<unsigned char>(hex[1])))
-                throw std::invalid_argument("not a hex digit");
             return static_cast<float>(std::stoul(hex, nullptr, 16)) / 255.0f;
         };
-        try {
-            if (str.size() == 4) { // #RGB -> #RRGGBB
-                return canvas::Color::rgba(channel(std::string(2, str[1])), channel(std::string(2, str[2])),
-                                           channel(std::string(2, str[3])), 1.0f);
-            }
-            if (str.size() >= 7) {
-                return canvas::Color::rgba(channel(str.substr(1, 2)), channel(str.substr(3, 2)),
-                                           channel(str.substr(5, 2)),
-                                           str.size() >= 9 ? channel(str.substr(7, 2)) : 1.0f);
-            }
-        } catch (...) {}
-        return c;
+        if (str.size() == 4) {
+            return canvas::Color::rgba(channel(std::string(2, str[1])), channel(std::string(2, str[2])),
+                                       channel(std::string(2, str[3])), 1.0f);
+        }
+        return canvas::Color::rgba(channel(str.substr(1, 2)), channel(str.substr(3, 2)),
+                                   channel(str.substr(5, 2)),
+                                   str.size() == 9 ? channel(str.substr(7, 2)) : 1.0f);
     }
 
     if (str.substr(0, 4) == "rgb(" || str.substr(0, 5) == "rgba(") {

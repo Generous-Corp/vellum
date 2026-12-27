@@ -263,10 +263,9 @@ FRAMEWORK_TEST(a_gradient_stroked_svg_path_paints_the_gradient_not_the_solid) {
 // A malformed number in a filter or mask gives the parser's fallback: a black
 // shadow, or no mask.
 FRAMEWORK_TEST(malformed_filter_and_mask_numbers_use_the_fallback) {
-    for (const char* color :
-         {"rgb(x,0,0)", "rgb(255,,0)", "rgb(nan,0,0)", "hsl(x,100%,50%)", "hsl(0,,50%)", "hsl(0,%,50%)", "#-1-1-1"}) {
+    const auto sample_shadow = [](const char* color) {
         const std::string filter = std::string("drop-shadow(16px 0px 0px ") + color + ")";
-        const auto shadow = render_and_sample(
+        return render_and_sample(
             48, 48,
             [&](Canvas& c) {
                 c.set_fill_color(rgb(1, 1, 1));
@@ -276,9 +275,25 @@ FRAMEWORK_TEST(malformed_filter_and_mask_numbers_use_the_fallback) {
                 c.fill_rect(8, 8, 16, 16);
             },
             32, 16);
+    };
+    for (const char* color : {"rgb(x,0,0)", "rgb(255,,0)", "rgb(0,255,inf)", "rgb(255px,0,0)",
+                              "rgb(255,0)", "rgb(255,0,0,)", "rgb(255,0,0,1,1)", "rgb(0xff,0,0)",
+                              "hsl(x,100%,50%)", "hsl(0,,50%)", "hsl(0,%,50%)",
+                              "#-1-1-1", "#ff0000-", "#ff0000ff0"}) {
+        const auto shadow = sample_shadow(color);
         if (shadow.r > 0.1f || shadow.g > 0.1f || shadow.b > 0.1f)
             std::fprintf(stderr, "  %s: %.2f %.2f %.2f\n", color, shadow.r, shadow.g, shadow.b);
         CHECK(shadow.r < 0.1f && shadow.g < 0.1f && shadow.b < 0.1f);
+    }
+
+    const auto clamped_shadow = sample_shadow("hsla(0deg, 200%, 50%, 2)");
+    CHECK(clamped_shadow.r > 0.9f && clamped_shadow.g < 0.1f && clamped_shadow.b < 0.1f);
+    const auto clamped_lightness = sample_shadow("hsl(0, 100%, -50%)");
+    CHECK(clamped_lightness.r < 0.1f && clamped_lightness.g < 0.1f && clamped_lightness.b < 0.1f);
+    // Both names take three or four components.
+    for (const char* color : {"rgb(100%, 0%, 0% )", "rgba(255,0,0)", "rgb(255,0,0,1)", "rgba(255,0,0,100%)"}) {
+        const auto red = sample_shadow(color);
+        CHECK(red.r > 0.9f && red.g < 0.1f && red.b < 0.1f);
     }
 
     // The control masks away the sampled pixel, so a painted one means no mask.
@@ -297,6 +312,15 @@ FRAMEWORK_TEST(malformed_filter_and_mask_numbers_use_the_fallback) {
     CHECK(masked("linear-gradient(90deg, rgba(.,0,0,0), rgba(0,0,0,0))").g > 0.9f);
     CHECK(masked("linear-gradient(90deg, rgba(0,0,0,-), rgba(0,0,0,0))").g > 0.9f);
     CHECK(masked("linear-gradient(-deg, rgba(0,0,0,0), rgba(0,0,0,0))").g > 0.9f);
+    CHECK(masked("linear-gradient(90.0.0deg, transparent, transparent)").g > 0.9f);
+    CHECK(masked("linear-gradient(90degtransparent, transparent)").g > 0.9f);
+    CHECK(masked("linear-gradient(90deg, rgba(0%0,0,0), transparent)").g > 0.9f);
+    CHECK(masked("linear-gradient(90deg, rgba(0,0,0,0.0.0), transparent)").g > 0.9f);
+    CHECK(masked("linear-gradient(90deg, rgba(0,0,0,0px), transparent)").g > 0.9f);
+    CHECK(masked("linear-gradient(90deg, rgba(0,0,0,0,0), transparent)").g > 0.9f);
+    CHECK(masked("linear-gradient(90deg, rgb(0,0,0,0), rgb(0,0,0,0))").g < 0.1f);
+    CHECK(masked("linear-gradient(90deg, rgba(0,0,0,2), rgba(0,0,0,2))").g > 0.9f);
+    CHECK(masked("linear-gradient(90deg, rgba(100000000000000000000000000000000000000%,0,0,0), transparent)").g < 0.1f);
 }
 
 } // namespace
