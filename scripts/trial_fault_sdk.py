@@ -38,7 +38,7 @@ def main() -> int:
         cli = payload / "vellum_cli.py"
         text = cli.read_text()
         assert text.count(ANCHOR) == 1
-        cli.write_text(text.replace(ANCHOR, ANCHOR + f"\nimport os\nif not {present}:\n"
+        cli.write_text(text.replace(ANCHOR, ANCHOR + f"\nimport os\nif not ({present}):\n"
                                     f"    raise SystemExit('TRIAL-FAULT {name}')\n"))
         metadata = json.loads((payload / "metadata.json").read_text())
         (row,) = [row for row in metadata["files"] if row["path"] == "vellum_cli.py"]
