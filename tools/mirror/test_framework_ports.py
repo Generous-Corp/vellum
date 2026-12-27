@@ -726,7 +726,7 @@ class PlatformScopeTest(unittest.TestCase):
         by_path = {row["framework_path"]: row for row in rows}
         source = by_path["framework/core/platform/src/main_thread_win32.cpp"]
         header = by_path["framework/core/platform/src/main_thread_win32.hpp"]
-        self.assertEqual(source["platforms"], ["windows-x64"])
+        self.assertEqual(source["platforms"], ["windows-arm64", "windows-x64"])
         self.assertEqual(source["origin"], "native")
         self.assertEqual(source["pulp_commits"], [])
         self.assertIsNone(source["pulp_path"])
@@ -807,7 +807,7 @@ class PlatformScopeTest(unittest.TestCase):
         scopes, errors = fp.scopes(HERE.parents[1], set())
         self.assertEqual(errors, [])
         self.assertEqual(scopes.get("framework/core/platform/src/main_thread.cpp"),
-                         frozenset({"macos-arm64", "linux-arm64", "linux-x64", "windows-x64"}) | IOS | ANDROID)
+                         frozenset({"macos-arm64", "linux-arm64", "linux-x64", "windows-arm64", "windows-x64"}) | IOS | ANDROID)
 
     def test_main_thread_dependent_sources_include_linux_arm64_and_windows_x64(self) -> None:
         # These sources are compiled by the platform records for all three
@@ -817,16 +817,16 @@ class PlatformScopeTest(unittest.TestCase):
         for name in ("file_drag.cpp", "file_drag_stub.cpp", "popup_window_stub.cpp"):
             with self.subTest(name=name):
                 self.assertEqual(scopes.get(f"framework/core/platform/src/{name}"),
-                                 frozenset({"macos-arm64", "linux-arm64", "linux-x64", "windows-x64"}) | IOS | ANDROID)
+                                 frozenset({"macos-arm64", "linux-arm64", "linux-x64", "windows-arm64", "windows-x64"}) | IOS | ANDROID)
 
     def test_platform_extensions_preserve_prior_scope_rows(self) -> None:
         rows, errors = fp.load(HERE.parents[1])
         self.assertEqual(errors, [])
         prior_scopes = {
-            "file_drag.cpp": {"macos-arm64", "linux-x64", "windows-x64"},
-            "file_drag_stub.cpp": {"macos-arm64", "linux-x64", "windows-x64"},
-            "main_thread.cpp": {"macos-arm64", "linux-x64", "windows-x64"},
-            "popup_window_stub.cpp": {"macos-arm64", "linux-x64", "windows-x64"},
+            "file_drag.cpp": {"macos-arm64", "linux-arm64", "linux-x64", "windows-x64"},
+            "file_drag_stub.cpp": {"macos-arm64", "linux-arm64", "linux-x64", "windows-x64"},
+            "main_thread.cpp": {"macos-arm64", "linux-arm64", "linux-x64", "windows-x64"},
+            "popup_window_stub.cpp": {"macos-arm64", "linux-arm64", "linux-x64", "windows-x64"},
         }
         for name, prior_scope in prior_scopes.items():
             with self.subTest(name=name):
