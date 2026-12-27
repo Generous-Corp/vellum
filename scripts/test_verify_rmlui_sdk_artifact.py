@@ -22,6 +22,8 @@ import tarfile
 import tempfile
 import threading
 import unittest
+import subprocess
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -66,7 +68,7 @@ class RmlUiSdkArtifactTest(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
 
-    def archive(self, *, version: str = VERSION, metadata_edit=None) -> Path:
+    def archive(self, *, version: str = VERSION, target: str = "darwin-arm64", metadata_edit=None) -> Path:
         metadata = {
             "schema": builder.METADATA_SCHEMA,
             "name": "vellum-rmlui-sdk",
@@ -81,7 +83,7 @@ class RmlUiSdkArtifactTest(unittest.TestCase):
         if metadata_edit:
             metadata_edit(metadata)
         (self.payload / builder.METADATA_NAME).write_text(json.dumps(metadata), encoding="utf-8")
-        output = self.root / "out" / builder.archive_name(version, "darwin-arm64")
+        output = self.root / "out" / builder.archive_name(version, target)
         write_archive(self.payload, output)
         (self.payload / builder.METADATA_NAME).unlink()
         return output
@@ -95,6 +97,33 @@ class RmlUiSdkArtifactTest(unittest.TestCase):
         result = verifier.verify(self.archive())
         self.assertEqual(result["version"], VERSION)
         self.assertEqual(result["files"], len(builder.required_files()) + 2)
+
+    def test_an_intel_archive_verifies_and_one_of_the_other_architecture_does_not(self) -> None:
+        archive = self.archive(target="darwin-x64", metadata_edit=lambda m: m.update(target="darwin-x64"))
+        self.assertEqual(verifier.verify(archive)["target"], "darwin-x64")
+        self.assert_refused(self.archive(target="darwin-x64"), "version or target differs from the archive name")
+        self.assert_refused(self.archive(target="linux-x64"), "not an RmlUi SDK archive name")
+
+    def test_universal_record_must_match_the_archive(self) -> None:
+        archive = self.archive(target="darwin-universal", metadata_edit=lambda m: m.update(target="darwin-universal"))
+        self.assertEqual(verifier.verify(archive)["target"], "darwin-universal")
+        self.assert_refused(self.archive(target="darwin-universal"), "version or target differs")
+
+    def test_universal_verification_requires_both_library_slices(self) -> None:
+        archive = self.archive(target="darwin-universal", metadata_edit=lambda m: m.update(target="darwin-universal"))
+        for arches in ("arm64 x86_64", "arm64", "x86_64"):
+            with self.subTest(arches=arches), mock.patch.object(subprocess, "run",
+                    return_value=subprocess.CompletedProcess([], 0, arches, "")):
+                if arches == "arm64 x86_64":
+                    verifier.verify(archive, check_architectures=True)
+                else:
+                    with self.assertRaisesRegex(verifier.VerificationError, "not arm64;x86_64"):
+                        verifier.verify(archive, check_architectures=True)
+
+    def test_each_mac_target_is_configured_for_its_own_architecture(self) -> None:
+        for architecture in builder.MACOS_ARCHITECTURES.values():
+            command = builder.configure_command(Path("r"), Path("b"), Path("p"), architecture=architecture)
+            self.assertIn(f"-DCMAKE_OSX_ARCHITECTURES={architecture}", command)
 
     def test_a_vellum_sdk_rmlui_package_file_is_refused(self) -> None:
         self.write("lib/cmake/VellumRmlUi/VellumRmlUiConfig.cmake", b"x\n")
@@ -195,7 +224,13 @@ class RmlUiSdkArtifactTest(unittest.TestCase):
         published.write_bytes(archive.read_bytes())
         (temp / "gpu/darwin-arm64" / archive.name).hardlink_to(published)
         repo = Path(__file__).resolve().parents[1]
-        env = dict(os.environ, RUNNER_TEMP=str(temp), SOURCE_COMMIT="0" * 40,
+        tools = self.root / "bin"
+        tools.mkdir()
+        lipo = tools / "lipo"
+        lipo.write_text('#!/bin/sh\nprintf "%s\\n" "${FAKE_ARCHES:-arm64}"\n')
+        lipo.chmod(0o755)
+        env = dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}",
+                   RUNNER_TEMP=str(temp), SOURCE_COMMIT="0" * 40,
                    RELEASE_PLATFORM="darwin-arm64",
                    RELEASE_VERSION=VERSION, RELEASE_MATRIX=release_matrix("darwin-arm64"),
                    RELEASE_ARCHIVE=f"vellum-sdk-{VERSION}-darwin-arm64.tar.gz")
@@ -204,6 +239,7 @@ class RmlUiSdkArtifactTest(unittest.TestCase):
             return subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=repo,
                                   env={**env, **extra}, capture_output=True, text=True, check=False)
 
+        self.assertNotEqual(run(hold, FAKE_ARCHES="x86_64").returncode, 0)
         done = run(hold)
         self.assertEqual(done.returncode, 0, done.stderr[-2000:])
         record = temp / "trusted-rmlui-sdk-verification.json"

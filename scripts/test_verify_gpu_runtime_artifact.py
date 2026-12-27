@@ -11,11 +11,13 @@ import io
 import json
 import os
 import stat
+import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -39,6 +41,20 @@ VERSION_MEMBER = f"{verifier.PACKAGE_DIR}/VellumGpuRuntimeConfigVersion.cmake"
 # release's, and a later release's, which rewords a comment and a message.
 PINNED_VERSION_FILE = (EXPORTS / "VellumGpuRuntimeConfigVersion.cmake").read_bytes()
 OTHER_CMAKE_VERSION_FILE = (EXPORTS / "VellumGpuRuntimeConfigVersion.other-cmake.cmake").read_bytes()
+
+
+def fat_library(*slices: tuple[int, bytes]) -> bytes:
+    """A Mach-O fat file with the given (CPU type, content) slices."""
+    header = b"\xca\xfe\xba\xbe" + len(slices).to_bytes(4, "big")
+    offset, body = 8 + 20 * len(slices), b""
+    for cpu, content in slices:
+        for value in (cpu, 0, offset + len(body), len(content), 0):
+            header += value.to_bytes(4, "big")
+        body += content
+    return header + body
+
+
+ARM64, X86_64, AR = 0x0100000C, 0x01000007, b"!<arch>\n"
 
 
 class GpuRuntimeArtifactTest(unittest.TestCase):
@@ -112,6 +128,129 @@ class GpuRuntimeArtifactTest(unittest.TestCase):
         self.assertEqual(sorted(builder.expected_files(ROOT)),
                          sorted([*(row["path"] for row in payload_files(self.payload)),
                                  verifier.METADATA_NAME]))
+
+    def test_an_intel_archive_verifies_with_the_lock_s_one_macos_dawn(self) -> None:
+        name = builder.archive_name(VERSION, "darwin-x64")
+        result = verifier.verify(self.archive(name, lambda m: m.update(target="darwin-x64")), None, None)
+        self.assertEqual(result["target"], "darwin-x64")
+
+    def test_universal_archive_identity_and_exact_slices(self) -> None:
+        name = builder.archive_name(VERSION, "darwin-universal")
+
+        def universal(content: bytes) -> Path:
+            for library in builder.LIBRARIES:
+                if library != builder.DAWN_LIBRARY:
+                    (self.payload / library).write_bytes(content)
+            return self.archive(name, lambda m: m.update(target="darwin-universal"))
+
+        for slices in (((ARM64, AR), (X86_64, AR)), ((X86_64, AR), (ARM64, AR))):
+            result = verifier.verify(universal(fat_library(*slices)), None, None)
+            self.assertEqual(result["target"], "darwin-universal")
+        whole = fat_library((ARM64, AR), (X86_64, AR))
+        for content, message in (
+                (AR, "as a static library"),
+                (whole[:20], "does not hold exactly"),
+                (whole[:-1], "in every slice"),
+                (fat_library((ARM64, AR)), "does not hold exactly"),
+                (fat_library((ARM64, AR), (ARM64, AR)), "does not hold exactly"),
+                (fat_library((ARM64, AR), (7, AR)), "does not hold exactly"),
+                (fat_library((ARM64, AR), (X86_64, b"not an archive")), "in every slice")):
+            with self.subTest(content=content):
+                self.assert_refused(universal(content), message)
+        for found in ("arm64 x86_64", "x86_64 arm64", "arm64", "x86_64", "arm64 arm64"):
+            with self.subTest(found=found), mock.patch.object(builder.subprocess, "run",
+                    return_value=subprocess.CompletedProcess([], 0, found, "")):
+                if set(found.split()) == {"arm64", "x86_64"}:
+                    builder.require_architecture(Path("library.a"), "arm64;x86_64")
+                else:
+                    with self.assertRaises(builder.ArtifactError):
+                        builder.require_architecture(Path("library.a"), "arm64;x86_64")
+
+    def test_a_record_of_the_other_architecture_is_refused(self) -> None:
+        self.assert_refused(self.archive(builder.archive_name(VERSION, "darwin-x64")),
+                            "artifact record target differs from the name")
+
+    def test_a_name_for_a_target_without_a_package_is_refused(self) -> None:
+        for target in ("darwin-x86_64", "linux-x64", "darwin-arm64-x64"):
+            with self.subTest(target=target):
+                self.assert_refused(self.archive(builder.archive_name(VERSION, target)), "archive name is not")
+
+    def test_builder_and_verifier_know_the_same_macs(self) -> None:
+        self.assertEqual(builder.MACOS_ARCHITECTURES, verifier.ARCHITECTURES)
+        self.assertEqual(builder.MACOS_LOCK_PLATFORM, verifier.LOCK_PLATFORM)
+        for target, architecture in verifier.ARCHITECTURES.items():
+            self.assertEqual(builder.macos_architecture(target, "gpu-runtime"), architecture)
+            command = builder.configure_command(ROOT, Path("r.zip"), Path("b"), Path("p"), architecture=architecture)
+            self.assertIn(f"-DCMAKE_OSX_ARCHITECTURES={architecture}", command)
+        with self.assertRaisesRegex(builder.ArtifactError, "not linux-x64"):
+            builder.macos_architecture("linux-x64", "gpu-runtime")
+
+    def test_a_one_architecture_package_refuses_a_fat_library(self) -> None:
+        (self.payload / "lib/libgpu-runtime-device.a").write_bytes(
+            fat_library((ARM64, AR), (X86_64, AR)))
+        self.assert_refused(self.archive(), "as a static library")
+
+    def test_a_library_of_another_architecture_stops_the_build(self) -> None:
+        for answer, status, accepted in (("x86_64\n", 0, True), ("arm64\n", 0, False),
+                                         ("x86_64 arm64\n", 0, False), ("", 0, False), ("x86_64\n", 1, False)):
+            completed = subprocess.CompletedProcess([], status, answer, "")
+            with self.subTest(answer=answer, status=status), \
+                    mock.patch.object(builder.subprocess, "run", return_value=completed):
+                if accepted:
+                    builder.require_architecture(Path("lib.a"), "x86_64")
+                else:
+                    with self.assertRaisesRegex(builder.ArtifactError, "not x86_64"):
+                        builder.require_architecture(Path("lib.a"), "x86_64")
+
+    def test_fat_library_normalizes_each_slice_before_reassembly(self) -> None:
+        library = self.root / "fat.a"
+        header = b"object/".ljust(16) + b"123".ljust(12) + b"42".ljust(6) * 2
+        header += b"100755".ljust(8) + b"2".ljust(10) + b"`\n"
+        thin_bytes = b"!<arch>\n" + header + b"xx"
+        library.write_bytes(b"fat input")
+        normalized = []
+        def run(command, *, env):
+            if "-thin" in command:
+                Path(command[-1]).write_bytes(thin_bytes)
+            else:
+                normalized.extend(Path(name).read_bytes() for name in command[2:4])
+                Path(command[-1]).write_bytes(b"fat normalized")
+        with mock.patch.object(builder, "run", autospec=True, side_effect=run):
+            builder.normalize_library(library)
+        self.assertEqual(len(normalized), 2)
+        self.assertNotIn(b"100755", normalized[0])
+        self.assertIn(b"100644", normalized[0])
+        self.assertNotEqual(normalized[0], thin_bytes)
+        library.write_bytes(b"!<arch>\ninvalid")
+        with self.assertRaises(builder.ArtifactError):
+            builder.normalize_library(library)
+
+    def test_companion_reproducibility_refuses_a_different_second_build(self) -> None:
+        import build_release_companions as companions
+        for different in (False, True):
+            output = self.root / str(different)
+            builds = []
+            def run(command, **kwargs):
+                if "--output-dir" in command:
+                    directory = Path(command[command.index("--output-dir") + 1])
+                    directory.mkdir(parents=True, exist_ok=True)
+                    kind = "gpu-runtime" if "build_gpu_runtime" in command[1] else "rmlui-sdk"
+                    builds.append((kind, directory))
+                    data = b"different" if different and len(builds) == 2 else b"same"
+                    (directory / f"vellum-{kind}-{VERSION}-darwin-x64.tar.gz").write_bytes(data)
+                return subprocess.CompletedProcess(command, 0)
+            with mock.patch.object(companions, "vellum_version", return_value=VERSION), \
+                    mock.patch.object(companions.subprocess, "run", side_effect=run) as calls:
+                if different:
+                    with self.assertRaisesRegex(ValueError, "repeated builds differ"):
+                        companions.build(ROOT, output, Path("renderer"), "darwin-x64", "a" * 40, 2)
+                    self.assertEqual(calls.call_count, 2)
+                else:
+                    companions.build(ROOT, output, Path("renderer"), "darwin-x64", "a" * 40, 2)
+                    self.assertEqual(len(builds), 4)
+                    self.assertTrue((output / "vellum-rmlui-sdk.sha256").is_file())
+        with self.assertRaisesRegex(ValueError, "no companion build"):
+            companions.build(ROOT, self.root / "unknown", Path("renderer"), "linux-x64", "a" * 40, 2)
 
     def test_a_tampered_file_is_refused(self) -> None:
         archive = self.archive(metadata_edit=lambda m: m["files"][0].update(sha256="0" * 64))
@@ -348,11 +487,35 @@ class GpuRuntimeArtifactTest(unittest.TestCase):
         os.environ["PATH"] = f"{on_path.parent}{os.pathsep}{saved}"
         self.addCleanup(os.environ.__setitem__, "PATH", saved)
         generated, version = verifier.regenerate_package_files(
-            ROOT, self.root / "renderer.zip", provide)
+            ROOT, self.root / "renderer.zip", "darwin-arm64", provide)
         self.assertEqual(asked, [ROOT])
         self.assertEqual(version, PIN)
         self.assertEqual(set(generated), set(verifier.GENERATED))
         self.assertEqual(set(generated.values()), {b"# pinned\n"})
+
+    def test_regeneration_uses_the_v0213_builder_signature(self) -> None:
+        # v0.2.13's configure command hardcodes arm64 and takes only optional flags.
+        tagged_scripts = self.root / "scripts"
+        tagged_scripts.mkdir()
+        (tagged_scripts / "build_gpu_runtime_artifact.py").write_text(
+            "from pathlib import Path\n"
+            "def configure_command(repo: Path, renderer_archive: Path, build_dir: Path, prefix: Path,\n"
+            "                      flags: str = '') -> list[str]:\n"
+            "    return ['cmake', '-B', str(build_dir), '-DCMAKE_OSX_ARCHITECTURES=arm64']\n"
+            "from build_gpu_runtime_artifact import generated_package_files\n")
+        pinned = self.fake_cmake(self.root / "pinned", "pinned")
+
+        def provide(repo: Path, directory: Path) -> tuple[Path, str]:
+            return pinned, PIN
+
+        generated, version = verifier.regenerate_package_files(
+            self.root, self.root / "renderer.zip", "darwin-arm64", provide)
+        self.assertEqual(set(generated), set(verifier.GENERATED))
+        self.assertEqual(set(generated.values()), {b"# pinned\n"})
+        self.assertEqual(version, PIN)
+        with self.assertRaisesRegex(verifier.VerificationError, "tagged builder does not support darwin-x64"):
+            verifier.regenerate_package_files(
+                self.root, self.root / "renderer.zip", "darwin-x64", provide)
 
     def test_regeneration_without_a_pinned_cmake_is_refused(self) -> None:
         def provide(repo: Path, directory: Path) -> tuple[Path, str]:
@@ -360,7 +523,7 @@ class GpuRuntimeArtifactTest(unittest.TestCase):
 
         with self.assertRaisesRegex(verifier.VerificationError,
                                     "could not provide the pinned CMake: the lock is missing"):
-            verifier.regenerate_package_files(ROOT, self.root / "renderer.zip", provide)
+            verifier.regenerate_package_files(ROOT, self.root / "renderer.zip", "darwin-arm64", provide)
 
     def test_holding_to_the_source_needs_regenerated_files(self) -> None:
         with self.assertRaisesRegex(verifier.VerificationError, "regenerated package files"):
