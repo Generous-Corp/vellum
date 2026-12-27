@@ -3462,29 +3462,36 @@ class DependencyPreparationRefusalTest(unittest.TestCase):
                 mp.fetch_git("fixture-dep", str(Path(tmp) / "no-such-repository"), "a" * 40,
                              Path(tmp) / "checkout", submodules=False)
 
-    def fetch_with_faults(self, tmp: str, faults: int, message: str) -> tuple[int, list[int]]:
-        """Fetch a real pin through a git whose first `faults` fetches fail."""
+    def fetch_with_faults(self, tmp: str, faults: int, message: str, *,
+                          submodule: Path | None = None) -> tuple[int, list[int]]:
+        """Fail the first attempts at the selected network command."""
         source, tools = Path(tmp) / "source", Path(tmp) / "bin"
         source.mkdir()
         tools.mkdir()
         (source / "file").write_text("pinned\n")
         self.git(source, "init", "-q")
         self.git(source, "add", ".")
+        command = "fetch"
+        if submodule is not None:
+            self.git(source, "submodule", "add", "-q", submodule.as_uri(), "module")
+            command = "submodule update"
         self.git(source, "commit", "-qm", "fixture")
         pin, count = self.git(source, "rev-parse", "HEAD"), Path(tmp) / "count"
+        count.touch()
         real_git = shutil.which("git")
         (tools / "git").write_text(
             "#!/bin/sh\n"
-            f'if [ "$1" = fetch ]; then echo x >> "{count}"\n'
+            f'case "$*" in "{command} "*) echo x >> "{count}"\n'
             f'  if [ "$(wc -l < "{count}")" -le {faults} ]; then echo "{message}" >&2; exit 128; fi\n'
-            f'fi\nexec "{real_git}" "$@"\n')
+            f';; esac\nexec "{real_git}" "$@"\n')
         (tools / "git").chmod(0o755)
         waits: list[int] = []
         real_sleep = time.sleep  # subprocess polls with short sleeps of its own
         try:
             with mock.patch.dict(os.environ, {"PATH": f"{tools}:{os.environ['PATH']}"}), \
                  mock.patch.object(mp.time, "sleep", lambda s: waits.append(s) if s >= 1 else real_sleep(s)):
-                mp.fetch_git("fixture-dep", str(source), pin, Path(tmp) / "checkout", submodules=False)
+                mp.fetch_git("fixture-dep", str(source), pin, Path(tmp) / "checkout",
+                             submodules=submodule is not None)
         finally:
             self.fetches = len(count.read_text().splitlines())
         return self.fetches, waits
@@ -3494,6 +3501,21 @@ class DependencyPreparationRefusalTest(unittest.TestCase):
             self.assertEqual(self.fetch_with_faults(
                 tmp, 2, "fatal: unable to access 'https://x/': Could not resolve host: x"), (3, [5, 20]))
             self.assertEqual((Path(tmp) / "checkout/file").read_text(), "pinned\n")
+
+    def test_a_submodule_update_is_retried_through_a_network_fault(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, GIT_ALLOW_PROTOCOL="file"):
+            submodule = Path(tmp) / "submodule"
+            submodule.mkdir()
+            self.git(submodule, "init", "-q")
+            self.git(submodule, "commit", "--allow-empty", "-qm", "submodule pin")
+            submodule_pin = self.git(submodule, "rev-parse", "HEAD")
+
+            self.assertEqual(self.fetch_with_faults(
+                tmp, 2, "fatal: Could not resolve host: x", submodule=submodule), (3, [5, 20]))
+            checkout = Path(tmp) / "checkout"
+            self.assertEqual(self.git(checkout, "rev-parse", "HEAD"),
+                             self.git(Path(tmp) / "source", "rev-parse", "HEAD"))
+            self.assertEqual(self.git(checkout / "module", "rev-parse", "HEAD"), submodule_pin)
 
     def test_a_lasting_network_fault_is_refused(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, \
