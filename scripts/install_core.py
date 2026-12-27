@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Callable
 from contextlib import contextmanager
+import ctypes
 import hashlib
 import json
 import os
@@ -641,15 +642,18 @@ RUNTIME_COMPILE_DEFINITIONS = frozenset({RUNTIME_LOG_SHARED_STATE})
 # named: a Windows DLL is a RUNTIME artifact installed beside the binaries
 # that load it (bin/), without the lib prefix; elsewhere a shared library
 # lives in lib/. tools/mirror/VellumMirror.cmake installs to the same places.
+# An iOS SDK installs static archives, and its manifest says so.
 # A legacy layout (macOS) keeps the allowances of SDKs built before the
 # manifest and its compile definitions existed: it may omit either, and its
 # GPU claim is judged by its CMake package alone.
 RUNTIME_IMAGE_LAYOUTS = {
     "darwin": ("lib", "lib", ".dylib", True),
-    "ios": ("lib", "lib", ".dylib", True),
+    "ios": ("lib", "lib", ".a", False),
     "linux": ("lib", "lib", ".so", False),
     "windows": ("bin", "", ".dll", False),
 }
+STATIC_ARCHIVE_SUFFIX = ".a"
+STATIC_ARCHIVE_MAGIC = b"!<arch>\n"
 RUNTIME_IMAGE_UNITS = ("canvas", "foundation", "state-core")
 
 
@@ -687,10 +691,12 @@ def runtime_images(manifest: bytes | None, target: str) -> dict[str, str]:
         images = json.loads(manifest, object_pairs_hook=unique_json_object)
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise InstallError("malformed SDK runtime image manifest") from error
-    allowed_keys = set(stems) | {"compile_definitions"}
+    static = suffix == STATIC_ARCHIVE_SUFFIX
+    allowed_keys = set(stems) | {"compile_definitions"} | ({"linkage"} if static else set())
     if (
         not isinstance(images, dict)
         or set(images) - allowed_keys
+        or (static and images.get("linkage") != "static")
         or any(name not in images for name in stems)
         or not isinstance(images.get("compile_definitions", []), list)
         or any(not isinstance(definition, str) or definition not in RUNTIME_COMPILE_DEFINITIONS
@@ -1120,6 +1126,13 @@ def inspect_open_archive(
         stream = handle.extractfile(member)
         if stream is None:
             raise InstallError(f"artifact member cannot be read: {row['path']}")
+        # Only iOS archives are read for this: a universal macOS SDK holds fat ones.
+        if (
+            metadata["target"].startswith("ios-")
+            and row["path"].endswith(STATIC_ARCHIVE_SUFFIX)
+            and not stream.peek(len(STATIC_ARCHIVE_MAGIC)).startswith(STATIC_ARCHIVE_MAGIC)
+        ):
+            raise InstallError(f"artifact library is not a static archive: {row['path']}")
         retain = retained_contract_path(row["path"])
         if retain:
             if member.size > MAX_RETAINED_FILE_BYTES:
@@ -1218,13 +1231,15 @@ def inspect_open_archive(
 
 # What an archive may claim on each target. The native application (the app
 # host, the authoring runtime and the commands built on them) ships only for
-# darwin-arm64; Intel macOS, Linux and Windows archives carry the GPU renderer
+# darwin-arm64; Intel macOS, iOS, Linux and Windows archives carry the GPU renderer
 # and the mirror for CMake consumers. A target outside the table may claim
 # neither.
 TARGET_CAPABILITIES = {
     "darwin-arm64": frozenset({"gpu_renderer", "native_application"}),
     "darwin-x64": frozenset({"gpu_renderer"}),
     "darwin-universal": frozenset({"gpu_renderer", "native_application"}),
+    "ios-device-arm64": frozenset({"gpu_renderer"}),
+    "ios-simulator-arm64": frozenset({"gpu_renderer"}),
     "linux-x64": frozenset({"gpu_renderer"}),
     "linux-arm64": frozenset({"gpu_renderer"}),
     "windows-x64": frozenset({"gpu_renderer"}),
@@ -1299,7 +1314,7 @@ def extract_archive(
     try:
         with archive.open("rb") as raw:
             return inspect_pinned_archive(
-                raw, expected_digest, "verified archive cache changed before extraction", destination)
+                raw, expected_digest, "verified archive changed before extraction", destination)
     except (OSError, tarfile.TarError, json.JSONDecodeError) as error:
         raise InstallError(f"cannot extract SDK archive: {error}") from error
 
@@ -1348,7 +1363,8 @@ def verify_extracted_archive(
         if (
             path.stat().st_size != row["size"]
             or sha256_file(path) != row["sha256"]
-            or bool(path.stat().st_mode & stat.S_IXUSR) != row["executable"]
+            # Windows has no executable bit: Python derives one from the file name there.
+            or (os.name != "nt" and bool(path.stat().st_mode & stat.S_IXUSR) != row["executable"])
         ):
             raise InstallError(
                 f"extracted SDK payload differs from metadata: {member.name}"
@@ -1894,6 +1910,73 @@ def verify_release_archive(
     return {**verification, "status": "verified"}
 
 
+def rename_new(source: Path, target: Path) -> None:
+    """Rename source to target in one step that raises FileExistsError if target exists.
+
+    os.rename does that on Windows. Elsewhere it replaces an empty folder, so the
+    system's own no-replace rename is used, and without one nothing is renamed.
+    """
+
+    if os.name == "nt":
+        os.rename(source, target)
+        return
+    library = ctypes.CDLL(None, use_errno=True)
+    names = os.fsencode(source), os.fsencode(target)
+    here = ctypes.c_int(-2 if sys.platform == "darwin" else -100)  # AT_FDCWD
+    name, no_replace = ("renameatx_np", 4) if sys.platform == "darwin" else ("renameat2", 1)
+    rename = getattr(library, name, None)
+    if rename is None:
+        raise InstallError("this system has no rename that refuses an existing folder")
+    if rename(here, ctypes.c_char_p(names[0]), here, ctypes.c_char_p(names[1]), ctypes.c_uint(no_replace)) != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), str(source), None, str(target))
+
+
+def unpack(
+    archive: Path,
+    checksums: Path,
+    directory: Path,
+    *,
+    expected_version: str | None = None,
+    expected_target: str | None = None,
+) -> dict[str, object]:
+    """Verify an archive and unpack it into a new folder named after its version.
+
+    This needs neither fcntl nor symlinks, so it is how an SDK is installed on
+    Windows. Nothing is activated, and an existing folder is never changed.
+    """
+
+    directory = directory.expanduser().resolve()
+    verification = verify_release_archive(
+        archive, checksums, expected_version=expected_version, expected_target=expected_target)
+    final = directory / f"vellum-sdk-{verification['framework_version']}-{verification['target']}"
+    refusal = f"{final} already exists; remove it or choose another directory"
+    if os.path.lexists(final):
+        raise InstallError(refusal)
+    directory.mkdir(parents=True, exist_ok=True)
+    # A short name: Windows limits the length of a path.
+    staging = directory / f".unpack-{uuid.uuid4().hex[:8]}"
+    staging.mkdir()
+    try:
+        extract_archive(archive, staging, verification["sha256"])
+        try:
+            rename_new(staging, final)
+        except FileExistsError as error:
+            raise InstallError(refusal) from error
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging)
+    return {
+        "schema": "vellum.unpack-result.v1",
+        "status": "unpacked",
+        "artifact": verification["artifact"],
+        "artifact_sha256": verification["sha256"],
+        "framework_version": verification["framework_version"],
+        "target": verification["target"],
+        "directory": str(final),
+    }
+
+
 def install(
     archive: Path,
     checksums: Path,
@@ -2152,6 +2235,12 @@ def parse_args() -> argparse.Namespace:
     verify_parser.add_argument("--checksums", type=Path, required=True)
     verify_parser.add_argument("--expected-version")
     verify_parser.add_argument("--expected-target")
+    unpack_parser = subparsers.add_parser("unpack")
+    unpack_parser.add_argument("--archive", type=Path, required=True)
+    unpack_parser.add_argument("--checksums", type=Path, required=True)
+    unpack_parser.add_argument("--directory", type=Path, required=True)
+    unpack_parser.add_argument("--expected-version")
+    unpack_parser.add_argument("--expected-target")
     for name in ("verify-installed", "uninstall"):
         child = subparsers.add_parser(name)
         child.add_argument("--prefix", type=Path, required=True)
@@ -2171,6 +2260,17 @@ def main() -> int:
             )
             print(json.dumps(result, sort_keys=True, separators=(",", ":"))
                   if args.json else f"Verified {result['artifact']} for {result['target']}")
+            return 0
+        if args.command == "unpack":
+            result = unpack(
+                args.archive.resolve(),
+                args.checksums.resolve(),
+                args.directory,
+                expected_version=args.expected_version,
+                expected_target=args.expected_target,
+            )
+            print(json.dumps(result, sort_keys=True, separators=(",", ":"))
+                  if args.json else f"Unpacked {result['artifact']} to {result['directory']}")
             return 0
         prefix = validate_prefix(args.prefix)
         with prefix_lock(prefix):

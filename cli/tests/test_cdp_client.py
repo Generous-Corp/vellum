@@ -328,6 +328,40 @@ class CdpClientTests(unittest.TestCase):
         with self.assertRaises(CdpClientError):
             client.wait_for_dom(timeout=121)
 
+    def documents(self, *shown: tuple[str, str], navigated: dict[str, str] | None = None) -> CdpClient:
+        """A client whose page shows these (loader id, URL) documents in turn, the last one for good."""
+        client = object.__new__(CdpClient)
+        rest = list(shown)
+
+        def command(method: str, params: dict[str, object] | None = None) -> dict[str, object]:
+            if method == "Page.navigate":
+                return navigated or {}
+            if method == "Page.getFrameTree":
+                loader, url = rest.pop(0) if len(rest) > 1 else rest[0]
+                return {"frameTree": {"frame": {"loaderId": loader, "url": url}}}
+            return {}
+
+        client.command = command  # type: ignore[method-assign]
+        client.shown = rest  # type: ignore[attr-defined]
+        return client
+
+    def test_a_started_page_is_not_ready_while_it_is_blank(self) -> None:
+        client = self.documents(("1", "about:blank"), ("1", "about:blank"), ("2", "http://127.0.0.1:8000/index.html"))
+        client.wait_for_document(timeout=5)
+        self.assertEqual(len(client.shown), 1)
+
+    def test_navigation_waits_for_the_new_document_whatever_its_url(self) -> None:
+        # Chrome adds the slash, and a page's own script can change its address.
+        client = self.documents(("1", "http://127.0.0.1:8000/a"), ("1", "http://127.0.0.1:8000/a"),
+                                ("2", "http://127.0.0.1:8000/home"), navigated={"loaderId": "2"})
+        client.navigate("http://127.0.0.1:8000")
+        self.assertEqual(len(client.shown), 1)
+
+    def test_a_page_that_never_opens_is_refused_and_names_what_is_shown(self) -> None:
+        client = self.documents(("1", "about:blank"))
+        with self.assertRaisesRegex(CdpClientError, "still showed 'about:blank' after waiting 0.05s"):
+            client.wait_for_document(timeout=0.05)
+
     def test_navigation_rejects_browser_error_result(self) -> None:
         client = object.__new__(CdpClient)
         client.command = lambda method, params=None: (

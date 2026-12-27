@@ -11,6 +11,7 @@ Guidance for coding agents working in this repository. The overview is in [READM
 - **Open the PR and stop.** Use `shipyard pr --base main --no-arm --no-steward-handoff`; it runs `scripts/gates.sh --full` in the background. Never arm, enqueue, auto-merge or merge; admission has exactly one writer.
 - **Review:** a standing reviewer posts an exact-head APPROVE or a HOLD once required checks are green. Vellum counts the `pulp-review` and `infra-review2` signers. Never approve your own team's work.
 - **Admission:** this repo uses GitHub's native merge queue. The m3 steward tick (every 5 minutes) enqueues approved green heads; the queue tests up to 3 groups at once and merges up to 5 pull requests together (ALLGREEN).
+- **Mac proof:** while the repository variable `VELLUM_PR_MAC_SKIP` is `all`, a pull request runs no Mac test and the merge queue does the full Mac proof. To get the Mac run on the pull request, add the label `mac-proof` and re-run all jobs.
 - **On a HOLD:** fix what it names, with a test. Merge `origin/main` (never rebase or force-push). Push once and comment `repaired: ... at <sha>`; the PR re-enters review on its own.
 - **macOS first.** A Windows- or Linux-only failure gets a `PARKED/<platform>` issue with evidence and never blocks a macOS landing.
 - **Labels the pipeline skips:** `superseded`, `owner-decision`, `PARKED/<platform>`.

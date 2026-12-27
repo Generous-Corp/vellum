@@ -1,0 +1,64 @@
+{
+  "class": "rendering",
+  "contract_keys": [
+    "canvas-kernel",
+    "capture-primitives"
+  ],
+  "contract_tests": [
+    "vellum.capture-stats",
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "direction": "framework-to-Pulp",
+  "discovered_at": "2026-12-27T10:49:07Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "vellum-5c88d7af539f2bee6568096a752463283b9dd769",
+  "include_dependency_deltas": [
+    "apps/minimal-scene/CMakeLists.txt",
+    "graphics/tests/legacy_install_consumer/CMakeLists.txt",
+    "graphics/tests/support/gpu_test_environment.hpp",
+    "graphics/tests/support/scene_capture_harness.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "canvas-kernel",
+    "capture-primitives"
+  ],
+  "mapped_paths": [
+    "apps/minimal-scene/CMakeLists.txt",
+    "apps/minimal-scene/main.cpp",
+    "graphics/tests/gpu_blend_test.cpp",
+    "graphics/tests/gpu_grouping_test.cpp",
+    "graphics/tests/gpu_style_test.cpp",
+    "graphics/tests/gpu_test_environment_test.cpp",
+    "graphics/tests/image_gpu_test.cpp",
+    "graphics/tests/layer_cache_gpu_test.cpp",
+    "graphics/tests/legacy_install_consumer/CMakeLists.txt",
+    "graphics/tests/render_cache_gpu_test.cpp",
+    "graphics/tests/scene_capture_harness_test.cpp",
+    "graphics/tests/support/gpu_test_environment.cpp",
+    "graphics/tests/support/gpu_test_environment.hpp",
+    "graphics/tests/support/scene_capture_harness.cpp",
+    "graphics/tests/support/scene_capture_harness.hpp",
+    "graphics/tests/text_layout_gpu_test.cpp",
+    "graphics/tests/vector_asset_gpu_test.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "071ba1f982780eb0c676f126ffeca3be9575c6ed",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "f79400149187c40817bb9666b61100f6ab5d5a41",
+    "to_commit": "5c88d7af539f2bee6568096a752463283b9dd769"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "5c88d7af539f2bee6568096a752463283b9dd769",
+  "source_repository": "Generous-Corp/vellum",
+  "transitive_paths": []
+}

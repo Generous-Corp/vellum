@@ -183,8 +183,9 @@ tags that already exist, and finalizing one of those does not come through here.
 
 The finalizer run is matched by the GPU run id and attempt in the first step name of its `release-platforms` job, so
 an earlier attempt's finalizer never counts. A Linux or Windows validation counts
-only when a step of its job names the judged desktop producer run and the attempt that built that SDK; after a rerun
-of that leg, re-run all jobs of the finalizer. The GPU run, the provenance run and the finalizer each check the tag's
+only when exactly one step of its job names a producer run, and it is the judged run and the attempt that built that
+SDK. After a rerun of that leg, start a new dry run: re-run all jobs of the Sign the release tag run, because the old
+dry run's tag may already be deleted. The GPU run, the provenance run and the finalizer each check the tag's
 signature and then run a step named `Signed tag object <sha>`, which stays readable after the tag is deleted. All
 three must name the same object, on the same commit. Evidence that is missing or does not match counts as unfinished,
 so the tag is refused at the deadline. `clean-dry-run` is not required: it
@@ -210,8 +211,8 @@ Two workflows make a missing release loud instead of silent:
 
 - `release-watchdog.yml` opens one issue per workflow (`Release pipeline failed: <name>`) when `version-at-land.yml`
   or `release-tag.yml` fails on `main`, or when the GPU proof, provenance, desktop SDK producer or SDK finalizer
-  fails for a release tag, and closes it on the next successful run. A failed dry run has its own issue
-  (`Release rehearsal failed: <name>`),
+  fails for a release tag, and closes it on the next successful run of the same kind: a green dry run never closes a
+  real release's issue. A failed dry run has its own issue (`Release rehearsal failed: <name>`),
   and so has the nightly GPU proof when a release leg or the reproducibility check fails
   (`Nightly release legs failed`). The issue names each failed job, its step, its first error and an owner (the
   `VELLUM_PIPELINE_OWNER` repository variable), and every further failure adds a comment.

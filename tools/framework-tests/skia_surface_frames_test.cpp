@@ -6,6 +6,7 @@
 // which cannot produce raster output.
 
 #include "skia_surface_test_support.hpp"
+#include "ios_frame_request.hpp"
 
 #include "include/core/SkMilestone.h"
 
@@ -18,6 +19,7 @@
 #include <vellum/render/skia_surface.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -84,6 +86,61 @@ FRAMEWORK_TEST(editor_retry_waits_and_stops_after_failed_attempts) {
     CHECK(retry.pending());
 }
 
+FRAMEWORK_TEST(ios_ticks_stop_drawing_a_frame_that_always_fails) {
+    using namespace std::chrono_literals;
+    using vellum::render::FrameOutcome;
+    using vellum::render::FrameRetry;
+    std::atomic<bool> requested{true};
+    FrameRetry retry;
+    auto now = FrameRetry::Clock::time_point{};
+    const auto draws_in = [&](int ticks, FrameOutcome outcome) {
+        unsigned draws = 0;
+        for (; ticks > 0; --ticks, now += 16ms) {
+            if (!vellum::view::take_frame_request(requested, retry, now)) continue;
+            ++draws;
+            vellum::view::settle_retry(retry, outcome, now);
+        }
+        return draws;
+    };
+    // Ten seconds of ticks: the first attempt and its retries, not 625 draws.
+    CHECK(draws_in(625, FrameOutcome::failed) == 1 + FrameRetry::limit);
+    // A new request still draws, at once and once.
+    requested = true;
+    CHECK(draws_in(1, FrameOutcome::presented) == 1);
+    CHECK(draws_in(625, FrameOutcome::presented) == 0);
+    // A request made while a retry waits does not wait with it, and a frame
+    // that reaches the screen cancels that retry.
+    requested = true;
+    CHECK(draws_in(1, FrameOutcome::recreate) == 1);
+    CHECK(retry.pending());
+    requested = true;
+    CHECK(draws_in(1, FrameOutcome::presented) == 1);
+    CHECK(draws_in(625, FrameOutcome::presented) == 0);
+}
+
+FRAMEWORK_TEST(ios_ticks_retry_again_after_a_resize) {
+    using namespace std::chrono_literals;
+    using vellum::render::FrameOutcome;
+    using vellum::render::FrameRetry;
+    std::atomic<bool> requested{true};
+    FrameRetry retry;
+    auto now = FrameRetry::Clock::time_point{};
+    const auto run = [&](auto outcome_of) {
+        unsigned draws = 0;
+        for (int tick = 0; tick < 625; ++tick, now += 16ms)
+            if (vellum::view::take_frame_request(requested, retry, now))
+                vellum::view::settle_retry(retry, outcome_of(++draws), now);
+        return draws;
+    };
+    // Use up every retry, then resize. One more rejected frame must still be
+    // followed by a frame that is drawn.
+    CHECK(run([](unsigned) { return FrameOutcome::failed; }) == 1 + FrameRetry::limit);
+    vellum::view::restart_frames(requested, retry);
+    CHECK(run([](unsigned draw) {
+        return draw == 1 ? FrameOutcome::failed : FrameOutcome::presented;
+    }) == 2);
+}
+
 FRAMEWORK_TEST(gpu_start_is_tried_again_a_few_times) {
     using namespace std::chrono_literals;
     using vellum::render::FrameRetry;
@@ -111,6 +168,23 @@ FRAMEWORK_TEST(gpu_start_is_tried_again_a_few_times) {
     vellum::render::GpuStart healthy;
     CHECK(healthy.attempt(now, [] { return true; }));
     CHECK(starts_in(healthy, [](unsigned) { return true; }) == 0);
+}
+
+FRAMEWORK_TEST(ios_ticks_keep_trying_while_the_gpu_is_gone) {
+    using namespace std::chrono_literals;
+    using vellum::render::FrameOutcome;
+    using vellum::render::FrameRetry;
+    std::atomic<bool> requested{true};
+    FrameRetry retry;
+    auto now = FrameRetry::Clock::time_point{};
+    unsigned draws = 0;
+    // An idle view whose GPU comes back at the 20th try, about six seconds later.
+    for (int tick = 0; tick < 1250; ++tick, now += 16ms)
+        if (vellum::view::take_frame_request(requested, retry, now))
+            vellum::view::settle_retry(
+                retry, ++draws < 20 ? FrameOutcome::recreate : FrameOutcome::presented, now);
+    CHECK(draws == 20);
+    CHECK_FALSE(retry.pending());
 }
 
 FRAMEWORK_TEST(creation_needs_an_initialized_gpu_surface) {

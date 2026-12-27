@@ -33,6 +33,8 @@ MIRROR_FILES = {
 PROBE_FILE = {"sdk/bin/vellum-gpu-adapter-probe": b"probe\n",
               "sdk/bin/vellum-gpu-adapter-probe.exe": b"probe\n"}
 MIRROR_FILES |= PROBE_FILE
+# The SDKs that carry the GPU adapter probe. An iOS SDK has no command-line tools.
+PROBED = tuple(target for target in LAYOUTS if target.startswith(("linux-", "windows-")))
 
 
 class FakeToolchain:
@@ -79,14 +81,16 @@ class FakeToolchain:
             self.probe_directory_was_empty = cwd is not None and not any(Path(cwd).iterdir())
             control = "--simulate-empty-adapter" in arguments
             suffix = ".exe" if arguments[0].endswith(".cmd") else ""
+            # The CLI finds the probe beside its launcher.
+            probe = str(Path(arguments[0]).with_name("vellum-gpu-adapter-probe" + suffix))
             if not self.has_adapter:
                 return subprocess.CompletedProcess(arguments, 4, json.dumps({
                     "ok": False, "status": "capability_unavailable",
-                    "data": {"probe": env["VELLUM_SDK_ROOT"] + "/sdk/bin/vellum-gpu-adapter-probe" + suffix,
+                    "data": {"probe": probe,
                              "verdict": "unavailable"}}), "")
             return subprocess.CompletedProcess(arguments, 5 if control else 0, json.dumps({
                 "ok": not control, "status": "gpu_probe_failed" if control else "ok",
-                "data": {"probe": env["VELLUM_SDK_ROOT"] + "/sdk/bin/vellum-gpu-adapter-probe" + suffix,
+                "data": {"probe": probe,
                          "reason": "empty-adapter" if control else "ok"}}), "")
         if "--output" in arguments:
             Path(arguments[arguments.index("--output") + 1]).write_text('{"inert": true}', encoding="utf-8")
@@ -122,19 +126,21 @@ class GpuMirrorValidation(unittest.TestCase):
                 evidence = consumer["validate_gpu_mirror_sdk"](verification_of(archive), archive, root / "work")
                 self.assertTrue(all(evidence["checks"].values()), evidence["checks"])
                 self.assertEqual((evidence["target"], evidence["mirror"]["origin_commit"]), (target, ORIGIN))
-                # The Linux and Windows SDKs carry the GPU adapter probe.
-                self.assertTrue(toolchain.mentions("diagnose-gpu"))
-                self.assertIn("installed_diagnose_gpu", evidence["checks"])
-                # It must not find a library through the caller's search path or directory.
-                self.assertTrue(toolchain.probe_directory_was_empty)
-                self.assertNotIn("LD_LIBRARY_PATH", toolchain.environments["probe"])
-                self.assertEqual(toolchain.environments["probe"]["PATH"],
-                                 str(Path(sys.executable).parent) if target.startswith("windows-")
-                                 else os.environ["PATH"])
+                self.assertEqual(toolchain.mentions("diagnose-gpu"), target in PROBED)
+                self.assertEqual("installed_diagnose_gpu" in evidence["checks"], target in PROBED)
+                if target in PROBED:
+                    # It must not find a library through the caller's search path or directory.
+                    self.assertTrue(toolchain.probe_directory_was_empty)
+                    self.assertNotIn("LD_LIBRARY_PATH", toolchain.environments["probe"])
+                    # The launcher in an archive sets no root, so the check must not lend it one.
+                    self.assertIsNone(toolchain.environments["probe"].get("VELLUM_SDK_ROOT"))
+                    self.assertEqual(toolchain.environments["probe"]["PATH"],
+                                     str(Path(sys.executable).parent) if target.startswith("windows-")
+                                     else os.environ["PATH"])
                 # No shell installer, no activation, no macOS image or probe.
                 self.assertFalse(toolchain.mentions("install.sh"))
                 self.assertFalse(toolchain.mentions(".dylib"))
-                self.assertFalse(toolchain.mentions("test_dawn_provider_topology.py"))
+                self.assertEqual(toolchain.mentions("test_dawn_provider_topology.py"), target.startswith("linux-"))
                 proof = next(command for command in toolchain.commands if "--consumer-build" in command)
                 self.assertEqual(proof[proof.index("--target") + 1], target)
                 # The consumer finds the runtime images where the manifest puts them.
@@ -142,7 +148,7 @@ class GpuMirrorValidation(unittest.TestCase):
                 self.assertIn(provider_dir, toolchain.environments["consumer"]["PATH"].split(os.pathsep))
 
     def test_an_sdk_without_the_gpu_adapter_probe_is_refused(self):
-        for target in LAYOUTS:
+        for target in PROBED:
             with self.subTest(target=target), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 (root / "archive").mkdir()
@@ -156,7 +162,7 @@ class GpuMirrorValidation(unittest.TestCase):
                     consumer["validate_gpu_mirror_sdk"](verification_of(archive), archive, root / "work")
 
     def test_an_sdk_whose_probe_finds_no_adapter_is_refused(self):
-        for target in LAYOUTS:
+        for target in PROBED:
             with self.subTest(target=target), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 (root / "archive").mkdir()
@@ -327,23 +333,31 @@ class GpuMirrorValidation(unittest.TestCase):
         with self.assertRaisesRegex(consumer["ValidationError"], "targets.macos.commands.build"):
             consumer["validate_gpu_mirror_sdk"]({"claims": claims}, Path("unused"), Path("unused"))
 
-    def test_the_darwin_topology_probe_keeps_its_gpu_dylib(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            sdk = root / "sdk"
-            for relative, data in MIRROR_FILES.items():
-                path = sdk / relative.removeprefix("sdk/")
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(data)
-            consumer = runpy.run_path(str(CONSUMER))
-            toolchain = FakeToolchain()
-            toolchain.install(consumer["validate_installed_mirror"].__globals__)
-            consumer["validate_installed_mirror"](sdk, root, "darwin-arm64")
-            probe = next(command for command in toolchain.commands
-                         if any(item.endswith("test_dawn_provider_topology.py") for item in command))
-            self.assertEqual(probe[3:], [str(sdk / "lib/libvellum-gpu.dylib"),
-                                         str(sdk / "lib/libvellum-skia-dawn-provider.dylib"),
-                                         str(sdk / "mirror/lib/libvellum-mirror-canvas.dylib")])
+    def test_the_topology_probe_reads_the_images_of_its_system(self):
+        for target, images in {
+            "darwin-arm64": ("lib/libvellum-gpu.dylib", "lib/libvellum-skia-dawn-provider.dylib",
+                             "mirror/lib/libvellum-mirror-canvas.dylib"),
+            "linux-x64": ("lib/libvellum-gpu.so", LAYOUTS["linux-x64"][0],
+                          LAYOUTS["linux-x64"][1].format("canvas")),
+        }.items():
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                (root / "archive").mkdir()
+                if target == "linux-x64":
+                    with tarfile.open(gpu_archive(root / "archive", target, files=MIRROR_FILES)) as archive:
+                        archive.extractall(root, filter="data")
+                sdk = root / "sdk"
+                for relative, data in MIRROR_FILES.items():
+                    path = sdk / relative.removeprefix("sdk/")
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(data)
+                consumer = runpy.run_path(str(CONSUMER))
+                toolchain = FakeToolchain()
+                toolchain.install(consumer["validate_installed_mirror"].__globals__)
+                consumer["validate_installed_mirror"](sdk, root, target)
+                probe = next(command for command in toolchain.commands
+                             if any(item.endswith("test_dawn_provider_topology.py") for item in command))
+                self.assertEqual(probe[3:], [str(sdk / image) for image in images])
 
 
 @unittest.skipUnless(sys.platform == "darwin" and all(shutil.which(tool) for tool in ("clang", "lipo", "dyld_info")),

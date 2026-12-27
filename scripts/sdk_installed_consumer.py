@@ -38,11 +38,13 @@ SUPPORT_ROOT = (
     else REPO
 )
 # The GPU frontend image the provider topology probe compares with the
-# provider, by operating system. Native applications on Apple silicon and
-# other hosts are checked through the same installed consumer contract. The
-# probe reads Mach-O symbol tables and
-# dyld fixups (nm -m, dyld_info), so it runs only where those exist.
-TOPOLOGY_GPU_IMAGES = {"darwin": "lib/libvellum-gpu.dylib"}
+# provider, by operating system. The probe reads Mach-O images with Apple's
+# object tools and ELF images with binutils. It cannot read a Windows DLL, so a
+# Windows SDK is judged by the installed consumer alone.
+TOPOLOGY_GPU_IMAGES = {
+    "darwin": "lib/libvellum-gpu.dylib",
+    "linux": "lib/libvellum-gpu.so",
+}
 
 
 class ValidationError(RuntimeError):
@@ -364,7 +366,8 @@ def validate_gpu_mirror_sdk(verification: dict, archive: Path, root: Path,
     windows = verification["target"].startswith("windows-")
     probed = windows or verification["target"].startswith("linux-")
     if probed:
-        # The probe must find its own libraries, so nothing here may lead it to others.
+        # The CLI must find the probe and the probe its libraries, as a person
+        # who unpacks the archive runs them: nothing here may lead either to others.
         env = {name: value for name, value in os.environ.items()
                if not name.startswith("VELLUM_") and name != "LD_LIBRARY_PATH"}
         if windows:
@@ -373,7 +376,7 @@ def validate_gpu_mirror_sdk(verification: dict, archive: Path, root: Path,
         launcher, probe = ("vellum.cmd", "vellum-gpu-adapter-probe.exe") if windows else (
             "vellum", "vellum-gpu-adapter-probe")
         validate_diagnose_gpu(sdk_prefix / "bin" / launcher, sdk_prefix / "bin" / probe,
-                              {**env, "VELLUM_SDK_ROOT": str(extracted)}, require_adapter=True)
+                              env, require_adapter=True)
     consumer_source, consumer_build = root / "consumer-source", root / "consumer-build"
     shutil.copytree(SUPPORT_ROOT / "apps/minimal-scene", consumer_source)
     run(["cmake", "-S", str(consumer_source), "-B", str(consumer_build), f"-DCMAKE_PREFIX_PATH={sdk_prefix}",
