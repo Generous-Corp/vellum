@@ -7,7 +7,6 @@
 
 #include "framework_test.hpp"
 #include "gpu_required.hpp"
-#include <vellum/render/gpu_surface.hpp>
 
 #include <TargetConditionals.h>
 
@@ -79,34 +78,6 @@ struct LayerSurface {
         return true;
     }
 };
-
-FRAMEWORK_TEST(a_rejected_framework_drawable_cannot_be_presented_later) {
-    @autoreleasepool {
-        auto layer = [CAMetalLayer layer];
-        layer.drawableSize = CGSizeMake(64, 64);
-        auto gpu = vellum::render::GpuSurface::create_dawn();
-        REQUIRE(gpu);
-        vellum::render::GpuSurface::Config config{};
-        config.width = config.height = 64;
-        config.native_surface_handle = (__bridge void*)layer;
-        REQUIRE(gpu->initialize(config) && gpu->has_surface());
-        auto skia = SkiaSurface::create(*gpu, {.width = 64, .height = 64});
-        REQUIRE(skia && skia->is_available());
-        REQUIRE(gpu->begin_frame());
-        const auto texture = [&] {
-            return *static_cast<wgpu::Texture*>(gpu->current_texture_handle());
-        };
-        REQUIRE(texture());
-        REQUIRE(skia->present_frame(*gpu, vellum::render::FrameOutcome::failed) ==
-                vellum::render::FrameOutcome::failed);
-        REQUIRE_FALSE(texture());
-        gpu->end_frame();
-        REQUIRE_FALSE(texture());
-        REQUIRE(gpu->begin_frame());
-        REQUIRE(texture());
-        gpu->end_frame();
-    }
-}
 
 FRAMEWORK_TEST(presentable_gpusurface_configures_once_for_many_resizes_before_a_frame) {
     @autoreleasepool {

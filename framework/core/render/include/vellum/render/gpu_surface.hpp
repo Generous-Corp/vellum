@@ -214,8 +214,6 @@ public:
 
     /// Present to native surface (or just process events if offscreen).
     virtual void end_frame() = 0;
-    /// Release an acquired drawable without presenting it.
-    virtual void discard_frame() {}
 
     virtual bool is_initialized() const = 0;
     virtual bool has_surface() const = 0;

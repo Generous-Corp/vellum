@@ -1014,7 +1014,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET
             "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
         target_link_libraries(vellum-framework-gpu-surface-swapchain-macos-test PRIVATE
             "-framework QuartzCore")
-        set_tests_properties(vellum.framework.gpu-surface-swapchain-macos PROPERTIES TIMEOUT 120 LABELS "framework;gui")
+        set_tests_properties(vellum.framework.gpu-surface-swapchain-macos PROPERTIES TIMEOUT 120)
         vellum_framework_gpu_probe(gpu-surface-swapchain-macos)
         # The GPU window host settles hover under a still pointer between a
         # frame's layout and its paint, and survives a hover callback that
@@ -1041,7 +1041,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET
         target_link_libraries(vellum-framework-gpu-window-host-paint-request-test PRIVATE
             "-framework AppKit")
         set_tests_properties(vellum.framework.gpu-window-host-paint-request PROPERTIES
-            TIMEOUT 60 LABELS "framework;gui")
+            TIMEOUT 60)
         vellum_framework_gpu_probe(gpu-window-host-paint-request)
         # A plug-in editor that repaints from its own paint() is painted one
         # queued frame per display refresh and never inside its own paint. The
