@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-68d6443dd7b18492041697b1c3cee18b718b9a43",
+  "kind": "resolution",
+  "created_at": "2026-12-27T10:15:13Z",
+  "resolves": "vellum-68d6443dd7b18492041697b1c3cee18b718b9a43",
+  "disposition": "framework-only",
+  "rationale": "Vellum test only. The check of the single Dawn owner compares files by identity, so two hard links to one library are refused. In Pulp aa630815630ca259b743651dacdc335f3d94a39a, git grep -w finds 0 files for require_distinct_images, elf_main, ElfTopologyProbe; the control begin_host_frame finds 13 files.",
+  "owner": "@linux-landing",
+  "linked_commits": [
+    "68d6443dd7b18492041697b1c3cee18b718b9a43"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}
