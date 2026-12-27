@@ -27,7 +27,7 @@ def with_push_switch(text: str) -> str:
         ("          BEFORE: ${{ github.event.before }}\n",
          "          BEFORE: ${{ github.event.before }}\n          ON_PUSH: ${{ vars.VELLUM_DRY_RUN_ON_PUSH }}\n"),
         ('            --runs "$RUNNER_TEMP/runs.json" > "$RUNNER_TEMP/gate.txt"',
-         '            --on-push "$ON_PUSH" --runs "$RUNNER_TEMP/runs.json" > "$RUNNER_TEMP/gate.txt"'),
+         '            --on-push="$ON_PUSH" --runs "$RUNNER_TEMP/runs.json" > "$RUNNER_TEMP/gate.txt"'),
     ):
         if text.count(old) != 1:
             raise AssertionError(f"release-tag.yml has {text.count(old)} copies of {old!r}")

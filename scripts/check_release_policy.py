@@ -2182,7 +2182,7 @@ jq -s 'add' "$RUNNER_TEMP"/runs-*.json > "$RUNNER_TEMP/runs.json"'''),
 set -euo pipefail
 test "$GITHUB_REF" = refs/heads/main
 python3 -I scripts/release_dry_run.py gate --event "$EVENT" --before "$BEFORE" --after "$GITHUB_SHA" \
-  --on-push "$ON_PUSH" --runs "$RUNNER_TEMP/runs.json" > "$RUNNER_TEMP/gate.txt" 2> "$RUNNER_TEMP/gate-reason.txt"
+  --on-push="$ON_PUSH" --runs "$RUNNER_TEMP/runs.json" > "$RUNNER_TEMP/gate.txt" 2> "$RUNNER_TEMP/gate-reason.txt"
 run="$(sed -n 's/^run=//p' "$RUNNER_TEMP/gate.txt")"
 [[ "$run" == true || "$run" == false ]]
 printf 'run=%s\n' "$run" >> "$GITHUB_OUTPUT"
