@@ -121,6 +121,11 @@ if(_gpu_runtime_platform MATCHES "^windows-")
 else()
     set(GPU_RUNTIME_DAWN_FILE "libdawn_combined.a")
 endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
+    add_library(gpu-runtime-windows-std-exceptions OBJECT src/windows_std_exceptions.cpp)
+    target_compile_features(gpu-runtime-windows-std-exceptions PRIVATE cxx_std_20)
+    target_compile_options(gpu-runtime-windows-std-exceptions PRIVATE /EHsc /Ob0)
+endif()
 if(_gpu_runtime_platform)
     include("${CMAKE_CURRENT_LIST_DIR}/cmake/GpuRuntimeDawn.cmake")
     set(_gpu_runtime_dawn_args PLATFORM ${_gpu_runtime_platform}
@@ -455,6 +460,17 @@ if(GPU_RUNTIME_BUILD_TESTS)
                 -DVERSION=${PROJECT_VERSION}
                 -DGENERATOR=${CMAKE_GENERATOR}
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/install_consumer_test.cmake")
+        if(CMAKE_SYSTEM_NAME STREQUAL "Windows" AND GPU_RUNTIME_HAS_DEVICE)
+            add_test(NAME gpu-runtime.windows-std-exceptions
+                COMMAND "${CMAKE_COMMAND}"
+                    -DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}
+                    -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+                    -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/windows-std-exceptions
+                    -DVERSION=${PROJECT_VERSION}
+                    -DPLATFORM=${CMAKE_VS_PLATFORM_NAME}
+                    -DCONFIG=$<CONFIG>
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/windows_std_exceptions_test.cmake")
+        endif()
     endif()
 endif()
 
@@ -481,6 +497,11 @@ if(GPU_RUNTIME_INSTALL)
             message(FATAL_ERROR "gpu-runtime: no checked Dawn library to install")
         endif()
         install(FILES "${GPU_RUNTIME_DAWN_LIBRARY}" DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+    endif()
+    # Beside GpuRuntimeDawn.cmake, which attaches it to VellumGpuRuntime::Dawn.
+    if(TARGET gpu-runtime-windows-std-exceptions)
+        install(FILES "$<TARGET_OBJECTS:gpu-runtime-windows-std-exceptions>"
+            DESTINATION "${_gpu_runtime_cmake_dir}" RENAME windows_std_exceptions.obj)
     endif()
     install(FILES renderer-lock.json cmake/GpuRuntimeRendererLock.cmake
             cmake/GpuRuntimeDawn.cmake

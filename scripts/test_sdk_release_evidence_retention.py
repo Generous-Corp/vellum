@@ -445,6 +445,7 @@ class RendererBindingTest(unittest.TestCase):
             ):
                 with self.subTest(legacy=legacy, platform=platform):
                     env = {**os.environ, "leg_root": str(root), "lock_root": str(root),
+                           "jobs": str(root / "source-run-jobs.json"),
                            "RUNNER_TEMP": str(root), "platform": platform,
                            "SOURCE_COMMIT": "a" * 40, "SOURCE_RUN_ID": "42",
                            "LEGACY_ONLY": legacy}
@@ -492,6 +493,7 @@ class RendererBindingTest(unittest.TestCase):
                            "renderer_lock_sha256": lock_digest,
                            "renderer_archive_sha256": digest}
                 env = {**os.environ, "leg_root": str(root), "lock_root": str(root),
+                           "jobs": str(root / "source-run-jobs.json"),
                        "RUNNER_TEMP": str(root), "platform": platform,
                        "SOURCE_COMMIT": "a" * 40, "SOURCE_RUN_ID": "42", "LEGACY_ONLY": "false"}
                 for supplied in (digest, "0" * 64, "g" * 64, None):
@@ -561,7 +563,7 @@ class RendererBindingTest(unittest.TestCase):
             done = subprocess.run(["bash", "-euo", "pipefail", "-c", command], cwd=ROOT, capture_output=True,
                                   text=True, timeout=10, env={
                                       **os.environ, "leg_root": str(root), "lock_root": str(root),
-                                      "RUNNER_TEMP": str(root), "platform": "darwin-arm64",
+                                      "jobs": str(root / "source-run-jobs.json"), "RUNNER_TEMP": str(root), "platform": "darwin-arm64",
                                       "SOURCE_COMMIT": ran["head_sha"], "SOURCE_RUN_ID": str(ran["run_id"]),
                                       "LEGACY_ONLY": "false"})
         self.assertNotIn("Traceback", done.stderr)
@@ -725,6 +727,7 @@ class RendererBindingTest(unittest.TestCase):
             (root / "renderer-archive").write_bytes(b"renderer")
             (root / "source-run-jobs.json").write_text(json.dumps([{"jobs":[{"name":"gpu-macos-arm64"}]}]))
             env = {**os.environ, "leg_root": str(root), "lock_root": str(root),
+                           "jobs": str(root / "source-run-jobs.json"),
                    "RUNNER_TEMP": str(root), "platform": "darwin-arm64",
                    "SOURCE_COMMIT": "a" * 40, "SOURCE_RUN_ID": "42", "LEGACY_ONLY": "false"}
             done = subprocess.run(["bash", "-euo", "pipefail", "-c", command], env=env,
@@ -733,6 +736,7 @@ class RendererBindingTest(unittest.TestCase):
             self.assertIn("strict receipt", done.stderr)
 
 
+@mock.patch.dict(os.environ, GITHUB_WORKSPACE=str(ROOT))
 class InlinePlatformSelectorTest(unittest.TestCase):
     def test_selector_checks_out_full_history(self) -> None:
         steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["release-platforms"]["steps"]
@@ -778,6 +782,7 @@ class InlinePlatformSelectorTest(unittest.TestCase):
             tagged = root / ".github/workflows/gpu-macos.yml"
             tagged.parent.mkdir(parents=True)
             tagged.write_text(legacy)
+            fixture.add_desktop_policy(root)
             git("add", ".github")
             git("commit", "-qm", "legacy source")
             legacy_source = git("rev-parse", "HEAD")
@@ -825,6 +830,7 @@ class InlinePlatformSelectorTest(unittest.TestCase):
             git("config", "user.email", "selector@example.invalid")
             tagged = root / ".github/workflows/gpu-macos.yml"
             tagged.parent.mkdir(parents=True)
+            fixture.add_desktop_policy(root)
             commits = []
             def commit(text: str) -> str:
                 tagged.write_text(text)
@@ -1008,6 +1014,29 @@ class PlatformSelectorTest(unittest.TestCase):
                     self.assertEqual(outputs["legacy-only"], "true" if count == 1 else "false")
                     self.assertEqual([leg["platform"] for leg in json.loads(outputs["matrix"])["include"]],
                                      ["darwin-arm64", "darwin-x64"][:count])
+
+    def test_android_runner_matches_pinned_and_older_tags(self) -> None:
+        boundary = self.commit(self.LEGACY)
+        intel = (
+            "  sdk-intel-release:\n    name: sdk-intel-release\n    runs-on: macos-15-intel\n"
+            "    steps:\n      - uses: actions/checkout@v4\n      - run: compare_sdk_archives.py\n"
+            "      - uses: actions/upload-artifact@v4\n"
+        )
+        for runner in ("ubuntu-24.04", "ubuntu-latest", "ubuntu-26.04"):
+            with self.subTest(runner=runner):
+                source = self.commit(
+                    self.LEGACY + intel + "  sdk-android-release:\n    name: sdk-android-release\n"
+                    f"    runs-on: {runner}\n    steps:\n      - uses: actions/checkout@v4\n"
+                    "      - uses: actions/upload-artifact@v4\n")
+                result = self.select(source, boundary)
+                if runner == "ubuntu-26.04":
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(self.output.read_text(), "")
+                    continue
+                self.assertEqual(result.returncode, 0, result.stderr)
+                outputs = dict(line.split("=", 1) for line in self.output.read_text().splitlines())
+                self.assertEqual([leg["platform"] for leg in json.loads(outputs["matrix"])["include"]],
+                                 ["darwin-arm64", "darwin-x64", "android-arm64-v8a", "android-x86_64"])
 
     def test_legacy_requires_pinned_ancestry(self) -> None:
         ancestor = self.commit(self.LEGACY)

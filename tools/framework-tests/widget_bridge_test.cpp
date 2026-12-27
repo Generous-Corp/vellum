@@ -10,6 +10,7 @@
 #include <vellum/dataplane/value_channel_set.hpp>
 #include <vellum/runtime/log_sink.hpp>
 #include <vellum/state/store.hpp>
+#include <vellum/view/css_gradient.hpp>
 #include <vellum/view/design_codegen.hpp>
 #include <vellum/view/design_ir.hpp>
 #include <vellum/view/font_container.hpp>
@@ -340,6 +341,64 @@ FRAMEWORK_TEST(script_creates_a_label_and_sets_its_text) {
     CHECK(h.js_string("getText('title')") == "hello");
 }
 
+// The bridge uses its default color, white, for a color it cannot read.
+FRAMEWORK_TEST(malformed_script_colors_use_the_default) {
+    for (const char* color : {"#zzzzzz", "#zzz", "#112233zz", "#-1-1-1", "#+1+1+1ff", "#ff0000-", "#ff0000ff0",
+                              "rgb(x,0,0)", "rgb(1,,3)", "rgb(0,255,inf)", "rgb(255px,0,0)",
+                              "rgb(255,0)", "rgb(255,0,0,)", "rgb(255,0,0,1,1)", "rgb(0xff,0,0)",
+                              "hsl(x,100%,50%)", "hsl(0,,50%)"}) {
+        Harness h;
+        bool threw = false;
+        try {
+            h.bridge.load_script(std::string("createPanel('panel', ''); setBackground('panel', '") + color +
+                                 "'); createLabel('after', 0, 0, 10, 10);");
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        if (threw)
+            std::fprintf(stderr, "  %s threw\n", color);
+        CHECK(!threw);
+        CHECK(h.bridge.widget("after") != nullptr);
+        auto* panel = h.bridge.widget("panel");
+        CHECK(panel != nullptr);
+        if (panel) {
+            const auto background = panel->background_color();
+            CHECK(background.r == 1.0f && background.g == 1.0f && background.b == 1.0f && background.a == 1.0f);
+        }
+    }
+}
+
+FRAMEWORK_TEST(gradient_colors_use_the_default_for_malformed_hex) {
+    for (const char* color : {"#-1-1-1", "#+1+1+1ff", "#1122zz", "#zzz", "#ff0000-", "#ff0000ff0"}) {
+        const auto parsed = view::parse_css_color(color);
+        CHECK(parsed.r == 1.0f && parsed.g == 1.0f && parsed.b == 1.0f && parsed.a == 1.0f);
+    }
+    const auto clear_green = view::parse_css_color("#00ff0000");
+    CHECK(clear_green.r == 0.0f && clear_green.g == 1.0f && clear_green.a == 0.0f);
+}
+
+FRAMEWORK_TEST(malformed_hover_values_are_ignored) {
+    const auto hovered = [](const std::string& property, const std::string& value) {
+        Harness h;
+        try {
+            h.bridge.load_script("createPanel('panel', ''); setStateStyle('panel', 'hover', '" + property + "', '" +
+                                 value + "');");
+        } catch (const std::exception&) {
+            return -1.0f;
+        }
+        auto* panel = h.bridge.widget("panel");
+        if (!panel) return -1.0f;
+        if (panel->on_hover_enter) panel->on_hover_enter();
+        return property == "scale" ? panel->scale() : panel->opacity();
+    };
+    for (const char* value : {"", "x", ".", "nan", "inf"}) {
+        CHECK(hovered("scale", value) == 1.0f);
+        CHECK(hovered("opacity", value) == 1.0f);
+    }
+    CHECK(hovered("scale", "1.5") == 1.5f);
+    CHECK(hovered("opacity", "0.5") == 0.5f);
+}
+
 FRAMEWORK_TEST(sealed_font_api_is_available_without_filesystem) {
     Harness h(view::CapabilitySet{});
     h.bridge.load_script("globalThis.embeddedType = typeof registerEmbeddedFont; globalThis.pathType = typeof registerFont;");
@@ -645,14 +704,14 @@ FRAMEWORK_TEST(retired_native_detach_cannot_reenter_reload_or_destroy_its_bridge
 FRAMEWORK_TEST(rejected_candidate_focus_does_not_replace_another_editors_global_input) {
     Harness live, other;
     other.root.claim_input_focus();
-    CHECK(view::View::focused_input_ == &other.root);
+    CHECK(view::View::global_input_focus() == &other.root);
     {
         view::View candidate;
         WidgetBridgeReloadTestAccess::seed(live.bridge, candidate);
         candidate.claim_input_focus();
-        CHECK(view::View::focused_input_ == &other.root);
+        CHECK(view::View::global_input_focus() == &other.root);
     }
-    CHECK(view::View::focused_input_ == &other.root);
+    CHECK(view::View::global_input_focus() == &other.root);
     view::View accepted;
     WidgetBridgeReloadTestAccess::seed(live.bridge, accepted);
     view::ScriptEngine engine;
@@ -661,7 +720,7 @@ FRAMEWORK_TEST(rejected_candidate_focus_does_not_replace_another_editors_global_
     WidgetBridgeReloadTestAccess::prepare(bridge, live.root);
     live.bridge.clear_for_realm_replacement();
     WidgetBridgeReloadTestAccess::publish(bridge, live.root);
-    CHECK(view::View::focused_input_ == &live.root);
+    CHECK(view::View::global_input_focus() == &live.root);
 }
 
 FRAMEWORK_TEST(root_host_callbacks_and_gestures_survive_script_handler_replacement) {
@@ -1069,7 +1128,7 @@ FRAMEWORK_TEST(empty_candidate_focus_is_private_and_publishes_to_the_empty_root)
         CHECK(candidate.child_count() == 0);
         CHECK(candidate.interaction().focused_input == &candidate);
         CHECK(detached.interaction().focused_input == &detached);
-        CHECK(view::View::focused_input_ == &detached);
+        CHECK(view::View::global_input_focus() == &detached);
         if (accept) {
             WidgetBridgeReloadTestAccess::prepare(*bridge, live.root);
             live.bridge.clear_for_realm_replacement();
@@ -1077,7 +1136,7 @@ FRAMEWORK_TEST(empty_candidate_focus_is_private_and_publishes_to_the_empty_root)
             CHECK(live.root.child_count() == 0);
             CHECK(live.root.interaction().focused_input == &live.root);
             CHECK(view::focused_input_under_root(live.root) == &live.root);
-            CHECK(view::View::focused_input_ == &live.root);
+            CHECK(view::View::global_input_focus() == &live.root);
         }
     }
     CHECK(detached.interaction().focused_input == &detached);
@@ -1527,14 +1586,19 @@ FRAMEWORK_TEST(codegen_registers_a_font_beside_the_script_by_its_sealed_name) {
     CHECK(js.find("registerFont") == std::string::npos);
 
     // A face reachable only by an absolute path keeps the gated fallback.
+#ifdef _WIN32
+    const std::string face = "C:/design/pack/clash.ttf";  // Not absolute without a drive.
+#else
+    const std::string face = "/design/pack/clash.ttf";
+#endif
     auto absolute = ir;
-    absolute.asset_manifest.assets[0].local_path = "/design/pack/clash.ttf";
-    absolute.font_family_assets[0].resolved_path = "/design/pack/clash.ttf";
+    absolute.asset_manifest.assets[0].local_path = face;
+    absolute.font_family_assets[0].resolved_path = face;
     CHECK(view::sealed_font_asset_name(absolute, absolute.font_family_assets[0]).empty());
     const auto absolute_js = view::generate_pulp_js(absolute);
     CHECK(absolute_js.find("registerEmbeddedFont") == std::string::npos);
     CHECK(absolute_js.find("if (typeof registerFont === 'function') registerFont('Sealed "
-                           "Grotesk', '/design/pack/clash.ttf', 400, 700);") !=
+                           "Grotesk', '" + face + "', 400, 700);") !=
           std::string::npos);
 
     // Names that are not script-relative are never offered as sealed.
