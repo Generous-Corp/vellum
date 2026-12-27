@@ -1,0 +1,16 @@
+{
+  "framework_path": "framework/core/platform/platform/ios/permissions_ios.mm",
+  "change": "added",
+  "target": "pulp-platform",
+  "origin": "pulp",
+  "pulp_path": "core/platform/platform/ios/permissions_ios.mm",
+  "pulp_commits": [
+    "b104a6d518524813fc22565af31a4cbf8484cd9e"
+  ],
+  "framework_blob": "94684adb63d54985e8af9105465b83b88b406b83",
+  "reason": "The Skia M161 mobile closures compile this source.",
+  "platforms": [
+    "ios-device-arm64",
+    "ios-simulator-arm64"
+  ]
+}
