@@ -89,6 +89,58 @@ def validate_sdk_launcher(prefix: Path) -> None:
                     raise ValidationError(f"{command} did not print {usage}")
 
 
+def validate_diagnose_gpu(launcher: Path, probe: Path, env: dict[str, str], *,
+                          require_adapter: bool = False) -> bool:
+    """`vellum diagnose-gpu` runs the probe the SDK installed, and its control fails.
+
+    The installed probe must be the one found, and it must give a typed verdict:
+    `pass` on a host with an adapter, `unavailable` (exit 4) on one without.
+    With require_adapter only `pass` counts: a probe that never finds an
+    adapter would otherwise go through, and its control would never run.
+    "This SDK does not provide a GPU adapter probe" is a packaging failure.
+    Each run starts in an empty directory, so the probe cannot load a library
+    from the caller's.
+    """
+    expected = probe.resolve()
+    if not expected.is_file():
+        raise ValidationError(f"the installed SDK has no sdk/bin/{probe.name}")
+
+    def diagnose(*extra: str) -> dict:
+        with tempfile.TemporaryDirectory() as empty:
+            completed = subprocess.run([str(launcher.absolute()), "--json", "diagnose-gpu", *extra], cwd=empty,
+                                       text=True, capture_output=True, check=False, env=env)
+        try:
+            payload = json.loads(completed.stdout)
+        except json.JSONDecodeError as error:
+            raise ValidationError(
+                f"vellum diagnose-gpu printed no JSON: {completed.stdout}{completed.stderr}") from error
+        ran = (payload.get("data") or {}).get("probe")
+        if ran is None or Path(ran).resolve() != expected:
+            raise ValidationError(f"vellum diagnose-gpu did not run the installed probe: {payload}")
+        # The CLI contract: ok exactly for status ok, and an exit code for each status.
+        exits = {"ok": 0, "capability_unavailable": 4}
+        if (payload.get("ok") is not (payload.get("status") == "ok")
+                or completed.returncode != exits.get(payload.get("status"), 5)):
+            raise ValidationError(
+                f"vellum diagnose-gpu exited {completed.returncode}, which its result contradicts: {payload}")
+        return payload
+
+    payload = diagnose()
+    data = payload["data"]
+    if payload["status"] == "ok":
+        control = diagnose("--simulate-empty-adapter")
+        # A probe that ignores the control also fails, as `negative-control-ignored`.
+        if (control.get("ok") is not False or control.get("status") != "gpu_probe_failed"
+                or (control.get("data") or {}).get("reason") != "empty-adapter"):
+            raise ValidationError(f"the diagnose-gpu negative control did not fail: {control}")
+        return True
+    if payload.get("status") == "capability_unavailable" and data.get("verdict") == "unavailable":
+        if require_adapter:
+            raise ValidationError(f"the installed probe found no GPU adapter, and this check needs one: {payload}")
+        return True
+    raise ValidationError(f"vellum diagnose-gpu failed on the installed probe: {payload}")
+
+
 def built_executable(build: Path, name: str) -> Path:
     """The executable a CMake build produced: Windows adds .exe, and a multi-config generator a Release/."""
 
@@ -309,6 +361,19 @@ def validate_gpu_mirror_sdk(verification: dict, archive: Path, root: Path,
             # -verify_arch as an architecture, the path included.
             run(["lipo", str(image), "-verify_arch", "x86_64"], cwd=root)
         validate_sdk_launcher(sdk_prefix)
+    windows = verification["target"].startswith("windows-")
+    probed = windows or verification["target"].startswith("linux-")
+    if probed:
+        # The probe must find its own libraries, so nothing here may lead it to others.
+        env = {name: value for name, value in os.environ.items()
+               if not name.startswith("VELLUM_") and name != "LD_LIBRARY_PATH"}
+        if windows:
+            # Windows also looks for a DLL on PATH. The launcher needs only Python there.
+            env["PATH"] = str(Path(sys.executable).parent)
+        launcher, probe = ("vellum.cmd", "vellum-gpu-adapter-probe.exe") if windows else (
+            "vellum", "vellum-gpu-adapter-probe")
+        validate_diagnose_gpu(sdk_prefix / "bin" / launcher, sdk_prefix / "bin" / probe,
+                              {**env, "VELLUM_SDK_ROOT": str(extracted)}, require_adapter=True)
     consumer_source, consumer_build = root / "consumer-source", root / "consumer-build"
     shutil.copytree(SUPPORT_ROOT / "apps/minimal-scene", consumer_source)
     run(["cmake", "-S", str(consumer_source), "-B", str(consumer_build), f"-DCMAKE_PREFIX_PATH={sdk_prefix}",
@@ -334,6 +399,8 @@ def validate_gpu_mirror_sdk(verification: dict, archive: Path, root: Path,
     }
     if intel:
         checks.update(installed_x64_binaries=True, installed_cli_identity=True)
+    if probed:
+        checks["installed_diagnose_gpu"] = True
     if not all(passed is True for passed in checks.values()):
         failed = sorted(name for name, passed in checks.items() if passed is not True)
         raise ValidationError(f"installed GPU + mirror SDK validation checks failed: {failed}")

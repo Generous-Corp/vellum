@@ -77,6 +77,10 @@ if(VELLUM_ENABLE_ADDRESS_SANITIZER)
     add_link_options(-fsanitize=address)
 endif()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    include(cmake/VellumElfUniqueSymbols.cmake)
+endif()
+
 # The minimum macOS every Vellum binary declares. It is 13.3, not the 13.0 the
 # locked Dawn archive's objects need, because the mirrored runtime formats
 # floating-point values with std::format, and libc++.dylib exports the
@@ -197,6 +201,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-gpu)
     endif()
 
     add_subdirectory(apps/gpu-native)
+endif()
+
+if(CMAKE_SYSTEM_NAME MATCHES "^(Darwin|Linux|Windows)$" AND TARGET vellum-gpu)
     add_subdirectory(apps/gpu-adapter-probe)
 endif()
 
@@ -229,6 +236,9 @@ if(VELLUM_BUILD_TESTS)
         add_test(NAME vellum.limits-drift
             COMMAND "${VELLUM_NODE_EXECUTABLE}" --test
                 "${CMAKE_CURRENT_SOURCE_DIR}/tools/limits/test/limits.test.mjs")
+        add_test(NAME vellum.web.vector-canvas-builder
+            COMMAND "${VELLUM_NODE_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/web/tests/vector_canvas_builder_test.mjs")
         add_test(NAME vellum.web.editor-gesture
             COMMAND "${VELLUM_NODE_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/web/tests/editor_gesture_test.mjs")
@@ -554,6 +564,8 @@ if(VELLUM_BUILD_TESTS)
         add_executable(vellum-gpu-frame-readback-test
             graphics/tests/gpu_frame_readback_test.cpp)
         target_link_libraries(vellum-gpu-frame-readback-test PRIVATE Vellum::Gpu Vellum::DawnHeaders)
+        target_include_directories(vellum-gpu-frame-readback-test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/graphics/src)
         add_test(NAME vellum.gpu.frame_readback_has_pixels
             COMMAND vellum-gpu-frame-readback-test)
 
@@ -1115,6 +1127,10 @@ if(BUILD_TESTING)
     add_test(NAME vellum-notices-manifest
         COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_build_notices_manifest.py")
     set_tests_properties(vellum-notices-manifest PROPERTIES LABELS "pr-fast")
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND VELLUM_BUILD_TESTS)
+    vellum_test_elf_unique_symbols()
 endif()
 
 # Every test carries one of the pr-fast, gpu or slow class labels.

@@ -32,6 +32,7 @@ CAPTURE_STYLE_NAMES = (
     *(f"border-{corner}-radius" for corner in
       ("top-left", "top-right", "bottom-right", "bottom-left")),
     "font-style", "letter-spacing", "opacity", "appearance", "accent-color", "color-scheme",
+    "mask", "clip-path", "transform", "rotate", "scale", "zoom", "text-transform",
 )
 DEFAULT_TIMEOUT = 15.0
 ALLOWED_COMMANDS = {

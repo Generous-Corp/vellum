@@ -4,7 +4,8 @@
 The workflow runs on three operating systems, so the parts that would need a
 different shell command on each are here: selecting the legs, downloading the
 locked renderer, staging the release files, checking the machine type and
-recording which job built the archive. No release decision is made here.
+recording which job built the archive. The release decision is not made here;
+sdk_release_matrix.py judges what this produces, from main's checkout.
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ sys.path.insert(0, str(ROOT / "tools/mirror"))
 import sdk_release_matrix as release  # noqa: E402
 from retrying_download import DownloadError, download_with_retry  # noqa: E402
 from sdk_native_binaries import check_elf_image, check_pe_image  # noqa: E402
-from sdk_target_profile import ArtifactError, DESKTOP_RELEASE_LEGS  # noqa: E402
+from sdk_target_profile import ArtifactError  # noqa: E402
 
 LOCK = ROOT / "gpu-runtime/renderer-lock.json"
 RENDERER_REPOSITORY = "https://github.com/danielraffel/skia-builder"
@@ -46,6 +47,12 @@ MSVC_TOOLS = {"windows-x64": ("VC.Tools.x86.x64", "vcvars64.bat"), "windows-arm6
 # What the installed validation reads from a Visual Studio developer shell.
 MSVC_VARIABLES = ("INCLUDE", "LIB", "LIBPATH", "VCINSTALLDIR", "VCToolsInstallDir", "VCToolsVersion",
                   "VSINSTALLDIR", "WindowsSdkDir", "WindowsSDKVersion", "VSCMD_ARG_TGT_ARCH")
+
+# ELF, PE, and every byte order of thin and universal Mach-O.
+NATIVE_MAGICS = (b"\x7fELF", b"MZ", *(bytes.fromhex(magic)[::step] for step in (1, -1)
+                                     for magic in ("feedface", "feedfacf", "cafebabe", "cafebabf")))
+# Keep producer selection on the same strict literal parser as the finalizer.
+DESKTOP_RELEASE_LEGS = release.desktop_release_table((SCRIPT_DIR / "sdk_target_profile.py").read_text(encoding="utf-8"))
 
 
 def file_sha256(path: Path) -> str:
@@ -101,7 +108,10 @@ def check_architecture(platform: str, archive: Path) -> int:
             if not member.isfile():
                 continue
             with package.extractfile(member) as stream:
-                if stream.read(len(magic)) != magic:
+                header = stream.read(4)
+                if not header.startswith(magic):
+                    if header.startswith(NATIVE_MAGICS):
+                        raise ValueError(f"the {platform} SDK archive holds a foreign native image: {member.name}")
                     continue
                 stream.seek(0)
                 check(stream.read(), Path(member.name), platform)
@@ -163,7 +173,7 @@ def check_machine(platform: str) -> None:
 def validate_installed(platform: str, directory: Path, view_audio_receipt: Path, consumer: Path) -> None:
     """Install the SDK and build and run its consumer, as the release does for a tagged build.
 
-    A manual run has no release to validate it, so it does this itself.
+    Every producer run does this, so a dry run or a manual run shows it too.
     """
     import sdk_installed_consumer
 
