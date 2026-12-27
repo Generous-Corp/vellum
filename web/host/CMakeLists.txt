@@ -1,6 +1,7 @@
 # The View tree and its browser host as one WebAssembly static library.
 #
-# VELLUM_SKIA_ARCHIVE names the wasm32 archive gpu-runtime/renderer-lock.json pins.
+# VELLUM_SKIA_ARCHIVE names the wasm32 archive gpu-runtime/renderer-lock.json
+# pins, or its wasm32-simd one with VELLUM_WEB_SKIA_SIMD. SDKs carry the first.
 # Emscripten must be the release that archive was built with: the static library
 # and its C++ runtime are linked together.
 
@@ -12,7 +13,12 @@ if(NOT EMSCRIPTEN_VERSION VERSION_EQUAL VELLUM_WEB_EMSCRIPTEN_VERSION)
 endif()
 
 include("${PROJECT_SOURCE_DIR}/gpu-runtime/cmake/GpuRuntimeRendererLock.cmake")
-gpu_runtime_read_renderer_lock(PLATFORM wasm32 PREFIX _vellum_web_skia)
+option(VELLUM_WEB_SKIA_SIMD "Use the SIMD Skia archive, for the raster benchmark" OFF)
+set(_vellum_web_platform wasm32)
+if(VELLUM_WEB_SKIA_SIMD)
+    set(_vellum_web_platform wasm32-simd)
+endif()
+gpu_runtime_read_renderer_lock(PLATFORM ${_vellum_web_platform} PREFIX _vellum_web_skia)
 if(NOT EXISTS "${VELLUM_SKIA_ARCHIVE}")
     message(FATAL_ERROR
         "Vellum: VELLUM_ENABLE_WEB_VIEW needs VELLUM_SKIA_ARCHIVE, a local copy of "
@@ -21,7 +27,7 @@ endif()
 file(SHA256 "${VELLUM_SKIA_ARCHIVE}" _vellum_web_skia_actual)
 if(NOT _vellum_web_skia_actual STREQUAL _vellum_web_skia_SHA256)
     message(FATAL_ERROR
-        "Vellum: ${VELLUM_SKIA_ARCHIVE} is not the locked wasm32 Skia archive; expected "
+        "Vellum: ${VELLUM_SKIA_ARCHIVE} is not the locked ${_vellum_web_platform} Skia archive; expected "
         "${_vellum_web_skia_SHA256}, got ${_vellum_web_skia_actual}")
 endif()
 set(_vellum_web_skia_dir "${CMAKE_CURRENT_BINARY_DIR}/skia-${_vellum_web_skia_SHA256}")
@@ -39,9 +45,15 @@ foreach(_archive IN ITEMS
     if(NOT _actual STREQUAL "${_vellum_web_skia_SHA256_${_archive}}")
         message(FATAL_ERROR "Vellum: ${_path} does not match the renderer lock")
     endif()
-    target_link_libraries(vellum-web-skia INTERFACE "${_path}")
+    target_link_libraries(vellum-web-skia INTERFACE
+        "$<BUILD_INTERFACE:${_path}>" "$<INSTALL_INTERFACE:$<INSTALL_PREFIX>/lib/${_archive}>")
+    list(APPEND _vellum_web_skia_archives "${_path}")
 endforeach()
-target_include_directories(vellum-web-skia SYSTEM INTERFACE "${_vellum_web_skia_dir}/build/include")
+if(VELLUM_WEB_SKIA_SIMD)
+    target_link_options(vellum-web-skia INTERFACE "-msimd128")
+endif()
+target_include_directories(vellum-web-skia SYSTEM INTERFACE
+    "$<BUILD_INTERFACE:${_vellum_web_skia_dir}/build/include>" "$<INSTALL_INTERFACE:include/skia>")
 # The archive is built with is_trivial_abi. Without the same setting here,
 # every sk_sp passed to Skia links to a trapping stub.
 target_compile_definitions(vellum-web-skia INTERFACE
@@ -67,6 +79,8 @@ FetchContent_Declare(yoga
 FetchContent_MakeAvailable(choc yoga)
 target_compile_options(yogacore PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-frtti>
     $<$<COMPILE_LANGUAGE:CXX>:-fexceptions>)
+# Yoga installs its headers at an absolute path, and no public header needs them.
+set_target_properties(yogacore PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "$<BUILD_INTERFACE:${yoga_SOURCE_DIR}>")
 
 set(_vellum_web_framework "${PROJECT_SOURCE_DIR}/framework")
 include("${_vellum_web_framework}/tools/cmake/PulpEmbedData.cmake")
@@ -233,16 +247,20 @@ add_library(vellum-web-view STATIC
     src/window_host_web.cpp
 )
 foreach(_unit IN ITEMS platform runtime events simd state dataplane canvas render view)
-    target_include_directories(vellum-web-view PUBLIC "${_vellum_web_framework}/core/${_unit}/include")
+    target_include_directories(vellum-web-view PUBLIC
+        "$<BUILD_INTERFACE:${_vellum_web_framework}/core/${_unit}/include>")
 endforeach()
-target_include_directories(vellum-web-view PUBLIC include)
+target_include_directories(vellum-web-view PUBLIC
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>" "$<INSTALL_INTERFACE:include>")
 target_include_directories(vellum-web-view PRIVATE
     "${_vellum_web_framework}/core/render/src"
     "${_vellum_web_framework}/external/nanosvg")
 # Public: the task dispatcher's header reads it.
-target_include_directories(vellum-web-view SYSTEM PUBLIC "${choc_SOURCE_DIR}")
+target_include_directories(vellum-web-view SYSTEM PUBLIC "$<BUILD_INTERFACE:${choc_SOURCE_DIR}>")
 target_compile_features(vellum-web-view PUBLIC cxx_std_20)
-# Framework sources test both spellings of the Skia switch.
+# Framework sources test both spellings of the Skia switch. A public Pulp name
+# must be read by a shipped header and listed in install_core.py's
+# WEB_VIEW_DEFINITIONS, or the installer refuses the SDK.
 target_compile_definitions(vellum-web-view
     PUBLIC PULP_HAS_SKIA=1 VELLUM_HAS_SKIA=1
     PRIVATE PULP_HAS_TEXT_SHAPING=1 PULP_HAS_YOGA=1 PULP_ENABLE_JS=0 PULP_VIEW_HAS_RENDER_LOOP=1)
@@ -260,6 +278,11 @@ target_link_options(vellum-web-view INTERFACE
 target_compile_options(vellum-web-view PUBLIC $<$<COMPILE_LANGUAGE:CXX>:-fexceptions>)
 target_link_options(vellum-web-view INTERFACE "-fexceptions")
 set_target_properties(vellum-web-view PROPERTIES OUTPUT_NAME vellum_web_view)
+
+include(cmake/InstallWebView.cmake)
+# As an SDK's consumer has them.
+add_library(Vellum::WebView ALIAS vellum-web-view)
+include(cmake/VellumWebViewEditor.cmake)
 
 if(VELLUM_BUILD_TESTS)
     add_subdirectory(tests)

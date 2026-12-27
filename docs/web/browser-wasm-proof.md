@@ -99,6 +99,54 @@ Known limits:
 - The canvas must have no border or padding, and a CSS transform on it may only
   move and scale it.
 
+### Using it from an SDK
+
+An SDK with the web payload carries the library in `web/view/`, with its
+headers, the Skia, Yoga and font archives it links, and a CMake package. Point
+CMake at the folder:
+
+```cmake
+find_package(VellumWebView CONFIG REQUIRED
+    PATHS "/path/to/sdk/web/view" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+vellum_add_web_editor(editor
+    SOURCES editor.cpp
+    EXPORTED_FUNCTIONS editor_open
+    ASSETS impulse.wav)
+```
+
+This builds `editor.js`, `editor.wasm` and `editor.data`. The page imports the
+first, and calls the functions named, which must be `extern "C"`:
+
+```js
+const { default: create } = await import("./editor.js");
+const editor = await create();
+editor.ccall("editor_open", null, ["string"], ["#canvas"]);
+```
+
+Which files a build writes besides `editor.js` may change between releases, so
+publish them all. They must stay in one folder, which need not be the page's. A
+page that keeps them apart passes its own `locateFile` to `create`. The module's
+`HEAPU8`, `HEAP32` and `HEAPF32` are views of memory that any call may replace:
+read them again from the module after each call instead of keeping them.
+
+Each asset opens as `/<file name>`. An editor is single-threaded, with a 512 KB stack
+that `-sSTACK_SIZE` in its own link options changes. SDKs carry only
+Skia's scalar build, so an editor cannot be built against its SIMD one. To link the
+library into some other kind of target, use `Vellum::WebView` directly.
+
+`web/host/tests/consumer` is a complete example. `scripts/build_web_payload.py`
+builds it against the folder it is about to ship and runs it in Node, so a
+missing header or symbol fails the payload. The package refuses other Emscripten
+releases.
+
+Not in the folder: headers of the Dawn device (`render/gpu_surface.hpp`,
+`render/skia_surface.hpp` and those around them), the script engine's headers (`js_engine.hpp`,
+`js_engine_recommend.hpp`, `script_engine.hpp`, `scripted_ui.hpp`,
+`widget_bridge.hpp`, `hot_reload.hpp`), `parameter_binding.hpp`,
+`param_json.hpp`, the two `value_channel_json.hpp` files, and two headers for
+iOS and Android. Some shipped headers declare services a page does not have, such as
+sockets and child processes; using one is a link error.
+
 ## Installed application lane
 
 Release assembly is deliberately split into two toolchains. First build a
@@ -106,7 +154,8 @@ source-commit-bound Wasm payload with an activated Emscripten SDK. Then compose
 that payload and an explicit pinned Node executable into the host SDK artifact:
 
 ```sh
-python3 scripts/build_web_payload.py \
+web_skia="$(python3 scripts/fetch_pinned_renderer.py --platform wasm32)" &&
+python3 scripts/build_web_payload.py --skia-archive "$web_skia" \
   --output /tmp/vellum-web-payload --source-commit "$(git rev-parse HEAD)"
 python3 scripts/build_sdk_artifact.py \
   --web-payload /tmp/vellum-web-payload \
@@ -196,3 +245,18 @@ Extract the retained-tree-to-scene materializer into a
 portable C++ authoring-core target and prove identical semantic/layout snapshots
 for native and browser fixtures. Then select and prove the intended browser GPU
 backend. Only after those gates should Vellum claim layout or GPU parity.
+
+## Comparing the scalar and SIMD archives
+
+`gpu-runtime/renderer-lock.json` also pins a SIMD build of Skia, which SDKs do
+not carry. `raster_benchmark.py` checks that both paint the same pixels, and
+prints how long module startup and CPU painting take with each. Startup times are
+rough: they include the browser's own loading and caching. It is not part of
+ctest. Configure one more build with `-DVELLUM_WEB_SKIA_SIMD=ON` and the
+archive that `scripts/fetch_pinned_renderer.py --platform wasm32-simd` fetches,
+then build `vellum-web-raster-benchmark` in both:
+
+```sh
+VELLUM_CHROME_PATH=/path/to/chrome python3 web/host/tests/raster_benchmark.py \
+  build-web-view/web/host/tests/raster build-web-view-simd/web/host/tests/raster
+```

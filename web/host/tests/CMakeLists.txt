@@ -11,6 +11,13 @@ function(vellum_add_web_view_test name)
         COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:vellum-web-${name}-test>)
 endfunction()
 
+# Built with the tests so that it keeps building, but run by hand:
+# raster_benchmark.py compares two builds.
+vellum_add_web_editor(vellum-web-raster-benchmark
+    SOURCES raster_benchmark.cpp EXPORTED_FUNCTIONS raster_frame)
+set_target_properties(vellum-web-raster-benchmark PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/raster")
+
 vellum_add_web_view_test(page-services)
 vellum_add_web_view_test(input-router)
 
@@ -66,6 +73,7 @@ add_test(NAME vellum.web.window-host
 set_tests_properties(vellum.web.input-web vellum.web.window-host PROPERTIES SKIP_RETURN_CODE 77)
 
 add_custom_target(vellum-web-view-tests DEPENDS
+    vellum-web-raster-benchmark
     vellum-web-page-services-test
     vellum-web-input-router-test
     vellum-web-view-tree-test
