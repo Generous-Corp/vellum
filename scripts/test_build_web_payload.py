@@ -14,6 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_web_payload  # noqa: E402
 from install_core import WEB_VIEW_REQUIRED  # noqa: E402
 
+SKIA_HEADER = "skia/include/core/SkRefCnt.h"
+
 
 def stand_in_build(output: Path, commit: str, change=lambda view, build: None) -> dict[str, object]:
     """What the payload builder returns, with a stand-in for the compiler and CMake.
@@ -33,13 +35,15 @@ def stand_in_build(output: Path, commit: str, change=lambda view, build: None) -
         if arguments[1] == "--install":
             view = Path(arguments[-1])
             headers = {f"view/include/{name}" for name in build_web_payload.expected_headers(build_web_payload.REPO)}
-            for name in WEB_VIEW_REQUIRED | headers:
+            for name in WEB_VIEW_REQUIRED | headers | {f"view/include/{SKIA_HEADER}"}:
                 (view.parent / name).parent.mkdir(parents=True, exist_ok=True)
                 (view.parent / name).write_bytes(b"x")
+            build_web_payload.THIRD_PARTY_HEADERS_SHA256 = build_web_payload.headers_digest(view / "include")
             change(view, Path(arguments[2]))
         return "emcc stand-in"
 
     with mock.patch.object(build_web_payload, "run", run), \
+            mock.patch.object(build_web_payload, "THIRD_PARTY_HEADERS_SHA256", ""), \
             mock.patch.object(build_web_payload.shutil, "which", lambda name: name):
         return build_web_payload.build(build_web_payload.REPO, output, commit, Path("skia.zip"))
 
@@ -57,6 +61,7 @@ class Payload(unittest.TestCase):
         view = self.build()["view"]
         self.assertLess(set(WEB_VIEW_REQUIRED), set(view))
         self.assertIn("view/include/vellum/view/widgets.hpp", view)
+        self.assertIn("view/include/HEADERS.txt", view)
 
     def test_the_notices_name_each_library_in_skias_archives(self) -> None:
         notices = (build_web_payload.REPO / "NOTICE.md").read_text(encoding="utf-8")
@@ -98,6 +103,11 @@ class Payload(unittest.TestCase):
             with self.subTest(name=name):
                 self.refuse(f"extra: vellum/{name}",
                             lambda view, _: (view / "include/vellum" / name).write_bytes(b"x"))
+
+    def test_the_skia_and_choc_headers_are_the_pinned_ones(self) -> None:
+        for change in (Path.unlink, lambda header: header.write_bytes(b"y")):
+            self.refuse("Skia or choc headers other than the pinned ones",
+                        lambda view, _, change=change: change(view / "include" / SKIA_HEADER))
 
     def test_an_exclusion_must_name_a_real_header(self) -> None:
         stale = build_web_payload.EXCLUDED_HEADERS | {"vellum/view/gone.hpp"}

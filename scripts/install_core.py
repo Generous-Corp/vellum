@@ -89,11 +89,13 @@ WEB_VIEW_SKIA_ARCHIVES = frozenset({
 WEB_VIEW_ARCHIVES = WEB_VIEW_SKIA_ARCHIVES | {
     "libvellum_bundled_fonts.a", "libvellum-value.a", "libvellum_web_view.a", "libyogacore.a",
 }
+# The builder's list of every header under view/include/, one path a line.
+WEB_VIEW_INVENTORY = "view/include/HEADERS.txt"
 WEB_VIEW_REQUIRED = frozenset(
     {f"view/lib/{name}" for name in WEB_VIEW_ARCHIVES}
     | {f"view/lib/cmake/VellumWebView/VellumWebView{name}.cmake"
        for name in ("Config", "Editor", "Targets", "Targets-release")}
-    | {"view/NOTICE.md"}
+    | {"view/NOTICE.md", WEB_VIEW_INVENTORY}
 )
 # The one generated web/view/ file that passes compile definitions to a consumer.
 # It may name the switches listed here; the native-name rules refuse any other Pulp name.
@@ -114,6 +116,7 @@ CONTRACT_RETAINED_FILES = {
     "ui/node_modules/@esbuild/darwin-arm64/package.json",
     "ui/node_modules/typescript/package.json",
     "web/manifest.json",
+    f"web/{WEB_VIEW_INVENTORY}",
 }
 FORBIDDEN_PAYLOAD_PATH_PATTERNS = {
     "retired-projection-path": re.compile(
@@ -786,10 +789,11 @@ def declared_runtime_images(manifest: bytes | None, target: str, *, gpu_renderer
     return images
 
 
-def web_view_problem(names: set[str]) -> str | None:
+def web_view_problem(names: set[str], inventory: bytes) -> str | None:
     """Why the files of a web payload outside its top level are not one View library.
 
-    `names` are relative to web/. A payload without a View library has none.
+    `names` are relative to web/, and `inventory` is the content of WEB_VIEW_INVENTORY.
+    A payload without a View library has neither.
     """
 
     if not names:
@@ -798,8 +802,12 @@ def web_view_problem(names: set[str]) -> str | None:
         return f"undeclared file: {undeclared[0]}"
     if missing := sorted(WEB_VIEW_REQUIRED - names):
         return f"missing file: {missing[0]}"
-    if not any(name.startswith("view/include/vellum/") for name in names):
+    headers = names - WEB_VIEW_REQUIRED
+    if not any(name.startswith("view/include/vellum/") for name in headers):
         return "missing headers: view/include/vellum"
+    listed = {f"view/include/{line}" for line in inventory.decode("utf-8", "replace").splitlines()}
+    if differing := sorted(headers ^ listed):
+        return f"{'unlisted' if differing[0] in headers else 'missing'} header: {differing[0]}"
     return None
 
 
@@ -858,7 +866,7 @@ def derived_capabilities(
                       if name.startswith("web/") and name.removeprefix("web/") not in expected_names}
         if not isinstance(view_records, dict) or set(view_records) != view_names:
             raise InstallError("web payload files do not match its manifest")
-        if problem := web_view_problem(view_names):
+        if problem := web_view_problem(view_names, contents.get(f"web/{WEB_VIEW_INVENTORY}", b"")):
             raise InstallError(f"web payload View library: {problem}")
         for name, record in {**records, **view_records}.items():
             payload_record = payload_records[f"web/{name}"]

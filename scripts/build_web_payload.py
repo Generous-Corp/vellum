@@ -16,7 +16,9 @@ import tempfile
 from typing import Iterable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from install_core import WEB_VIEW_SKIA_ARCHIVES, payload_contamination_findings, web_view_problem  # noqa: E402
+from install_core import (  # noqa: E402
+    WEB_VIEW_INVENTORY, WEB_VIEW_SKIA_ARCHIVES, payload_contamination_findings, web_view_problem,
+)
 
 
 SCHEMA = "vellum.web-payload.v1"
@@ -38,6 +40,10 @@ EXCLUDED_HEADERS = frozenset(f"vellum/{name}" for name in (
     # Other platforms.
     "platform/android/motion_bridge.h", "view/platform/ios_au_editor_controller.h",
 ))
+
+# headers_digest() of the Skia and choc headers web/view/include/ holds. A new
+# renderer lock or choc commit changes it, and the build then names the new one.
+THIRD_PARTY_HEADERS_SHA256 = "7773e0566e8d9667cd398ebdee8ad8e9e8ef0f6a7ff237c14d670221f831b020"
 
 
 class WebPayloadError(RuntimeError):
@@ -125,6 +131,26 @@ def expected_headers(repo: Path) -> set[str]:
         path.relative_to(value).as_posix() for path in (value / "vellum/value").rglob("*.hpp")}
 
 
+def headers_digest(include: Path) -> str:
+    """One digest over the path and bytes of every Skia and choc header under an include folder."""
+
+    lines = sorted(f"{path.relative_to(include).as_posix()} {sha256(path)}\n"
+                   for folder in ("choc", "skia") for path in (include / folder).rglob("*") if path.is_file())
+    return hashlib.sha256("".join(lines).encode()).hexdigest()
+
+
+def header_problem(repo: Path, include: Path) -> str | None:
+    """How the headers under an include folder differ from the source tree's and the pinned dependencies'."""
+
+    shipped = {path.relative_to(include).as_posix() for path in (include / "vellum").rglob("*") if path.is_file()}
+    if differing := sorted(shipped ^ expected_headers(repo)):
+        state = "extra" if differing[0] in shipped else "missing"
+        return f"{len(differing)} wrong headers; {state}: {differing[0]}"
+    if (digest := headers_digest(include)) != THIRD_PARTY_HEADERS_SHA256:
+        return f"Skia or choc headers other than the pinned ones; THIRD_PARTY_HEADERS_SHA256 would be {digest}"
+    return None
+
+
 def stage_view(repo: Path, build_dir: Path, staging: Path, consumer_build: Path) -> None:
     """Install the View library as staging/view, and run an editor built from that folder alone."""
 
@@ -134,21 +160,22 @@ def stage_view(repo: Path, build_dir: Path, staging: Path, consumer_build: Path)
                for name in run(["emar", "t", str(view / "lib" / archive)]).splitlines()]
     (view / "NOTICE.md").write_text(view_notice((repo / "NOTICE.md").read_text(encoding="utf-8"), members),
                                     encoding="utf-8")
+    include = view / "include"
+    inventory = "".join(f"{path.relative_to(include).as_posix()}\n" for path in sorted(include.rglob("*"))
+                        if path.suffix in (".h", ".hpp")).encode()
+    (staging / WEB_VIEW_INVENTORY).write_bytes(inventory)
     paths = [path for path in view.rglob("*") if path.is_file()]
     local = [str(repo).encode(), str(build_dir).encode()]
     if leaking := sorted(path.relative_to(view).as_posix() for path in paths
                          if any(place in path.read_bytes() for place in local)):
         raise WebPayloadError(f"the View library names a folder of this build: {leaking[0]}")
-    if problem := web_view_problem({path.relative_to(staging).as_posix() for path in paths}):
+    if problem := web_view_problem({path.relative_to(staging).as_posix() for path in paths}, inventory):
         raise WebPayloadError(f"the View library has the wrong files: {problem}")
     for path in sorted(view.rglob("*.cmake")):
         for found in payload_contamination_findings(f"web/{path.relative_to(staging).as_posix()}", path.read_bytes()):
             raise WebPayloadError(f"the installer would refuse {path.name}: {found['rule']} ({found['match']})")
-    include = view / "include"
-    shipped = {path.relative_to(include).as_posix() for path in (include / "vellum").rglob("*") if path.is_file()}
-    if differing := sorted(shipped ^ expected_headers(repo)):
-        state = "extra" if differing[0] in shipped else "missing"
-        raise WebPayloadError(f"the View library has {len(differing)} wrong headers; {state}: {differing[0]}")
+    if problem := header_problem(repo, include):
+        raise WebPayloadError(f"the View library has {problem}")
     run(["emcmake", "cmake", "-S", str(repo / "web/host/tests/consumer"), "-B", str(consumer_build),
          "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", f"-DVellumWebView_ROOT={view}"])
     run(["cmake", "--build", str(consumer_build)])
