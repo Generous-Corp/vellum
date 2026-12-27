@@ -38,11 +38,13 @@ SUPPORT_ROOT = (
     else REPO
 )
 # The GPU frontend image the provider topology probe compares with the
-# provider, by operating system. Native applications on Apple silicon and
-# other hosts are checked through the same installed consumer contract. The
-# probe reads Mach-O symbol tables and
-# dyld fixups (nm -m, dyld_info), so it runs only where those exist.
-TOPOLOGY_GPU_IMAGES = {"darwin": "lib/libvellum-gpu.dylib"}
+# provider, by operating system. The probe reads Mach-O images with Apple's
+# object tools and ELF images with binutils. It cannot read a Windows DLL, so a
+# Windows SDK is judged by the installed consumer alone.
+TOPOLOGY_GPU_IMAGES = {
+    "darwin": "lib/libvellum-gpu.dylib",
+    "linux": "lib/libvellum-gpu.so",
+}
 
 
 class ValidationError(RuntimeError):

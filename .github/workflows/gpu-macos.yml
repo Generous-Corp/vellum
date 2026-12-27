@@ -1412,7 +1412,7 @@ jobs:
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && failure() && steps.sdk-reproducible.outcome == 'failure'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: vellum-sdk-reproducibility-mismatch
+          name: vellum-sdk-reproducibility-mismatch-attempt-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/sdk-first/*.tar.gz
             ${{ runner.temp }}/sdk-first/*-provider.dSYM.zip
@@ -1575,6 +1575,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-gpu-input-key-${{ steps.input-key.outputs.key }}
+          overwrite: true  # A retry replaces the earlier attempt's.
           path: ${{ runner.temp }}/gpu-input-key/key.json
           if-no-files-found: ignore
           retention-days: 14
@@ -1776,7 +1777,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: vellum-flake-input
+          name: vellum-flake-input-attempt-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/flake/meta.json
             ${{ runner.temp }}/flake/ctest/
