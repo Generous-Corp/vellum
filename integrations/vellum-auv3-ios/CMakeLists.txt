@@ -11,6 +11,7 @@ target_compile_options(vellum-ios-auv3 PRIVATE
     -fno-objc-arc -fapplication-extension -Werror=protocol -Werror=objc-method-access)
 target_include_directories(vellum-ios-auv3 PUBLIC
     "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}>"
+    "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/framework/core/view/include>"
     "$<INSTALL_INTERFACE:${VELLUM_MIRROR_INSTALL_DIR}/include>")
 target_link_libraries(vellum-ios-auv3 PUBLIC Vellum::MirrorView_core
     "-framework CoreAudioKit" "-framework AudioToolbox" "-framework UIKit")
