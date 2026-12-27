@@ -70,16 +70,20 @@ class Check:
     step: str
     # Run only when this earlier output has this value (the step's own `if:`).
     when: tuple[str, str] | None = None
+    # An `if:` that no tag run can make false, so the replay always runs the step.
+    tag_always: str | None = None
 
     @property
     def condition(self) -> str | None:
         """The step's own `if:` the workflow must carry; None means it must have none."""
-        return f"{self.when[0]} == '{self.when[1]}'" if self.when else None
+        return f"{self.when[0]} == '{self.when[1]}'" if self.when else self.tag_always
 
 
 # In order. Each later check may use the outputs of earlier ones.
 CHECKS = (
-    Check("gpu-macos.yml", "gpu-macos-arm64", "Derive the release identity from CMakeLists.txt"),
+    # Only the pull-request routing step sets this output, so it is empty on a tag.
+    Check("gpu-macos.yml", "gpu-macos-arm64", "Derive the release identity from CMakeLists.txt",
+          tag_always="steps.pr-mac.outputs.skip != 'true'"),
     Check("provenance.yml", "provenance-verify", "Resolve exact-boundary and signed-tag promotion evidence"),
     Check("provenance.yml", "provenance-verify", "Test authority protocol and negative controls"),
     Check("provenance.yml", "provenance-verify", "Resolve the exact authority lifecycle phase"),
