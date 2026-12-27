@@ -78,6 +78,15 @@ set(VELLUM_RUNTIME_IDENTITY_TAG "${VELLUM_RUNTIME_IDENTITY_TAG}" CACHE INTERNAL
     "Identity of the Vellum runtime closure" FORCE)
 set(VELLUM_RUNTIME_IDENTITY_SUFFIX "-${VELLUM_RUNTIME_IDENTITY_TAG}")
 set(VELLUM_RUNTIME_OBJC_SUFFIX "_${VELLUM_RUNTIME_IDENTITY_TAG}")
+# The iOS classes an app's own copy of Pulp would define too. The macOS ones take
+# the suffix in their headers.
+set(_vellum_runtime_ios_objc_names)
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    foreach(_class IN ITEMS PulpEnvironmentObserverIos PulpRenderLoopDisplayLinkTarget
+            VellumMirrorMetalView)
+        list(APPEND _vellum_runtime_ios_objc_names "${_class}=${_class}${VELLUM_RUNTIME_OBJC_SUFFIX}")
+    endforeach()
+endif()
 if(_vellum_runtime_source MATCHES "\\|modified=")
     message(STATUS "Vellum: runtime closure identity ${VELLUM_RUNTIME_IDENTITY_TAG} "
                    "(modified source tree)")
@@ -389,6 +398,12 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
                 "${PROJECT_SOURCE_DIR}/framework/core/render/include"
                 "${PROJECT_SOURCE_DIR}/framework/core/runtime/include")
         endif()
+        # Vellum's Android GPU surface sits on gpu-runtime's device interface,
+        # which Pulp's Android closures do not name.
+        if(_vellum_mirror_target STREQUAL "pulp-render" AND
+           CMAKE_SYSTEM_NAME STREQUAL "Android")
+            target_link_libraries("${_vellum_mirror_target}" PRIVATE gpu-runtime-device-api)
+        endif()
         # Logging reaches the runtime library's one registry
         # (<vellum/runtime/log.hpp>); the unit libraries pass this on to every
         # target that links them.
@@ -397,7 +412,8 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
         if(APPLE)
             target_compile_definitions("${_vellum_mirror_target}" PRIVATE
                 PULP_VIEW_OBJC_SUFFIX=${VELLUM_RUNTIME_OBJC_SUFFIX}
-                VellumMirrorEnvironmentObserver=VellumMirrorEnvironmentObserver_${VELLUM_RUNTIME_IDENTITY_TAG})
+                VellumMirrorEnvironmentObserver=VellumMirrorEnvironmentObserver_${VELLUM_RUNTIME_IDENTITY_TAG}
+                ${_vellum_runtime_ios_objc_names})
         endif()
         # VELLUM_ENABLE_TRACING: every mirrored target compiles with the same
         # trace switch and Perfetto header, so no two objects disagree on
@@ -463,6 +479,7 @@ if(TARGET pulp-view-core AND APPLE)
         target_sources(pulp-view-core PRIVATE
             "${PROJECT_SOURCE_DIR}/framework/core/view/platform/ios/ios_accessibility_bridge.mm"
             "${PROJECT_SOURCE_DIR}/framework/core/view/platform/ios/ios_editor_surface_host.mm"
+            "${PROJECT_SOURCE_DIR}/framework/core/view/platform/ios/ios_touch_view.mm"
             "${PROJECT_SOURCE_DIR}/framework/core/view/platform/ios/ios_window_surface_host.mm")
     else()
         target_sources(pulp-view-core PRIVATE
@@ -492,6 +509,13 @@ if(TARGET pulp-view-core AND WIN32)
     target_include_directories(pulp-view-core PRIVATE
         "${PROJECT_SOURCE_DIR}/framework/core/view/include")
     target_link_libraries(pulp-view-core PRIVATE comctl32 uiautomationcore oleaut32)
+endif()
+
+# Lets Vellum's own tests force GPU and frame failures; never in a released SDK.
+if(TARGET pulp-view-core AND VELLUM_BUILD_TESTS)
+    target_sources(pulp-view-core PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/view/platform/host_test_faults.hpp")
+    target_compile_definitions(pulp-view-core PRIVATE VELLUM_HOST_TEST_FAULTS=1)
 endif()
 
 if(TARGET vellum-skia-dawn-provider)
@@ -808,6 +832,10 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
         target_link_libraries("${_library}" PRIVATE
             "$<LINK_LIBRARY:WHOLE_ARCHIVE,${_whole}>"
             ${_third_party})
+        if(CMAKE_SYSTEM_NAME STREQUAL "Android")
+            # The platform sources call the NDK's log and asset manager.
+            target_link_libraries("${_library}" PRIVATE android log)
+        endif()
         if(WIN32)
             vellum_mirror_windows_export_def("${_image}"
                 "vellum-mirror-${_vellum_mirror_unit}${VELLUM_RUNTIME_IDENTITY_SUFFIX}" 1 ${_whole})
@@ -873,10 +901,26 @@ if(WIN32 AND TARGET vellum-skia-dawn-provider)
     # loop's DWM call; as a DLL it must name the import libraries they use
     # (unresolved at link time in hosted run 49604232236).
     target_link_libraries(vellum-skia-dawn-provider PRIVATE d3dcompiler opengl32 usp10 dwmapi)
-    # The provider also compiles its own objects (graphics/src: SkiaDawnSurface
-    # and the rest). The generated list covers only the whole-archived mirror
-    # libraries, so CMake's export-all supplies the provider's own symbols.
-    set_target_properties(vellum-skia-dawn-provider PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+    # Export Vellum's names and no others, as the Linux libraries do. Every
+    # symbol of every archive and object is over the 65535 a DLL can hold (ARM64
+    # reached 66368 with export-all beside the list).
+    set(_vellum_provider_namespaces vellum gpu_runtime "${VELLUM_MIRROR_ROOT_NAMESPACE}")
+    foreach(_binary IN LISTS VELLUM_MIRROR_BINARY_DATA_TARGETS)
+        string(MAKE_C_IDENTIFIER "${_binary}" _key)
+        string(TOUPPER "${_key}" _key)
+        list(APPEND _vellum_provider_namespaces "${VELLUM_MIRROR_BINARY_${_key}_NAMESPACE}")
+    endforeach()
+    if(VELLUM_ENABLE_TRACING)
+        list(APPEND _vellum_provider_namespaces perfetto protozero)
+    endif()
+    list(REMOVE_DUPLICATES _vellum_provider_namespaces)
+    # Executables link the provider ahead of the static vellum-graphics it
+    # contains. Exporting that library's symbols too makes both use the
+    # provider's copy, and so one MaterialRegistry; otherwise a material an
+    # application registers is unknown to the renderer.
+    if(VELLUM_ENABLE_GRAPHICS)
+        vellum_mirror_windows_provider_collect(vellum-graphics)
+    endif()
     # Dawn's wgpu* C entry points live in its own archive, which the provider
     # links but does not whole-archive; export just those names so the harness
     # and GPU tests link against the provider (6 unresolved externals each in
@@ -886,7 +930,8 @@ if(WIN32 AND TARGET vellum-skia-dawn-provider)
         set(_vellum_dawn_c_api C_API_TARGETS VellumGpuRuntime::Dawn C_API_PREFIX wgpu)
     endif()
     vellum_mirror_windows_provider_export_def(vellum-skia-dawn-provider
-        "vellum-skia-dawn-provider${VELLUM_RUNTIME_IDENTITY_SUFFIX}" 0 ${_vellum_dawn_c_api})
+        "vellum-skia-dawn-provider${VELLUM_RUNTIME_IDENTITY_SUFFIX}" 0 ${_vellum_dawn_c_api}
+        OWN_NAMESPACES ${_vellum_provider_namespaces})
 endif()
 
 # Service discovery (ServiceBrowser, ServicePublisher and the Bonjour backend

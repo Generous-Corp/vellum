@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-5907bb1e5e473c90647ff0f0d2be77e7aa6f6875",
+  "kind": "resolution",
+  "created_at": "2026-12-27T13:04:56Z",
+  "resolves": "vellum-5907bb1e5e473c90647ff0f0d2be77e7aa6f6875",
+  "disposition": "framework-only",
+  "rationale": "Adds test coverage for the Linux install search path of Vellum's SDK probe. The probe's install rule gains a comment. Pulp consumes the probe from the SDK through PulpVellumAdapterProbe.cmake. Pulp main da5d07ff7bbb38aece8b771fb18bb7d7a00ca661. File counts from git grep -IlwF: vellum_set_install_rpath (0), vellum-gpu-adapter-probe (11, SDK references). Control GpuSurface (185).",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "5907bb1e5e473c90647ff0f0d2be77e7aa6f6875"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -101,6 +102,32 @@ class DiagnoseGpuTests(DiagnosticsCliBase):
         self.script("bin/vellum-gpu-adapter-probe", f"print({json.dumps(json.dumps(GOOD_REPORT))})")
         completed = vellum("--json", "diagnose-gpu", env={"VELLUM_SDK_ROOT": str(self.root)})
         self.assertEqual(completed.returncode, 4, completed.stdout)
+
+    def test_an_unpacked_sdk_finds_its_own_probe(self) -> None:
+        """The launcher in an archive sets no VELLUM_SDK_ROOT: the CLI's own folder is the SDK."""
+        for module in (REPO / "cli").glob("*.py"):
+            shutil.copy2(module, self.root / module.name)
+        (self.root / "sdk/bin").mkdir(parents=True)
+        self.script("sdk/bin/vellum-gpu-adapter-probe", f"print({json.dumps(json.dumps(GOOD_REPORT))})")
+        env = {name: value for name, value in os.environ.items() if not name.startswith("VELLUM_")}
+        env["PATH"] = str(self.root / "empty")
+
+        def unpacked(*arguments: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run([sys.executable, str(self.root / "vellum_cli.py"), *arguments],
+                                  env=env, check=False, text=True, capture_output=True)
+
+        # Beside a CLI with no SDK metadata the folder is not an SDK.
+        self.assertEqual(unpacked("--json", "diagnose-gpu").returncode, 4)
+        (self.root / "metadata.json").write_text("{}", encoding="utf-8")
+        completed = unpacked("--json", "diagnose-gpu")
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        self.assertEqual(self.payload(completed)["data"]["evidence"]["adapter"], "Apple M5")
+        # The folder has no backend launchers and no install manifest, so the
+        # dispatcher beside the CLI stays its backend and doctor asks for neither.
+        located = subprocess.run(
+            [sys.executable, "-c", "import vellum_cli; print(vellum_cli.locate_backend()); print(vellum_cli.load_sdk_metadata())"],
+            env=env, cwd=self.root, check=False, text=True, capture_output=True)
+        self.assertEqual(located.stdout.split(), [str(self.root.resolve() / "vellum_backend.py"), "None"], located.stderr)
 
     def test_missing_probe_is_unavailable(self) -> None:
         completed = vellum("--json", "diagnose-gpu", env={"VELLUM_GPU_ADAPTER_PROBE": str(self.root / "absent")})

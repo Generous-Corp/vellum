@@ -86,8 +86,37 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Verify system ordinals against the Windows SDK import libraries
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PYTHON'
+          import os
+          import re
+          import winreg
+          from pathlib import Path
+          from tools.mirror.pe_symbols import SYSTEM_ORDINALS, validate_system_ordinals
+
+          with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                             r"SOFTWARE\Microsoft\Windows Kits\Installed Roots",
+                             access=winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+              sdk_root, _ = winreg.QueryValueEx(key, "KitsRoot10")
+          arch = os.environ["WINDOWS_ARCH"].lower()
+          versions = [
+              path for path in (Path(sdk_root) / "Lib").iterdir()
+              if re.fullmatch(r"10\.0\.\d+\.\d+", path.name) and (path / "um" / arch).is_dir()
+          ]
+          if not versions:
+              raise SystemExit(f"No Windows SDK import library directory for {arch} in {sdk_root}")
+          sdk = max(versions, key=lambda path: tuple(map(int, path.name.split("."))))
+          root = sdk / "um" / arch
+          libraries = {name: root / (name.decode("ascii").removesuffix(".dll") + ".lib") for name in SYSTEM_ORDINALS}
+          validate_system_ordinals(libraries, os.environ["WINDOWS_RENDERER_PLATFORM"])
+          count = sum(len(values) for values in SYSTEM_ORDINALS.values())
+          print(f"verified {count} system ordinal pairs against Windows SDK {sdk.name} ({arch})")
+          PYTHON
+
       - name: Download and verify the locked Skia and Dawn archive
-        if: matrix.mirror_gpu == 'ON'
         shell: bash
         run: |
           set -euo pipefail
@@ -120,6 +149,24 @@ jobs:
           printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
           printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$(cygpath -m "$archive")" >> "$GITHUB_ENV"
 
+      - name: Fetch and verify the pinned Pulp view-audio archive
+        if: matrix.mirror_gpu == 'ON'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The installed package test proves the mirror's view unit inert
+          # against this archive's symbols, so it has to be the Windows build.
+          tmp="$(cygpath -m "$RUNNER_TEMP")"
+          python3 -I tools/mirror/fetch_view_audio_archive.py \
+            --root "$(cygpath -m "$GITHUB_WORKSPACE")" \
+            --repository Generous-Corp/pulp \
+            --platform "$WINDOWS_RENDERER_PLATFORM" \
+            --output-dir "$tmp/pulp-view-audio"
+          printf 'VELLUM_VIEW_AUDIO_ARCHIVE=%s\n' \
+            "$tmp/pulp-view-audio/pulp-view-audio.lib" >> "$GITHUB_ENV"
+
       - name: Configure
         shell: bash
         run: |
@@ -129,6 +176,7 @@ jobs:
             renderer_args=(
               -DCMAKE_BUILD_TYPE=Release
               "-DVELLUM_SKIA_ARCHIVE=${VELLUM_SKIA_ARCHIVE:?missing locked renderer archive}"
+              "-DVELLUM_VIEW_AUDIO_ARCHIVE=${VELLUM_VIEW_AUDIO_ARCHIVE:?missing pinned view-audio archive}"
             )
           fi
           cmake -S . -B build-windows \
@@ -153,7 +201,19 @@ jobs:
 
       - name: Build
         shell: bash
+        env:
+          # --parallel only runs projects side by side; this compiles the files
+          # of each project in parallel too. Each project uses all cores, so keep
+          # it to hosted machines. Git Bash would rewrite /MP as a path.
+          CL: ${{ matrix.arch == 'x64' && '-MP' || '' }}
         run: cmake --build build-windows --config Release --parallel 4
+
+      - name: Test the SDK installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          python cli/tests/test_installer_unpack.py
+          python cli/tests/test_powershell_installer_contract.py
 
       - name: Test the C++
         shell: bash
@@ -209,6 +269,22 @@ jobs:
             echo "::error::ctest exited $fast_status (fast tests) and $slow_status (slow tests)"
             exit 1
           fi
+
+      # The static package on its own, on both architectures: a program that
+      # installs it links the locked Dawn archive directly.
+      - name: Test the installed gpu-runtime package
+        if: ${{ !cancelled() && env.VELLUM_SKIA_ARCHIVE != '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S gpu-runtime -B build-gpu-runtime -A "$WINDOWS_ARCH" \
+            "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded" \
+            "-DGPU_RUNTIME_RENDERER_ARCHIVE=$VELLUM_SKIA_ARCHIVE" \
+            -DGPU_RUNTIME_REQUIRE_DEVICE=ON -DGPU_RUNTIME_BUILD_TESTS=ON
+          cmake --build build-gpu-runtime --config Release --parallel 4 --target \
+            gpu-runtime-device gpu-runtime-skia-log-bridge
+          ctest --test-dir build-gpu-runtime -C Release --output-on-failure \
+            --no-tests=error --timeout 600 -R '^gpu-runtime\.windows-std-exceptions$'
 
       - name: Upload test results
         if: always()

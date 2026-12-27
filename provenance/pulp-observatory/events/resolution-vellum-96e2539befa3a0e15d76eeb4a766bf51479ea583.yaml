@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-96e2539befa3a0e15d76eeb4a766bf51479ea583",
+  "kind": "resolution",
+  "created_at": "2026-12-27T06:00:54Z",
+  "resolves": "vellum-96e2539befa3a0e15d76eeb4a766bf51479ea583",
+  "disposition": "framework-only",
+  "rationale": "Vellum test only. It sets which GOT slots of an ELF provider count as a duplicate and which image owns Dawn. In Pulp aa630815630ca259b743651dacdc335f3d94a39a, git grep -w finds 0 files for elf_duplicate_got_binds, ElfTopologyProbe; the control begin_host_frame finds 13 files.",
+  "owner": "@linux-landing",
+  "linked_commits": [
+    "96e2539befa3a0e15d76eeb4a766bf51479ea583"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}

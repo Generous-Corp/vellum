@@ -29,7 +29,7 @@ import sys
 import tarfile
 import tempfile
 import zipfile
-from typing import Iterable
+from typing import Iterable, Iterator
 
 if os.name == "nt":
     import msvcrt
@@ -55,7 +55,7 @@ from sdk_target_profile import (  # noqa: E402,F401  (re-exported for the tests)
 from sdk_native_binaries import (  # noqa: E402,F401  (re-exported for the tests)
     MACHO_TEMP_ROOT, canonicalize_macho_temp_root, clear_macho_signature_padding, native_identity, normalize_elf_binary,
     normalize_native_binaries, normalize_pe_binary, pe_checksum, target_architecture,
-    check_web_payload_file,
+    check_builder_roots, check_web_payload_file, rewrite_builder_roots,
 )
 
 
@@ -435,6 +435,10 @@ def check_profile_install(install_tree: Path, profile: SdkProfile, target: str) 
         install_tree, (images["provider"],)
     ):
         raise ArtifactError("--skia-archive build did not install the GPU renderer")
+    if target.startswith(("linux-", "windows-")):
+        probe = "bin/vellum-gpu-adapter-probe" + (".exe" if target.startswith("windows-") else "")
+        if missing_package_files(install_tree, (probe,)):
+            raise ArtifactError(f"--skia-archive build did not install {probe}")
     if profile.application and not (
         installed_cmake_target(install_tree, "Authoring") and
         not missing_package_files(install_tree, NATIVE_HOST_FILES)
@@ -685,7 +689,10 @@ def emit_provider_dsym(install_tree: Path, output_dir: Path, version: str, targe
     archive = staging / archive_name
     partial = staging / f"{archive_name}.tmp"
     try:
-        run([dsymutil, str(providers[0]), "-o", str(temporary)])
+        # dsymutil can emit debug sections in worker-completion order. The
+        # provider sidecar is compared byte-for-byte between builds, so keep
+        # its producer single-threaded as well as its ZIP writer deterministic.
+        run([dsymutil, "--num-threads=1", str(providers[0]), "-o", str(temporary)])
         dwarf = temporary / "Contents" / "Resources" / "DWARF" / providers[0].name
         if not dwarf.is_file() or dwarf.stat().st_size == 0:
             raise ArtifactError("dsymutil produced no usable DWARF for the provider")
@@ -907,6 +914,50 @@ def static_archives(install_tree: Path, target: str) -> list[Path]:
                    if not path.is_symlink()})
 
 
+# MSVC records full object and source paths, and /Brepro hashes them into the
+# object stamps, so a Windows build needs the same directory every time.
+# No longer than the random name it replaces, so no build path grows.
+WINDOWS_BUILD_ROOT = "vellum-sdk-artifact-winbuild"
+
+
+@contextlib.contextmanager
+def build_root(target: str) -> Iterator[Path]:
+    """The scratch directory a target builds in, removed afterwards."""
+
+    if not target.startswith("windows-"):
+        with tempfile.TemporaryDirectory(prefix="vellum-sdk-artifact-") as name:
+            yield Path(name)
+        return
+    root = Path(tempfile.gettempdir()) / WINDOWS_BUILD_ROOT
+    try:
+        root.mkdir()
+    except FileExistsError:
+        raise ArtifactError(f"the Windows build directory already exists (another build, or a "
+                            f"killed one to remove): {root}") from None
+    try:
+        yield root
+    finally:
+        remove_tree(root)
+
+
+def remove_tree(root: Path) -> None:
+    """Delete a build tree, including the read-only files Git writes on Windows."""
+
+    def writable_then_retry(function, path, _info):
+        os.chmod(path, stat.S_IWRITE)
+        function(path)
+
+    shutil.rmtree(root, onerror=writable_then_retry)
+
+
+def windows_builder_roots(temporary: Path, repo: Path) -> list[str]:
+    """The directories a Windows build may write into what it compiles."""
+    roots = [temporary, temporary.resolve(), repo]
+    if os.environ.get("VELLUM_MIRROR_DEPS_DIR"):
+        roots.append(Path(os.environ["VELLUM_MIRROR_DEPS_DIR"]).resolve())
+    return [str(root) for root in roots]
+
+
 def deterministic_build_flags(target: str, temporary: Path,
                               canonical_root: str) -> dict[str, str]:
     """Compiler and linker flags that keep a target's build reproducible.
@@ -963,7 +1014,8 @@ def generator_options(target: str) -> list[str]:
     if target.startswith("windows-"):
         return ["-A", {"x64": "x64", "arm64": "ARM64"}[target_architecture(target)]]
     if target.startswith("ios-"):
-        return ["-G", "Xcode"]
+        # The SDK ships unsigned (the consumer signs its app), and a build host has no development team.
+        return ["-G", "Xcode", "-DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO"]
     return ["-G", "Ninja"] if shutil.which("ninja") else []
 
 
@@ -1238,12 +1290,13 @@ def build(args: argparse.Namespace) -> dict[str, object]:
     sidecar_archive: Path | None = None
 
     try:
-        with tempfile.TemporaryDirectory(prefix="vellum-sdk-artifact-") as temporary_text:
-            temporary = Path(temporary_text)
+        with build_root(target) as temporary:
             build_dir = temporary / "build"
             install_tree = temporary / "install"
             payload = temporary / "payload"
             payload.mkdir()
+            builder_roots = windows_builder_roots(temporary, repo) if target.startswith("windows-") else []
+            check_builder_roots(builder_roots)
             # The artifact is built twice in the reproducibility gate. Remap the
             # per-build temporary root in source, macro, and DWARF paths so the
             # installed binaries do not retain a random TemporaryDirectory name.
@@ -1289,6 +1342,9 @@ def build(args: argparse.Namespace) -> dict[str, object]:
                 remove_install_component(
                     build_dir, install_tree, RMLUI_UPSTREAM_COMPONENT, temporary / "upstream-install", cmake
                 )
+            if target.startswith("windows-"):
+                # Before normalization, which stamps identities over the bytes.
+                rewrite_builder_roots(install_tree, builder_roots, signed_vendor_binaries(target))
             for archive in static_archives(install_tree, target):
                 normalize_static_archive(archive)
             if target.startswith(("linux-", "windows-")):

@@ -2845,6 +2845,9 @@ class PlatformRecordPlanTest(unittest.TestCase):
         pc = mp.platform_closures
         self.assertEqual(pc.platform_of("Linux", "x86_64"), "linux-x64")
         self.assertEqual(pc.platform_of("Windows", "AMD64"), "windows-x64")
+        for processor in ("ARM64", "arm64"):
+            with self.subTest(processor=processor):
+                self.assertEqual(pc.platform_of("Windows", processor), "windows-arm64")
         self.assertEqual(pc.platform_of("Emscripten", "wasm32"), "wasm32")
         self.assertEqual(pc.platform_of("iOS", "arm64", "/x/iPhoneSimulator.sdk"), "ios-simulator-arm64")
         self.assertEqual(pc.platform_of("iOS", "arm64", "/x/iPhoneOS.sdk"), "ios-device-arm64")
@@ -3440,6 +3443,39 @@ class DependencyPreparationRefusalTest(unittest.TestCase):
                 with self.assertRaisesRegex(mp.PlanError, "does not match the closure digest"):
                     mp.prepare_dependencies({"choc": entry}, deps_dir, None, None)
 
+    def test_a_later_export_is_accepted_at_each_stage_of_the_json_bounds(self) -> None:
+        relative = mp.CHOC_JSON_HEADER
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "source"
+            header = ChocJsonInputBoundsTest().header(str(source))
+            quickjs = source / mp.CHOC_QUICKJS_HEADER
+            quickjs.parent.mkdir(parents=True)
+            quickjs.touch()
+            stages = {}
+            staged = Path(tmp) / "staged.h"
+            staged.write_bytes(header.read_bytes())
+            mp.apply_choc_closure_edits(staged, relative)
+            stages["today"] = staged.read_bytes()
+            mp.replay_choc_edits(staged, relative, mp.CHOC_JSON_BOUNDED_EDITS)
+            stages["length bound"] = staged.read_bytes()
+            mp.replay_choc_edits(staged, relative, mp.CHOC_JSON_NESTING_EDITS)
+            stages["both bounds"] = staged.read_bytes()
+            self.assertEqual(len(set(stages.values())), 3)
+            self.git(source, "init", "-q")
+            self.git(source, "add", ".")
+            self.git(source, "commit", "-qm", "JSON fixture")
+            entry = {"pin": self.git(source, "rev-parse", "HEAD"), "source": str(source), "files": {}}
+            recipe = {**mp.DEPENDENCIES["choc"], "patches": [], "post_patches": []}
+            with mock.patch.dict(mp.DEPENDENCIES, choc=recipe):
+                for stage, expected in stages.items():
+                    with self.subTest(stage=stage):
+                        entry["files"][relative] = hashlib.sha256(expected).hexdigest()
+                        roots = mp.prepare_dependencies({"choc": entry}, Path(tmp) / "deps", None, None)
+                        self.assertEqual((roots["choc"] / relative).read_bytes(), expected)
+                entry["files"][relative] = "0" * 64
+                with self.assertRaisesRegex(mp.PlanError, "does not match the closure digest"):
+                    mp.prepare_dependencies({"choc": entry}, Path(tmp) / "deps", None, None)
+
     def test_pinned_choc_matches_linux_records_and_darwin_receipt(self) -> None:
         source = os.environ.get("VELLUM_TEST_CHOC_ROOT")
         if not source:
@@ -3461,6 +3497,78 @@ class DependencyPreparationRefusalTest(unittest.TestCase):
             with self.assertRaisesRegex(mp.PlanError, "fetching fixture-dep failed"):
                 mp.fetch_git("fixture-dep", str(Path(tmp) / "no-such-repository"), "a" * 40,
                              Path(tmp) / "checkout", submodules=False)
+
+    def fetch_with_faults(self, tmp: str, faults: int, message: str, *,
+                          submodule: Path | None = None) -> tuple[int, list[int]]:
+        """Fail the first attempts at the selected network command."""
+        source, tools = Path(tmp) / "source", Path(tmp) / "bin"
+        source.mkdir()
+        tools.mkdir()
+        (source / "file").write_text("pinned\n")
+        self.git(source, "init", "-q")
+        self.git(source, "add", ".")
+        command = "fetch"
+        if submodule is not None:
+            self.git(source, "submodule", "add", "-q", submodule.as_uri(), "module")
+            command = "submodule update"
+        self.git(source, "commit", "-qm", "fixture")
+        pin, count = self.git(source, "rev-parse", "HEAD"), Path(tmp) / "count"
+        count.touch()
+        real_git = shutil.which("git")
+        (tools / "git").write_text(
+            "#!/bin/sh\n"
+            f'case "$*" in "{command} "*) echo x >> "{count}"\n'
+            f'  if [ "$(wc -l < "{count}")" -le {faults} ]; then echo "{message}" >&2; exit 128; fi\n'
+            f';; esac\nexec "{real_git}" "$@"\n')
+        (tools / "git").chmod(0o755)
+        waits: list[int] = []
+        real_sleep = time.sleep  # subprocess polls with short sleeps of its own
+        try:
+            with mock.patch.dict(os.environ, {"PATH": f"{tools}:{os.environ['PATH']}"}), \
+                 mock.patch.object(mp.time, "sleep", lambda s: waits.append(s) if s >= 1 else real_sleep(s)):
+                mp.fetch_git("fixture-dep", str(source), pin, Path(tmp) / "checkout",
+                             submodules=submodule is not None)
+        finally:
+            self.fetches = len(count.read_text().splitlines())
+        return self.fetches, waits
+
+    def test_a_fetch_is_retried_through_a_network_fault(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(self.fetch_with_faults(
+                tmp, 2, "fatal: unable to access 'https://x/': Could not resolve host: x"), (3, [5, 20]))
+            self.assertEqual((Path(tmp) / "checkout/file").read_text(), "pinned\n")
+
+    def test_a_submodule_update_is_retried_through_a_network_fault(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, GIT_ALLOW_PROTOCOL="file"):
+            submodule = Path(tmp) / "submodule"
+            submodule.mkdir()
+            self.git(submodule, "init", "-q")
+            self.git(submodule, "commit", "--allow-empty", "-qm", "submodule pin")
+            submodule_pin = self.git(submodule, "rev-parse", "HEAD")
+
+            self.assertEqual(self.fetch_with_faults(
+                tmp, 2, "fatal: Could not resolve host: x", submodule=submodule), (3, [5, 20]))
+            checkout = Path(tmp) / "checkout"
+            self.assertEqual(self.git(checkout, "rev-parse", "HEAD"),
+                             self.git(Path(tmp) / "source", "rev-parse", "HEAD"))
+            self.assertEqual(self.git(checkout / "module", "rev-parse", "HEAD"), submodule_pin)
+
+    def test_a_lasting_network_fault_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, \
+             self.assertRaisesRegex(mp.PlanError, "(?s)fetching fixture-dep failed.*resolve host"):
+            self.fetch_with_faults(tmp, 99, "fatal: Could not resolve host: x")
+        self.assertEqual(self.fetches, 1 + len(mp.GIT_RETRY_DELAYS_SECONDS))
+
+    def test_only_a_transient_status_is_retried(self) -> None:
+        curl = "error: RPC failed; curl 22 The requested URL returned error: "
+        for message, attempts in (("fatal: remote error: upload-pack: not our ref", 1),
+                                  (curl + "403", 1), (curl + "404", 1),
+                                  (curl + "503", 4), (curl + "429", 4),
+                                  ("error: RPC failed; curl 56 Recv failure: Connection was aborted", 4)):
+            with self.subTest(message=message), tempfile.TemporaryDirectory() as tmp:
+                with self.assertRaisesRegex(mp.PlanError, "fetching fixture-dep failed"):
+                    self.fetch_with_faults(tmp, 99, message)
+                self.assertEqual(self.fetches, attempts)
 
     def test_a_fetch_that_stops_answering_is_refused(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -4158,29 +4266,32 @@ class RepositoryInventoryTest(unittest.TestCase):
 
 
 class IndexedRecordGeneratedInputsTest(unittest.TestCase):
-    """The linux-x64 record proves the generated inputs its closures name."""
+    """Indexed platform records prove the generated inputs their closures name."""
 
-    def test_linux_record_build_info_matches_its_closure_digest(self) -> None:
+    def test_indexed_records_build_info_matches_their_closure_digest(self) -> None:
         repo = HERE.parents[1]
         _, receipt = mp.newest_receipt(repo)
-        record, units = mp.platform_closures.load_record(repo, "linux-x64")
-        build_receipt = mp.platform_build_receipt(receipt, record)
-        info_units = [(name, {**closure, "generated_inputs": [
-            row for row in closure.get("generated_inputs", []) if "build_info" in row["path"]]})
-            for name, closure in units]
-        with tempfile.TemporaryDirectory() as generated:
-            result = mp.prepare_generated(repo, build_receipt, info_units, Path(generated))
-            self.assertTrue((Path(result["build_info_dir"]) / "vellum/runtime/build_info.hpp").is_file())
+        for platform in ("linux-x64", "linux-arm64", "windows-x64", "windows-arm64"):
+            with self.subTest(platform=platform):
+                record, units = mp.platform_closures.load_record(repo, platform)
+                build_receipt = mp.platform_build_receipt(receipt, record)
+                info_units = [(name, {**closure, "generated_inputs": [
+                    row for row in closure.get("generated_inputs", []) if "build_info" in row["path"]]})
+                    for name, closure in units]
+                with tempfile.TemporaryDirectory() as generated:
+                    result = mp.prepare_generated(repo, build_receipt, info_units, Path(generated))
+                    self.assertTrue((Path(result["build_info_dir"]) / "vellum/runtime/build_info.hpp").is_file())
 
 
-class LinuxIndexedSourceTest(unittest.TestCase):
-    def test_linux_closure_sources_match_the_framework_and_ports_ledger(self) -> None:
+class IndexedSourceTest(unittest.TestCase):
+    def test_indexed_closure_sources_match_the_framework_and_ports_ledger(self) -> None:
         repo = HERE.parents[1]
         _, added, removed, scopes = mp.framework_file_set_scoped(repo)
         rows, errors = mp.framework_ports.load(repo)
         self.assertEqual(errors, [])
         overrides = mp.framework_ports.platform_targets(rows)
-        for platform in ("linux-x64", "linux-arm64"):
+        for platform in ("linux-x64", "linux-arm64", "windows-x64", "windows-arm64",
+                         "ios-device-arm64", "ios-simulator-arm64"):
             _, units = mp.platform_closures.load_record(repo, platform)
             for unit, closure in units:
                 for target in closure["targets"]:
@@ -4370,6 +4481,97 @@ class LfWritesOnWindowsTest(unittest.TestCase):
             mp.apply_patch("choc", "json-positive-exponent", root)
             self.assertIn(mp.CHOC_JSON_AFTER.encode(), header.read_bytes())
             self.assertNotIn(b"\r", header.read_bytes())
+
+
+class ChocJsonInputBoundsTest(unittest.TestCase):
+    """The JSON parser bounds, on the exact text the closure edits and post-patch rewrite."""
+
+    def header(self, temporary: str) -> Path:
+        header = Path(temporary) / mp.CHOC_JSON_HEADER
+        header.parent.mkdir(parents=True)
+        pieces = [before for before, _ in mp.CHOC_CLOSURE_EDITS[mp.CHOC_JSON_HEADER]]
+        pieces += [b"    if (auto error = text::findInvalidUTF8Data (text, numbytes))\n"
+                   b"        throwParseError (\"Illegal UTF8 data\", text::UTF8Pointer (text), text::UTF8Pointer (error));\n"
+                   b"\n"
+                   b"    return parse (text::UTF8Pointer (text), parseBareValue);"]
+        pieces += [before for before, _ in mp.CHOC_JSON_NESTING_EDITS if b"NumberTokenParser" not in before]
+        header.write_bytes(b"\n\n".join(pieces))
+        return header
+
+    def test_the_post_patch_bounds_length_and_depth(self) -> None:
+        self.assertIn("json-input-bounds", mp.DEPENDENCIES["choc"]["post_patches"])
+        with tempfile.TemporaryDirectory() as temporary:
+            header = self.header(temporary)
+            mp.apply_patch("choc", "json-input-bounds", Path(temporary))
+            patched = header.read_bytes()
+            for _, after in (*mp.CHOC_JSON_BOUNDED_EDITS, *mp.CHOC_JSON_NESTING_EDITS):
+                self.assertIn(after, patched)
+            mp.apply_patch("choc", "json-input-bounds", Path(temporary))
+            self.assertEqual(header.read_bytes(), patched)
+
+    def test_a_drifted_parser_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            header = self.header(temporary)
+            header.write_bytes(header.read_bytes().replace(b"parseArray()", b"parseList()"))
+            with self.assertRaises(mp.PlanError):
+                mp.apply_patch("choc", "json-input-bounds", Path(temporary))
+
+    def test_the_real_parser_enforces_input_length_and_nesting_bounds(self) -> None:
+        source_name = os.environ.get("VELLUM_TEST_CHOC_ROOT") or os.environ.get("VELLUM_CHOC_ROOT")
+        if not source_name or not shutil.which("c++"):
+            self.skipTest("requires the pinned CHOC checkout and a C++ compiler")
+        source = Path(source_name)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            shutil.copytree(source / "choc", root / "choc")
+            mp.apply_patch("choc", "json-input-bounds", root)
+            program = root / "json_bounds.cpp"
+            program.write_text(textwrap.dedent(r'''
+                #include <cassert>
+                #include <choc/text/choc_JSON.h>
+                #include <string>
+
+                static bool rejects (const std::string& text)
+                {
+                    try { (void) choc::json::parse (text); }
+                    catch (const choc::json::ParseError&) { return true; }
+                    return false;
+                }
+
+                static std::string nested (char open, char close, int depth)
+                {
+                    std::string result;
+                    for (int i = 0; i < depth; ++i)
+                        result += open == '[' ? "[" : "{\"key\":";
+                    result += '0';
+                    for (int i = 0; i < depth; ++i)
+                        result += close;
+                    return result;
+                }
+
+                int main()
+                {
+                    char bytes[] = { '[', ']', 'x', 'x' };
+                    auto array = choc::json::parse (std::string_view (bytes, 2));
+                    assert (array.isArray() && array.size() == 0);
+                    bool truncated = false;
+                    try { (void) choc::json::parse (std::string_view (bytes, 1)); }
+                    catch (const choc::json::ParseError&) { truncated = true; }
+                    assert (truncated);
+                    assert (! rejects (nested ('[', ']', 512)));
+                    assert (rejects (nested ('[', ']', 513)));
+                    assert (! rejects (nested ('{', '}', 512)));
+                    assert (rejects (nested ('{', '}', 513)));
+                }
+            '''), encoding="utf-8")
+            executable = root / "json_bounds"
+            compile = subprocess.run(
+                ["c++", "-std=c++17", "-I", str(root), str(program), "-o", str(executable)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(compile.returncode, 0, compile.stderr)
+            run = subprocess.run([str(executable)], capture_output=True, text=True, check=False)
+            self.assertEqual(run.returncode, 0, run.stderr)
 
 
 class CmakePathTest(unittest.TestCase):

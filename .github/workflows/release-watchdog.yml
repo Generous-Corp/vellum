@@ -4,7 +4,8 @@ name: Release watchdog
 # leaving it to be noticed when a release never appears. Each watched workflow
 # has one tracking issue, opened (or updated) on a failed run and closed on the
 # next successful one. Only runs that belong to a release count: the version
-# and tag jobs on main, and the GPU proof, provenance and SDK finalizer on a
+# and tag jobs on main, and the GPU proof, provenance, desktop SDK producer and
+# SDK finalizer on a
 # release tag or a release dry-run tag. A dry run has its own issues, so it
 # never opens or closes a real release's. The nightly GPU proof has one too, for
 # its release legs and its reproducibility check. The body names each failed
@@ -18,6 +19,7 @@ on:
       - Sign the release tag
       - Locked macOS GPU proof
       - Provenance and forbidden dependencies
+      - Desktop SDK producer
       - Finalize immutable SDK release
     types: [completed]
 
@@ -35,15 +37,16 @@ jobs:
     name: release-watchdog
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    # The version and tag jobs count on main; the GPU proof and provenance
-    # count on a release tag; the finalizer runs on main for every GPU proof
+    # The version and tag jobs count on main; the GPU proof, provenance and the
+    # desktop SDK producer count on a release tag; the finalizer runs on main for every GPU proof
     # and only does work for a tag, so only its failures and successes count.
     if: >-
       ((github.event.workflow_run.name == 'Version at land'
           || github.event.workflow_run.name == 'Sign the release tag')
         && github.event.workflow_run.head_branch == 'main')
       || ((github.event.workflow_run.name == 'Locked macOS GPU proof'
-          || github.event.workflow_run.name == 'Provenance and forbidden dependencies')
+          || github.event.workflow_run.name == 'Provenance and forbidden dependencies'
+          || github.event.workflow_run.name == 'Desktop SDK producer')
         && github.event.workflow_run.event == 'push'
         && (startsWith(github.event.workflow_run.head_branch, 'v')
           || startsWith(github.event.workflow_run.head_branch, 'dry-run/v')))
@@ -73,46 +76,94 @@ jobs:
           set -euo pipefail
           title="Release pipeline failed: $WORKFLOW"
           advice="A release cannot complete while this fails. A pushed release tag is frozen: when its own pipeline cannot pass, retire the tag in \`provenance/retired-release-tags.json\` and release the next version."
+          rehearsal="Release rehearsal failed: $WORKFLOW"
+          rehearsal_advice="No release tag was made. Land the fix, and the reconcile that covers it starts the next dry run. For an infrastructure failure, use Re-run all jobs on the \`Sign the release tag\` run that made this dry run."
           nightly=()
-          if [ "$WORKFLOW" = "Sign the release tag" ]; then
-            advice="Unless the run says it pushed one, no release tag was made. A refusal names what refused it: land the fix, and the reconcile that covers it tries again."
-          fi
-          # A finalizer run's event and branch are the same for a dry run and a release.
-          if [ "$WORKFLOW" = "Finalize immutable SDK release" ]; then
-            advice="If a dry run started this, no release tag was made: land the fix, and the reconcile that covers it starts the next dry run. $advice"
-          fi
+          issue_footer="This issue closes on the next successful run of the same kind."
+          # The issues a successful run closes.
+          closes=("$title")
+          # The tag workflow and the finalizer serve releases and dry runs, and
+          # their event and branch are the same for both, so their jobs tell.
+          case "$WORKFLOW" in
+            "Sign the release tag"|"Finalize immutable SDK release")
+              jobs="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" \
+                --jq '.jobs[] | "\(.name)=\(.conclusion)"')" || jobs=""
+              passed() { grep -qxF "$1=success" <<< "$jobs"; }
+              failed() { grep -E "^($1)=" <<< "$jobs" | grep -qvE '=(success|skipped|neutral|null)$'; }
+              closes=()
+              ;;
+          esac
+          case "$WORKFLOW" in
+            "Sign the release tag")
+              advice="Unless the run says it pushed one, no release tag was made. A refusal names what refused it: land the fix, and the reconcile that covers it tries again."
+              # Most successful runs sign nothing, which proves nothing.
+              if passed sign-release-tag; then closes+=("$title"); fi
+              if passed sign-dry-run-tag; then closes+=("$rehearsal"); fi
+              if failed 'dry-run-gate|dry-run-policy-check|sign-dry-run-tag' \
+                && ! failed 'select-release-commit|release-policy-check|sign-release-tag'; then
+                title="$rehearsal"
+                advice="$rehearsal_advice"
+              fi
+              ;;
+            "Finalize immutable SDK release")
+              # Only a dry run's finalizer runs clean-dry-run.
+              cleanup="$(grep '^clean-dry-run=' <<< "$jobs" || true)"
+              case "$cleanup" in
+                clean-dry-run=success|clean-dry-run=failure|clean-dry-run=timed_out|clean-dry-run=cancelled)
+                  title="$rehearsal"
+                  advice="$rehearsal_advice"
+                  ;;
+                *)
+                  if [[ "$cleanup" != clean-dry-run=skipped || "$CONCLUSION" == startup_failure ]]; then
+                    title="Release run kind unknown: $WORKFLOW"
+                    advice="The watchdog could not classify this run. Open the run to check which tag triggered it."
+                    issue_footer="Close this issue after confirming the run kind and addressing the failure."
+                  fi
+                  ;;
+              esac
+              # After a failed GPU run only the cleanup runs, and that proves nothing.
+              if [[ "$title" != "Release run kind unknown: "* ]] && passed finalize-sdk-release; then closes+=("$title"); fi
+              ;;
+          esac
           case "$EVENT:$HEAD_BRANCH" in
             push:dry-run/v*)
-              title="Release rehearsal failed: $WORKFLOW"
-              advice="No release tag was made. Land the fix, and the reconcile that covers it starts the next dry run. For an infrastructure failure, use Re-run all jobs on the \`Sign the release tag\` run that made this dry run."
+              title="$rehearsal"
+              closes=("$title")
+              advice="$rehearsal_advice"
               ;;
             schedule:*)
               if [ "$WORKFLOW" = "Locked macOS GPU proof" ]; then
                 title="Nightly release legs failed"
+                closes=("$title")
                 advice="The next release will be refused until this is fixed."
                 nightly=(--nightly)
               fi
               ;;
           esac
-          existing="$(TITLE="$title" gh api --method GET "repos/$GITHUB_REPOSITORY/issues" -f state=open \
-            -f per_page=100 --paginate \
-            --jq '.[] | select(.pull_request == null and .title == env.TITLE) | .number' | head -n 1)"
+          # A desktop run with no leg enabled builds nothing, which proves nothing either.
+          if [ "$WORKFLOW" = "Desktop SDK producer" ] && [ "$CONCLUSION" = success ]; then
+            jobs="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" \
+              --jq '.jobs[] | "\(.name)=\(.conclusion)"')" || jobs=""
+            grep -qE '^sdk-.+-release=success$' <<< "$jobs" || closes=()
+          fi
+          open_issue() {
+            TITLE="$1" gh api --method GET "repos/$GITHUB_REPOSITORY/issues" -f state=open \
+              -f per_page=100 --paginate \
+              --jq '.[] | select(.pull_request == null and .title == env.TITLE) | .number' | head -n 1
+          }
           case "$CONCLUSION" in
             success)
-              # Most successful runs of the tag workflow sign nothing, which proves nothing.
-              if [ -n "$existing" ] && [ "$WORKFLOW" = "Sign the release tag" ]; then
-                signed="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" \
-                  --jq '.jobs[] | select((.name | test("^sign-")) and .conclusion == "success") | .name')"
-                [ -n "$signed" ] || existing=""
-              fi
-              if [ -n "$existing" ]; then
+              for name in ${closes[@]+"${closes[@]}"}; do
+                existing="$(open_issue "$name")"
+                [ -n "$existing" ] || continue
                 gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$existing/comments" \
                   -f body="$WORKFLOW succeeded again: $RUN_URL (\`$HEAD_SHA\`). Closing." > /dev/null
                 gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/$existing" \
                   -f state=closed -f state_reason=completed > /dev/null
-              fi
+              done
               ;;
             failure|timed_out|startup_failure)
+              existing="$(open_issue "$title")"
               # An unreadable run is still reported, without its jobs.
               if ! python3 -I scripts/release_dry_run.py failures --run-id "$RUN_ID" \
                 ${nightly[@]+"${nightly[@]}"} > "$RUNNER_TEMP/failures.md"; then
@@ -136,7 +187,7 @@ jobs:
                 echo
                 echo "$advice"
                 echo
-                echo "_This issue closes on the next successful run._"
+                echo "_${issue_footer}_"
               } > "$RUNNER_TEMP/body.md"
               if [ -n "$existing" ]; then
                 gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/$existing" \

@@ -80,9 +80,10 @@ std::size_t lite_host_gpu_request_count() noexcept;
 /// or false to use the window's screen.
 using PluginEditorDisplayResolver = bool (*)(void* ns_window, std::uint32_t& display);
 /// A display's refresh interval in seconds: true with `nominal_dt` filled in,
-/// or false to ask CoreVideo.
+/// or false to ask CoreVideo. An answer is also the interval repaints are spaced
+/// by, in place of the screen's own rate.
 using PluginEditorDisplayInterval = bool (*)(std::uint32_t display, float& nominal_dt);
-/// Installs both for the macOS GPU plug-in editor host's frame driver;
+/// Installs both for the macOS GPU plug-in editor host's frame pacing;
 /// nullptr restores the default. Main thread only.
 void set_plugin_editor_display_seam(PluginEditorDisplayResolver resolver,
                                     PluginEditorDisplayInterval interval);
@@ -237,8 +238,8 @@ public:
             owned,
         };
         /// Defaults to a plug-in host's sharing. A standalone or app window
-        /// that embeds this host sets `owned`. macOS honours it; other
-        /// platform hosts deliver keys as before.
+        /// that embeds this host sets `owned`. macOS and Windows honour it;
+        /// other platform hosts deliver keys as before.
         Keyboard keyboard = Keyboard::shared_with_host;
 
         /// The caller presents the open frame. attach_to_parent() parents the
@@ -639,7 +640,8 @@ public:
     // Per-vsync idle pump. GPU hosts invoke this callback once per display
     // link tick (before rendering) so a scripted UI's `ScriptedUiSession::poll()`
     // — async results, timers, requestAnimationFrame — keeps running while
-    // the editor is embedded. CPU hosts ignore it. Default no-op.
+    // the editor is embedded. The iOS CPU host does the same; other CPU hosts
+    // ignore it. Default no-op.
     virtual void set_idle_callback(std::function<void()> callback) {
         (void) callback;
     }

@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-3752c33a91711c45c3f488cb188adbee5a72a755",
+  "kind": "resolution",
+  "created_at": "2026-12-27T13:22:32Z",
+  "resolves": "vellum-3752c33a91711c45c3f488cb188adbee5a72a755",
+  "disposition": "not-applicable",
+  "rationale": "Tests only, with no change in behaviour: the readback loop that 360efc32815427a1ef01540f5fcb1ce57b129c1c wrote moves unchanged into testing::wait_for_readback, so that a test can call it, and widget_bridge_test.cpp checks what this is in a callback. The behaviour itself came with 360efc328 and is ruled port-required there; its Pulp port brings its own tests (https://github.com/Generous-Corp/pulp/issues/14356). Ruled by the Vellum lead under the owner's 2026-11-30 delegation (pulp-planning DECISIONS 57a5c147c).",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "3752c33a91711c45c3f488cb188adbee5a72a755"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#1707"
+  ],
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 5
+}

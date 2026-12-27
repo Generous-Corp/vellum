@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 namespace vellum::authoring {
@@ -118,6 +119,8 @@ struct RenderedApplication final {
     /// exactly, in document order. Only warnings and infos appear here, since
     /// an error fails materialization and leaves the previous output intact.
     std::vector<vellum::graphics::LoweringDiagnostic> diagnostics;
+    /// Paint these labels normally, but let pointer hits reach the controls beneath.
+    std::unordered_set<std::string> pointer_transparent_nodes;
 };
 
 /// Serializes the authored nodes of a rendered tree as the

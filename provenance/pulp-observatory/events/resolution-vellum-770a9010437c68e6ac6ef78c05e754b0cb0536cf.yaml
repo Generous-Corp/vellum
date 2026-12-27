@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-770a9010437c68e6ac6ef78c05e754b0cb0536cf",
+  "kind": "resolution",
+  "created_at": "2026-12-27T13:04:56Z",
+  "resolves": "vellum-770a9010437c68e6ac6ef78c05e754b0cb0536cf",
+  "disposition": "framework-only",
+  "rationale": "The Vellum UI bundler removes SDK source checkout labels from generated JavaScript while preserving source map line positions. Pulp main da5d07ff7bbb38aece8b771fb18bb7d7a00ca661. File counts from git grep -IlwF: SDK_SOURCE_CHECKOUT_COMMENT (0), SDK_INSTALL_PATH_COMMENT (0), normalizeSourceMap (0). Control GpuSurface (185).",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "770a9010437c68e6ac6ef78c05e754b0cb0536cf"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}

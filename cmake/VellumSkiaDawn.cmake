@@ -377,6 +377,16 @@ set(_vellum_provider_archives
     "${_vellum_skresources}"
     "${_vellum_skia_core}"
     "${_vellum_dawn_core}")
+if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
+    # Keeps the archives' std::runtime_error out of the image.
+    target_link_libraries(vellum-skia-dawn-provider PRIVATE
+        "$<TARGET_OBJECTS:gpu-runtime-windows-std-exceptions>")
+    # The map records which library each symbol was taken from.
+    set(VELLUM_WINDOWS_PROVIDER_MAP
+        "${CMAKE_BINARY_DIR}/vellum-skia-dawn-provider$<$<BOOL:$<CONFIG>>:-$<CONFIG>>.map")
+    target_link_options(vellum-skia-dawn-provider PRIVATE
+        "LINKER:/MAP:${VELLUM_WINDOWS_PROVIDER_MAP}")
+endif()
 target_link_libraries(vellum-skia-dawn-provider PRIVATE
     "$<LINK_LIBRARY:WHOLE_ARCHIVE,${_vellum_provider_archives}>"
     # ${_vellum_svg_name} bundles copies of Skia/resource objects. Its factory anchor
@@ -407,6 +417,13 @@ elseif(WIN32)
     target_link_libraries(vellum-skia-dawn-provider PRIVATE
         d3d12 dxgi dxguid onecore user32 gdi32 shell32 ole32 advapi32 bcrypt)
 elseif(ANDROID)
+    # Hide SDL's JNI load hook: the runtime would run it for an app library
+    # that depends on this one and defines none.
+    set(_vellum_provider_version_script "${CMAKE_CURRENT_LIST_DIR}/skia_dawn_provider.android.version")
+    target_link_options(vellum-skia-dawn-provider PRIVATE
+        "LINKER:--version-script=${_vellum_provider_version_script}")
+    set_property(TARGET vellum-skia-dawn-provider APPEND PROPERTY LINK_DEPENDS
+        "${_vellum_provider_version_script}")
     target_link_libraries(vellum-skia-dawn-provider PRIVATE vulkan log android)
 else()
     # The locked Skia archive's fontconfig font manager and its GLX context
