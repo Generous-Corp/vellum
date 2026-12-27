@@ -367,7 +367,7 @@ class SterileProofVmTest(unittest.TestCase):
 
     def test_what_the_job_added_outside_is_moved_wherever_it_is_and_put_back(self) -> None:
         layout = self.layout
-        left = [layout.home / ".npm", layout.shared / "marker",
+        left = [layout.home / ".npm", layout.shared / "marker", layout.home / "Library/Caches/clang",
                 layout.tools / "python/3.12/lib/added.py",  # inside a tool that was there
                 layout.tools / "python/3.13", layout.tools / "node",
                 layout.tools / "chromium/151/arm64.complete", layout.browser.parent / "output.so"]
@@ -376,7 +376,8 @@ class SterileProofVmTest(unittest.TestCase):
             path.write_text("built")
         # Its own runner's log changes all the time.
         (layout.diag / "Worker.log").write_text("more")
-        self.seal()
+        with mock.patch.object(tool, "JOB_FILES", (r"mark.r", r"~/Library/Caches/clang")):
+            self.seal()
         receipt = tool.load_receipt(layout.receipt)
         self.assertEqual({move["source"] for move in receipt["moves"] if move["kind"] == "outside"},
                          {str(path) for path in left})
@@ -399,29 +400,36 @@ class SterileProofVmTest(unittest.TestCase):
 
     def test_what_may_be_the_jobs_or_macos_own_is_refused_unless_it_is_listed(self) -> None:
         layout = self.layout
-        changed, added = layout.home / "Library/state.db", layout.shared / "com.apple.x/cache"
+        changed, added = layout.home / "Library/state.db", layout.shared / "scratch/cache"
         changed.write_text("more")
         added.parent.mkdir()
         added.write_text("")
         message = "files that may be the job's or macOS's own: "
         self.refused_seal(f"{message}{[str(changed), str(added.parent)]}")
         self.assertFalse(layout.quarantine.exists())
-        with mock.patch.object(tool, "SYSTEM_FILES", (r"~/Library/state\.db", r"com\.apple\.x")):
+        with mock.patch.object(tool, "SYSTEM_FILES", (r"~/Library/state\.db", r"scratch")):
             self.seal()
             receipt = tool.load_receipt(layout.receipt)
             self.assertEqual(receipt["system"], [str(changed), str(added.parent)])
             self.assertTrue(added.exists())
             quiet(tool.main, ["restore", "--receipt", str(layout.receipt)])
-        for patterns in ((r"~/Library/state", r"com\.apple\.x"), (r"Library/state\.db", r"~/com\.apple\.x")):
+        for patterns in ((r"~/Library/state", r"scratch"), (r"Library/state\.db", r"~/scratch")):
             with self.subTest(patterns), mock.patch.object(tool, "SYSTEM_FILES", patterns):
                 self.refused_seal(message)  # a whole name, below its own root
+        with mock.patch.object(tool, "SYSTEM_FILES", (r"~/Library/.*", r"scratch")):
+            named = layout.tools / "com.apple.y"  # a directory of the job, a name of macOS
+            named.write_text("")
+            self.refused_seal(f"{message}{[str(named)]}")
+        with mock.patch.object(tool, "JOB_FILES", (r"~/Library/state\.db", r"scratch", r"com\.apple\.y")):
+            self.refused_seal(f"there before the job changed: {[str(changed)]}")  # no move takes that away
 
     def test_another_users_file_is_refused_when_the_journey_could_read_it(self) -> None:
         layout = self.layout
         path = layout.shared / "root-made"
         path.write_text("")
-        outside = tool.Outside(json.loads(layout.outside.read_text()), layout.home, [layout.browser])
-        with mock.patch.object(tool.os, "getuid", return_value=os.getuid() + 1):
+        outside = tool.Outside(json.loads(layout.outside.read_text()), layout.baseline, [layout.browser])
+        with mock.patch.object(tool.os, "getuid", return_value=os.getuid() + 1), \
+                mock.patch.object(tool, "JOB_FILES", (r"root-made",)):  # it could not be moved
             self.assertIn(str(path), outside.scan(time.time() + 60)["ambiguous"])
             path.chmod(0)
             self.assertNotIn(str(path), outside.scan(time.time() + 60)["ambiguous"])
@@ -438,8 +446,8 @@ class SterileProofVmTest(unittest.TestCase):
             hiding.chmod(0)  # closed altogether
             self.assertEqual(tool.snapshot([hiding])["hidden"], [])
             hiding.chmod(0o300)
-            with mock.patch.object(tool.os, "listdir", side_effect=PermissionError(tool.errno.EPERM, "")):
-                self.assertEqual(tool.snapshot([hiding])["hidden"], [])  # macOS's privacy protection
+            with mock.patch.object(tool, "SYSTEM_FILES", (r"~/hiding",)):
+                self.seal()
         finally:
             hiding.chmod(0o700)
 
@@ -460,7 +468,7 @@ class SterileProofVmTest(unittest.TestCase):
             quiet(tool.main, ["restore", "--receipt", str(layout.receipt)])
             unseen.unlink()
         with self.subTest("a file that appears during the moves"):
-            late = layout.shared / "late"
+            late = layout.home / "late"
             scans = []
 
             def scan(outside, cutoff, original=tool.Outside.scan):
@@ -557,10 +565,10 @@ class SterileProofVmTest(unittest.TestCase):
         self.rows.return_value = list(OWN_ROWS)
         # So does a file from before the seal that nothing planned to move.
         with mock.patch.object(tool, "born", return_value=0.0):
-            (layout.shared / "back").write_text("")
+            (layout.home / "back").write_text("")
             status, err, execute = run()
         self.assertEqual((status, execute.called), (3, False))
-        self.assertIn(f"build-output-reachable: {layout.shared / 'back'}", err)
+        self.assertIn(f"build-output-reachable: {layout.home / 'back'}", err)
         status, err, execute = run()  # one the journey made since is its own
         self.assertEqual(execute.called, True, err)
         python = layout.tools / "python/3.12/lib/os.py"

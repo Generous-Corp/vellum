@@ -203,7 +203,7 @@ keeps the separate VM.
   refuses when the job left a process running, changed a file that was there
   before it, or left another name of a moved file outside, and when it cannot
   tell whether a file the journey could read is the job's or macOS's own
-  (`SYSTEM_FILES` lists those that are). It then runs each journey command in the
+  (`JOB_FILES` and `SYSTEM_FILES` name those it can tell). It then runs each journey command in the
   environment the job started with, recorded before checkout, plus the
   variables `sterile-consumer` sets and a fresh `HOME` and `TMPDIR`. Before it
   moves anything it proves that its isolation check finds the checkout, each
