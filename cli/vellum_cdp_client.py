@@ -48,6 +48,7 @@ ALLOWED_COMMANDS = {
     "Input.dispatchMouseEvent",
     "Input.insertText",
     "Page.enable",
+    "Page.getNavigationHistory",
     "Page.getLayoutMetrics",
     "Page.navigate",
     "DOMSnapshot.captureSnapshot",
@@ -590,6 +591,23 @@ class CdpClient:
             time.sleep(0.05)
         raise CdpClientError("browser DOM did not become ready before the bounded timeout")
 
+    def wait_for_url(self, expected: str, timeout: float = 20.0) -> None:
+        """Wait for navigation to commit the expected document URL."""
+        if not isinstance(expected, str) or not expected or timeout <= 0 or timeout > 120:
+            raise CdpClientError("navigation readiness bounds are invalid")
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            history = self.command("Page.getNavigationHistory")
+            entries = history.get("entries")
+            current = history.get("currentIndex")
+            if (isinstance(entries, list) and isinstance(current, int)
+                    and 0 <= current < len(entries) and
+                    isinstance(entries[current], dict) and
+                    entries[current].get("url") == expected):
+                return
+            time.sleep(0.05)
+        raise CdpClientError(f"browser navigation did not commit {expected!r} before the bounded timeout")
+
     @staticmethod
     def _node_id(value: object, label: str = "DOM node") -> int:
         if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
@@ -713,6 +731,7 @@ class CdpClient:
             action = step["action"]
             if action == "navigate":
                 value = self.navigate(step["url"])
+                self.wait_for_url(step["url"])
                 self.wait_for_dom()
             elif action == "assert-text":
                 self.assert_rendered_text(step["text"])

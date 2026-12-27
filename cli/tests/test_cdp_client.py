@@ -328,6 +328,23 @@ class CdpClientTests(unittest.TestCase):
         with self.assertRaises(CdpClientError):
             client.wait_for_dom(timeout=121)
 
+    def test_wait_for_url_does_not_accept_the_previous_document(self) -> None:
+        client = object.__new__(CdpClient)
+        responses = iter((
+            {"currentIndex": 0, "entries": [{"url": "about:blank"}]},
+            {"currentIndex": 0, "entries": [{"url": "http://127.0.0.1:8000/index.html"}]},
+        ))
+        client.command = lambda method, params=None: next(responses)  # type: ignore[method-assign]
+        client.wait_for_url("http://127.0.0.1:8000/index.html", timeout=1)
+
+    def test_wait_for_url_fails_with_a_bounded_navigation_error(self) -> None:
+        client = object.__new__(CdpClient)
+        client.command = lambda method, params=None: {
+            "currentIndex": 0, "entries": [{"url": "about:blank"}],
+        }  # type: ignore[method-assign]
+        with self.assertRaisesRegex(CdpClientError, "did not commit"):
+            client.wait_for_url("http://127.0.0.1:8000/index.html", timeout=0.05)
+
     def test_navigation_rejects_browser_error_result(self) -> None:
         client = object.__new__(CdpClient)
         client.command = lambda method, params=None: (
