@@ -143,7 +143,8 @@ class SterileProofVmTest(unittest.TestCase):
         self.layout = Layout(Path(self.directory.name).resolve())
         # Never this machine's processes, and never a signal to one.
         self.no_processes = mock.patch.object(tool, "process_table", return_value=list(OWN_ROWS))
-        self.no_files = mock.patch.object(tool, "open_paths", return_value={})
+        self.no_files = mock.patch.object(tool, "open_paths", side_effect=lambda: {
+            row[0]: {"/"} for row in [*OWN_ROWS, (200,)]})
         self.no_signal = mock.patch.object(tool.os, "kill", side_effect=AssertionError("a real signal"))
         self.self_pid = mock.patch.object(tool.os, "getpid", return_value=101)
         self.no_wait = mock.patch.object(tool.time, "sleep")
@@ -284,7 +285,7 @@ class SterileProofVmTest(unittest.TestCase):
     def leftovers(self, rows: list, opened: dict | None = None, before: float | None = None) -> list[str]:
         return tool.leftover_processes(
             [str(self.layout.temp / "sdk-first")], (RUNNER, {RUNNER, (60, START)}), before,
-            rows=[*OWN_ROWS, *rows], opened=opened or {}, self_pid=101)
+            rows=[*OWN_ROWS, *rows], opened={**{row[0]: {"/"} for row in rows}, **(opened or {})}, self_pid=101)
 
     def test_a_leftover_process_is_found_by_command_open_file_or_start(self) -> None:
         uid, tree = os.getuid(), f"{self.layout.temp}/sdk-first"
@@ -354,7 +355,8 @@ class SterileProofVmTest(unittest.TestCase):
             rows = {row[0]: row for row in tool.process_table()}
             time.strptime(rows[os.getpid()][3], tool.PS_START)
             self.assertIn(os.path.realpath(os.getcwd()), tool.open_paths()[os.getpid()])
-            for code, output in ((1, f"p{os.getpid()}\nn/x\n"), (0, "p1\nn/x\n"), (0, "")):
+            for code, output in ((1, f"p{os.getpid()}\nfcwd\nn/x\n"), (0, "p1\nfcwd\nn/x\n"), (0, ""),
+                                 (0, f"p{os.getpid()}\nf3\nn/x\n")):
                 answer = mock.Mock(returncode=code, stdout=output)
                 with mock.patch.object(tool.subprocess, "run", return_value=answer), \
                         self.assertRaisesRegex(tool.SterileError, "no complete answer"):
@@ -365,33 +367,88 @@ class SterileProofVmTest(unittest.TestCase):
 
     def test_what_the_job_added_outside_is_moved_wherever_it_is_and_put_back(self) -> None:
         layout = self.layout
-        left = [layout.home / ".npm", layout.home / "Library/Caches/clang", layout.shared / "marker",
+        left = [layout.home / ".npm", layout.shared / "marker",
                 layout.tools / "python/3.12/lib/added.py",  # inside a tool that was there
                 layout.tools / "python/3.13", layout.tools / "node",
                 layout.tools / "chromium/151/arm64.complete", layout.browser.parent / "output.so"]
         for path in left:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("built")
-        # Its own runner's log and a system file change all the time.
+        # Its own runner's log changes all the time.
         (layout.diag / "Worker.log").write_text("more")
-        (layout.home / "Library/state.db").write_text("more")
         self.seal()
         receipt = tool.load_receipt(layout.receipt)
         self.assertEqual({move["source"] for move in receipt["moves"] if move["kind"] == "outside"},
                          {str(path) for path in left})
-        self.assertEqual(receipt["system_changed"], [str(layout.home / "Library/state.db")])
         self.assertEqual([path for path in left if path.exists()], [])
         self.assertTrue(layout.executable.exists() and (layout.tools / "python/3.12/lib/os.py").exists())
         status, err = quiet(tool.main, ["restore", "--receipt", str(layout.receipt)])
         self.assertEqual((status, [path for path in left if not path.exists()]), (0, []), err)
         self.assertFalse(layout.quarantine.exists())
 
+    def test_a_process_that_cannot_be_looked_into_is_refused_after_it_had_time_to_end(self) -> None:
+        old, dead = (60, 1, os.getuid(), START, "/usr/bin/helper"), (61, 1, os.getuid(), LATER, "<defunct>")
+        recorded = (RUNNER, {RUNNER, (60, START), (61, LATER)})
+        tables = {row[0]: {"/"} for row in OWN_ROWS}
+        self.rows.return_value = [*OWN_ROWS, old, dead]
+        with mock.patch.object(tool, "open_paths", return_value=tables):
+            self.assertEqual(tool.leftover_processes(["/x"], recorded),
+                             ["pid 60 (its open files cannot be read)"])
+        with mock.patch.object(tool, "open_paths", side_effect=[tables, {**tables, 60: {"/"}}]):
+            self.assertEqual(tool.leftover_processes(["/x"], recorded), [])
+
+    def test_what_may_be_the_jobs_or_macos_own_is_refused_unless_it_is_listed(self) -> None:
+        layout = self.layout
+        changed, added = layout.home / "Library/state.db", layout.shared / "com.apple.x/cache"
+        changed.write_text("more")
+        added.parent.mkdir()
+        added.write_text("")
+        message = "files that may be the job's or macOS's own: "
+        self.refused_seal(f"{message}{[str(changed), str(added.parent)]}")
+        self.assertFalse(layout.quarantine.exists())
+        with mock.patch.object(tool, "SYSTEM_FILES", (r"~/Library/state\.db", r"com\.apple\.x")):
+            self.seal()
+            receipt = tool.load_receipt(layout.receipt)
+            self.assertEqual(receipt["system"], [str(changed), str(added.parent)])
+            self.assertTrue(added.exists())
+            quiet(tool.main, ["restore", "--receipt", str(layout.receipt)])
+        for patterns in ((r"~/Library/state", r"com\.apple\.x"), (r"Library/state\.db", r"~/com\.apple\.x")):
+            with self.subTest(patterns), mock.patch.object(tool, "SYSTEM_FILES", patterns):
+                self.refused_seal(message)  # a whole name, below its own root
+
+    def test_another_users_file_is_refused_when_the_journey_could_read_it(self) -> None:
+        layout = self.layout
+        path = layout.shared / "root-made"
+        path.write_text("")
+        outside = tool.Outside(json.loads(layout.outside.read_text()), layout.home, [layout.browser])
+        with mock.patch.object(tool.os, "getuid", return_value=os.getuid() + 1):
+            self.assertIn(str(path), outside.scan(time.time() + 60)["ambiguous"])
+            path.chmod(0)
+            self.assertNotIn(str(path), outside.scan(time.time() + 60)["ambiguous"])
+
+    def test_a_directory_that_hides_a_readable_file_is_refused(self) -> None:
+        layout = self.layout
+        hiding = layout.home / "hiding"
+        hiding.mkdir()
+        (hiding / "output").write_text("")
+        layout.record()  # it was there before the job, so the job may have written into it
+        try:
+            hiding.chmod(0o300)
+            self.refused_seal(f"cannot be listed but can be read from: ['{hiding}']")
+            hiding.chmod(0)  # closed altogether
+            self.assertEqual(tool.snapshot([hiding])["hidden"], [])
+            hiding.chmod(0o300)
+            with mock.patch.object(tool.os, "listdir", side_effect=PermissionError(tool.errno.EPERM, "")):
+                self.assertEqual(tool.snapshot([hiding])["hidden"], [])  # macOS's privacy protection
+        finally:
+            hiding.chmod(0o700)
+
     def test_seal_refuses_what_it_cannot_take_away(self) -> None:
         layout = self.layout
         tool_file = layout.tools / "python/3.12/lib/os.py"
         with self.subTest("a file changed in place"):
             tool_file.write_text("patched")
-            self.refused_seal(f"changed files that were there before it: ['{tool_file}']")
+            self.refused_seal(f"files that were there before the job changed: ['{tool_file}']")
             self.assertFalse(layout.quarantine.exists())
             layout.record()
         with self.subTest("another name of a moved file, where nothing is recorded"):
@@ -506,12 +563,18 @@ class SterileProofVmTest(unittest.TestCase):
         self.assertIn(f"build-output-reachable: {layout.shared / 'back'}", err)
         status, err, execute = run()  # one the journey made since is its own
         self.assertEqual(execute.called, True, err)
+        python = layout.tools / "python/3.12/lib/os.py"
+        python.write_text("patched")  # changed after the seal
+        status, err, execute = run()
+        self.assertEqual((status, execute.called), (3, False))
+        self.assertIn(f"outside-changed: files that were there before the job changed: ['{python}']", err)
+        layout.record()
         (layout.workspace / "build-gpu").mkdir()
         status, err, execute = run()
         self.assertEqual((status, execute.called), (3, False))
         self.assertIn("build-output-reachable", err)
         entries = json.loads(report.read_text())
-        self.assertEqual([entry["ok"] for entry in entries], [True, False, False, True, False])
+        self.assertEqual([entry["ok"] for entry in entries], [True, False, False, True, False, False])
         self.assertEqual({(entry["step"], entry["command"]) for entry in entries}, {("digest", "shasum")})
 
 
