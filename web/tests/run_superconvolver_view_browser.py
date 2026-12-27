@@ -522,7 +522,7 @@ def run(chrome: str, core_root: Path, capture_dir: Path, control: str | None,
         os.chmod(profile, 0o700)
         mode = [] if Path(chrome).name == "chrome-headless-shell" else ["--headless=new"]
         process = subprocess.Popen([
-            chrome, *mode, "--disable-gpu-sandbox", "--no-first-run",
+            chrome, *mode, "--no-first-run",
             "--disable-background-networking", "--disable-crash-reporter", "--mute-audio",
             *CdpAdmission.chrome_launch_arguments(),
             f"--window-size={PAGE['width']},{PAGE['height']}",

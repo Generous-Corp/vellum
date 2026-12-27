@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -187,7 +188,7 @@ def desktop_release_table(text: str) -> dict[str, dict[str, object]]:
     return table
 
 
-def desktop_legs(source: str) -> list[tuple[str, str]]:
+def desktop_legs(source: str, root: Path | None = None) -> list[tuple[str, str]]:
     """The desktop legs the release source enables.
 
     A source in the pinned history from before the producer workflow existed has
@@ -196,15 +197,17 @@ def desktop_legs(source: str) -> list[tuple[str, str]]:
     """
     if not re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", source):
         raise ValueError("the release source is not a full commit")
-    if subprocess.run(["git", "merge-base", "--is-ancestor", source, DESKTOP_HISTORICAL_TIP]).returncode == 0:
+    if subprocess.run(["git", "merge-base", "--is-ancestor", source, DESKTOP_HISTORICAL_TIP],
+                      cwd=root).returncode == 0:
         return []
     present = subprocess.check_output(
         ["git", "ls-tree", "--full-tree", "--name-only", source, "--", DESKTOP_WORKFLOW, DESKTOP_TABLE_SOURCE],
-        text=True).splitlines()
+        cwd=root, text=True).splitlines()
     for name in (DESKTOP_WORKFLOW, DESKTOP_TABLE_SOURCE):
         if name not in present:
             raise ValueError(f"the release source has no {name}")
-    text = subprocess.check_output(["git", "show", f"{source}:{DESKTOP_TABLE_SOURCE}"], text=True, encoding="utf-8")
+    text = subprocess.check_output(["git", "show", f"{source}:{DESKTOP_TABLE_SOURCE}"], cwd=root, text=True,
+                                   encoding="utf-8")
     return desktop_legs_from_table(text)
 
 
@@ -365,7 +368,11 @@ def download_validation(root: Path, platforms: list[str], repository: str, run_i
 
 
 def download_source(root: Path, repository: str, run_id: int, name: str, platform: str,
-                    *, validated: bool, missing_ok: bool = False) -> bool:
+                    *, validated: bool, missing_ok: bool = False, selected: dict | None = None) -> bool:
+    """Download one artifact of a run and check its bytes.
+
+    `selected` is the row the caller has already checked; this listing must show the same artifact.
+    """
     endpoint = f"repos/{repository}/actions"
     identity_name = "trusted-source-artifact.json"
     listing = subprocess.check_output([
@@ -392,10 +399,16 @@ def download_source(root: Path, repository: str, run_id: int, name: str, platfor
             or workflow_run["id"] != run_id or not isinstance(row.get("digest"), str)
             or not re.fullmatch(r"sha256:[0-9a-f]{64}", row["digest"])):
         raise ValueError(f"source artifact listing is not bound to run {run_id}")
+    if selected is not None and any(
+            type(row[key]) is not type(selected.get(key)) or row[key] != selected.get(key)
+            for key in ("id", "digest", "name")):
+        raise ValueError(f"source artifact {name} changed after it was checked")
     if validated:
         identity = read_json(trusted_leg(root, platform) / identity_name)
-        if (identity.get("id") != row["id"] or identity.get("digest") != row["digest"]
-                or identity.get("name") != row["name"] or identity.get("source_run_id") != run_id):
+        if (any(type(identity.get(key)) is not type(row[key]) or identity.get(key) != row[key]
+                for key in ("id", "digest", "name"))
+                or type(identity.get("source_run_id")) is not type(run_id)
+                or identity.get("source_run_id") != run_id):
             raise ValueError(f"validated source artifact identity differs from run {run_id}")
     else:
         identity = {"id": row["id"], "digest": row["digest"], "name": row["name"],
@@ -697,7 +710,7 @@ installed_gpu_package relocatable_cmake_package sterile_consumer_configure steri
 sterile_consumer_test installed_mirror_consumer installed_mirror_phase6_debts_inert
 installed_mirror_single_skia_provider""".split())
 INTEL_GPU_MIRROR_CHECKS = GPU_MIRROR_CHECKS | {"installed_x64_binaries", "installed_cli_identity"}
-LINUX_GPU_MIRROR_CHECKS = GPU_MIRROR_CHECKS | {"installed_diagnose_gpu"}
+PROBED_GPU_MIRROR_CHECKS = GPU_MIRROR_CHECKS | {"installed_diagnose_gpu"}
 NATIVE_RELEASE_COMMANDS = ("build", "run", "test", "capture", "package")
 INERT_CHECKS = set("""no-widgets-gate-definition no-audio-headers no-audio-symbols
 name-only-forward-declarations no-pulp-kept-references plugin-view-host-exports""".split())
@@ -840,6 +853,16 @@ TIMESTAMP = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"
 PLATFORM_RENDERER_DIGESTS = frozenset((*IOS_PLATFORMS, *ANDROID_PLATFORMS, *DESKTOP_RELEASE_LEGS))
 
 
+def parse_timestamp(value: object) -> datetime:
+    """Parse one GitHub UTC timestamp as an instant, including calendar validity."""
+    if not isinstance(value, str) or not re.fullmatch(TIMESTAMP, value):
+        raise ValueError("invalid UTC timestamp")
+    try:
+        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError as error:
+        raise ValueError("invalid UTC timestamp") from error
+
+
 def validate_platform_pair(platforms: list[str]) -> None:
     """Require the device and simulator SDK legs whenever either is selected."""
     selected = set(platforms)
@@ -928,7 +951,8 @@ def assess_sdk(record: dict, schema: str, digest: str, version: str, platform: s
         check_mirror(record["mirror"])
         if not application:
             required = (INTEL_GPU_MIRROR_CHECKS if platform == "darwin-x64"
-                        else LINUX_GPU_MIRROR_CHECKS if platform.startswith("linux-") else GPU_MIRROR_CHECKS)
+                        else PROBED_GPU_MIRROR_CHECKS if platform.startswith(("linux-", "windows-"))
+                        else GPU_MIRROR_CHECKS)
             if not success_checks(record.get("checks"), required):
                 raise ValueError("SDK receipt has incomplete installed checks")
             return
@@ -1217,14 +1241,19 @@ def attempt_job(pages: object, name: str, attempt: object, run_id: int, source: 
     if len(rows) != 1:
         raise ValueError(f"attempt {attempt} does not list exactly one {name} job")
     job = rows[0]
+    try:
+        for key in ("created_at", "started_at", "completed_at"):
+            parse_timestamp(job.get(key))
+    except ValueError:
+        invalid_times = True
+    else:
+        invalid_times = False
     if (any(not positive_count(job.get(key)) for key in ("id", "run_attempt", "run_id", "runner_id"))
             or job["run_attempt"] != attempt or job["run_id"] != run_id
             or job.get("head_sha") != source or job.get("workflow_name") != workflow
             or job.get("status") != "completed" or job.get("conclusion") != "success"
             or not isinstance(job.get("runner_name"), str) or not job["runner_name"]
-            or any(not isinstance(job.get(key), str)
-                   or not re.fullmatch(TIMESTAMP, job[key])
-                   for key in ("created_at", "started_at", "completed_at"))):
+            or invalid_times):
         raise ValueError(f"attempt {attempt} has no successful {name} job for the source run")
     return job
 
@@ -1247,9 +1276,12 @@ def newest_job(attempts: object, platform: str, run_id: int, source: str) -> dic
         if newer is not None and (job["id"] == newer["id"] or any(
                 job[key] != newer[key] for key in ("started_at", "completed_at", "runner_id", "runner_name"))):
             raise ValueError(f"{platform}: attempt {attempt + 1} copies a {name} job that attempt {attempt} does not list")
-        if job["created_at"] <= job["started_at"] <= job["completed_at"]:
+        created_at = parse_timestamp(job["created_at"])
+        started_at = parse_timestamp(job["started_at"])
+        completed_at = parse_timestamp(job["completed_at"])
+        if created_at <= started_at <= completed_at:
             return job
-        if job["created_at"] <= job["completed_at"]:
+        if created_at <= completed_at:
             raise ValueError(f"{platform}: attempt {attempt} does not show whether it ran {name}")
         newer = job
     raise ValueError(f"{platform}: no attempt ran {name}")
@@ -1263,6 +1295,43 @@ def run_attempts(repository: str, run: dict) -> list:
     return [gh_json("--paginate", "--slurp",
                     f"repos/{repository}/actions/runs/{run['id']}/attempts/{attempt}/jobs?per_page=100")
             for attempt in range(1, count + 1)]
+
+
+def source_artifact(repository: str, run_id: int, name: str, job: dict) -> dict:
+    """The listing row of the artifact that this run of a leg's job uploaded.
+
+    A partial rerun leaves earlier attempts' artifacts in the run. They are
+    allowed and never used. Any other artifact under the leg's name is refused.
+    """
+    pages = gh_json("--paginate", "--slurp", f"repos/{repository}/actions/runs/{run_id}/artifacts?per_page=100")
+    if not isinstance(pages, list) or not all(
+            isinstance(page, dict) and isinstance(page.get("artifacts"), list)
+            and all(isinstance(row, dict) and isinstance(row.get("name"), str) for row in page["artifacts"])
+            for page in pages):
+        raise ValueError("invalid source artifact listing")
+    attempt = job["run_attempt"]
+    rows = [row for page in pages for row in page["artifacts"] if row["name"].startswith(name)]
+    names = [row["name"] for row in rows]
+    if name in names:
+        raise ValueError(f"source artifact {name} has no attempt number: this tag predates attempt-numbered "
+                         "artifacts, so this finalizer cannot release it; make a new tag")
+    for found in names:
+        match = re.fullmatch(rf"{re.escape(name)}-attempt-([1-9][0-9]?)", found)
+        if match is None or int(match[1]) > attempt:
+            raise ValueError(f"unexpected source artifact {found!r}: attempt {attempt} built this leg")
+    wanted = f"{name}-attempt-{attempt}"
+    if len(names) != len(set(names)) or wanted not in names:
+        raise ValueError(f"expected exactly one source artifact {wanted}")
+    row = rows[names.index(wanted)]
+    try:
+        created = parse_timestamp(row.get("created_at"))
+        started = parse_timestamp(job.get("started_at"))
+        completed = parse_timestamp(job.get("completed_at"))
+    except ValueError:
+        created = started = completed = None
+    if created is None or not started <= created <= completed:
+        raise ValueError(f"source artifact {wanted} was not uploaded while attempt {attempt} ran its job")
+    return row
 
 
 def verify_renderer_binding(root: Path, platform: str, source: str, lock_path: Path,
@@ -1404,8 +1473,19 @@ def main() -> int:
         if args.command == "download-source":
             if args.platform not in platforms:
                 raise ValueError("source download platform is outside the release matrix")
-            download_source(root, os.environ["GITHUB_REPOSITORY"], producer_run_id(args.platform),
-                            dict(matrix)[args.platform], args.platform, validated=args.validated)
+            repository, run_id = os.environ["GITHUB_REPOSITORY"], producer_run_id(args.platform)
+            run = gh_json(f"repos/{repository}/actions/runs/{run_id}")
+            if not isinstance(run, dict) or run.get("id") != run_id:
+                raise ValueError(f"GitHub did not return run {run_id}")
+            job = newest_job(run_attempts(repository, run), args.platform, run_id, os.environ["SOURCE_COMMIT"])
+            row = source_artifact(repository, run_id, dict(matrix)[args.platform], job)
+            download_source(root, repository, run_id, row["name"], args.platform, validated=args.validated,
+                            selected=row)
+            if not args.validated:
+                # The next step's name shows both; release_dry_run.judge reads it there. The attempt is the one that
+                # built this SDK, not the run's newest, which a rerun of another leg raises.
+                with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                    output.write(f"run-id={run_id}\nrun-attempt={job['run_attempt']}\n")
             return 0
         if args.command == "download-validation":
             download_validation(root, platforms, os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_RUN_ID"])

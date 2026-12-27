@@ -312,6 +312,9 @@ jobs:
     # release identity through these outputs.
     outputs:
       release_archive: ${{ steps.release-identity.outputs.archive }}
+      # A rerun of sterile-consumer alone keeps this job's outputs, so it reads
+      # the artifact of the attempt that built it, not of its own.
+      evidence_artifact: vellum-gpu-macos-arm64-evidence-attempt-${{ github.run_attempt }}
       # Set only in a merge-queue run that reports an identical-tree
       # pull-request proof instead of rebuilding it.
       reused_run: ${{ steps.reuse.outputs.run_id }}
@@ -1202,10 +1205,10 @@ jobs:
           git init "$emsdk"
           git -C "$emsdk" remote add origin https://github.com/emscripten-core/emsdk.git
           git -C "$emsdk" fetch --depth=1 origin \
-            7f06d88dc04b71a08d0c275df9cb68337e7128fd
+            1693ce7359fc9694f198694f902a2cc061239b86
           git -C "$emsdk" checkout --detach FETCH_HEAD
-          "$emsdk/emsdk" install 6.0.2
-          "$emsdk/emsdk" activate 6.0.2
+          "$emsdk/emsdk" install 7.0.0
+          "$emsdk/emsdk" activate 7.0.0
           printf 'VELLUM_EMSDK=%s\n' "$emsdk" >> "$GITHUB_ENV"
 
       - name: Install the pinned Chrome browser
@@ -1915,6 +1918,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-parity-proof-execution
+          overwrite: true  # A retry replaces the earlier attempt's.
           path: ${{ runner.temp }}/vellum-parity-proof-execution.json
           if-no-files-found: error
           retention-days: 14
@@ -2184,6 +2188,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-gpu-proof-tree
+          overwrite: true  # A retry replaces the earlier attempt's.
           path: ${{ runner.temp }}/gpu-proof-tree/gpu-proof-tree.json
           if-no-files-found: error
           retention-days: 14
@@ -2406,6 +2411,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-gpu-classifier-skip
+          overwrite: true  # A retry replaces the earlier attempt's.
           path: ${{ runner.temp }}/gpu-classifier-skip/gpu-classifier-skip.json
           if-no-files-found: warn
           retention-days: 14
@@ -2462,7 +2468,7 @@ jobs:
         if: always() && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.destroyed-group.outcome != 'failure'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: vellum-gpu-macos-arm64-evidence
+          name: vellum-gpu-macos-arm64-evidence-attempt-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/vellum-gpu-proof.png
             ${{ runner.temp }}/vellum-gpu-proof.txt
@@ -2559,7 +2565,7 @@ jobs:
         timeout-minutes: 10
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
-          name: vellum-gpu-macos-arm64-evidence
+          name: vellum-gpu-macos-arm64-evidence-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/vellum-sterile-vm/input
 
       - name: Run the complete installed journey without a framework checkout
@@ -2651,6 +2657,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-sterile-consumer-in-proof-vm-evidence
+          overwrite: true  # A retry replaces the earlier attempt's.
           path: |
             ${{ runner.temp }}/vellum-sterile-vm/out/sdk-installed-validation.json
             ${{ runner.temp }}/vellum-sterile-vm/out/sdk-installed-validation.stdout.json
@@ -2819,7 +2826,7 @@ jobs:
       - name: Retain the Intel SDK and sterile controls
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: vellum-gpu-macos-intel-evidence
+          name: vellum-gpu-macos-intel-evidence-attempt-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/universal-leg/
             ${{ runner.temp }}/vellum-sdk-*-darwin-x64.tar.gz
@@ -2966,7 +2973,7 @@ jobs:
         if: needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == '' && needs.gpu-macos-arm64.outputs.sterile_in_proof_vm != 'true'
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
-          name: vellum-gpu-macos-arm64-evidence
+          name: ${{ needs.gpu-macos-arm64.outputs.evidence_artifact }}
           path: ${{ runner.temp }}/vellum-input
 
       - name: Record exact Chrome browser provenance
@@ -3058,7 +3065,7 @@ jobs:
         if: always() && needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == '' && needs.gpu-macos-arm64.outputs.sterile_in_proof_vm != 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: vellum-sterile-consumer-evidence
+          name: vellum-sterile-consumer-evidence-attempt-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/sdk-installed-validation.json
             ${{ runner.temp }}/sdk-installed-validation.stdout.json
@@ -3116,6 +3123,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-sterile-journey-pair
+          overwrite: true  # A retry replaces the earlier attempt's.
           path: ${{ runner.temp }}/sterile-journey-pair.json
           if-no-files-found: error
           retention-days: 90

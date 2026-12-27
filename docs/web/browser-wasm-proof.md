@@ -12,7 +12,8 @@ artifacts can now expose this as an installed static application target.
 
 Prerequisites are CMake, Ninja, Python 3.9 or newer, an activated Emscripten SDK,
 and Google Chrome for the executable browser test. The known proof environment
-uses Emscripten 6.0.2.
+uses Emscripten 7.0.0,
+the version the locked wasm Skia archives are built with.
 
 ```sh
 source /path/to/emsdk/emsdk_env.sh
