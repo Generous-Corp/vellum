@@ -15510,6 +15510,18 @@
     },
     {
       "class": "platform",
+      "deadline": "2026-12-29T20:30:00Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "framework-only",
+      "event_id": "vellum-c4f76c43e2f7a267a05d37d23c81db37e4753dcb",
+      "mapped_contracts": [
+        "capture-primitives"
+      ],
+      "source_commit": "c4f76c43e2f7a267a05d37d23c81db37e4753dcb",
+      "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "platform",
       "deadline": "2026-12-30T05:09:07Z",
       "direction": "framework-to-Pulp",
       "disposition": "pending",
@@ -15635,14 +15647,51 @@
       ],
       "source_commit": "ec0391acdb1cc58c6f91608d978441372496e3e6",
       "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "importer",
+      "deadline": "2026-12-30T22:25:17Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "pending",
+      "event_id": "vellum-0d650dd5fa837e9129f17b330ea6e7b2f48f6cf7",
+      "mapped_contracts": [
+        "capture-primitives",
+        "macos-shell"
+      ],
+      "source_commit": "0d650dd5fa837e9129f17b330ea6e7b2f48f6cf7",
+      "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "platform",
+      "deadline": "2026-12-30T02:06:40Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "pending",
+      "event_id": "vellum-5907bb1e5e473c90647ff0f0d2be77e7aa6f6875",
+      "mapped_contracts": [
+        "capture-primitives"
+      ],
+      "source_commit": "5907bb1e5e473c90647ff0f0d2be77e7aa6f6875",
+      "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "rendering",
+      "deadline": "2026-12-30T03:04:52Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "pending",
+      "event_id": "vellum-30af59e3f64e8d42e67b0865e50306239f550495",
+      "mapped_contracts": [
+        "canvas-kernel"
+      ],
+      "source_commit": "30af59e3f64e8d42e67b0865e50306239f550495",
+      "source_repository": "Generous-Corp/vellum"
     }
   ],
-  "generated_at": "2026-12-26T19:42:03Z",
+  "generated_at": "2026-12-27T08:28:30Z",
   "health": "pass",
-  "maximum_pending_age_days": 0.606,
+  "maximum_pending_age_days": 1.138,
   "observatory_effort_percent": 0.0,
   "overdue": 0,
-  "pending": 10,
+  "pending": 13,
   "release_blockers": [],
   "repeated_generic_fixes": {},
   "schema_version": 2,

@@ -80,7 +80,8 @@ a missing or non-executable runner returns `capability_unavailable` and exit 4.
 
 `diagnose-gpu` runs the GPU adapter probe, discovered from `--probe`, then
 `VELLUM_GPU_ADAPTER_PROBE`, then `$VELLUM_SDK_ROOT/sdk/bin/vellum-gpu-adapter-probe`, which
-every macOS SDK ships beside `vellum-app-host`.
+every macOS, Linux and Windows SDK with the GPU renderer ships
+(`.exe` on Windows).
 The probe must print one `pulp.gpu-adapter-probe.v1` JSON line whose verdict
 agrees with its exit code (0 pass, 1 fail, 2 unavailable); a missing field, a
 wrong type or a disagreement is `invalid_probe_output` (exit 5). A `pass` is
@@ -139,7 +140,7 @@ stable outer schema.
 | `design check` / `design diff` | no | deterministically regenerate the active source and authored overlay without writing; `check` fails on generated drift and `diff` reports it |
 | `design md-lint` / `md-diff` / `compile` / `lint-adherence` / `record` / `gallery` / `handoff` / `variants` / `tweak` / `export-tokens` / `scene` | no | run in the installed `vellum-design-tool` (or `$VELLUM_DESIGN_TOOL`) with their arguments unchanged, and print the tool's own output. Native `--json` flags retain their verb-specific meaning. Global `vellum --json design <verb>` wraps stdout, stderr, and exit code in `data` without changing native arguments or artifact selection. A missing tool reports `capability_unavailable` (exit 4). `gallery` inventories cards with `--no-render` or `--json`; card rendering is not available yet. `scene` draws a DesignIR document to a PNG on the CPU, at another size with `--width` and `--height`, and lists on stderr, or with its `--json` on stdout, what the picture does not carry as authored; a document it cannot draw exits 1 and writes no file |
 | `design-debug --prompt TEXT --script FILE [--response-file FILE]` | no | macOS: runs the installed `vellum-design-debug` (or `$VELLUM_DESIGN_DEBUG`) with its arguments unchanged. It loads the design-chat script into a headless widget bridge, applies a recorded response (or runs the `--ai-cli` / `VELLUM_AI_CLI` template), and writes before/after/diff PNGs plus `latest-report.json`. A missing runner reports `capability_unavailable` (exit 4). |
-| `diagnose-gpu [--probe PATH] [--simulate-empty-adapter]` | yes | macOS: runs the GPU adapter probe and fails unless the adapter, renderer and rendered swatches check out. See above. |
+| `diagnose-gpu [--probe PATH] [--simulate-empty-adapter]` | yes | macOS, Linux and Windows SDKs with the GPU renderer: runs the GPU adapter probe and fails unless the adapter, renderer and rendered swatches check out. See above. |
 | `screenshot --bundle B --output P.png [--scale 1\|2] [--dump-tree F]` | yes | macOS: offscreen render through the installed `vellum-app-host`, no window. See above. |
 | `build` / `run` | no | macOS builds/launches a real `.app`; web builds a static app and reports its local serve command; finite headless runs are available |
 | `test` | no | macOS executes bounded native scenarios; web executes the shared scenario contract in Chrome |

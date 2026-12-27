@@ -92,6 +92,7 @@ struct StyleUse final {
 bool style_key_consumed(std::string_view type, std::string_view key, const StyleUse& use) {
     const bool text = type == "text" || type == "text-run";
     if (key == "width" || key == "height") return true;
+    if (key == "pointerEvents") return type == "text";
     if (key == "x" || key == "y") return !use.root;
     if (key == "opacity" || key == "transform" || key == "dropShadow") return true;
     if (key == "overflow" || key == "clipPath" || key == "isolation") return true;
@@ -807,6 +808,7 @@ struct MaterializeContext final {
     std::set<std::string> identities;
     std::size_t nodes = 0;
     std::vector<Interaction>* interactions = nullptr;
+    std::unordered_set<std::string>* pointer_transparent_nodes = nullptr;
     std::vector<TextInputControl>* text_inputs = nullptr;
     std::vector<ImportedFormControl>* imported_form_controls = nullptr;
     std::vector<AccessibilityNode>* accessibility_nodes = nullptr;
@@ -2713,6 +2715,14 @@ bool materialize_node(
             selection_end = static_cast<NSUInteger>(last);
         }
     }
+    if (type_name == "text" && style[@"pointerEvents"] != nil) {
+        if ([style[@"pointerEvents"] isEqual:@"none"]) {
+            context.pointer_transparent_nodes->insert(identity);
+        } else if (![style[@"pointerEvents"] isEqual:@"auto"]) {
+            set_error(error, "text pointerEvents must be auto or none");
+            return false;
+        }
+    }
     output.id = identity;
     output.bounds = proposed;
     output.corner_radius = std::max(0.0F, number_or(style, @"borderRadius", 0.0F));
@@ -3210,6 +3220,7 @@ bool materialize_rendered_tree(
     if (!parse_token_table(tree, candidate.scene.tokens, error)) return false;
     MaterializeContext context{
         .interactions = &candidate.interactions,
+        .pointer_transparent_nodes = &candidate.pointer_transparent_nodes,
         .text_inputs = &candidate.text_inputs,
         .imported_form_controls = &candidate.imported_form_controls,
         .accessibility_nodes = &candidate.accessibility_nodes,

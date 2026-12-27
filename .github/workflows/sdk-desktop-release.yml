@@ -2,11 +2,14 @@ name: Desktop SDK producer
 
 # Builds the Linux and Windows SDKs a release publishes. A release tag, or a
 # release dry-run tag, builds every leg that DESKTOP_RELEASE_LEGS in
-# scripts/sdk_target_profile.py enables at that commit. Every
-# leg is disabled today, and sdk-release.yml does not read this run yet.
+# scripts/sdk_target_profile.py enables at that commit. sdk-release.yml reads
+# the same table from the tag, waits for this run, and refuses the release when
+# an enabled leg failed or is missing. Every run installs the SDK it built and
+# builds and runs a consumer against it; sdk-release.yml checks the published
+# archive again.
 #
-# A manual run builds one leg of a commit on main, enabled or not, and checks the
-# installed SDK itself. The release does that for a tagged build.
+# A manual run builds one leg of a commit on main, enabled or not. It cannot
+# supply a release: sdk-release.yml accepts only a run a push of the tag started.
 on:
   push:
     tags: ['v[0-9]*', 'dry-run/**']
@@ -68,7 +71,7 @@ jobs:
           printf 'platforms=%s\n' "$platforms" | tee -a "$GITHUB_OUTPUT"
 
   build:
-    # The renderer binding records this job name.
+    # sdk-release.yml finds each leg's job by this name.
     name: sdk-${{ matrix.platform }}-release
     needs: select
     if: needs.select.outputs.platforms != '[]'
@@ -123,7 +126,8 @@ jobs:
         run: bash scripts/verify_sdk_renderer_platform.sh gpu-runtime/renderer-lock.json "$SDK_PLATFORM"
 
       # Each platform is held to its own archive, whose name differs on Windows, so
-      # later steps read the path from the receipt.
+      # later steps read the path from the receipt. The release compares this receipt
+      # with the one its own fetch writes.
       - name: Fetch and verify the pinned Pulp view-audio archive
         shell: bash
         env:
@@ -170,18 +174,19 @@ jobs:
           python3 -I scripts/desktop_sdk_producer.py bind --platform "$SDK_PLATFORM" \
             --directory "$RUNNER_TEMP/sdk" --renderer "$VELLUM_SKIA_ARCHIVE"
 
-      - name: Prepare the Linux check of a manual run
-        if: github.event_name == 'workflow_dispatch' && startsWith(matrix.platform, 'linux-')
+      # Every run proves its SDK installs, so a dry run or a release tag fails here
+      # when it does not.
+      - name: Prepare the Linux check of the installed SDK
+        if: startsWith(matrix.platform, 'linux-')
         shell: bash
         run: bash scripts/install_linux_sdk_deps.sh "$SDK_PLATFORM" --validate
 
-      - name: Prepare the Windows check of a manual run
-        if: github.event_name == 'workflow_dispatch' && startsWith(matrix.platform, 'windows-')
+      - name: Prepare the Windows check of the installed SDK
+        if: startsWith(matrix.platform, 'windows-')
         shell: bash
         run: python3 -I scripts/desktop_sdk_producer.py export-msvc --platform "$SDK_PLATFORM"
 
-      - name: Install and check the SDK of a manual run
-        if: github.event_name == 'workflow_dispatch'
+      - name: Install and check the SDK
         shell: bash
         run: |
           set -euo pipefail
@@ -192,7 +197,8 @@ jobs:
       - name: Retain the SDK and its release evidence
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: vellum-gpu-${{ matrix.platform }}-evidence
+          # sdk-release.yml takes the artifact of the newest attempt that ran this job.
+          name: vellum-gpu-${{ matrix.platform }}-evidence-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/sdk/*
           if-no-files-found: error
           retention-days: 90

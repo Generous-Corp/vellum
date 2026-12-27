@@ -28,6 +28,18 @@ import verify_release_tag as vrt  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github/workflows"
+
+
+def add_desktop_policy(root: Path) -> None:
+    """Stage the desktop producer, with every leg disabled, in a fixture repository newer than that policy."""
+    names = (matrix.DESKTOP_WORKFLOW, matrix.DESKTOP_TABLE_SOURCE)
+    for name in names:
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text((ROOT / name).read_text().replace('"enabled": True', '"enabled": False'))
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    subprocess.run(["git", "add", *names], cwd=root, check=True)
+
+
 REPOSITORY = "Generous-Corp/vellum"
 DRY_TAG = "dry-run/v0.1.10/41-1"
 TAG_OBJECT = "c" * 40
@@ -1403,8 +1415,10 @@ class Gate(unittest.TestCase):
     def test_every_script_the_release_legs_name_is_a_release_path(self) -> None:
         text = (WORKFLOWS / "gpu-macos.yml").read_text()
         legs = text[text.index("\n  sdk-intel-release:\n"):text.index("\n  sterile-consumer:\n")]
+        legs += (WORKFLOWS / "sdk-desktop-release.yml").read_text()
         named = set(re.findall(r"\b(?:scripts|tools/mirror)/[\w./-]+\.(?:py|sh|cmake)\b", legs))
-        self.assertIn("scripts/build_sdk_artifact.py", named)
+        self.assertLessEqual({"scripts/build_sdk_artifact.py", "scripts/desktop_sdk_producer.py",
+                              "scripts/verify_sdk_renderer_platform.sh"}, named)
         # Every version bump rewrites install.sh, and a bump's push starts a dry run anyway; install_core.py
         # is a payload the legs copy unchanged.
         self.assertEqual(named - set(dry.RELEASE_PATHS), {"scripts/install.sh", "scripts/install_core.py"})
@@ -1590,12 +1604,17 @@ if "issues" == args[3].rsplit("/", 1)[-1] and "GET" in args:
     if os.environ["TITLE"] == os.environ["OPEN"]:
         print(9)
 elif args[2].endswith("/jobs?per_page=100"):
-    print(os.environ["SIGNED"])
+    if os.environ["JOBS"] == "null":
+        print(os.environ["SIGNED"])
+    else:
+        import subprocess
+        subprocess.run(["jq", "-r", args[args.index("--jq") + 1]], check=True, text=True,
+                       input='{"jobs": ' + os.environ["JOBS"] + "}")
 """
 
     def run_step(self, workflow: str = "Locked macOS GPU proof", conclusion: str = "failure", event: str = "push",
                  branch: str = DRY_TAG, opened: str = "", report: str = "- **sdk-intel-release** differs",
-                 signed: str = "", exits: int = 0) -> tuple[list[list[str]], str]:
+                 signed: str = "", exits: int = 0, jobs: list[dict] | None = None) -> tuple[list[list[str]], str]:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / "bin").mkdir()
@@ -1609,7 +1628,7 @@ elif args[2].endswith("/jobs?per_page=100"):
             done = subprocess.run(
                 ["bash", "-e", "-c", step_script("release-watchdog.yml", "Maintain the tracking issue")], cwd=root,
                 env={**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}", "CALLS": str(root / "calls"),
-                     "OPEN": opened, "SIGNED": signed, "RUNNER_TEMP": str(root), "GITHUB_REPOSITORY": REPOSITORY,
+                     "OPEN": opened, "SIGNED": signed, "JOBS": json.dumps(jobs), "RUNNER_TEMP": str(root), "GITHUB_REPOSITORY": REPOSITORY,
                      "WORKFLOW": workflow, "CONCLUSION": conclusion, "EVENT": event, "HEAD_BRANCH": branch,
                      "RUN_URL": "https://example/runs/5", "RUN_ID": "5", "HEAD_SHA": "a" * 40, "OWNER": "the owner"},
                 capture_output=True, text=True, check=False)
@@ -1680,6 +1699,15 @@ elif args[2].endswith("/jobs?per_page=100"):
             writes, _ = self.run_step("Sign the release tag", "success", branch="main", opened=opened, signed=signed)
             self.assertEqual(any("state=closed" in call for call in writes), closes)
 
+    def test_a_desktop_run_that_built_nothing_closes_nothing(self) -> None:
+        opened = "Release rehearsal failed: Desktop SDK producer"
+        select = {"name": "Select desktop SDKs", "conclusion": "success"}
+        for jobs, closes in (([], False), ([{"name": "sdk-linux-x64-release", "conclusion": "skipped"}], False),
+                             ([{"name": "sdk-linux-x64-release", "conclusion": "success"}], True)):
+            with self.subTest(jobs=jobs):
+                writes, _ = self.run_step("Desktop SDK producer", "success", opened=opened, jobs=[select, *jobs])
+                self.assertEqual(any("state=closed" in call for call in writes), closes)
+
     def test_the_watchdog_admits_the_nightly_and_can_read_runs(self) -> None:
         text = (WORKFLOWS / "release-watchdog.yml").read_text()
         self.assertIn("  actions: read\n", text)
@@ -1701,6 +1729,7 @@ class GreenRehearsal(unittest.TestCase):
         import test_release_request as trr  # noqa: PLC0415
         self.history = trr.History(self)
         self.legacy = self.history.land(self.history.reconcile(self.workflow("jobs:\n  gpu-macos-arm64:\n")))
+        add_desktop_policy(self.history.root)
         self.workflow(self.GPU)
         self.commit = self.history.land(self.history.reconcile(self.history.bump()))
         boundary = mock.patch.object(dry, "LEGACY_BOUNDARY", self.legacy)
@@ -1709,6 +1738,7 @@ class GreenRehearsal(unittest.TestCase):
         self.runs: list[dict] = []
         self.finalizers: list[dict] = []
         self.jobs: dict[int, list[dict]] = {}
+        self.earlier: dict[tuple[int, int], list[dict]] = {}  # An attempt whose jobs differ from the run's newest.
         self.slept, self.asked = 0, self.commit
         self.sign("completed", "success")
 
@@ -1723,22 +1753,32 @@ class GreenRehearsal(unittest.TestCase):
                          {"name": dry.SIGN_JOB, "status": status, "conclusion": conclusion, "started_at": self.SIGNED}]
 
     def dry_run(self, tag: str = DRY_TAG, commit: str | None = None, created: str = "2026-12-24T01:01:00Z",
-                status: str = "completed", **conclusions: str | None) -> None:
+                status: str = "completed", required: dict | None = None, **conclusions: str | None) -> None:
         """Both runs of dry-run tag `tag`; `conclusions` overrides a job's (None: unfinished, "absent": no row).
 
         A GPU run that succeeds also starts a green finalizer run.
         """
-        for path, required in dry.REQUIRED_JOBS.items():
+        required = required or dry.required_jobs(self.history.root, self.commit)
+        for path, names in required.items():
+            if path == dry.FINALIZER_PATH:
+                continue
             number = 100 + len(self.runs)
             green = status == "completed" and all(conclusions.get(self.key(name), "success") == "success"
-                                                  for name in required)
+                                                  for name in names)
             self.runs.append({"id": number, "run_attempt": 1, "path": path, "head_branch": tag, "head_sha": commit or self.commit,
                               "status": status, "created_at": created, "html_url": f"https://example/runs/{number}",
                               "conclusion": None if status != "completed" else "success" if green else "failure"})
-            self.jobs[number] = self.rows(required, conclusions)
-            self.name_tag(number)
+            self.jobs[number] = self.rows(names, conclusions)
+            if path == matrix.DESKTOP_WORKFLOW:
+                for row in self.jobs[number]:
+                    platform = next(name for name in matrix.DESKTOP_RELEASE_LEGS if matrix.desktop_job(name) == row["name"])
+                    row.update(id=1000 + len(self.jobs), workflow_name=matrix.DESKTOP_WORKFLOW_NAME, runner_id=7, runner_name="hosted 7",
+                               labels=[matrix.DESKTOP_RELEASE_LEGS[platform]["runner"]], created_at="2026-12-24T01:02:00Z",
+                               started_at="2026-12-24T01:02:05Z", completed_at="2026-12-24T01:30:00Z")
+            if path in dry.REQUIRED_JOBS:
+                self.name_tag(number)
             if path == GPU_RUN and green:
-                self.finalizer(number)
+                self.finalizer(number, extra=required[dry.FINALIZER_PATH][len(dry.FINALIZER_JOBS):])
 
     def name_tag(self, run: int, objects: tuple[str, ...] = (TAG_OBJECT,)) -> None:
         """Make `run`'s first job name these tag objects, or the usual one."""
@@ -1757,7 +1797,7 @@ class GreenRehearsal(unittest.TestCase):
                 for name, result in found if result != "absent"]
 
     def finalizer(self, source: int, status: str = "completed", extra: tuple[str, ...] = (), attempt: int = 1,
-                  **conclusions: str | None) -> int:
+                  producer: tuple[int, int] = (102, 1), **conclusions: str | None) -> int:
         """A finalizer run started by GPU run `source`; `conclusions` as for dry_run."""
         number = 500 + len(self.finalizers)
         failed = status == "completed" and set(conclusions.values()) - {"success"}
@@ -1767,6 +1807,9 @@ class GreenRehearsal(unittest.TestCase):
         self.jobs[number] = [{"name": dry.SOURCE_JOB, "status": "completed", "conclusion": "success", "steps": [
             {"name": dry.SOURCE_STEP.format(source, attempt), "conclusion": "success"}]},
             *self.rows((*dry.FINALIZER_JOBS, *extra), conclusions)]
+        for row in self.jobs[number]:
+            if row["name"] in extra:
+                row["steps"].append({"name": dry.PRODUCER_STEP.format(*producer), "conclusion": "success"})
         self.name_tag(number)
         return number
 
@@ -1776,7 +1819,8 @@ class GreenRehearsal(unittest.TestCase):
             number, attempt = (int(part) for part in re.fullmatch(
                 r"runs/(\d+)/attempts/(\d+)/jobs\?per_page=100", path).groups())
             head = next((run["head_sha"] for run in self.runs + self.finalizers if run["id"] == number), self.asked)
-            return [{"run_id": number, "run_attempt": attempt, "head_sha": head, **row} for row in self.jobs[number]]
+            return [{"run_id": number, "run_attempt": attempt, "head_sha": head, **row}
+                    for row in self.earlier.get((number, attempt), self.jobs[number])]
         if path.startswith("workflows/"):
             self.assertRegex(path, r"^workflows/sdk-release\.yml/runs\?event=workflow_run&created=%3E%3D2026-12-24T")
             return self.finalizers
@@ -2081,6 +2125,125 @@ class GreenRehearsal(unittest.TestCase):
                 self.assertIn("no dry run of equivalent source exists",
                               self.refusal(self.history.land(self.history.reconcile(changed))))
 
+    def enable_desktop_legs(self, *platforms: str) -> dict[str, tuple[str, ...]]:
+        """Land a source whose own leg table enables `platforms`; returns the jobs that then decide its tag."""
+        table = {name: {**row, "enabled": name in platforms} for name, row in matrix.DESKTOP_RELEASE_LEGS.items()}
+        self.history.branch(self.history.main)
+        self.history.write(matrix.DESKTOP_WORKFLOW, "name: x\n")
+        self.history.write(matrix.DESKTOP_TABLE_SOURCE, f"DESKTOP_RELEASE_LEGS = {table!r}\n")
+        self.commit = self.history.land(self.history.reconcile(self.history.land(self.history.commit("legs"))))
+        return dry.required_jobs(self.history.root, self.commit)
+
+    def test_a_disabled_desktop_leg_is_not_required(self) -> None:
+        macos = {**dry.REQUIRED_JOBS, dry.FINALIZER_PATH: dry.FINALIZER_JOBS}
+        self.assertEqual(dry.required_jobs(self.history.root, self.commit), macos)
+        self.assertEqual(self.enable_desktop_legs(), macos)
+        self.dry_run()
+        self.assertEqual(self.require(), DRY_TAG)
+
+    def test_enabling_a_desktop_leg_makes_it_required(self) -> None:
+        required = self.enable_desktop_legs("linux-x64", "windows-arm64")
+        legs = ("sdk-linux-x64-release", "sdk-windows-arm64-release")
+        checks = ("validate-sdk-artifacts (linux-x64)", "validate-sdk-artifacts (windows-arm64)")
+        self.assertEqual(required, {**dry.REQUIRED_JOBS, matrix.DESKTOP_WORKFLOW: legs,
+                                    dry.FINALIZER_PATH: (*dry.FINALIZER_JOBS, *checks)})
+        self.dry_run(required=required)
+        self.assertEqual(self.require(), DRY_TAG)
+        self.assertEqual(self.green(), DRY_TAG)
+        for name in (*legs, *checks):
+            for result in ("failure", "skipped", "absent"):
+                with self.subTest(name=name, result=result):
+                    self.runs, self.finalizers = [], []
+                    self.dry_run(required=required, **{self.key(name): result})
+                    if name in checks:
+                        self.finalizers = []
+                        self.finalizer(100, extra=checks, **{self.key(name): result})
+                    self.assertIn(f"{name} concluded ", self.refusal())
+                    self.assertIsNone(self.green())
+        self.runs, self.finalizers = [], []
+        self.dry_run(required={path: names for path, names in required.items() if path != matrix.DESKTOP_WORKFLOW})
+        self.assertIn(f"has not finished {matrix.DESKTOP_WORKFLOW}", self.refusal())
+
+    def test_a_validation_of_another_producer_attempt_does_not_count(self) -> None:
+        required = self.enable_desktop_legs("linux-x64", "windows-arm64")
+        checks = ("validate-sdk-artifacts (linux-x64)", "validate-sdk-artifacts (windows-arm64)")
+        for attempt, checked, passes in ((1, (102, 1), True), (2, (102, 2), True), (2, (102, 1), False),
+                                         (1, (102, 2), False), (1, (7, 1), False)):
+            with self.subTest(attempt=attempt, checked=checked):
+                self.runs, self.finalizers = [], []
+                self.dry_run(required=required)
+                desktop = next(run for run in self.runs if run["path"] == matrix.DESKTOP_WORKFLOW)
+                self.assertEqual(desktop["id"], 102)
+                desktop["run_attempt"] = attempt
+                self.finalizers = []
+                number = self.finalizer(100, extra=checks, producer=checked)
+                if passes:
+                    self.assertEqual(self.require(), DRY_TAG)
+                    continue
+                message = self.refusal()
+                for name in checks:
+                    self.assertIn(f"{name} did not check the SDK of desktop producer run 102 attempt {attempt}", message)
+                self.assertIn(f"re-run all jobs of https://example/runs/{number}", message)
+                self.assertIsNone(self.green())
+        # The workflow writes that step's name from what the download reported.
+        text = (ROOT / dry.FINALIZER_PATH).read_text()
+        outputs = (f"${{{{ steps.source-sdk.outputs.{key} }}}}" for key in ("run-id", "run-attempt"))
+        self.assertEqual(text.count(f"      - name: {dry.PRODUCER_STEP.format(*outputs)}\n"), 1)
+        self.assertIn("        id: source-sdk\n", text)
+
+    def test_a_rerun_of_one_leg_keeps_the_others_to_the_attempt_that_built_them(self) -> None:
+        required = self.enable_desktop_legs("linux-x64", "windows-arm64")
+        checks = ("validate-sdk-artifacts (linux-x64)", "validate-sdk-artifacts (windows-arm64)")
+        # Attempt 2 ran only the Windows leg, so the Linux SDK is still the one of attempt 1.
+        for linux, windows, refused in ((1, 2, ()), (2, 2, ("linux",)), (1, 1, ("windows",)), (2, 1, ("linux", "windows"))):
+            with self.subTest(linux=linux, windows=windows):
+                self.runs, self.finalizers = [], []
+                self.dry_run(required=required)
+                desktop = next(run for run in self.runs if run["path"] == matrix.DESKTOP_WORKFLOW)
+                desktop["run_attempt"] = 2
+                first = self.jobs[desktop["id"]]
+                self.earlier = {(desktop["id"], 1): first}
+                later = {"id": 2001, "created_at": "2026-12-24T03:00:00Z"}
+                self.jobs[desktop["id"]] = [
+                    {**row, **later} if "linux" in row["name"] else
+                    {**row, "id": 2002, "created_at": "2026-12-24T03:00:00Z", "started_at": "2026-12-24T03:00:05Z",
+                     "completed_at": "2026-12-24T03:30:00Z", "runner_id": 8} for row in first]
+                self.finalizers = []
+                number = self.finalizer(100, extra=checks)
+                for row in self.jobs[number]:
+                    if row["name"] in checks:
+                        row["steps"][-1]["name"] = dry.PRODUCER_STEP.format(
+                            desktop["id"], linux if "linux" in row["name"] else windows)
+                if not refused:
+                    self.assertEqual(self.require(), DRY_TAG)
+                    continue
+                message = self.refusal()
+                for name, built in (("linux", 1), ("windows", 2)):
+                    check = next(check for check in checks if name in check)
+                    said = f"{check} did not check the SDK of desktop producer run {desktop['id']} attempt {built}"
+                    (self.assertIn if name in refused else self.assertNotIn)(said, message)
+                self.assertIsNone(self.green())
+
+    def test_conflicting_producer_markers_do_not_count(self) -> None:
+        required = self.enable_desktop_legs("linux-x64")
+        checks = ("validate-sdk-artifacts (linux-x64)",)
+        self.dry_run(required=required)
+        self.finalizers = []
+        number = self.finalizer(100, extra=checks)
+        for row in self.jobs[number]:
+            if row["name"] in checks:
+                row["steps"].append({"name": dry.PRODUCER_STEP.format(7, 1), "conclusion": "success"})
+        message = self.refusal()
+        self.assertIn(f"{checks[0]} did not check the SDK of desktop producer run 102 attempt 1", message)
+
+    def test_an_unreadable_desktop_table_refuses(self) -> None:
+        self.enable_desktop_legs("linux-x64")
+        self.history.branch(self.commit)
+        self.history.write(matrix.DESKTOP_TABLE_SOURCE, "DESKTOP_RELEASE_LEGS = dict(a=1)\n")
+        self.commit = self.history.commit("computed")
+        self.assertIn("the tagged desktop release table is unreadable", self.refusal())
+        self.assertIsNone(self.green())
+
     def test_the_required_jobs_are_every_job_the_tags_own_runs_need(self) -> None:
         def jobs(path: str) -> dict[str, str]:
             text = (ROOT / path).read_text()
@@ -2112,12 +2275,13 @@ class GreenRehearsal(unittest.TestCase):
             root, output = Path(directory), Path(directory) / "output"
             (root / GPU_RUN).parent.mkdir(parents=True)
             (root / GPU_RUN).write_text((ROOT / GPU_RUN).read_text())
+            add_desktop_policy(root)
             for command in (["init", "-q"], ["add", "."], ["-c", "user.name=T", "-c", "user.email=t@example.invalid",
                                                            "commit", "-qm", "x"]):
                 subprocess.run(["git", *command], cwd=root, check=True)
             head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
             subprocess.run(["bash", "-euo", "pipefail", "-c", body], cwd=root, check=True, timeout=30,
-                           env={**os.environ, "SOURCE_COMMIT": head, "GITHUB_OUTPUT": str(output)})
+                           env={**os.environ, "SOURCE_COMMIT": head, "GITHUB_OUTPUT": str(output), "GITHUB_WORKSPACE": str(ROOT)})
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
         self.assertEqual([f"{dry.VALIDATE_JOB}{row['platform']})" for row in json.loads(outputs["matrix"])["include"]],
                          [name for name in dry.FINALIZER_JOBS if name.startswith(dry.VALIDATE_JOB)])
@@ -2458,8 +2622,9 @@ class Wiring(unittest.TestCase):
                            env={**os.environ, "GITHUB_OUTPUT": str(output), "GITHUB_WORKSPACE": str(ROOT),
                                 "SOURCE_COMMIT": source}, check=True)
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            enabled = [platform for platform, _ in matrix.desktop_legs(source)]  # As HEAD's own table says.
             self.assertEqual(json.loads(outputs["matrix"]),
-                             json.loads(release_matrix("darwin-arm64", "darwin-x64")))
+                             json.loads(release_matrix("darwin-arm64", "darwin-x64", *enabled)))
             self.assertEqual(outputs["legacy-only"], "false")
         validation = job_text("sdk-release.yml", "validate-sdk-artifacts")
         self.assertIn("matrix: ${{ fromJSON(needs.release-platforms.outputs.matrix) }}", validation)
@@ -2548,7 +2713,7 @@ class IOSSdkReleaseContract(unittest.TestCase):
             "export_receipt": "export.json",
         }
         descriptor_digest = "c" * 64
-        for platform in ("darwin-universal", "darwin-arm64", "linux-x64", "windows-x64",
+        for platform in ("darwin-universal", "darwin-arm64", *matrix.DESKTOP_RELEASE_LEGS,
                          "darwin-x64", *matrix.IOS_PLATFORMS):
             required = platform != "darwin-x64"
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temp:
@@ -2557,9 +2722,11 @@ class IOSSdkReleaseContract(unittest.TestCase):
                 trusted.mkdir()
                 for name, _, _ in matrix.RECEIPTS:
                     (trusted / name).write_text(json.dumps({"mirror": {}}))
-                runner_temp = PureWindowsPath(r"D:\a\_temp") if platform == "windows-x64" else root
+                runner_temp = PureWindowsPath(r"D:\a\_temp") if platform.startswith("windows-") else root
                 receipt = fetch.fetch_receipt(descriptor, descriptor_digest, runner_temp / "pulp-view-audio")
                 (trusted / "pulp-view-audio-archive.json").write_text(json.dumps(receipt))
+                rendering = trusted / "trusted-installed-rendering.json"
+                rendering.write_text(json.dumps(matrix.LINUX_RENDERING))
                 index = root / fetch.INDEX_PATH
                 index.parent.mkdir(parents=True)
                 index.write_text((ROOT / fetch.INDEX_PATH).read_text())
@@ -2571,10 +2738,22 @@ class IOSSdkReleaseContract(unittest.TestCase):
                         root, source_fetch_receipt=source)
 
                 with mock.patch.object(matrix, "assess_sdk"), \
-                        mock.patch.object(fetch, "check_descriptor", return_value=(descriptor, descriptor_digest)), \
-                        mock.patch.object(matrix, "check_mirror_install"):
+                        mock.patch.object(fetch, "check_descriptor", return_value=(descriptor, descriptor_digest)) as pinned, \
+                        mock.patch.object(matrix, "check_mirror_install") as mirror:
                     source.write_text(json.dumps(receipt))
                     verify()
+                    desktop = platform in matrix.DESKTOP_RELEASE_LEGS
+                    self.assertEqual(pinned.call_args.args[2], platform if desktop else "darwin-arm64")
+                    self.assertEqual(mirror.call_args.args[2], root / (
+                        fetch.newest_receipt_path(json.loads(index.read_text())) if desktop else "export.json"))
+                    if platform.startswith("linux-"):
+                        rendering.write_text(json.dumps({**matrix.LINUX_RENDERING, "requested_vulkan_driver": "other"}))
+                        with self.assertRaisesRegex(ValueError, "software Vulkan driver"):
+                            verify()
+                        rendering.unlink()
+                        with self.assertRaises(FileNotFoundError):
+                            verify()
+                        rendering.write_text(json.dumps(matrix.LINUX_RENDERING))
                     source.write_text(json.dumps({**receipt, "archive_sha256": "e" * 64}))
                     if required:
                         with self.assertRaisesRegex(ValueError, "differs from the release source descriptor"):

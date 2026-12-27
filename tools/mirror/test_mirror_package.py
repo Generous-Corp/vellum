@@ -2845,6 +2845,9 @@ class PlatformRecordPlanTest(unittest.TestCase):
         pc = mp.platform_closures
         self.assertEqual(pc.platform_of("Linux", "x86_64"), "linux-x64")
         self.assertEqual(pc.platform_of("Windows", "AMD64"), "windows-x64")
+        for processor in ("ARM64", "arm64"):
+            with self.subTest(processor=processor):
+                self.assertEqual(pc.platform_of("Windows", processor), "windows-arm64")
         self.assertEqual(pc.platform_of("Emscripten", "wasm32"), "wasm32")
         self.assertEqual(pc.platform_of("iOS", "arm64", "/x/iPhoneSimulator.sdk"), "ios-simulator-arm64")
         self.assertEqual(pc.platform_of("iOS", "arm64", "/x/iPhoneOS.sdk"), "ios-device-arm64")
@@ -3494,6 +3497,78 @@ class DependencyPreparationRefusalTest(unittest.TestCase):
             with self.assertRaisesRegex(mp.PlanError, "fetching fixture-dep failed"):
                 mp.fetch_git("fixture-dep", str(Path(tmp) / "no-such-repository"), "a" * 40,
                              Path(tmp) / "checkout", submodules=False)
+
+    def fetch_with_faults(self, tmp: str, faults: int, message: str, *,
+                          submodule: Path | None = None) -> tuple[int, list[int]]:
+        """Fail the first attempts at the selected network command."""
+        source, tools = Path(tmp) / "source", Path(tmp) / "bin"
+        source.mkdir()
+        tools.mkdir()
+        (source / "file").write_text("pinned\n")
+        self.git(source, "init", "-q")
+        self.git(source, "add", ".")
+        command = "fetch"
+        if submodule is not None:
+            self.git(source, "submodule", "add", "-q", submodule.as_uri(), "module")
+            command = "submodule update"
+        self.git(source, "commit", "-qm", "fixture")
+        pin, count = self.git(source, "rev-parse", "HEAD"), Path(tmp) / "count"
+        count.touch()
+        real_git = shutil.which("git")
+        (tools / "git").write_text(
+            "#!/bin/sh\n"
+            f'case "$*" in "{command} "*) echo x >> "{count}"\n'
+            f'  if [ "$(wc -l < "{count}")" -le {faults} ]; then echo "{message}" >&2; exit 128; fi\n'
+            f';; esac\nexec "{real_git}" "$@"\n')
+        (tools / "git").chmod(0o755)
+        waits: list[int] = []
+        real_sleep = time.sleep  # subprocess polls with short sleeps of its own
+        try:
+            with mock.patch.dict(os.environ, {"PATH": f"{tools}:{os.environ['PATH']}"}), \
+                 mock.patch.object(mp.time, "sleep", lambda s: waits.append(s) if s >= 1 else real_sleep(s)):
+                mp.fetch_git("fixture-dep", str(source), pin, Path(tmp) / "checkout",
+                             submodules=submodule is not None)
+        finally:
+            self.fetches = len(count.read_text().splitlines())
+        return self.fetches, waits
+
+    def test_a_fetch_is_retried_through_a_network_fault(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(self.fetch_with_faults(
+                tmp, 2, "fatal: unable to access 'https://x/': Could not resolve host: x"), (3, [5, 20]))
+            self.assertEqual((Path(tmp) / "checkout/file").read_text(), "pinned\n")
+
+    def test_a_submodule_update_is_retried_through_a_network_fault(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, GIT_ALLOW_PROTOCOL="file"):
+            submodule = Path(tmp) / "submodule"
+            submodule.mkdir()
+            self.git(submodule, "init", "-q")
+            self.git(submodule, "commit", "--allow-empty", "-qm", "submodule pin")
+            submodule_pin = self.git(submodule, "rev-parse", "HEAD")
+
+            self.assertEqual(self.fetch_with_faults(
+                tmp, 2, "fatal: Could not resolve host: x", submodule=submodule), (3, [5, 20]))
+            checkout = Path(tmp) / "checkout"
+            self.assertEqual(self.git(checkout, "rev-parse", "HEAD"),
+                             self.git(Path(tmp) / "source", "rev-parse", "HEAD"))
+            self.assertEqual(self.git(checkout / "module", "rev-parse", "HEAD"), submodule_pin)
+
+    def test_a_lasting_network_fault_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, \
+             self.assertRaisesRegex(mp.PlanError, "(?s)fetching fixture-dep failed.*resolve host"):
+            self.fetch_with_faults(tmp, 99, "fatal: Could not resolve host: x")
+        self.assertEqual(self.fetches, 1 + len(mp.GIT_RETRY_DELAYS_SECONDS))
+
+    def test_only_a_transient_status_is_retried(self) -> None:
+        curl = "error: RPC failed; curl 22 The requested URL returned error: "
+        for message, attempts in (("fatal: remote error: upload-pack: not our ref", 1),
+                                  (curl + "403", 1), (curl + "404", 1),
+                                  (curl + "503", 4), (curl + "429", 4),
+                                  ("error: RPC failed; curl 56 Recv failure: Connection was aborted", 4)):
+            with self.subTest(message=message), tempfile.TemporaryDirectory() as tmp:
+                with self.assertRaisesRegex(mp.PlanError, "fetching fixture-dep failed"):
+                    self.fetch_with_faults(tmp, 99, message)
+                self.assertEqual(self.fetches, attempts)
 
     def test_a_fetch_that_stops_answering_is_refused(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -4191,29 +4266,31 @@ class RepositoryInventoryTest(unittest.TestCase):
 
 
 class IndexedRecordGeneratedInputsTest(unittest.TestCase):
-    """The linux-x64 record proves the generated inputs its closures name."""
+    """Indexed platform records prove the generated inputs their closures name."""
 
-    def test_linux_record_build_info_matches_its_closure_digest(self) -> None:
+    def test_indexed_records_build_info_matches_their_closure_digest(self) -> None:
         repo = HERE.parents[1]
         _, receipt = mp.newest_receipt(repo)
-        record, units = mp.platform_closures.load_record(repo, "linux-x64")
-        build_receipt = mp.platform_build_receipt(receipt, record)
-        info_units = [(name, {**closure, "generated_inputs": [
-            row for row in closure.get("generated_inputs", []) if "build_info" in row["path"]]})
-            for name, closure in units]
-        with tempfile.TemporaryDirectory() as generated:
-            result = mp.prepare_generated(repo, build_receipt, info_units, Path(generated))
-            self.assertTrue((Path(result["build_info_dir"]) / "vellum/runtime/build_info.hpp").is_file())
+        for platform in ("linux-x64", "linux-arm64", "windows-x64", "windows-arm64"):
+            with self.subTest(platform=platform):
+                record, units = mp.platform_closures.load_record(repo, platform)
+                build_receipt = mp.platform_build_receipt(receipt, record)
+                info_units = [(name, {**closure, "generated_inputs": [
+                    row for row in closure.get("generated_inputs", []) if "build_info" in row["path"]]})
+                    for name, closure in units]
+                with tempfile.TemporaryDirectory() as generated:
+                    result = mp.prepare_generated(repo, build_receipt, info_units, Path(generated))
+                    self.assertTrue((Path(result["build_info_dir"]) / "vellum/runtime/build_info.hpp").is_file())
 
 
-class LinuxIndexedSourceTest(unittest.TestCase):
-    def test_linux_closure_sources_match_the_framework_and_ports_ledger(self) -> None:
+class IndexedSourceTest(unittest.TestCase):
+    def test_indexed_closure_sources_match_the_framework_and_ports_ledger(self) -> None:
         repo = HERE.parents[1]
         _, added, removed, scopes = mp.framework_file_set_scoped(repo)
         rows, errors = mp.framework_ports.load(repo)
         self.assertEqual(errors, [])
         overrides = mp.framework_ports.platform_targets(rows)
-        for platform in ("linux-x64", "linux-arm64"):
+        for platform in ("linux-x64", "linux-arm64", "windows-x64", "windows-arm64"):
             _, units = mp.platform_closures.load_record(repo, platform)
             for unit, closure in units:
                 for target in closure["targets"]:

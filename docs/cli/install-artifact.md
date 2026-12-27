@@ -231,7 +231,11 @@ python3 scripts/build_sdk_artifact.py \
 On `linux-x64`, `linux-arm64`, `windows-x64` and `windows-arm64` the same option composes the GPU + mirror SDK:
 `Vellum::Gpu`, the Skia/Dawn provider and the mirror's units for CMake consumers,
 installed where `share/vellum/runtime-images.json` names them (`lib/` on Linux;
-`bin/` on Windows, with their import libraries in `lib/`). It carries no
+`bin/` on Windows, with their import libraries in `lib/`). On Linux and Windows it also carries
+`bin/vellum-gpu-adapter-probe` (`.exe` on Windows), which `vellum diagnose-gpu` runs;
+on Windows the DLLs it loads are installed beside it. The package check needs a
+Vulkan adapter on Linux and a Direct3D 12 adapter on Windows, and a software
+driver is enough. It carries no
 Authoring, app host, `@vellum/ui` or RmlUi package, so it takes no Node runtime:
 only the macOS application profile, or a `--web-payload`, needs one. Build it
 with the command above, without the `--node-*` options, on a host of that
@@ -243,6 +247,13 @@ A `windows-arm64` archive holds only ARM64 images and libraries. The builder
 refuses x64, ARM64EC and ARM64X ones. No SDK archive exists for `wasm32`, whose
 pinned renderer has no Dawn. The browser runtime is the `--web-payload` of a host
 SDK.
+
+The payload's top level is a fixed list of files. It may also hold `web/view/`,
+the View library for WebAssembly, which is all or nothing: every archive and
+CMake file it must have is named in `scripts/install_core.py`, headers may sit
+only in its named include folders, and anything else is refused. Its Skia
+archives must be the ones `gpu-runtime/renderer-lock.json` pins for `wasm32`,
+and every member of an archive must be a WebAssembly object.
 
 `node-provenance.json` uses `vellum.node-runtime-provenance.v1` and contains
 exactly `schema`, `name` (`Node.js`), `version`, SDK `target`, HTTPS
