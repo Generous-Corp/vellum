@@ -104,6 +104,8 @@ REUSE_STEP_RUNS = {
         "    --workflow product-quality.yml --job product-quality \\\n"
         "    --step \"Set up Node.js\" \\\n"
         "    --step \"Verify CLI, installer, artifact, and agent contracts\" \\\n"
+        "    --step \"Fetch the pinned CHOC checkout for mirror parser tests\" \\\n"
+        "    --step \"Run the real CHOC JSON parser bounds regression\" \\\n"
         "    --step \"Test Chromium capture modules\" \\\n"
         "    --step \"Verify DesignIR and UI packages\" \\\n"
         "    --step \"Upload product-contract evidence\" \\\n"

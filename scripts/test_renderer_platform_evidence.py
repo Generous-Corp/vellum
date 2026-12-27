@@ -467,6 +467,7 @@ class WasmRowsTest(unittest.TestCase):
             record = result["platforms"][key]
             self.assertIn("toolchain_manifest", record)
             self.assertIn(".emsdk-toolchain.sha256-", record["toolchain_manifest"]["name"])
+            self.assertEqual(record["toolchain_manifest"]["emscripten_version"], "6.0.2")
 
     def test_explicit_wasm_selection_cannot_report_zero_verified_subjects(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
