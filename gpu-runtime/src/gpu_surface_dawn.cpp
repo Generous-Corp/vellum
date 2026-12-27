@@ -532,10 +532,6 @@ public:
         return signals_ && signals_->oom.exchange(false, std::memory_order_acq_rel);
     }
 
-    std::uint64_t rejected() const {
-        return signals_ ? signals_->errors.rejected() : 0;
-    }
-
     bool device_lost() const {
         return recovery_pending_ ||
                (signals_ && signals_->lost.load(std::memory_order_acquire));
@@ -989,11 +985,6 @@ bool take_dawn_surface_oom(GpuSurface& surface) {
     return dawn && dawn->consume_oom();
 }
 
-std::uint64_t dawn_surface_rejected(const GpuSurface& surface) {
-    const auto* dawn = dynamic_cast<const DawnGpuSurface*>(&surface);
-    return dawn ? dawn->rejected() : 0;
-}
-
 bool dawn_surface_device_lost(const GpuSurface& surface) {
     const auto* dawn = dynamic_cast<const DawnGpuSurface*>(&surface);
     return dawn && dawn->device_lost();
@@ -1010,9 +1001,8 @@ bool recreate_dawn_surface_device(GpuSurface& surface) {
 
 bool present_dawn_surface_frame(GpuSurface& surface, bool ready) {
     if (auto* dawn = dynamic_cast<DawnGpuSurface*>(&surface)) return dawn->present_frame(ready);
-    if (ready) surface.end_frame();
-    else discard_dawn_surface_frame(surface);
-    return ready;
+    surface.end_frame();
+    return true;
 }
 
 } // namespace detail
