@@ -632,6 +632,7 @@ class ReleaseNotesTest(unittest.TestCase):
                 self.assertEqual(notes.count("Known limits on Linux:"), 1)
                 self.assertIn("display scale 1", notes)
                 self.assertIn("libdbus-1.so.3", notes)
+                self.assertIn("contains no color emoji font", notes)
                 self.assertIn("If it uses RTLD_GLOBAL, one plug-in can end up running the other's copy", notes)
 
     def test_linux_limits_require_the_sdk_not_just_a_companion(self) -> None:

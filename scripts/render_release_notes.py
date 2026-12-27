@@ -102,6 +102,8 @@ LINUX_LIMITS = (
     "so accessibility in plug-in editors remains a known limit.",
     "Plug-ins built with different Vellum versions can run in one host if the host loads them with RTLD_LOCAL, "
     "the default of dlopen. If it uses RTLD_GLOBAL, one plug-in can end up running the other's copy of Vellum.",
+    "The SDK contains no color emoji font. Emoji are drawn with a font installed on the system, Noto Color Emoji first. "
+    "Without a font that has them, they are missing. On Ubuntu, install `fonts-noto-color-emoji`.",
 )
 PACKAGES = (
     ("vellum-sdk", "Vellum SDK", "the `vellum` CLI and libraries for apps and plug-ins, with Skia and [Dawn](https://dawn.googlesource.com/dawn) for GPU rendering and your own GPU work."),
