@@ -359,6 +359,41 @@ class NameDebtTest(unittest.TestCase):
                 self.assertEqual({*report["audio"], *report["forward"]}, {f"provider: {name}"})
                 self.assertEqual(report["debts"]["view-core-waveform-recorder"], [])
 
+    # What DbgHelp undecorates from the type descriptors of a Windows provider.
+    MSVC_RECORDER = ("typeinfo for std::_Func_impl_no_alloc<`vellum::view::WaveformRecorder::set_state("
+                     "vellum::view::WaveformRecorder::State, vellum::view::Notify)'::`13'::<lambda_1>, void>")
+    MSVC_LEVEL = "typeinfo for const vellum::view::LevelDisplay"
+
+    def test_the_msvc_type_descriptors_are_the_same_debts(self) -> None:
+        for debt, name in (("view-core-waveform-recorder", self.MSVC_RECORDER),
+                           ("view-core-level-display", self.MSVC_LEVEL)):
+            for spelled_name in (name, name.replace("vellum::", "pulp::")):
+                with self.subTest(name=spelled_name):
+                    report = self.report(spelled_name)
+                    self.assertEqual(report["audio"], [])
+                    self.assertEqual(report["debts"][debt], [f"provider: {spelled_name}"])
+
+    def test_any_other_msvc_type_descriptor_fails(self) -> None:
+        recorder, level = self.MSVC_RECORDER, self.MSVC_LEVEL
+        for change, name in {
+            "another method": recorder.replace("::set_state(", "::set_level("),
+            "another overload": recorder.replace(", vellum::view::Notify)", ")"),
+            "another closure of the method": recorder.replace("<lambda_1>", "<lambda_2>"),
+            "another return type": recorder.replace(", void>", ", bool>"),
+            "a callable with an argument": recorder.replace(", void>", ", void, float>"),
+            "another class": recorder.replace("::WaveformRecorder::set_state", "::WaveformView::set_state"),
+            "another wrapper": recorder.replace("_Func_impl_no_alloc", "vector"),
+            "text after the wrapper": recorder + "::operator()",
+            "another audio class": level.replace("LevelDisplay", "Meter"),
+            "a const of another declared debt": level.replace("LevelDisplay", "WaveformRecorder"),
+            "a member of the const type": level + "::Segment",
+            "a const that is not a type descriptor": level.removeprefix("typeinfo for "),
+        }.items():
+            with self.subTest(change=change):
+                self.assertNotIn(name, (recorder, level))
+                report = self.report(name)
+                self.assertEqual({*report["audio"], *report["forward"]}, {f"provider: {name}"})
+
     def test_floor_symbol_fails_even_when_a_debt_names_it(self) -> None:
         floor = vi.ViewAudioFloor({"pulp::view::LevelDisplay::~LevelDisplay()"})
         report = self.report("pulp::view::LevelDisplay::~LevelDisplay()", floor=floor)

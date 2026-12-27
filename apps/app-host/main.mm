@@ -15,6 +15,7 @@
 
 #include <vellum/app_host/application_host.hpp>
 #include "component_registry.hpp"
+#include "frame_failure_log_policy.hpp"
 #include "macos_accessibility.hpp"
 #include "options.hpp"
 #include "text_semantics.hpp"
@@ -698,6 +699,7 @@ bool drag_node(JsApplication& application, RenderedApplication& rendered,
     std::unique_ptr<FrameDriver> _driver;
     id _displayLink;
     NSTimer* _frameTimer;
+    vellum::app_host::FrameFailureLogPolicy _failedFrameLog;
     id _motionObserver;
     std::filesystem::path _persistencePath;
     std::string _focusedInputId;
@@ -977,7 +979,11 @@ bool drag_node(JsApplication& application, RenderedApplication& rendered,
     }
     const auto report = _driver->frame(_rendered.scene, now);
     if (!report.render_ok) {
-        NSLog(@"Vellum frame failed: %s", report.error.c_str());
+        // A frame that keeps failing comes back at every refresh.
+        const auto decision = _failedFrameLog.observe(CACurrentMediaTime());
+        if (decision.write)
+            NSLog(@"Vellum frame failed: %s (%u more since the last report)", report.error.c_str(),
+                  decision.suppressed);
     }
     if (!report.needs_next_frame) [self pauseFrames];
 }
