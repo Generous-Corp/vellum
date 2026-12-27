@@ -2004,6 +2004,9 @@ public:
             render_frame();
         }
         [window_ makeKeyAndOrderFront:nil];
+        retry_.cancel();
+        needs_repaint_.store(true, std::memory_order_relaxed);
+        tracker_.invalidate_all();
         // A SECONDARY GPU window is created via WindowHost::create and never
         // enters run_event_loop() (only the primary window does), so it would
         // otherwise have NO CVDisplayLink. Without one, needs_repaint_ set by
