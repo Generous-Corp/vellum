@@ -146,6 +146,16 @@ def elf_duplicate_got_binds(path: Path) -> list[str]:
     return sorted(f"{kind} {name}" for (kind, name), count in slots.items() if count > 1)
 
 
+def require_distinct_images(paths: list[Path]) -> None:
+    """One file in two roles, by path, symlink or hard link, would be judged in only one."""
+
+    seen: dict[tuple[int, int], Path] = {}
+    for path in paths:
+        status = path.stat()
+        first = seen.setdefault((status.st_dev, status.st_ino), path)
+        require(first is path, f"one image is given in several roles: {first} and {path}")
+
+
 def elf_main(host: Path, gpu: Path, provider: Path, mirror: list[Path]) -> int:
     """The same proof for ELF, which has one architecture per file and no link map.
 
@@ -155,10 +165,6 @@ def elf_main(host: Path, gpu: Path, provider: Path, mirror: list[Path]) -> int:
     """
 
     images = (host, gpu, *mirror)
-    # One file in two roles would be judged in only one of them.
-    repeated = sorted(path.name for path, count in
-                      Counter(path.resolve() for path in (*images, provider)).items() if count > 1)
-    require(not repeated, "one image is given in several roles: " + ", ".join(repeated))
     full = has_symbol_table(provider)
     for path in images:
         require(has_symbol_table(path), f"{path.name} has no full symbol table")
@@ -218,6 +224,7 @@ def main() -> int:
     host, gpu, provider, *mirror = map(Path, arguments)
     if sys.platform == "linux":
         require(not map_paths, "a provider link map is a Mach-O proof")
+        require_distinct_images([host, gpu, provider, *mirror])
         return elf_main(host, gpu, provider, mirror)
     slices = {path: architectures(path) for path in (host, gpu, provider, *mirror)}
     symbols = {(path, arch): defined_symbols(path, arch)
