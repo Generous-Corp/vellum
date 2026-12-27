@@ -7,7 +7,7 @@
   "pulp_commits": [
     "b104a6d518524813fc22565af31a4cbf8484cd9e"
   ],
-  "framework_blob": "9730a99c1dc2ee4df4fd8754ae60681eb85f45ae",
+  "framework_blob": "33e1156a19e671011225c7d94e4a4040bda8e35a",
   "reason": "The Skia M161 mobile closures compile this source.",
   "platforms": [
     "ios-device-arm64",

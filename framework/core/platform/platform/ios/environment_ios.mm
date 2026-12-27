@@ -29,17 +29,17 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 
-#include <pulp/platform/environment.hpp>
+#include <vellum/platform/environment.hpp>
 
-using pulp::platform::ColorScheme;
-using pulp::platform::DisplayInfo;
-using pulp::platform::Environment;
-using pulp::platform::EnvironmentState;
-using pulp::platform::KeyboardInset;
-using pulp::platform::LifecycleState;
-using pulp::platform::MemoryPressure;
-using pulp::platform::Orientation;
-using pulp::platform::SafeAreaInsets;
+using vellum::platform::ColorScheme;
+using vellum::platform::DisplayInfo;
+using vellum::platform::Environment;
+using vellum::platform::EnvironmentState;
+using vellum::platform::KeyboardInset;
+using vellum::platform::LifecycleState;
+using vellum::platform::MemoryPressure;
+using vellum::platform::Orientation;
+using vellum::platform::SafeAreaInsets;
 
 namespace {
 
@@ -148,9 +148,9 @@ Orientation snapshot_orientation() {
 } // namespace
 
 @interface PulpEnvironmentObserverIos : NSObject
-@property(nonatomic) pulp::platform::LifecycleState  currentLifecycle;
-@property(nonatomic) pulp::platform::MemoryPressure  currentPressure;
-@property(nonatomic) pulp::platform::KeyboardInset   currentKeyboard;
+@property(nonatomic) vellum::platform::LifecycleState  currentLifecycle;
+@property(nonatomic) vellum::platform::MemoryPressure  currentPressure;
+@property(nonatomic) vellum::platform::KeyboardInset   currentKeyboard;
 - (void)startObserving;
 - (void)publishSnapshot;
 @end
@@ -320,7 +320,7 @@ Orientation snapshot_orientation() {
 }
 @end
 
-namespace pulp::platform {
+namespace vellum::platform {
 
 namespace {
 PulpEnvironmentObserverIos* g_observer = nil;
@@ -347,4 +347,4 @@ void start_environment_observer_ios() {
     });
 }
 
-} // namespace pulp::platform
+} // namespace vellum::platform

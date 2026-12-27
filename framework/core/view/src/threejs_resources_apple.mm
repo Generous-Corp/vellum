@@ -2,7 +2,7 @@
 //
 // threejs_resources_apple.mm — iOS Three.js IIFE resource lookup.
 //
-// iOS/simulator implementation of `pulp::view::threejs_iife_source()`.
+// iOS/simulator implementation of `vellum::view::threejs_iife_source()`.
 // On iOS we load `threejs/three.iife.js` from inside the AUv3 `.appex`
 // via `NSBundle`. iOS bundles are flat — `[NSBundle resourcePath]` IS
 // the bundle root, so the loader resolves
@@ -14,7 +14,7 @@
 // `std::nullopt` — the macOS lane resolves Three.js source files via
 // V8's public ESM API, not via the embedded IIFE bundle.
 
-#include "pulp/view/threejs_resources.hpp"
+#include "vellum/view/threejs_resources.hpp"
 
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
@@ -24,7 +24,7 @@
 
 #import <Foundation/Foundation.h>
 
-namespace pulp::view {
+namespace vellum::view {
 
 std::optional<std::string> threejs_iife_source() {
     @autoreleasepool {
@@ -68,6 +68,6 @@ std::optional<std::string> threejs_iife_source() {
     }
 }
 
-}  // namespace pulp::view
+}  // namespace vellum::view
 
 #endif  // __APPLE__ && (TARGET_OS_IPHONE || TARGET_OS_SIMULATOR)

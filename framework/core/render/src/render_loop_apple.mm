@@ -26,7 +26,7 @@
 // clears the ObjC target's back-pointer BEFORE invalidating the link, so
 // even a same-runloop re-entrant tick is a safe no-op.
 
-#include <pulp/render/render_loop.hpp>
+#include <vellum/render/render_loop.hpp>
 #include "render_loop_state.hpp"
 
 #import <TargetConditionals.h>
@@ -36,7 +36,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <Foundation/Foundation.h>
 
-namespace pulp::render {
+namespace vellum::render {
 class IOSRenderLoop;
 }
 
@@ -45,12 +45,12 @@ class IOSRenderLoop;
 // loop clears it in stop()/dtor before the link is invalidated.
 @interface PulpRenderLoopDisplayLinkTarget : NSObject {
 @public
-    pulp::render::IOSRenderLoop* loop;
+    vellum::render::IOSRenderLoop* loop;
 }
 - (void)tick:(CADisplayLink*)link;
 @end
 
-namespace pulp::render {
+namespace vellum::render {
 
 class IOSRenderLoop : public RenderLoop {
 public:
@@ -120,7 +120,7 @@ std::unique_ptr<RenderLoop> make_ios_render_loop() {
     return std::make_unique<IOSRenderLoop>();
 }
 
-} // namespace pulp::render
+} // namespace vellum::render
 
 @implementation PulpRenderLoopDisplayLinkTarget
 - (void)tick:(CADisplayLink*)link {
@@ -138,7 +138,7 @@ std::unique_ptr<RenderLoop> make_ios_render_loop() {
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
 
-namespace pulp::render {
+namespace vellum::render {
 
 void apply_display_rate_change(void* ca_display_link, DisplayRateBoost::Change change) {
     if (change == DisplayRateBoost::Change::none || !ca_display_link)
@@ -163,6 +163,6 @@ void apply_display_rate_change(void* ca_display_link, DisplayRateBoost::Change c
     }
 }
 
-} // namespace pulp::render
+} // namespace vellum::render
 
 #endif // TARGET_OS_IPHONE
