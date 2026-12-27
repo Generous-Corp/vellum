@@ -271,6 +271,8 @@ FRAMEWORK_TEST(an_outage_longer_than_the_retry_limit_ends_in_a_drawn_frame) {
     CHECK(outages_left == 0);
     CHECK(tries == outages + 1);
     CHECK(host->last_frame_gpu_submission_observed());
+    host->show();
+    CHECK(paints_during(0.5, *host, root) >= 1);
     outage_host = nullptr;
     host.reset();
 }
