@@ -251,6 +251,9 @@ function retainedStyle(context, node, viewport, root) {
         ? properties.text : {};
     const style = Object.create(null);
     if (properties.dropShadow !== undefined) style.dropShadow = properties.dropShadow;
+    if (node.kind === 'text' && properties.computedStyles?.['pointer-events'] === 'none') {
+        style.pointerEvents = 'none';
+    }
     for (const property of [
         'x', 'y', 'width', 'height', 'padding', 'gap', 'columnGap', 'rowGap', 'flexGrow',
     ]) {

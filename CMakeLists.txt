@@ -31,6 +31,8 @@ option(VELLUM_ENABLE_GPU "Build the pinned Skia Graphite + Dawn GPU backend when
 option(VELLUM_REQUIRE_GPU "Fail configure unless the requested Skia/Dawn GPU backend is available" OFF)
 option(VELLUM_ENABLE_AUTHORING "Build the native JavaScript/TypeScript application host" ON)
 option(VELLUM_ENABLE_WEB "Build the experimental browser/Wasm proof" OFF)
+option(VELLUM_ENABLE_WEB_VIEW
+    "Build the View tree for browsers (needs VELLUM_ENABLE_WEB and the locked wasm32 Skia archive)" OFF)
 option(VELLUM_ENABLE_MIRROR
     "Package the landed mirror's units (needs the locked Skia/Dawn archive)" OFF)
 option(VELLUM_ENABLE_V8
@@ -166,6 +168,11 @@ if(VELLUM_ENABLE_WEB)
         message(FATAL_ERROR "VELLUM_ENABLE_WEB requires VELLUM_ENABLE_GRAPHICS")
     endif()
     add_subdirectory(web)
+    if(VELLUM_ENABLE_WEB_VIEW)
+        add_subdirectory(web/host)
+    endif()
+elseif(VELLUM_ENABLE_WEB_VIEW)
+    message(FATAL_ERROR "VELLUM_ENABLE_WEB_VIEW requires VELLUM_ENABLE_WEB")
 endif()
 
 # The architecture this configure builds for: the one selected explicitly, or
@@ -196,7 +203,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-gpu)
     add_subdirectory(apps/gpu-native)
 endif()
 
-if(CMAKE_SYSTEM_NAME MATCHES "^(Darwin|Linux)$" AND TARGET vellum-gpu)
+if(CMAKE_SYSTEM_NAME MATCHES "^(Darwin|Linux|Windows)$" AND TARGET vellum-gpu)
     add_subdirectory(apps/gpu-adapter-probe)
 endif()
 
@@ -557,6 +564,8 @@ if(VELLUM_BUILD_TESTS)
         add_executable(vellum-gpu-frame-readback-test
             graphics/tests/gpu_frame_readback_test.cpp)
         target_link_libraries(vellum-gpu-frame-readback-test PRIVATE Vellum::Gpu Vellum::DawnHeaders)
+        target_include_directories(vellum-gpu-frame-readback-test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/graphics/src)
         add_test(NAME vellum.gpu.frame_readback_has_pixels
             COMMAND vellum-gpu-frame-readback-test)
 
