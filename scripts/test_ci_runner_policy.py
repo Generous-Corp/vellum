@@ -71,16 +71,16 @@ EXPECTED_RUNNERS = {
     "release-path-review.yml": ("__hosted__", "ubuntu-24.04"),
     "release-path-review-trigger.yml": ("__hosted__", "ubuntu-24.04"),
     "release-policy.yml": ("__hosted__", "ubuntu-latest"),
-    "release-publish-rehearsal.yml": (
-        "VELLUM_AUTHORITY_RUNS_ON_JSON",
-        '["ubuntu-latest"]',
-    ),
-    "release-tag.yml": ("__hosted__", "ubuntu-latest"),
+    "release-publish-rehearsal.yml": ("__hosted__", "ubuntu-24.04"),
+    "release-tag.yml": ("__hosted__", "ubuntu-24.04"),
     "release-watchdog.yml": ("__hosted__", "ubuntu-latest"),
     "readme-quick-start.yml": (
         "VELLUM_MACOS_RUNS_ON_JSON",
         '["macos-15"]',
     ),
+    # Hosted runners only: one selection job, and the build job whose matrix
+    # picks among four literal labels.
+    "sdk-desktop-release.yml": ("__desktop__", "ubuntu-24.04"),
     "sdk-release.yml": ("__mixed__", ""),
     "sdk-mobile-qualification.yml": ("__hosted__", "macos-15"),
     "sdk-linux-arm64.yml": (
@@ -191,7 +191,7 @@ GPU_HOSTED_JOBS = {
 MOBILE_SDK_JOBS = {
     "sdk-ios-device-release": "macos-15",
     "sdk-ios-simulator-release": "macos-15",
-    "sdk-android-release": "ubuntu-latest",
+    "sdk-android-release": "ubuntu-24.04",
 }
 # decide runs only when switched on and only where it can decide, so with the
 # variable unset the proof job starts exactly as it did before.
@@ -507,13 +507,33 @@ PULP_VIEW_AUDIO_FETCH = """      - name: Fetch and verify the pinned Pulp view-a
 # The release finalizer runs the same fetch from its trusted main checkout,
 # rooted at the view-audio pin its preceding step materializes from the
 # release source commit, so the archive matches the receipt the SDK was built
-# from. Only --root differs.
-PULP_VIEW_AUDIO_RELEASE_FETCH = PULP_VIEW_AUDIO_FETCH.replace(
-    '--root "$GITHUB_WORKSPACE"', '--root "$RUNNER_TEMP/release-source-pin"', 1
-)
+# from. It validates SDKs of several platforms, so it names the platform whose
+# archive it pins and takes the archive's path from the receipt.
+PULP_VIEW_AUDIO_RELEASE_FETCH = """      - name: Fetch and verify the pinned Pulp view-audio archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          platform="$(python3 -I scripts/sdk_release_matrix.py view-audio-platform)"
+          python3 tools/mirror/fetch_view_audio_archive.py \\
+            --root "$RUNNER_TEMP/release-source-pin" \\
+            --repository Generous-Corp/pulp \\
+            --platform "$platform" \\
+            --output-dir "$RUNNER_TEMP/pulp-view-audio" \\
+            --json > "$RUNNER_TEMP/pulp-view-audio-archive.json"
+          view_audio="$(python3 -I scripts/sdk_release_matrix.py view-audio-archive)"
+          printf 'VELLUM_VIEW_AUDIO_ARCHIVE=%s\\n' "$view_audio" >> "$GITHUB_ENV\""""
+# A workflow added since the isolation lint runs the fetch without this
+# directory on sys.path, names the platform whose archive it pins, and leaves
+# the archive's path to the receipt, because its name differs on Windows.
+PULP_VIEW_AUDIO_DESKTOP_FETCH = PULP_VIEW_AUDIO_FETCH.replace("python3 tools/", "python3 -I tools/", 1).replace(
+    "Generous-Corp/pulp \\\n", 'Generous-Corp/pulp \\\n            --platform "$SDK_PLATFORM" \\\n', 1).split(
+        "\n          printf ", 1)[0]
 PULP_VIEW_AUDIO_FETCHES = {
     PULP_VIEW_AUDIO_FETCH_WORKFLOW: PULP_VIEW_AUDIO_FETCH,
     "sdk-release.yml": PULP_VIEW_AUDIO_RELEASE_FETCH,
+    "sdk-desktop-release.yml": PULP_VIEW_AUDIO_DESKTOP_FETCH,
 }
 # The iOS SDK legs run as independent jobs, so each materializes the same
 # attested archive in its own output directory. Keep both forms byte-for-byte
@@ -1057,10 +1077,20 @@ INTEL_RUNNER_SCOPE = {("gpu-macos-intel.yml", "darwin-x64"), ("gpu-macos.yml", "
 # so its job-level runs-on is this exact expression and nothing else.
 INTEL_CONDITIONAL_RUNS_ON = {
     ("sdk-release.yml", "validate-sdk-artifacts"):
-        "${{ fromJSON(startsWith(matrix.platform, 'android-') && '[\"ubuntu-latest\"]' || "
+        "${{ fromJSON(startsWith(matrix.platform, 'android-') && '[\"ubuntu-24.04\"]' || "
         "matrix.platform == 'darwin-x64' && '[\"macos-15-intel\"]' || "
+        "matrix.platform == 'linux-x64' && '[\"ubuntu-24.04\"]' || "
+        "matrix.platform == 'linux-arm64' && '[\"ubuntu-24.04-arm\"]' || "
+        "matrix.platform == 'windows-x64' && '[\"windows-2022\"]' || "
+        "matrix.platform == 'windows-arm64' && '[\"windows-11-arm\"]' || "
         "vars.VELLUM_MACOS_RUNS_ON_JSON || '[\"macos-15\"]') }}",
 }
+
+
+DESKTOP_RUNS_ON = (
+        "${{ fromJSON(matrix.platform == 'linux-x64' && '[\"ubuntu-24.04\"]' || "
+        "matrix.platform == 'linux-arm64' && '[\"ubuntu-24.04-arm\"]' || "
+        "matrix.platform == 'windows-x64' && '[\"windows-2022\"]' || '[\"windows-11-arm\"]') }}")
 
 
 def intel_runner_scope_errors(workflows: dict[str, str]) -> list[str]:
@@ -1397,9 +1427,9 @@ STATUS_OR_CHECK_WRITERS = {
     ("readme-quick-start.yml", "clean-release"):
         "92589d40a8337d314e1dc8344ed9f0fc7f32e0b69af3295e45afd6d56ffe0c3d",
     ("release-tag.yml", "sign-dry-run-tag"):
-        "c43ce47050c98c7dded180f7d627be973cf25af0480f9d408e6d99b88fa4c2c4",
+        "64eb2fc784a3d2065fb77941180e5f6b0cbdde6ac1f5813a51c1799926dfd5db",
     ("release-tag.yml", "sign-release-tag"):
-        "92b5f7a772248ebcca07ffb2dd71259d1978ada7210e771795efb1bbcf200c59",
+        "4faa3648a4af9bfc7cb3c59d22a680a2eb1ba0123494f6e38e907be44e26d27b",
     ("review-verdict.yml", "review-verdict"):
         "b208bd77b97b8bee19be4d9640900c6f3994604b16364e4d547370639646c622",
 }
@@ -1416,6 +1446,7 @@ REUSABLE_WORKFLOW_CALLERS: dict[tuple[str, str], str] = {
 # Dynamic job names are allowed only when their complete template is reviewed.
 REVIEWED_JOB_NAME_TEMPLATES = {
     ("sdk-release.yml", "validate-sdk-artifacts"): "validate-sdk-artifacts (${{ matrix.platform }})",
+    ("sdk-desktop-release.yml", "build"): "sdk-${{ matrix.platform }}-release",
     ("windows.yml", "windows"): "Windows MSVC (${{ matrix.arch }})",
     ("rmlui.yml", "rmlui-cpu"): "rmlui CPU renderer (${{ matrix.name }})",
 }
@@ -2888,14 +2919,24 @@ class RunnerPolicyTests(unittest.TestCase):
                 self.assertEqual({job: body["runs-on"] for job, body in document["jobs"].items()}, MOBILE_SDK_JOBS)
                 continue
             if path.name == "sdk-release.yml":
-                jobs = workflow_jobs(text)
-                selector = "runs-on: ${{ fromJSON(vars.VELLUM_MACOS_RUNS_ON_JSON || '[\"macos-15\"]') }}"
-                lines = [line.strip() for line in jobs["validate-universal-sdk"].splitlines()
-                         if line.strip().startswith("runs-on:")]
-                self.assertEqual(lines, [selector], "validate-universal-sdk")
-                self.assertEqual(sum(line.strip() == selector for line in text.splitlines()), 1,
-                                 "the universal runner selector appears outside its validation job")
-                hosted_helpers.add(selector)
+                jobs = load_workflow_strict(text)["jobs"]
+                self.assertEqual({job: body["runs-on"] for job, body in jobs.items()}, {
+                    "release-platforms": "ubuntu-24.04",
+                    "validate-sdk-artifacts": INTEL_CONDITIONAL_RUNS_ON[
+                        ("sdk-release.yml", "validate-sdk-artifacts")],
+                    "validate-universal-sdk":
+                        "${{ fromJSON(vars.VELLUM_MACOS_RUNS_ON_JSON || '[\"macos-15\"]') }}",
+                    "finalize-sdk-release": "ubuntu-24.04",
+                    "clean-dry-run": "ubuntu-24.04",
+                })
+                continue
+            if path.name == "rmlui.yml":
+                cpu = load_workflow_strict(text)["jobs"]["rmlui-cpu"]
+                self.assertEqual(cpu["runs-on"], "${{ fromJSON(matrix.runs_on) }}")
+                self.assertCountEqual(cpu["strategy"]["matrix"]["include"], [
+                    {"name": "Linux", "runs_on": '["ubuntu-24.04"]'},
+                    {"name": "Windows", "runs_on": '["windows-2022"]'},
+                ])
             runs_on_lines = [
                 line.strip()
                 for line in text.splitlines()
@@ -2908,17 +2949,8 @@ class RunnerPolicyTests(unittest.TestCase):
                     "runs-on: ubuntu-24.04-arm",
                 })
                 continue
-            if variable == "__mixed__":
-                self.assertEqual(
-                    set(runs_on_lines),
-                    {
-                        "runs-on: ${{ fromJSON(startsWith(matrix.platform, 'android-') && '[\"ubuntu-latest\"]' || "
-                        "matrix.platform == 'darwin-x64' && '[\"macos-15-intel\"]' || "
-                        "vars.VELLUM_MACOS_RUNS_ON_JSON || '[\"macos-15\"]') }}",
-                        "runs-on: ${{ fromJSON(vars.VELLUM_AUTHORITY_RUNS_ON_JSON || "
-                        "'[\"ubuntu-latest\"]') }}",
-                    },
-                )
+            if variable == "__desktop__":
+                self.assertEqual(runs_on_lines, [f"runs-on: {fallback}", f"runs-on: {DESKTOP_RUNS_ON}"])
                 continue
             for line in runs_on_lines:
                 with self.subTest(workflow=path.name, selector=line):
@@ -3622,7 +3654,7 @@ class RunnerPolicyTests(unittest.TestCase):
         jobs = workflow_jobs((WORKFLOWS / "sdk-mobile-qualification.yml").read_text())
         self.assertIn("sdk-android-release", list(jobs))
         producer = jobs["sdk-android-release"]
-        for line in ("    name: sdk-android-release", "    runs-on: ubuntu-latest"):
+        for line in ("    name: sdk-android-release", "    runs-on: ubuntu-24.04"):
             self.assertIn(line, producer.splitlines())
         for forbidden in ("    strategy:", "    environment:", "continue-on-error:", "secrets."):
             self.assertNotIn(forbidden, producer)
@@ -3662,13 +3694,15 @@ class RunnerPolicyTests(unittest.TestCase):
                 # A request can name any branch, so a leg holds no secret and only a hosted runner.
                 self.assertNotIn("secrets.", jobs[name])
                 self.assertNotIn("    environment:", jobs[name])
-                self.assertRegex(jobs[name], r"(?m)^    runs-on: (?:ubuntu-latest|macos-15|macos-15-intel)$")
+                self.assertRegex(jobs[name], r"(?m)^    runs-on: (?:ubuntu-24.04|macos-15|macos-15-intel)$")
         self.assertIn("      release_legs:\n", gpu)
         self.assertIn("        type: boolean\n        default: false\n", gpu)
         # The four-hourly proof dispatches this workflow too, and must not pay for the legs.
         self.assertNotIn("release_legs", (ROOT / "scripts/gpu_proof_periodic.py").read_text())
 
+    @mock.patch.dict(os.environ, GITHUB_WORKSPACE=str(ROOT))
     def test_release_selects_intel_from_the_tagged_source(self) -> None:
+        from test_release_dry_run import add_desktop_policy, matrix as release_matrix
         finalizer = (WORKFLOWS / "sdk-release.yml").read_text()
         selector = run_block(finalizer, "Select release platforms")
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text()
@@ -3696,7 +3730,7 @@ class RunnerPolicyTests(unittest.TestCase):
             workflow = root / ".github/workflows/gpu-macos.yml"
             workflow.parent.mkdir(parents=True)
             boundary = "ba6155af35c659356d557b55a5def33d598f64b6"
-            git("fetch", "-q", str(ROOT), boundary)
+            git("fetch", "-q", str(ROOT), boundary, release_matrix.DESKTOP_HISTORICAL_TIP)
             workflow.write_text(gpu.replace("  sdk-intel-release:\n" + producer, ""))
             output = root / "output"
             output.write_text("")
@@ -3707,6 +3741,7 @@ class RunnerPolicyTests(unittest.TestCase):
             self.assertEqual([leg["platform"] for leg in json.loads(outputs["matrix"])["include"]],
                              ["darwin-arm64"])
             workflow.write_text(gpu)
+            add_desktop_policy(root)
             git("add", ".github")
             git("commit", "-q", "-m", "Intel release")
             new = git("rev-parse", "HEAD")
@@ -3736,18 +3771,27 @@ class RunnerPolicyTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("iOS release jobs must be declared together", result.stderr)
                 self.assertEqual(output.read_text(), "")
-            workflow.write_text(with_mobile)
-            git("add", ".github")
-            git("commit", "-q", "-m", "mobile release producers")
-            android_source = git("rev-parse", "HEAD")
-            output.write_text("")
-            subprocess.run(["bash", "-c", selector], cwd=root, check=True,
-                           env={**os.environ, "SOURCE_COMMIT": android_source, "GITHUB_OUTPUT": str(output),
-                                "GITHUB_WORKSPACE": str(ROOT)})
-            outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
-            self.assertEqual([leg["platform"] for leg in json.loads(outputs["matrix"])["include"]],
-                             ["darwin-arm64", "darwin-x64", "android-arm64-v8a", "android-x86_64",
-                              "ios-device-arm64", "ios-simulator-arm64"])
+            for runner in ("ubuntu-24.04", "ubuntu-latest", "ubuntu-26.04"):
+                with self.subTest(android_runner=runner):
+                    workflow.write_text(with_mobile.replace(
+                        "    name: sdk-android-release\n    runs-on: ubuntu-24.04",
+                        f"    name: sdk-android-release\n    runs-on: {runner}"))
+                    git("add", ".github")
+                    git("commit", "-q", "-m", f"Android release on {runner}")
+                    output.write_text("")
+                    result = subprocess.run(
+                        ["bash", "-c", selector], cwd=root, capture_output=True, text=True,
+                        env={**os.environ, "SOURCE_COMMIT": git("rev-parse", "HEAD"),
+                             "GITHUB_OUTPUT": str(output), "GITHUB_WORKSPACE": str(ROOT)})
+                    if runner == "ubuntu-26.04":
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertEqual(output.read_text(), "")
+                        continue
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    self.assertEqual([leg["platform"] for leg in json.loads(outputs["matrix"])["include"]],
+                                     ["darwin-arm64", "darwin-x64", "android-arm64-v8a", "android-x86_64",
+                                      "ios-device-arm64", "ios-simulator-arm64"])
             workflow.write_text(gpu.replace("  sdk-intel-release:\n" + producer, ""))
             git("add", ".github")
             git("commit", "-q", "-m", "Intel job removed")
@@ -4459,7 +4503,7 @@ class RunnerPolicyTests(unittest.TestCase):
         problems, reaching = pulp_reach_problems(filename, workflow)
         self.assertEqual(problems, [])
         self.assertGreaterEqual(reaching, 1)
-        tail = '"$RUNNER_TEMP/pulp-view-audio/libpulp-view-audio.a" >> "$GITHUB_ENV"'
+        tail = fetch.splitlines()[-1]
 
         def in_fetch(extra: str) -> str:
             return workflow.replace(fetch, fetch.replace(tail, tail + "\n" + extra), 1)
@@ -4960,7 +5004,8 @@ class NonInteractiveGitTests(unittest.TestCase):
     """A git call that is refused credentials fails at once, and a hung build step
     fails within its own timeout rather than the job's."""
 
-    BUILD_WORKFLOWS = ("gpu-macos.yml", "rmlui.yml", "linux.yml", "windows.yml", "android.yml")
+    BUILD_WORKFLOWS = ("gpu-macos.yml", "rmlui.yml", "linux.yml", "windows.yml", "android.yml",
+                       "sdk-desktop-release.yml")
     GIT_ENV = (
         '  GIT_TERMINAL_PROMPT: "0"\n',
         "  GIT_ASKPASS: /usr/bin/false\n",

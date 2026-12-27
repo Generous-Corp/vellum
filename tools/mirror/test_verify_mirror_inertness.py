@@ -359,6 +359,41 @@ class NameDebtTest(unittest.TestCase):
                 self.assertEqual({*report["audio"], *report["forward"]}, {f"provider: {name}"})
                 self.assertEqual(report["debts"]["view-core-waveform-recorder"], [])
 
+    # What DbgHelp undecorates from the type descriptors of a Windows provider.
+    MSVC_RECORDER = ("typeinfo for std::_Func_impl_no_alloc<`vellum::view::WaveformRecorder::set_state("
+                     "vellum::view::WaveformRecorder::State, vellum::view::Notify)'::`13'::<lambda_1>, void>")
+    MSVC_LEVEL = "typeinfo for const vellum::view::LevelDisplay"
+
+    def test_the_msvc_type_descriptors_are_the_same_debts(self) -> None:
+        for debt, name in (("view-core-waveform-recorder", self.MSVC_RECORDER),
+                           ("view-core-level-display", self.MSVC_LEVEL)):
+            for spelled_name in (name, name.replace("vellum::", "pulp::")):
+                with self.subTest(name=spelled_name):
+                    report = self.report(spelled_name)
+                    self.assertEqual(report["audio"], [])
+                    self.assertEqual(report["debts"][debt], [f"provider: {spelled_name}"])
+
+    def test_any_other_msvc_type_descriptor_fails(self) -> None:
+        recorder, level = self.MSVC_RECORDER, self.MSVC_LEVEL
+        for change, name in {
+            "another method": recorder.replace("::set_state(", "::set_level("),
+            "another overload": recorder.replace(", vellum::view::Notify)", ")"),
+            "another closure of the method": recorder.replace("<lambda_1>", "<lambda_2>"),
+            "another return type": recorder.replace(", void>", ", bool>"),
+            "a callable with an argument": recorder.replace(", void>", ", void, float>"),
+            "another class": recorder.replace("::WaveformRecorder::set_state", "::WaveformView::set_state"),
+            "another wrapper": recorder.replace("_Func_impl_no_alloc", "vector"),
+            "text after the wrapper": recorder + "::operator()",
+            "another audio class": level.replace("LevelDisplay", "Meter"),
+            "a const of another declared debt": level.replace("LevelDisplay", "WaveformRecorder"),
+            "a member of the const type": level + "::Segment",
+            "a const that is not a type descriptor": level.removeprefix("typeinfo for "),
+        }.items():
+            with self.subTest(change=change):
+                self.assertNotIn(name, (recorder, level))
+                report = self.report(name)
+                self.assertEqual({*report["audio"], *report["forward"]}, {f"provider: {name}"})
+
     def test_floor_symbol_fails_even_when_a_debt_names_it(self) -> None:
         floor = vi.ViewAudioFloor({"pulp::view::LevelDisplay::~LevelDisplay()"})
         report = self.report("pulp::view::LevelDisplay::~LevelDisplay()", floor=floor)
@@ -1273,8 +1308,91 @@ class WindowsInertnessTest(unittest.TestCase):
 
     def test_an_imported_ordinal_requires_a_known_export_name(self):
         self.consumer.write_bytes(pe_fixture(dll=False, imports=((self.canvas.name.encode(), (2,)),)))
-        with self.assertRaisesRegex(vi.EvidenceError, "unresolved ordinal 2"):
+        with self.assertRaisesRegex(vi.EvidenceError, "unresolved ordinals:.*ordinal 2"):
             self.run_verify()
+
+    def test_only_listed_windows_functions_may_be_imported_by_ordinal(self):
+        def consumer(library, *ordinals):
+            return pe_fixture(dll=False, imports=(
+                (self.canvas.name.encode(), (1,)), (library, ordinals)))
+        with mock.patch.dict(WINDOWS_SYMBOLS, {b"SysAllocString": "SysAllocString",
+                                               b"VariantClear": "VariantClear"}):
+            self.consumer.write_bytes(consumer(b"OLEAUT32.dll", 2, 9))
+            proof = self.run_verify()
+            self.assertTrue(all(proof["checks"].values()), proof["findings"])
+            for library, ordinal in ((b"OLEAUT32.dll", 9999), (b"unknown.dll", 9)):
+                with self.subTest(library=library, ordinal=ordinal):
+                    self.consumer.write_bytes(consumer(library, ordinal))
+                    with self.assertRaisesRegex(
+                            vi.EvidenceError,
+                            f"unresolved ordinals:.*ordinal {ordinal} in {library.decode().lower()}"):
+                        self.run_verify()
+
+    def test_a_packaged_dll_is_looked_up_even_under_a_windows_name(self):
+        # The packaged DLL's own exports decide, never the list of Windows functions.
+        packaged = vi.pe_symbols.PEImage(pe_fixture(exports=(b"own",)))
+        importer = vi.pe_symbols.PEImage(pe_fixture(dll=False, imports=((b"oleaut32.dll", (1,)),)))
+        self.assertEqual({b"own"}, importer.references({b"oleaut32.dll": packaged}))
+        importer = vi.pe_symbols.PEImage(pe_fixture(dll=False, imports=((b"oleaut32.dll", (9,)),)))
+        with self.assertRaisesRegex(vi.pe_symbols.WindowsSymbolError, "unresolved ordinals:.*ordinal 9"):
+            importer.references({b"oleaut32.dll": packaged})
+
+    def test_unknown_ordinals_are_reported_together(self):
+        self.consumer.write_bytes(pe_fixture(dll=False, imports=(
+            (b"oleaut32.dll", (999, 1000)), (b"comctl32.dll", (414,)))))
+        with self.assertRaisesRegex(
+                vi.EvidenceError,
+                r"unresolved ordinals:.*ordinal 414 in comctl32\.dll.*ordinal 999 in oleaut32\.dll.*ordinal 1000 in oleaut32\.dll"):
+            self.run_verify()
+
+    def write_sdk_ordinal_fixture(self, extra=(), named_hint=False):
+        library = b"comctl32.dll"
+        expected = {library: {410: b"SetWindowSubclass", 411: b"GetWindowSubclass"}}
+        path = self.build / "ComCtl32.Lib"
+
+        def member(machine, ordinal, name, dll, flags=0, export_name=b""):
+            payload = name + b"\0" + dll + b"\0" + export_name
+            record = struct.pack("<HHHHIIHH", 0, 0xffff, 0, machine, 0, len(payload), ordinal, flags)
+            record += payload
+            header = f"{'COMCTL32.dll/':16}{0:<12}{0:<6}{0:<6}{0:<8}{len(record):<10}`\n"
+            return header.encode("ascii") + record + b"\n" * (len(record) % 2)
+
+        data = b"!<arch>\n"
+        data += member(0xa641, 410, b"#SetWindowSubclass", b"COMCTL32.dll",
+                       export_name=b"SetWindowSubclass\0")
+        data += member(0xaa64, 411, b"GetWindowSubclass", b"COMCTL32.dll")
+        data += member(0xaa64, 410, b"SetWindowSubclass", b"COMCTL32.dll", flags=4 if named_hint else 0)
+        data += b"".join(member(*args) for args in extra)
+        path.write_bytes(data)
+        return path, expected
+
+    def test_sdk_import_libraries_reject_swapped_ordinal_names(self):
+        path, expected = self.write_sdk_ordinal_fixture()
+        library = b"comctl32.dll"
+        with mock.patch.object(vi.pe_symbols, "SYSTEM_ORDINALS", expected):
+            vi.pe_symbols.validate_system_ordinals({library: path}, "windows-arm64")
+            table = expected[library]
+            table[410], table[411] = table[411], table[410]
+            with self.assertRaisesRegex(
+                    vi.pe_symbols.WindowsSymbolError,
+                    r"comctl32\.dll ordinal 410 \(GetWindowSubclass\).*ordinal 411 \(SetWindowSubclass\)"):
+                vi.pe_symbols.validate_system_ordinals({library: path}, "windows-arm64")
+
+    def test_sdk_named_hint_does_not_prove_an_ordinal(self):
+        path, expected = self.write_sdk_ordinal_fixture(named_hint=True)
+        with mock.patch.object(vi.pe_symbols, "SYSTEM_ORDINALS", expected):
+            with self.assertRaisesRegex(
+                    vi.pe_symbols.WindowsSymbolError, r"ordinal 410 \(SetWindowSubclass\)"):
+                vi.pe_symbols.validate_system_ordinals({b"comctl32.dll": path}, "windows-arm64")
+
+    def test_sdk_ordinal_with_conflicting_names_is_ambiguous(self):
+        path, expected = self.write_sdk_ordinal_fixture(extra=(
+            (0xaa64, 410, b"OtherSetWindowSubclass", b"COMCTL32.dll"),
+        ))
+        with mock.patch.object(vi.pe_symbols, "SYSTEM_ORDINALS", expected):
+            with self.assertRaisesRegex(
+                    vi.pe_symbols.WindowsSymbolError, r"ordinal 410 \(SetWindowSubclass\)"):
+                vi.pe_symbols.validate_system_ordinals({b"comctl32.dll": path}, "windows-arm64")
 
     def test_malformed_pe_is_unusable(self):
         self.canvas.write_bytes(self.canvas.read_bytes()[:0x220])
