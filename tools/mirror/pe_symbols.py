@@ -26,10 +26,20 @@ SYSTEM_ORDINALS = {
         5: b"SysReAllocStringLen", 6: b"SysFreeString", 7: b"SysStringLen",
         8: b"VariantInit", 9: b"VariantClear", 10: b"VariantCopy",
         11: b"VariantCopyInd", 12: b"VariantChangeType",
+        16: b"SafeArrayDestroy", 26: b"SafeArrayPutElement", 411: b"SafeArrayCreateVector",
     },
     b"comctl32.dll": {
         410: b"SetWindowSubclass", 411: b"GetWindowSubclass",
         412: b"RemoveWindowSubclass", 413: b"DefSubclassProc",
+    },
+    b"shell32.dll": {74: b"SHCreateStdEnumFmtEtc"},
+    b"ws2_32.dll": {
+        1: b"accept", 2: b"bind", 3: b"closesocket", 4: b"connect", 5: b"getpeername",
+        6: b"getsockname", 7: b"getsockopt", 9: b"htons", 10: b"ioctlsocket", 13: b"listen",
+        15: b"ntohs", 16: b"recv", 17: b"recvfrom", 18: b"select", 19: b"send", 20: b"sendto",
+        21: b"setsockopt", 22: b"shutdown", 23: b"socket", 57: b"gethostname",
+        111: b"WSAGetLastError", 112: b"WSASetLastError", 115: b"WSAStartup", 116: b"WSACleanup",
+        151: b"__WSAFDIsSet",
     },
 }
 
@@ -168,7 +178,13 @@ class PEImage:
                 if not value:
                     break
                 ordinal = 1 << 63
-                imports.add((library, value & 0xffff if value & ordinal else self.string(value + 2)))
+                if value & ordinal:
+                    if value & 0x7fff_ffff_ffff_0000:
+                        raise WindowsSymbolError("ordinal import thunk has nonzero reserved bits")
+                    target = value & 0xffff
+                else:
+                    target = self.string(value + 2)
+                imports.add((library, target))
                 table += 8
         raise WindowsSymbolError("PE import directory has no terminator")
 
