@@ -758,7 +758,19 @@ void SkiaCanvas::stroke_rounded_rect(float x, float y, float w, float h, float r
 }
 
 void SkiaCanvas::fill_circle(float cx, float cy, float radius) {
-    GUARD_CANVAS; canvas_->drawCircle(cx, cy, radius, current_fill_paint());
+    GUARD_CANVAS;
+    // Ganesh has a fast circle, used only if the box Skia makes from these
+    // numbers is exactly square. Rounding decided that by where the circle was,
+    // so neighbors took different paths and could not share a GPU draw.
+    // Multiples of 1/4096 add exactly up to 4096. This is before the canvas's
+    // scale, so a drawing scaled up 1000 times can move by an eighth of a pixel.
+    if (canvas_->recordingContext()) {
+        const auto snap = [](float v) { return std::round(v * 4096.0f) / 4096.0f; };
+        cx = snap(cx);
+        cy = snap(cy);
+        radius = snap(radius);
+    }
+    canvas_->drawCircle(cx, cy, radius, current_fill_paint());
 }
 
 void SkiaCanvas::stroke_circle(float cx, float cy, float radius) {
