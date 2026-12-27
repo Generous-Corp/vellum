@@ -4236,12 +4236,11 @@ private:
 
         const auto deadline =
             std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (!state->finished.load(std::memory_order_acquire) &&
-               std::chrono::steady_clock::now() < deadline) {
-            context_->checkAsyncWorkCompletion();
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-        if (!state->finished.load(std::memory_order_acquire)) {
+        const bool finished = testing::wait_for_readback(
+            state->finished, deadline,
+            [&] { context_->checkAsyncWorkCompletion(); },
+            [] { std::this_thread::sleep_for(std::chrono::milliseconds(1)); });
+        if (!finished) {
             set_error(error, "Skia GPU readback timed out");
             return false;
         }

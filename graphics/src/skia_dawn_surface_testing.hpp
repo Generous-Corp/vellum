@@ -2,11 +2,29 @@
 
 #include <vellum/graphics/paint_command.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace vellum::graphics::testing {
+
+/// Pumps an asynchronous readback and sleeps only when completion is still
+/// pending. The callbacks make the completion-before-sleep ordering directly
+/// testable without requiring a live GPU.
+template <typename Pump, typename Sleep>
+[[nodiscard]] bool wait_for_readback(std::atomic_bool& finished,
+                                     std::chrono::steady_clock::time_point deadline,
+                                     Pump&& pump, Sleep&& sleep) {
+    while (!finished.load(std::memory_order_acquire) &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::forward<Pump>(pump)();
+        if (finished.load(std::memory_order_acquire)) break;
+        std::forward<Sleep>(sleep)();
+    }
+    return finished.load(std::memory_order_acquire);
+}
 
 /// Which content the Skia surface redraws whole when partial damage meets it.
 /// Every rule is on in production; tests turn one off to show what it guards.
