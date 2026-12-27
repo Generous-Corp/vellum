@@ -31,6 +31,7 @@
 #include "webgpu/webgpu_cpp.h"
 #include <gpu_runtime/gpu_diagnostics.hpp>
 #include <gpu_runtime/gpu_proc_installer.hpp>
+#include "detail/dawn_errors.hpp"
 #include "detail/device_release.hpp"
 #include "detail/log.hpp"
 
@@ -456,9 +457,13 @@ public:
                     return;
                 }
 #endif
+#if GPU_RUNTIME_SKIA_MILESTONE >= 160
+                signals->errors.report("GpuSurface", type, msg);
+#else
                 detail::log_error("GpuSurface: WebGPU error ({}): {}",
                     static_cast<int>(type), msg);
                 emit_gpu_diagnostic(GpuDiagnosticSeverity::error, "dawn.uncaptured_error", msg);
+#endif
             }
 #if GPU_RUNTIME_SKIA_MILESTONE >= 160
             // Dawn retires the error callback before running the loss callback,
@@ -919,6 +924,7 @@ public:
     struct DeviceSignals {
         std::atomic<bool> oom{false};
         std::atomic<bool> lost{false};
+        detail::DawnErrors errors;
     };
 
     std::shared_ptr<DeviceSignals> signals_;

@@ -164,6 +164,8 @@ export function extractBrowserSvgLabels(svg, tagName) {
                 ...run,
                 properties: {
                     ...run.properties,
+                    // Extraction removes the SVG text element that made the label click-through.
+                    computedStyles: { ...run.properties?.computedStyles, 'pointer-events': 'none' },
                     text: { ...run.properties?.text, color: attrs.fill },
                     layout: { x: left, y: top, width: layout.width, height: layout.height },
                 },

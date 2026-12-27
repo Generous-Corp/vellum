@@ -1,4 +1,5 @@
 #include "component_registry.hpp"
+#include "../frame_failure_log_policy.hpp"
 
 #include <vellum/graphics/scene_acceptance.hpp>
 
@@ -165,6 +166,9 @@ bool application_materials(const char* module) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    vellum::app_host::FrameFailureLogPolicy policy;
+    if (!policy.observe(1.0).write || policy.observe(2.0).write ||
+        policy.observe(3.0).write || policy.observe(11.0).suppressed != 2U) return 1;
     if (argc != 4) return 2;
     if (!application_materials(argv[3])) return 1;
     vellum::app_host::ComponentRegistry registry;
