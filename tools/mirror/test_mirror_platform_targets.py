@@ -634,7 +634,12 @@ class GpuRuntimeTestsBuildWhereTheTypesAreOneTest(unittest.TestCase):
     def test_only_the_wgsl_validate_tool_links_the_gpu_runtime_device_layer(self) -> None:
         text = (HERE.parent / "framework-tests" / "CMakeLists.txt").read_text(encoding="utf-8")
         linkers = re.findall(r"target_link_libraries\(([\w-]+)[^)]*VellumGpuRuntime::", text)
-        self.assertEqual(sorted(set(linkers)), ["vellum-wgsl-validate"])
+        # The Dawn surface test compiles the framework's own surface, so it links Dawn
+        # itself, but neither the device layer nor a mirror library that carries another.
+        surface = "vellum-framework-dawn-surface-errors-test"
+        self.assertEqual(sorted(set(linkers)), [surface, "vellum-wgsl-validate"])
+        libraries = " ".join(re.findall(rf"target_link_libraries\({surface}\s([^)]*)\)", text))
+        self.assertEqual(re.findall(r"\bVellum\w*::\w+", libraries), ["VellumGpuRuntime::Dawn"])
 
 
 if __name__ == "__main__":
