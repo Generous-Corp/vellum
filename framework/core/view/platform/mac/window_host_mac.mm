@@ -1998,13 +1998,13 @@ public:
         // no-ops (logged) and we just order front as before — no worse than the
         // old behavior. Skip for an initially-hidden window (nothing to show).
         if (!options_initially_hidden_ && gpu_surface_ && skia_surface_) {
-            retry_.cancel();
+            reset_retry();
             needs_repaint_.store(true, std::memory_order_relaxed);
             tracker_.invalidate_all();
             render_frame();
         }
         [window_ makeKeyAndOrderFront:nil];
-        retry_.cancel();
+        reset_retry();
         needs_repaint_.store(true, std::memory_order_relaxed);
         tracker_.invalidate_all();
         // A SECONDARY GPU window is created via WindowHost::create and never
@@ -2466,6 +2466,8 @@ private:
     std::atomic<bool> needs_repaint_{true};
     render::FrameRetry retry_;      // main thread, as is retry_scheduled_
     bool retry_scheduled_ = false;
+    bool frame_failed_ = false;     // the last frame did not reach the drawable
+    render::FrameRetry::Clock::time_point next_try_{};
     render::GpuStart gpu_start_;    // main thread, as is gpu_start_scheduled_
     bool gpu_start_scheduled_ = false;
     // Whether the last frame rendered by render_frame() reached its intended
@@ -2762,7 +2764,7 @@ private:
             if (!alive_token || !alive_token->load(std::memory_order_acquire))
                 return;
         }
-        retry_.cancel();  // a new size gets its own retries
+        reset_retry();  // a new size gets its own retries
         needs_repaint_ = true;
         tracker_.set_viewport(width, height);
         tracker_.invalidate_all();
@@ -2803,7 +2805,7 @@ private:
         configured_scale_ = scale;
         tracker_.set_viewport(width_, height_);
         tracker_.invalidate_all();          // first frame after the DPI change is full
-        retry_.cancel();
+        reset_retry();
         needs_repaint_.store(true, std::memory_order_relaxed);  // next vsync renders it
     }
 
@@ -3071,9 +3073,32 @@ private:
     // lack of memory (`recreate`) can last longer, and nothing else would ask for
     // a frame once it is over, so those are tried without a limit.
     void settle_retry(render::FrameOutcome outcome) {
+        const auto now = render::FrameRetry::Clock::now();
         if (outcome == render::FrameOutcome::recreate) retry_.cancel();
-        retry_.finish(outcome, render::FrameRetry::Clock::now());
+        retry_.finish(outcome, now);
+        frame_failed_ = !render::frame_reached_output(outcome);
+        if (frame_failed_) {
+            next_try_ = now + render::FrameRetry::delay;
+            // An animation asked for the next frame while this one was painted.
+            // The retry stands for it.
+            needs_repaint_.store(false, std::memory_order_relaxed);
+        }
         schedule_retry();
+    }
+
+    // The window was shown or changed: the next frame may draw at once, and gets
+    // a full number of retries.
+    void reset_retry() {
+        retry_.cancel();
+        frame_failed_ = false;
+    }
+
+    // Whether this tick draws a frame. After a failed one, an animation alone
+    // draws nothing, and a view that asks at every tick is answered once per delay.
+    bool draws_frame(const vellum::view::HostFrameTick& tick) const {
+        const bool requested = needs_repaint_.load(std::memory_order_relaxed);
+        if (frame_failed_) return requested && render::FrameRetry::Clock::now() >= next_try_;
+        return vellum::view::host_frame_composites(tick, requested);
     }
 
     void schedule_retry() {
@@ -3245,15 +3270,14 @@ private:
                     // AppKit re-asks which cursor to show on pointer motion
                     // only.
                     [view refreshHoverCursor];
-                    if (tick.animating) {
+                    if (tick.animating && !self->frame_failed_) {
                         self->needs_repaint_.store(true, std::memory_order_relaxed);
                         // Widget/CSS animations change paint state without
                         // request_repaint(): a full-surface dirty for the tracker.
                         self->tracker_.invalidate_all();
                         ++self->pump_dirty_frames_;
                     }
-                    if (!vellum::view::host_frame_composites( // subscriber-only, undirtied
-                            tick, self->needs_repaint_.load(std::memory_order_relaxed))) {
+                    if (!self->draws_frame(tick)) { // subscriber-only and undirtied, or a retry is not due
                         self->continuous_frames_.store(tick.continuous, std::memory_order_relaxed);
                         self->render_dispatch_queued_.store(false, std::memory_order_release);
                         self->frame_times_.record(vellum::view::host_elapsed_ms(frame_start));

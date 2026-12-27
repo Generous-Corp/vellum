@@ -219,6 +219,67 @@ FRAMEWORK_TEST(a_frame_that_is_always_rejected_is_tried_a_few_times_only) {
     host.reset();
 }
 
+// Rejects every frame of a view that never stops asking for the next one, then
+// lets one through. `ask` makes the view animate.
+template <typename Ask>
+void check_animation_is_tried_a_few_times_only(const char* name, Ask&& ask) {
+    using vellum::render::FrameRetry;
+    [NSApplication sharedApplication];
+    Animator root;
+    auto host = make_hidden_host(root);
+    CHECK(host != nullptr && host->is_gpu_backed());
+    if (!host || !host->is_gpu_backed()) return;
+    root.set_bounds({0, 0, 200, 100});
+    ask(root);
+    host->repaint();
+    CHECK(paints_during(0.5, *host, root) > 5);  // control: it does animate
+
+    start_rejecting(*host);
+    const int tries = paints_during(2.0, *host, root);
+    const int later = paints_during(1.0, *host, root);
+    stop_rejecting();
+    std::printf("rejected animation (%s): %d paint(s), then %d\n", name, tries, later);
+    CHECK(tries == 1 + static_cast<int>(FrameRetry::limit));
+    CHECK(later == 0);
+
+    // The next real repaint draws, and the animation goes on.
+    host->repaint();
+    CHECK(paints_during(0.5, *host, root) > 5);
+    CHECK(host->last_frame_gpu_submission_observed());
+    host.reset();
+}
+
+FRAMEWORK_TEST(an_animation_whose_frames_are_always_rejected_is_tried_a_few_times_only) {
+    check_animation_is_tried_a_few_times_only(
+        "continuous view", [](Animator& view) { view.set_continuous_repaint(true); });
+    check_animation_is_tried_a_few_times_only("asks from paint", [](Animator& view) {
+        view.animating = true;
+        view.target = 1000000;
+    });
+}
+
+FRAMEWORK_TEST(a_repaint_asked_for_at_every_tick_is_paced_while_frames_are_rejected) {
+    [NSApplication sharedApplication];
+    Animator root;
+    auto host = make_hidden_host(root);
+    CHECK(host != nullptr && host->is_gpu_backed());
+    if (!host || !host->is_gpu_backed()) return;
+    root.set_bounds({0, 0, 200, 100});
+    WindowHost* raw = host.get();
+    host->set_idle_callback([raw] { raw->repaint(); });
+    CHECK(paints_during(0.5, *host, root) > 5);  // control: every tick draws
+
+    start_rejecting(*host);
+    const int tries = paints_during(3.0, *host, root);
+    stop_rejecting();
+    std::printf("rejected requests: %d paint(s) in 3 s\n", tries);
+    CHECK(tries >= 4);   // it does not give up while something asks,
+    CHECK(tries <= 11);  // and draws once per 300 ms at most
+    CHECK(paints_during(1.0, *host, root) > 5);
+    CHECK(host->last_frame_gpu_submission_observed());
+    host.reset();
+}
+
 FRAMEWORK_TEST(show_restarts_exhausted_retries_on_an_initially_hidden_window) {
     [NSApplication sharedApplication];
     Animator root;
