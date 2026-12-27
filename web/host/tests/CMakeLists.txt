@@ -44,14 +44,26 @@ add_test(NAME vellum.web.skia-surface
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/run_browser_test.py"
         --root "${CMAKE_CURRENT_BINARY_DIR}/skia-surface" --page index.html)
 
-# Input a page cannot make for itself, sent through DevTools.
+# Pages driven through DevTools, with input they cannot make for themselves.
 add_executable(vellum-web-input-web-test input_web_test.cpp)
 vellum_web_page_module(vellum-web-input-web-test
     "${CMAKE_CURRENT_BINARY_DIR}/input-web" input_web_test.html)
 add_test(NAME vellum.web.input-web
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/input_web_test.py"
         "${CMAKE_CURRENT_BINARY_DIR}/input-web")
-set_tests_properties(vellum.web.input-web PROPERTIES SKIP_RETURN_CODE 77)
+# Built as a consumer builds an editor, and served from a folder below its page.
+set(_vellum_web_asset "${CMAKE_CURRENT_BINARY_DIR}/@assets/window@host.html")
+configure_file(window_host_test.html "${_vellum_web_asset}" COPYONLY)
+vellum_add_web_editor(vellum-web-window-host-test SOURCES window_host_test.cpp
+    EXPORTED_FUNCTIONS host_asset_bytes ASSETS "${_vellum_web_asset}")
+target_link_options(vellum-web-window-host-test PRIVATE "-sASSERTIONS=1")
+set_target_properties(vellum-web-window-host-test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/window-host/editor")
+configure_file(window_host_test.html "${CMAKE_CURRENT_BINARY_DIR}/window-host/index.html" COPYONLY)
+add_test(NAME vellum.web.window-host
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/window_host_test.py"
+        "${CMAKE_CURRENT_BINARY_DIR}/window-host")
+set_tests_properties(vellum.web.input-web vellum.web.window-host PROPERTIES SKIP_RETURN_CODE 77)
 
 add_custom_target(vellum-web-view-tests DEPENDS
     vellum-web-page-services-test
@@ -59,4 +71,5 @@ add_custom_target(vellum-web-view-tests DEPENDS
     vellum-web-view-tree-test
     vellum-web-skia-surface-test
     vellum-web-input-web-test
+    vellum-web-window-host-test
 )

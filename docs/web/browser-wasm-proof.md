@@ -68,14 +68,36 @@ links every object of the library, which fails if a listed source needs one that
 is not. The archive carries its own ICU data, so no `icudtl.dat` is shipped or
 loaded.
 
-Two more run in headless Chrome:
+Three more run in headless Chrome:
 
 - `vellum.web.skia-surface` draws through Skia on WebGL2, and covers resizing,
   two canvases on a page, and context loss and recovery.
+- `vellum.web.window-host` runs an editor through `WindowHost` and checks what
+  the page shows, when it asks for frames, and what closing it leaves behind.
 - `vellum.web.input-web` sends real input to the page listeners, along with
   compositions, pastes and changes of focus, size and pixel ratio.
 
-The last one takes the browser from `VELLUM_CHROME_PATH` and skips without it.
+The last two take the browser from `VELLUM_CHROME_PATH` and skip without it.
+
+### What the window host does
+
+`install_browser_window_host("#canvas")` makes `WindowHost::create()` open its
+window in that canvas. The page sizes the canvas in CSS and the tree follows.
+Frames are requested only while something needs one. `run_event_loop()` returns
+at once, because the page owns the event loop.
+
+Known limits:
+
+- Tested with Chrome on macOS.
+- An Android keyboard deletes text without sending a key, which is not handled.
+- Files and text cannot be dropped on the canvas.
+- A page can read the system clipboard only during a paste. A paste the program
+  starts itself, such as from a menu it draws, gets the text last copied or
+  pasted in the page.
+- The tree is not exposed to screen readers.
+- The canvas must be in the document itself, not in a shadow root.
+- The canvas must have no border or padding, and a CSS transform on it may only
+  move and scale it.
 
 ## Installed application lane
 
