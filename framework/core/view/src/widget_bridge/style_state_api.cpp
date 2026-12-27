@@ -7,10 +7,29 @@
 
 #include <functional>
 #include <cmath>
+#include <exception>
+#include <optional>
 #include <string>
 #include <utility>
 
 namespace vellum::view {
+
+namespace {
+
+// The leading number of a style value, or nothing when it has none. A style
+// with such a value is ignored.
+std::optional<float> finite_number(const std::string& text) {
+    try {
+        const float value = std::stof(text);
+        if (std::isfinite(value))
+            return value;
+    } catch (const std::exception&) {
+        // Not a number.
+    }
+    return std::nullopt;
+}
+
+} // namespace
 
 void BridgeRegistrars::register_widget_style_state_api(WidgetBridge& self) {
     BridgeApiContext api{self.engine_};
@@ -46,7 +65,9 @@ void BridgeRegistrars::register_widget_style_state_api(WidgetBridge& self) {
                     self.engine_.evaluate("__dispatch__('" + id + "', 'mouseleave', 0)");
                 };
             } else if (prop == "scale") {
-                float target_scale = std::stof(val_str);
+                const auto number = finite_number(val_str);
+                if (!number) return choc::value::Value();
+                const float target_scale = *number;
                 auto* view = v;
                 view->on_hover_enter = [&self, alive, id, view, target_scale]() {
                     BridgeCallbackScope scope(alive);
@@ -59,7 +80,9 @@ void BridgeRegistrars::register_widget_style_state_api(WidgetBridge& self) {
                     self.engine_.evaluate("__dispatch__('" + id + "', 'mouseleave', 0)");
                 };
             } else if (prop == "opacity") {
-                float target_opacity = std::stof(val_str);
+                const auto number = finite_number(val_str);
+                if (!number) return choc::value::Value();
+                const float target_opacity = *number;
                 auto* view = v;
                 float original = view->opacity();
                 view->on_hover_enter = [&self, alive, id, view, target_opacity]() {
