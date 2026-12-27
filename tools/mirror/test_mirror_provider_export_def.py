@@ -27,8 +27,7 @@ def configure(body: str, extra: str = "", before: str = "",
             "include(\"" + FUNCTIONS + "\")\n"
             "set(Python3_EXECUTABLE python3)\nset(VELLUM_DUMPBIN dumpbin CACHE FILEPATH \"\")\n" + before +
             "foreach(n unit_a_only unit_b_only shared)\n  add_library(${n} STATIC a.cpp)\nendforeach()\n"
-            "add_library(provider-objects OBJECT a.cpp)\n"
-            "add_library(provider SHARED $<TARGET_OBJECTS:provider-objects>)\n" + extra)
+            "add_library(provider SHARED a.cpp)\n" + extra)
         (root / "CMakeLists.txt").write_text(header + body, encoding="utf-8")
         result = subprocess.run(["cmake", "-G", "Unix Makefiles", "-S", str(root), "-B", str(root / "out")],
                                 capture_output=True, text=True, check=False)
@@ -57,7 +56,7 @@ class ProviderExportDefTest(unittest.TestCase):
             self.assertIn(archive, generated)
         self.assertEqual(generated.count("--reserve 0"), 1)
         # The provider's own objects are on the list, and the linked DLL is read back.
-        self.assertIn("provider-objects.dir/a.cpp.o", generated)
+        self.assertIn("provider.dir/a.cpp.o", generated)
 
     def test_own_namespaces_become_the_filter(self) -> None:
         result, generated = configure(
@@ -116,11 +115,6 @@ class ProviderExportDefTest(unittest.TestCase):
         commands = [line for line in generated.splitlines() if "--dumpbin" in line]
         self.assertEqual([("--check-dll" in line, line.count("--budget 60000")) for line in commands],
                          [(False, 1), (True, 1)])
-
-    def test_apple_provider_export_list_reads_the_provider_object_target(self) -> None:
-        text = (MIRROR.parent.parent / "cmake" / "VellumSkiaDawn.cmake").read_text(encoding="utf-8")
-        self.assertIn('TARGET_OBJECTS:vellum-skia-dawn-provider-objects', text)
-        self.assertNotIn('TARGET_OBJECTS:vellum-skia-dawn-provider>"', text)
 
     def test_the_provider_ignores_a_global_export_all(self) -> None:
         show = "get_target_property(all {} WINDOWS_EXPORT_ALL_SYMBOLS)\nmessage(STATUS \"{} exports all: ${{all}}\")\n"

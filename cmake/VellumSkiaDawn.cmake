@@ -201,15 +201,11 @@ install(DIRECTORY "${_vellum_skia_include}/webgpu/"
 # Whole-archive linking keeps implementations available to the provider's
 # clients. The Mach-O export list makes every other definition private, so dyld
 # cannot coalesce its weak definitions with a host's Skia or Dawn build.
-add_library(vellum-skia-dawn-provider-objects OBJECT
-    "${CMAKE_CURRENT_LIST_DIR}/skia_dawn_provider.cpp")
 add_library(vellum-skia-dawn-provider SHARED
-    $<TARGET_OBJECTS:vellum-skia-dawn-provider-objects>)
+    "${CMAKE_CURRENT_LIST_DIR}/skia_dawn_provider.cpp")
 add_library(Vellum::SkiaDawnProvider ALIAS vellum-skia-dawn-provider)
 if(APPLE)
     target_compile_options(vellum-skia-dawn-provider PRIVATE
-        "$<$<CONFIG:Release>:-g>")
-    target_compile_options(vellum-skia-dawn-provider-objects PRIVATE
         "$<$<CONFIG:Release>:-g>")
     set(_vellum_provider_exports_source "${CMAKE_CURRENT_LIST_DIR}/skia_dawn_provider.exports")
     set(_vellum_provider_export_rules_file "${CMAKE_BINARY_DIR}/vellum-skia-dawn-provider.rules")
@@ -308,7 +304,7 @@ endfunction()
 
 function(_vellum_provider_add_link_list)
     _vellum_provider_link_inputs(_archives)
-    set(_files "$<TARGET_OBJECTS:vellum-skia-dawn-provider-objects>")
+    set(_files "$<TARGET_OBJECTS:vellum-skia-dawn-provider>")
     foreach(_archive IN LISTS _archives)
         list(APPEND _files "$<TARGET_FILE:${_archive}>")
     endforeach()
@@ -366,8 +362,6 @@ set_property(TARGET vellum-skia-dawn-provider APPEND PROPERTY
 target_include_directories(vellum-skia-dawn-provider PUBLIC
     $<BUILD_INTERFACE:${_vellum_skia_include}>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/vellum/skia>)
-target_include_directories(vellum-skia-dawn-provider-objects PRIVATE
-    ${_vellum_skia_include})
 target_link_libraries(vellum-skia-dawn-provider PUBLIC Vellum::DawnHeaders)
 install(DIRECTORY "${_vellum_skia_include}/include/"
     DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/vellum/skia/include"
