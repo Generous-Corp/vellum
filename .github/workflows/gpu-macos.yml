@@ -79,6 +79,45 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Whether this pull request may leave its Mac proof to the merge queue, which
+  # runs the full proof on the merged tree before main moves: that run is the
+  # gate that protects main. Nothing in the tree is read, only GitHub's event,
+  # the repository variable VELLUM_PR_MAC_SKIP (exactly `all`), main's rules
+  # and the labels. This job only ever says yes: when it fails, is skipped or
+  # cannot read something, the pull request keeps its Mac.
+  defer:
+    name: defer
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'main' && vars.VELLUM_PR_MAC_SKIP == 'all'
+    runs-on: ${{ fromJSON(vars.VELLUM_DECIDE_RUNS_ON_JSON || '["ubuntu-24.04"]') }}
+    permissions:
+      issues: read
+      pull-requests: read
+    timeout-minutes: 5
+    continue-on-error: true
+    outputs:
+      deferred: ${{ steps.ask.outputs.deferred }}
+    steps:
+      - name: Ask whether the merge queue will prove this pull request
+        id: ask
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ vars.VELLUM_PR_MAC_SKIP }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          # An Actions `==` ignores case; the documented value does not.
+          [ "$MODE" = all ] || exit 0
+          rules="$(gh api --paginate "repos/$GITHUB_REPOSITORY/rules/branches/main" --jq '.[].type')"
+          labels="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels" --jq '.[].name')"
+          if ! grep -qx merge_queue <<< "$rules"; then
+            echo "::warning::main has no merge queue, so this pull request runs its Mac proof"
+          elif grep -qx mac-proof <<< "$labels"; then
+            echo "::notice::the mac-proof label asks for the Mac proof"
+          else
+            echo "deferred=true" >> "$GITHUB_OUTPUT"
+          fi
+
   decide:
     name: decide
     # Off unless the repository variable VELLUM_GPU_PREDECIDE is exactly
@@ -119,6 +158,12 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
+          # Set only by gpu-macos-arm64 in a pull request that `defer` leaves to the queue.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "${VELLUM_PR_DEFERRED:-}" = true ]; then
+            echo "::notice::No Mac test ran here; the merge queue runs the full proof before this change lands"
+            echo "unaffected=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           # A queue entry is judged against main's tip. Its first parent, like the
           # base the merge_group event names, can be an unlanded entry's group.
           # Unless main's tip is strictly below this commit, the base stays empty
@@ -231,7 +276,7 @@ jobs:
 
   gpu-macos-arm64:
     name: gpu-macos-arm64
-    needs: decide
+    needs: [decide, defer]
     # The workflow's read scopes, plus the issue and pull-request reads the
     # flake judgement needs (scripts/flake_exoneration.py).
     permissions:
@@ -257,7 +302,9 @@ jobs:
     # exactly what it did before. The class counts only while the local selector
     # names the fleet: when that is cleared or set back to a hosted runner, no
     # merge group may wait for the Macs that were just found unhealthy.
-    runs-on: ${{ fromJSON((vars.VELLUM_GPU_PREDECIDE == 'on' && needs.decide.result == 'success' && (needs.decide.outputs.unaffected == 'true' || needs.decide.outputs.reused_run != '') && (vars.VELLUM_DECIDE_RUNS_ON_JSON || '["ubuntu-24.04"]')) || (github.event_name == 'merge_group' && contains(vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON, 'vellum-build-macos') && vars.VELLUM_LOCAL_MACOS_MERGE_GROUP_RUNS_ON_JSON) || vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
+    # A pull request that `defer` leaves to the queue only reports, like an
+    # uncovered change, and takes the same Linux runner.
+    runs-on: ${{ fromJSON((needs.defer.outputs.deferred == 'true' && (vars.VELLUM_DECIDE_RUNS_ON_JSON || '["ubuntu-24.04"]')) || (vars.VELLUM_GPU_PREDECIDE == 'on' && needs.decide.result == 'success' && (needs.decide.outputs.unaffected == 'true' || needs.decide.outputs.reused_run != '') && (vars.VELLUM_DECIDE_RUNS_ON_JSON || '["ubuntu-24.04"]')) || (github.event_name == 'merge_group' && contains(vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON, 'vellum-build-macos') && vars.VELLUM_LOCAL_MACOS_MERGE_GROUP_RUNS_ON_JSON) || vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
     # Bounds a hung job to 2.5 h instead of the 6 h default. The slowest green
     # proof in the last 300 successful runs took 92 min.
     timeout-minutes: 150
@@ -269,7 +316,8 @@ jobs:
       # pull-request proof instead of rebuilding it.
       reused_run: ${{ steps.reuse.outputs.run_id }}
       # Set only in a pull-request or queue run whose change the base's
-      # classifier proves cannot affect the proof.
+      # classifier proves cannot affect the proof, or in a pull-request run
+      # whose proof is left to the queue.
       unaffected: ${{ steps.classify.outputs.unaffected }}
       # Set only in a pull-request run that proves the cheap lane in place of
       # the full GPU proof, which the merge group then runs on the merged tree.
@@ -431,6 +479,10 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "archive=vellum-sdk-$version-darwin-arm64.tar.gz" >> "$GITHUB_OUTPUT"
 
+      - name: Leave this pull request's proof to the merge queue
+        if: needs.defer.outputs.deferred == 'true'
+        run: echo "VELLUM_PR_DEFERRED=true" >> "$GITHUB_ENV"
+
       # A change that touches only observatory evidence the proof never reads
       # (the coalesced evidence pull requests) needs no proof. The classifier
       # and its allowlist come from the merged tree's first parent, the base,
@@ -446,6 +498,12 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
+          # Set only by gpu-macos-arm64 in a pull request that `defer` leaves to the queue.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "${VELLUM_PR_DEFERRED:-}" = true ]; then
+            echo "::notice::No Mac test ran here; the merge queue runs the full proof before this change lands"
+            echo "unaffected=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           # A queue entry is judged against main's tip. Its first parent, like the
           # base the merge_group event names, can be an unlanded entry's group.
           # Unless main's tip is strictly below this commit, the base stays empty
@@ -633,7 +691,7 @@ jobs:
       # between can turn a build into a reuse on the usual Mac, or select a
       # newer proof of the same tree, and both are valid reports.
       - name: Agree with the early decision
-        if: needs.decide.result == 'success'
+        if: needs.decide.result == 'success' && needs.defer.outputs.deferred != 'true'
         shell: bash
         env:
           DECIDED_UNAFFECTED: ${{ needs.decide.outputs.unaffected }}
@@ -678,12 +736,19 @@ jobs:
       # own test from it. See scripts/timing_tests.py. The check reads only
       # the change and the manifests, so it runs in the cheap lane too and
       # every pull request meets it.
+      # A queue run compares with main's tip: the queue may land every entry of
+      # a group on the last entry's proof, so that proof covers all their changes.
       - name: Check changed tests that read a clock
-        if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == '' && github.event_name == 'pull_request'
+        if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == '' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
         timeout-minutes: 5
         run: |
           set -uo pipefail
           base="$GITHUB_SHA^1"
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            base="$(git merge-base refs/remotes/origin/main "$GITHUB_SHA")" || exit 1
+            # A re-run after the group landed.
+            if [ "$base" = "$(git rev-parse "$GITHUB_SHA^{commit}")" ]; then base="$GITHUB_SHA^1"; fi
+          fi
           git diff --name-only --diff-filter=d -z --no-renames "$base" "$GITHUB_SHA" > "$RUNNER_TEMP/timing-paths" || exit 1
           git show "$base:scripts/ctest_classes.json" > "$RUNNER_TEMP/base-timing-classes.json" 2>/dev/null ||
             : > "$RUNNER_TEMP/base-timing-classes.json"
@@ -1789,7 +1854,7 @@ jobs:
       # merge, and any failure, or running past the step's budget, fails the
       # proof.
       - name: Stress the changed timing tests
-        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && github.event_name == 'pull_request'
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && contains(fromJSON('["pull_request","merge_group"]'), github.event_name)
         # At most max_tests budgets of 600 s each, plus 5 minutes; checked
         # against both in scripts/test_timing_tests.py.
         timeout-minutes: 45
@@ -1804,7 +1869,10 @@ jobs:
             exit 0
           fi
           count="$(printf '%s\n' "$selection" | wc -l | tr -d ' ')"
-          if [ "$count" -gt "$max_tests" ]; then
+          if [ "$count" -gt "$max_tests" ] && [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            # Several entries together may pass the limit each one keeps: share its time.
+            TIMING_STRESS_BUDGET_SECONDS=$((max_tests * 600 / count))
+          elif [ "$count" -gt "$max_tests" ]; then
             echo "::error::$count timing tests changed; a pull request may change at most $max_tests, so its stress runs fit the step's time limit. Split the pull request."
             exit 1
           fi
@@ -2229,6 +2297,8 @@ jobs:
           case "$GITHUB_EVENT_NAME" in pull_request|merge_group) ;; *)
             echo "::error::a $GITHUB_EVENT_NAME run may not skip the proof"; exit 1 ;;
           esac
+          # The queue proves a deferred pull request; the variable cannot skip a queue run.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "${VELLUM_PR_DEFERRED:-}" = true ]; then exit 0; fi
           # A queue entry is judged against main's tip. Its first parent, like the
           # base the merge_group event names, can be an unlanded entry's group.
           # Unless main's tip is strictly below this commit, the base stays empty
@@ -2780,7 +2850,7 @@ jobs:
 
       - name: Report a change the proof does not cover
         if: needs.gpu-macos-arm64.outputs.unaffected == 'true'
-        run: echo "::notice::gpu-macos-arm64 proved this change touches only observatory evidence"
+        run: echo "::notice::gpu-macos-arm64 ran no Mac proof; its notice says why (only observatory evidence changed, or the merge queue runs the full proof)"
 
       - name: Report the cheap pull-request lane
         if: needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap == 'true'
