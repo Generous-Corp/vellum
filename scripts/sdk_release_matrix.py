@@ -59,8 +59,8 @@ ANDROID_RELEASE_LEGS = (
 # cli/tests/test_gpu_mirror_validation.py holds the two equal. Whether a leg is
 # enabled is read from the tagged commit's table, never from this copy.
 DESKTOP_RELEASE_LEGS = {
-    "linux-x64": {"enabled": False, "runner": "ubuntu-24.04"},
-    "linux-arm64": {"enabled": False, "runner": "ubuntu-24.04-arm"},
+    "linux-x64": {"enabled": True, "runner": "ubuntu-24.04"},
+    "linux-arm64": {"enabled": True, "runner": "ubuntu-24.04-arm"},
     "windows-x64": {"enabled": False, "runner": "windows-2022"},
     "windows-arm64": {"enabled": False, "runner": "windows-11-arm"},
 }
