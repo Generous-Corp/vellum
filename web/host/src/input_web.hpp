@@ -1,7 +1,9 @@
 #pragma once
 
 // The page side of input: listens to a canvas and hands its events to a
-// WebInputRouter, and shows the cursor the view tree asks for.
+// WebInputRouter, keeps a hidden text field where the caret is so that the
+// browser types, composes and pastes into the focused editor, and shows the
+// cursor the view tree asks for.
 
 #include "input_router.hpp"
 
@@ -42,9 +44,10 @@ public:
     WebInputListeners(const WebInputListeners&) = delete;
     WebInputListeners& operator=(const WebInputListeners&) = delete;
 
-    /// Shows the cursor of what is under the pointer. Runs after every event.
-    /// The host also calls it once per frame, because the tree can change
-    /// without one.
+    /// Matches the page to the tree: the text field to the focused editor and
+    /// its caret, the cursor to what is under the pointer. Runs after every
+    /// event. The host also calls it once per frame, because the tree can
+    /// change either without one.
     void sync();
 
     struct State;

@@ -25,8 +25,9 @@ from run_editor_session_browser import (  # noqa: E402
 
 
 class Page(FixtureCdp):
-    """The editor session's client, with plain key input."""
+    """The editor session's client, with composition and plain key input."""
 
+    EXTRA = FixtureCdp.EXTRA | {"Input.imeSetComposition"}
     checks = 0
     failures = 0
 

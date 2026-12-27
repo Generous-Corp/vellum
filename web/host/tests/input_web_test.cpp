@@ -3,6 +3,8 @@
 
 #include "../src/input_web.hpp"
 
+#include <vellum/view/text_editor.hpp>
+
 #include <emscripten/emscripten.h>
 
 #include <cstdio>
@@ -40,14 +42,32 @@ public:
     }
 };
 
+// Notes the modifiers a paste comes with.
+class Field : public TextEditor {
+public:
+    bool on_key_event(const KeyEvent& event) override {
+        if (event.key == KeyCode::v && event.is_down)
+            note("paste", event.modifiers, 0);
+        return TextEditor::on_key_event(event);
+    }
+};
+
 struct Page {
     View root;
+    TextEditor* fields[2];
     Knob* knob;
     std::unique_ptr<WebInputRouter> router;
     std::unique_ptr<WebInputListeners> listeners;
 
     Page() {
         root.set_bounds({0, 0, 150, 100});
+        for (int i = 0; i < 2; ++i) {
+            auto field = std::make_unique<Field>();
+            field->set_bounds({80.0f * i, 0, 70, 20});
+            field->set_cursor(View::CursorStyle::text);
+            fields[i] = field.get();
+            root.add_child(std::move(field));
+        }
         auto dial = std::make_unique<Knob>();
         dial->set_bounds({0, 30, 60, 60});
         knob = dial.get();
@@ -81,6 +101,8 @@ const char* hold(std::string text) {
 
 extern "C" {
 
+EMSCRIPTEN_KEEPALIVE void input_stop() { page.reset(); }
+
 EMSCRIPTEN_KEEPALIVE void input_start() {
     page.reset();
     page = std::make_unique<Page>();
@@ -97,6 +119,17 @@ EMSCRIPTEN_KEEPALIVE const char* input_events() {
     std::string seen;
     seen.swap(events);
     return hold(seen);
+}
+
+EMSCRIPTEN_KEEPALIVE const char* input_text(int field) {
+    const TextEditor& editor = *page->fields[field];
+    return hold(editor.text() + (editor.has_marked_text() ? "*" : ""));
+}
+
+/// Focus given by the program rather than by a press.
+EMSCRIPTEN_KEEPALIVE void input_focus(int field) {
+    transfer_input_focus(page->root, page->fields[field]);
+    page->listeners->sync();
 }
 
 } // extern "C"
