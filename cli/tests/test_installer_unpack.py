@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -74,10 +76,15 @@ class UnpackTests(unittest.TestCase):
         self.assertEqual((folder.stat().st_ino, list(folder.iterdir())), (inode, []))
         self.assertEqual(list(self.directory.iterdir()), [folder])
 
-    def test_a_failed_rename_leaves_no_folder(self) -> None:
-        failed = self.unpack(before="import os\ndef broken(*a, **k): raise OSError('rename failed')\nos.rename = broken\n")
-        self.assertNotEqual(failed.returncode, 0)
-        self.assertIn("rename failed", failed.stderr)
+    @unittest.skipIf(os.name == "nt", "os.rename itself refuses there")
+    def test_the_rename_refuses_in_one_step_and_a_failure_leaves_nothing(self) -> None:
+        # Nothing but the system's no-replace rename may move the folder into place.
+        plain = "import os\ndef banned(*a, **k): raise OSError('plain rename')\nos.rename = os.replace = banned\n"
+        self.assertEqual(self.unpack(before=plain).returncode, 0)
+        shutil.rmtree(self.directory)
+        missing = self.unpack(before="import ctypes\nctypes.CDLL = lambda *a, **k: object()\n")
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("no rename that refuses", missing.stderr)
         self.assertEqual(list(self.directory.iterdir()), [])
 
     def test_a_changed_archive_or_another_target_writes_nothing(self) -> None:

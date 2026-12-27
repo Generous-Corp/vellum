@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
+import ctypes
 import hashlib
 import json
 import os
@@ -1895,27 +1896,26 @@ def verify_release_archive(
     return {**verification, "status": "verified"}
 
 
-def publish_folder(staging: Path, final: Path, refusal: str) -> None:
-    """Rename staging to final, but refuse if anything is there, even if it came a moment ago.
+def rename_new(source: Path, target: Path) -> None:
+    """Rename source to target in one step that raises FileExistsError if target exists.
 
-    On Windows the rename itself refuses. Elsewhere a rename replaces an empty
-    folder, so mkdir, which never does, takes the name first.
+    os.rename does that on Windows. Elsewhere it replaces an empty folder, so the
+    system's own no-replace rename is used, and without one nothing is renamed.
     """
 
-    try:
-        if os.name == "nt":
-            os.rename(staging, final)
-            return
-        final.mkdir()
-    except FileExistsError as error:
-        raise InstallError(refusal) from error
-    try:
-        os.rename(staging, final)
-    except OSError:
-        # The folder made above, and only while it is still empty.
-        with suppress(OSError):
-            final.rmdir()
-        raise
+    if os.name == "nt":
+        os.rename(source, target)
+        return
+    library = ctypes.CDLL(None, use_errno=True)
+    names = os.fsencode(source), os.fsencode(target)
+    here = ctypes.c_int(-2 if sys.platform == "darwin" else -100)  # AT_FDCWD
+    name, no_replace = ("renameatx_np", 4) if sys.platform == "darwin" else ("renameat2", 1)
+    rename = getattr(library, name, None)
+    if rename is None:
+        raise InstallError("this system has no rename that refuses an existing folder")
+    if rename(here, ctypes.c_char_p(names[0]), here, ctypes.c_char_p(names[1]), ctypes.c_uint(no_replace)) != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), str(source), None, str(target))
 
 
 def unpack(
@@ -1945,7 +1945,10 @@ def unpack(
     staging.mkdir()
     try:
         extract_archive(archive, staging, verification["sha256"])
-        publish_folder(staging, final, refusal)
+        try:
+            rename_new(staging, final)
+        except FileExistsError as error:
+            raise InstallError(refusal) from error
     finally:
         if staging.exists():
             shutil.rmtree(staging)
