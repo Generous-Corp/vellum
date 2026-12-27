@@ -41,12 +41,13 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import build_web_payload  # noqa: E402
 import check_release_hooks  # noqa: E402
 import pinned_cmake  # noqa: E402
 import provider_exports  # noqa: E402
 from install_core import (  # noqa: E402
-    InstallError, NATIVE_HOST_FILES, NATIVE_HOST_IMAGES, RUNTIME_IMAGES_MANIFEST, WEB_VIEW_REQUIRED,
-    declared_runtime_images, runtime_images, web_view_problem,
+    InstallError, NATIVE_HOST_FILES, NATIVE_HOST_IMAGES, RUNTIME_IMAGES_MANIFEST, WEB_VIEW_INVENTORY,
+    WEB_VIEW_REQUIRED, declared_runtime_images, runtime_images, web_view_problem,
 )
 from sdk_target_profile import (  # noqa: E402,F401  (re-exported for the tests)
     WEBASSEMBLY_RENDERERS, ArtifactError, SdkProfile, require_sdk_archive_target, sdk_profile, signed_vendor_binaries,
@@ -490,7 +491,10 @@ def copy_web_payload(source: Path, destination: Path, commit: str) -> None:
     if actual_names != set(manifest["files"]) or view_names != set(view) or (
             (source / "view").exists() and not view_names):
         raise ArtifactError("web payload files do not match its manifest")
-    if problem := web_view_problem(view_names):
+    inventory = source / WEB_VIEW_INVENTORY
+    if problem := web_view_problem(view_names, inventory.read_bytes() if inventory.is_file() else b""):
+        raise ArtifactError(f"web payload View library: {problem}")
+    if view and (problem := build_web_payload.header_problem(REPO, source / "view/include")):
         raise ArtifactError(f"web payload View library: {problem}")
     lock = json.loads((REPO / "gpu-runtime/renderer-lock.json").read_text(encoding="utf-8"))
     skia = lock["platforms"]["wasm32"]["archives"] if view else {}

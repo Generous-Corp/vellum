@@ -9,11 +9,13 @@ import re
 import sys
 import tempfile
 import unittest
+from typing import Iterable
 
 REPO = Path(__file__).resolve().parents[2]
 for folder in ("scripts", "cli"):
     sys.path.insert(0, str(REPO / folder))
 import build_sdk_artifact as builder  # noqa: E402
+import build_web_payload  # noqa: E402
 import install_core  # noqa: E402
 import validate_installed_sdk  # noqa: E402
 import vellum_web_backend as backend  # noqa: E402
@@ -46,6 +48,14 @@ def record(data: bytes) -> dict[str, object]:
     return {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
 
 
+def inventory(names: Iterable[str]) -> bytes:
+    """The builder's header list for a payload of these files."""
+
+    folder = "view/include/"
+    return "".join(f"{name[len(folder):]}\n" for name in sorted(names)
+                   if name.startswith(folder) and name.endswith((".h", ".hpp"))).encode()
+
+
 class WebViewPayload(unittest.TestCase):
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory()
@@ -55,6 +65,12 @@ class WebViewPayload(unittest.TestCase):
         self.top = {name: MODULE if name.endswith(".wasm") else name.encode() for name in TOP}
         self.view = {name: library(MODULE + name.encode()) if name.endswith(".a") else f"// {name}\n".encode()
                      for name in (*install_core.WEB_VIEW_REQUIRED, *HEADERS)}
+        self.view[install_core.WEB_VIEW_INVENTORY] = inventory(self.view)
+        # A source tree with the Vellum header this payload ships and those the builder leaves out.
+        for name in (HEADERS[0].removeprefix("view/include/"), *build_web_payload.EXCLUDED_HEADERS):
+            header = self.root / "repo/framework/core/view/include" / name
+            header.parent.mkdir(parents=True, exist_ok=True)
+            header.write_text("//")
         # Stand-ins for the locked archives, pinned the way the real lock pins them.
         locked = {name: record(self.view[f"view/lib/{name}"])["sha256"]
                   for name in install_core.WEB_VIEW_SKIA_ARCHIVES}
@@ -115,7 +131,7 @@ class WebViewPayload(unittest.TestCase):
                      "view/include/vellum/view/view.hpp\n"):
             with self.subTest(name=name):
                 files = set(self.view) | {name}
-                self.assertEqual(install_core.web_view_problem(files), f"undeclared file: {name}")
+                self.assertEqual(install_core.web_view_problem(files, b""), f"undeclared file: {name}")
         extra = {**self.view, "view/extra.txt": b"x"}
         with self.assertRaisesRegex(builder.ArtifactError, "undeclared file: view/extra.txt"):
             self.build(self.write(extra))
@@ -137,28 +153,58 @@ class WebViewPayload(unittest.TestCase):
             self.install(changed, self.view)
 
     def test_an_installed_view_library_must_still_match(self) -> None:
-        for change in ("add", "edit", "remove", "link"):
+        for change in ("add", "edit", "remove"):
             with self.subTest(change=change):
                 sdk = self.build(self.write(self.view))
                 header = sdk / "web" / HEADERS[0]
                 if change == "remove":
                     header.unlink()
-                elif change == "link":
-                    (sdk / "web/view/linked").symlink_to(self.root)
                 else:
                     (header if change == "edit" else header.with_name("added.hpp")).write_text("// x")
                 with self.assertRaisesRegex(backend.BackendFailure, "manifest"):
                     backend.validate_web_payload(sdk)
 
+    def test_an_installed_link_is_refused_even_to_the_same_bytes(self) -> None:
+        for name in ("index.html", HEADERS[0], "view/include", "manifest.json", "", "view/linked"):
+            with self.subTest(name=name):
+                sdk = self.build(self.write(self.view))
+                place, outside = sdk / "web" / name, sdk.parent / "outside"
+                if place.exists():
+                    place.rename(outside)
+                place.symlink_to(outside)
+                with self.assertRaisesRegex(backend.BackendFailure, "carries a link"):
+                    backend.validate_web_payload(sdk)
+
+    def test_an_omitted_header_is_refused_when_the_manifest_agrees(self) -> None:
+        widgets = "view/include/vellum/view/widgets.hpp"
+        (self.root / "repo/framework/core/view/include/vellum/view/widgets.hpp").write_text("//")
+        full = {**self.view, widgets: b"//"}
+        full[install_core.WEB_VIEW_INVENTORY] = inventory(full)
+        self.build(self.write(full))
+        self.install(full)
+        for name in (widgets, *HEADERS[1:]):
+            short = {key: data for key, data in full.items() if key != name}
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(builder.ArtifactError, f"missing header: {name}"):
+                    self.build(self.write(short))
+                with self.assertRaisesRegex(install_core.InstallError, f"missing header: {name}"):
+                    self.install(short)
+        # A list that omits the header too still differs from the source tree.
+        with self.assertRaisesRegex(builder.ArtifactError, "missing: vellum/view/widgets.hpp"):
+            self.build(self.write(self.view))
+        unlisted = {**self.view, widgets: b"//"}
+        with self.assertRaisesRegex(install_core.InstallError, f"unlisted header: {widgets}"):
+            self.install(unlisted)
+
     def test_a_partial_view_library_is_refused(self) -> None:
         for name in sorted(install_core.WEB_VIEW_REQUIRED):
             with self.subTest(name=name):
-                self.assertEqual(install_core.web_view_problem(set(self.without(name))), f"missing file: {name}")
+                self.assertEqual(install_core.web_view_problem(set(self.without(name)), b""), f"missing file: {name}")
         with self.assertRaisesRegex(builder.ArtifactError, "missing file: view/lib/libskia.a"):
             self.build(self.write(self.without("view/lib/libskia.a")))
         with self.assertRaisesRegex(install_core.InstallError, "missing file: view/lib/libskia.a"):
             self.install(self.without("view/lib/libskia.a"))
-        self.assertEqual(install_core.web_view_problem(set(install_core.WEB_VIEW_REQUIRED)),
+        self.assertEqual(install_core.web_view_problem(set(install_core.WEB_VIEW_REQUIRED), b""),
                          "missing headers: view/include/vellum")
 
     def test_skia_must_be_the_locked_archive(self) -> None:
@@ -210,6 +256,8 @@ class WebViewPayload(unittest.TestCase):
         members.update({name.replace("web/view/", "sdk/mirror/"): data for name, data in members.items()
                         if name.startswith("web/view/include/vellum/")})
         members = {name: data for name, data in {**members, **changes}.items() if data is not None}
+        members[f"web/{install_core.WEB_VIEW_INVENTORY}"] = inventory(
+            name.removeprefix("web/") for name in members if name.startswith("web/view/"))
         listed = {name[4:]: record(data) for name, data in members.items() if name.startswith("web/view/")}
         members["web/manifest.json"] = json.dumps({**self.manifest, "view": listed}).encode()
         pack(payload, archive, {name: data for name, data in members.items() if not (payload / name).exists()})

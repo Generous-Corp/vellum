@@ -57,6 +57,7 @@ class Payload(unittest.TestCase):
         view = self.build()["view"]
         self.assertLess(set(WEB_VIEW_REQUIRED), set(view))
         self.assertIn("view/include/vellum/view/widgets.hpp", view)
+        self.assertIn("view/include/HEADERS.txt", view)
 
     def test_the_notices_name_each_library_in_skias_archives(self) -> None:
         notices = (build_web_payload.REPO / "NOTICE.md").read_text(encoding="utf-8")

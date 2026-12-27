@@ -313,13 +313,17 @@ def build_component_modules(
 
 def validate_web_payload(sdk: Path) -> dict[str, Any]:
     web = sdk / "web"
+    # Checked before anything is read: a link would pass as the file it points to.
+    if web.is_symlink() or any(path.is_symlink() for path in web.rglob("*")):
+        raise BackendFailure("Installed web payload carries a link, which its manifest cannot describe",
+                             status="invalid_sdk")
     manifest = load_json(web / "manifest.json", "vellum.web-payload.v1", "web_payload")
     metadata = load_json(sdk / "metadata.json", "vellum.sdk-artifact.v1", "sdk_metadata")
     if manifest.get("source_commit") != metadata.get("source_commit"):
         raise BackendFailure("Installed web payload provenance differs from the SDK", status="invalid_sdk")
     records = {**manifest.get("files", {}), **manifest.get("view", {})}
     actual_names = {path.relative_to(web).as_posix() for path in web.rglob("*")
-                    if path.is_symlink() or not path.is_dir()}
+                    if not path.is_dir()}
     if actual_names != set(records) | {"manifest.json"}:
         raise BackendFailure("Installed web payload inventory differs from its manifest", status="invalid_sdk")
     import hashlib

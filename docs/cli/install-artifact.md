@@ -251,8 +251,9 @@ SDK.
 The payload's top level is a fixed list of files. It may also hold `web/view/`,
 the View library for WebAssembly, which is all or nothing: every archive and
 CMake file it must have is named in `scripts/install_core.py`, headers may sit
-only in its named include folders, and anything else is refused. Its Skia
-archives must be the ones `gpu-runtime/renderer-lock.json` pins for `wasm32`,
+only in its named include folders, and anything else is refused. The builder lists
+the headers in `web/view/include/HEADERS.txt`, and a missing or an extra one is
+refused. Its Skia archives must be the ones `gpu-runtime/renderer-lock.json` pins for `wasm32`,
 and every member of an archive must be a WebAssembly object.
 
 `node-provenance.json` uses `vellum.node-runtime-provenance.v1` and contains
