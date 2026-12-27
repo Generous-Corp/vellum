@@ -2005,7 +2005,8 @@ def run_chrome_interaction_capture(
                                 **requested_viewport, "deviceScaleFactor": 1, "mobile": False,
                             })
                             client.navigate(entry_url)
-                        client.wait_for_url(entry_url)
+                        else:
+                            client.wait_for_document()
                         client.wait_for_dom()
                         if any(step["action"] in {"assert-text", "click", "drag", "focus", "input", "key"}
                                for step in plan["steps"]):
