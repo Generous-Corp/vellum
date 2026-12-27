@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <exception>
 #include <optional>
 #include <sstream>
 #include <string_view>
@@ -116,40 +117,47 @@ std::optional<SkColor> parse_color_token(const std::string& s, size_t& i) {
         return s.compare(i, n, lit) == 0;
     };
     if (starts("rgba(") || starts("rgb(")) {
-        bool has_alpha = starts("rgba(");
-        i += has_alpha ? 5 : 4;
-        auto eat_num = [&](float& out) -> bool {
+        i += starts("rgba(") ? 5 : 4;
+        auto eat_num = [&](float& out, float maximum) -> bool {
             mask_skip_ws(s, i);
             size_t start = i;
             while (i < s.size() && (std::isdigit(static_cast<unsigned char>(s[i])) ||
-                                    s[i]=='.' || s[i]=='-' || s[i]=='+')) ++i;
+                                    s[i] == '.' || s[i] == '-' || s[i] == '+')) ++i;
             if (start == i) return false;
-            out = std::stof(s.substr(start, i - start));
-            mask_skip_ws(s, i);
-            // skip optional %
-            if (i < s.size() && s[i]=='%') { out = out * 2.55f; ++i; mask_skip_ws(s, i); }
+            try {
+                size_t consumed = 0;
+                out = std::stof(s.substr(start, i - start), &consumed);
+                if (consumed != i - start || !std::isfinite(out)) return false;
+            } catch (const std::exception&) {
+                return false;
+            }
+            if (i < s.size() && s[i] == '%') {
+                maximum = 100.0f;
+                ++i;
+            }
+            out = std::clamp(out / maximum, 0.0f, 1.0f);
             return true;
         };
-        float r=0, g=0, b=0, a=255.0f;
-        if (!eat_num(r)) return std::nullopt;
-        if (i<s.size() && s[i]==',') { ++i; }
-        if (!eat_num(g)) return std::nullopt;
-        if (i<s.size() && s[i]==',') { ++i; }
-        if (!eat_num(b)) return std::nullopt;
-        if (has_alpha) {
-            if (i<s.size() && s[i]==',') { ++i; }
-            float af = 0.0f;
-            if (!eat_num(af)) return std::nullopt;
-            // alpha is 0..1 in rgba; rescale to 0..255
-            a = af <= 1.0f ? af * 255.0f : af;
-        }
-        mask_skip_ws(s, i);
-        if (i<s.size() && s[i]==')') ++i;
-        auto clamp_byte = [](float f) -> int {
-            int v = static_cast<int>(std::round(f));
-            return v < 0 ? 0 : (v > 255 ? 255 : v);
+        auto eat_separator = [&] {
+            const auto start = i;
+            mask_skip_ws(s, i);
+            if (i == s.size() || s[i] != ',') return i != start;
+            ++i;
+            return true;
         };
-        return SkColorSetARGB(clamp_byte(a), clamp_byte(r), clamp_byte(g), clamp_byte(b));
+        float r = 0, g = 0, b = 0, a = 1;
+        if (!eat_num(r, 255.0f) || !eat_separator() ||
+            !eat_num(g, 255.0f) || !eat_separator() || !eat_num(b, 255.0f))
+            return std::nullopt;
+        mask_skip_ws(s, i);
+        if (i < s.size() && s[i] != ')') {
+            if (s[i] == ',') ++i;
+            if (!eat_num(a, 1.0f)) return std::nullopt;
+            mask_skip_ws(s, i);
+        }
+        if (i == s.size() || s[i] != ')') return std::nullopt;
+        ++i;
+        return SkColor4f{r, g, b, a}.toSkColor();
     }
     // Named keywords (minimal subset — extend as the catalog requires).
     if (starts("transparent")) { i += 11; return SkColorSetARGB(0, 0, 0, 0); }
@@ -207,7 +215,14 @@ sk_sp<SkShader> parse_linear_gradient_mask(const std::string& value,
         while (k < inner.size() && (std::isdigit(static_cast<unsigned char>(inner[k])) ||
                                     inner[k] == '.' || inner[k] == '-' || inner[k] == '+')) ++k;
         if (k > numstart) {
-            float ang = std::stof(inner.substr(numstart, k - numstart));
+            float ang = 0.0f;
+            try {
+                size_t consumed = 0;
+                ang = std::stof(inner.substr(numstart, k - numstart), &consumed);
+                if (consumed != k - numstart || !std::isfinite(ang)) return nullptr;
+            } catch (const std::exception&) {
+                return nullptr;
+            }
             mask_skip_ws(inner, k);
             if (k + 3 <= inner.size() && inner.compare(k, 3, "deg") == 0) {
                 k += 3;
@@ -220,7 +235,9 @@ sk_sp<SkShader> parse_linear_gradient_mask(const std::string& value,
     }
     mask_skip_ws(inner, k);
     if (consumed_dir) {
-        if (k < inner.size() && inner[k] == ',') { ++k; mask_skip_ws(inner, k); }
+        if (k == inner.size() || inner[k] != ',') return nullptr;
+        ++k;
+        mask_skip_ws(inner, k);
     }
 
     // Parse color stops. The Skia compatibility helper consumes SkColor4f

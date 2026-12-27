@@ -7155,6 +7155,9 @@ class WebEmsdkPinTests(unittest.TestCase):
     def test_workflow_installs_the_toolchain_of_the_locked_wasm_archives(self) -> None:
         lock = json.loads((ROOT / "gpu-runtime" / "renderer-lock.json").read_text(encoding="utf-8"))
         evidence = json.loads((ROOT / "provenance" / "renderer-platform-evidence.json").read_text(encoding="utf-8"))
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import extract_workflow_step
+        import renderer_platform_evidence
         versions = []
         for row in ("wasm32", "wasm32-simd"):
             locked = lock["platforms"][row]
@@ -7167,12 +7170,10 @@ class WebEmsdkPinTests(unittest.TestCase):
                 self.assertTrue(manifest["name"].startswith(
                     locked["asset"].removesuffix(".zip") + ".emsdk-toolchain.sha256-"))
                 version = manifest["emscripten_version"]
-                self.assertRegex(version, r"^[0-9]+\.[0-9]+\.[0-9]+$")
+                self.assertIsNotNone(renderer_platform_evidence.EMSDK_VERSION.fullmatch(version))
                 versions.append(version)
 
         self.assertEqual(len(set(versions)), 1, "locked wasm archives require different Emscripten versions")
-        sys.path.insert(0, str(ROOT / "scripts"))
-        import extract_workflow_step
         step = extract_workflow_step.step_script(
             (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8"),
             "gpu-macos-arm64", "Install the pinned Emscripten SDK",
@@ -7184,6 +7185,52 @@ class WebEmsdkPinTests(unittest.TestCase):
         self.assertEqual(lines.count('git -C "$emsdk" checkout --detach FETCH_HEAD'), 1)
         commands = re.findall(r'^\s*"\$emsdk/emsdk" (install|activate) (\S+)$', step, re.MULTILINE)
         self.assertEqual(commands, [("install", versions[0]), ("activate", versions[0])])
+
+
+class ChocParserStepTests(unittest.TestCase):
+    """The parser regression fails its required job when it cannot run."""
+
+    PIN = "b586f33d1c9e8bee98c2b420a5b20bf525c3c7be"
+
+    def run_step(self, *, root: bool = True, head: str = PIN, compiler: bool = True,
+                 outcome: str = "OK", status: int = 0) -> subprocess.CompletedProcess[str]:
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import extract_workflow_step
+        text = (WORKFLOWS / "product-quality.yml").read_text(encoding="utf-8")
+        script = extract_workflow_step.step_script(
+            text, "product-quality", "Run the real CHOC JSON parser bounds regression")
+        with tempfile.TemporaryDirectory() as temporary:
+            tools = Path(temporary) / "bin"
+            tools.mkdir()
+            for name in ("tee", "grep"):
+                (tools / name).symlink_to(shutil.which(name))
+            stubs = {"git": f"echo {head}", "python3": f"echo ran; echo '{outcome}' >&2; exit {status}"}
+            if compiler:
+                stubs["c++"] = "echo compiler"
+            for name, body in stubs.items():
+                (tools / name).write_text(f"#!/bin/bash\n{body}\n", encoding="utf-8")
+                (tools / name).chmod(0o755)
+            environment = {"PATH": str(tools), "RUNNER_TEMP": temporary}
+            if root:
+                environment["VELLUM_TEST_CHOC_ROOT"] = temporary
+            return subprocess.run(["/bin/bash", "-c", script], env=environment, text=True,
+                                  capture_output=True, timeout=30, check=False)
+
+    def test_it_passes_only_when_the_test_ran(self) -> None:
+        passed = self.run_step()
+        self.assertEqual((passed.returncode, "ran" in passed.stdout), (0, True), passed.stderr)
+        self.assertNotEqual(self.run_step(outcome="FAILED (failures=1)", status=1).returncode, 0)
+        skipped = self.run_step(outcome="OK (skipped=1)")
+        self.assertNotEqual(skipped.returncode, 0)
+        self.assertIn("was skipped", skipped.stderr)
+
+    def test_a_missing_prerequisite_fails_before_the_test(self) -> None:
+        for name, missing in (("checkout", {"root": False}), ("pin", {"head": "0" * 40}),
+                              ("compiler", {"compiler": False})):
+            with self.subTest(name):
+                step = self.run_step(**missing)
+                self.assertNotEqual(step.returncode, 0)
+                self.assertNotIn("ran", step.stdout)
 
 
 if __name__ == "__main__":
