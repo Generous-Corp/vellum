@@ -52,7 +52,9 @@ MSVC_VARIABLES = ("INCLUDE", "LIB", "LIBPATH", "VCINSTALLDIR", "VCToolsInstallDi
 NATIVE_MAGICS = (b"\x7fELF", b"MZ", *(bytes.fromhex(magic)[::step] for step in (1, -1)
                                      for magic in ("feedface", "feedfacf", "cafebabe", "cafebabf")))
 # Keep producer selection on the same strict literal parser as the finalizer.
-DESKTOP_RELEASE_LEGS = release.desktop_release_table((SCRIPT_DIR / "sdk_target_profile.py").read_text(encoding="utf-8"))
+PROFILE = (SCRIPT_DIR / "sdk_target_profile.py").read_text(encoding="utf-8")
+DESKTOP_RELEASE_LEGS = release.desktop_release_table(PROFILE)
+WEB_RELEASE_LEGS = release.web_release_table(PROFILE, required=True)
 
 
 def file_sha256(path: Path) -> str:
@@ -62,9 +64,10 @@ def file_sha256(path: Path) -> str:
 
 def select(event: str, requested: str) -> list[str]:
     """The legs to build: a tag push builds the enabled ones, a manual run the one it names."""
+    legs = {**DESKTOP_RELEASE_LEGS, **WEB_RELEASE_LEGS}
     if event == "push":
-        return [platform for platform, row in DESKTOP_RELEASE_LEGS.items() if row["enabled"]]
-    if event != "workflow_dispatch" or requested not in DESKTOP_RELEASE_LEGS:
+        return [platform for platform, row in legs.items() if row["enabled"]]
+    if event != "workflow_dispatch" or requested not in legs:
         raise ValueError(f"no desktop SDK leg for event {event!r} and platform {requested!r}")
     return [requested]
 
@@ -231,7 +234,9 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.reconfigure(newline="\n")  # bash reads these lines on Windows too
     try:
         if args.command == "select":
-            print(json.dumps(select(os.environ["GITHUB_EVENT_NAME"], args.platform)))
+            selected = select(os.environ["GITHUB_EVENT_NAME"], args.platform)
+            print("platforms=" + json.dumps([name for name in selected if name in DESKTOP_RELEASE_LEGS]))
+            print("web=" + json.dumps(any(name in WEB_RELEASE_LEGS for name in selected)))
         elif args.command == "fetch-renderer":
             print(fetch_renderer(args.platform, args.directory).as_posix())
         elif args.command == "check-architecture":

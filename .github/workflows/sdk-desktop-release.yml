@@ -1,12 +1,12 @@
 name: Desktop SDK producer
 
-# Builds the Linux and Windows SDKs a release publishes. A release tag, or a
-# release dry-run tag, builds every leg that DESKTOP_RELEASE_LEGS in
-# scripts/sdk_target_profile.py enables at that commit. sdk-release.yml reads
-# the same table from the tag, waits for this run, and refuses the release when
-# an enabled leg failed or is missing. Every run installs the SDK it built and
-# builds and runs a consumer against it; sdk-release.yml checks the published
-# archive again.
+# Builds the Linux, Windows and browser SDKs a release publishes. A release tag,
+# or a release dry-run tag, builds every leg that DESKTOP_RELEASE_LEGS and
+# WEB_RELEASE_LEGS in scripts/sdk_target_profile.py enable at that commit.
+# sdk-release.yml reads the same tables from the tag, waits for this run, and
+# refuses the release when an enabled leg failed or is missing. Every run
+# installs the SDK it built and builds and runs a consumer against it;
+# sdk-release.yml checks the published archive again.
 #
 # A manual run builds one leg of a commit on main, enabled or not. It cannot
 # supply a release: sdk-release.yml accepts only a run a push of the tag started.
@@ -19,7 +19,7 @@ on:
         description: The SDK to build
         required: true
         type: choice
-        options: [linux-x64, linux-arm64, windows-x64, windows-arm64]
+        options: [linux-x64, linux-arm64, windows-x64, windows-arm64, web-wasm32]
 
 permissions:
   actions: read
@@ -42,6 +42,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       platforms: ${{ steps.select.outputs.platforms }}
+      web: ${{ steps.select.outputs.web }}
     steps:
       - name: Check out the release source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -67,8 +68,105 @@ jobs:
           REQUESTED_PLATFORM: ${{ inputs.platform }}
         run: |
           set -euo pipefail
-          platforms="$(python3 -I scripts/desktop_sdk_producer.py select --platform "$REQUESTED_PLATFORM")"
-          printf 'platforms=%s\n' "$platforms" | tee -a "$GITHUB_OUTPUT"
+          selected="$(python3 -I scripts/desktop_sdk_producer.py select --platform "$REQUESTED_PLATFORM")"
+          printf '%s\n' "$selected" | tee -a "$GITHUB_OUTPUT"
+
+  # The browser SDK. sdk-release.yml finds this job by its name, as it finds each
+  # leg of the build job, and checks the archive and this browser run again.
+  web:
+    name: sdk-web-wasm32-release
+    needs: select
+    if: needs.select.outputs.web == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    steps:
+      - name: Check out the web release source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install the pinned Emscripten SDK
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euo pipefail
+          emsdk="$RUNNER_TEMP/emsdk"
+          git init --quiet "$emsdk"
+          git -C "$emsdk" remote add origin https://github.com/emscripten-core/emsdk.git
+          git -C "$emsdk" fetch --depth=1 origin \
+            1693ce7359fc9694f198694f902a2cc061239b86
+          git -C "$emsdk" checkout --detach FETCH_HEAD
+          "$emsdk/emsdk" install 7.0.0
+          "$emsdk/emsdk" activate 7.0.0
+
+      - name: Download and verify the locked WebAssembly renderer archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          archive="$(python3 -I scripts/fetch_pinned_renderer.py --platform wasm32)"
+          bash scripts/verify_sdk_renderer_platform.sh gpu-runtime/renderer-lock.json wasm32
+          printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$archive" >> "$GITHUB_ENV"
+
+      - name: Build the web SDK twice and compare the archives
+        shell: bash
+        env:
+          CCACHE_DISABLE: "1"
+        run: |
+          set -euo pipefail
+          export EMSDK_QUIET=1
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          for output in "$RUNNER_TEMP/sdk" "$RUNNER_TEMP/sdk-second"; do
+            python3 -I scripts/web_sdk_producer.py build --source-commit "$GITHUB_SHA" \
+              --skia-archive "$VELLUM_SKIA_ARCHIVE" --output-dir "$output"
+          done
+          archive=("$RUNNER_TEMP/sdk"/vellum-sdk-*-web-wasm32.tar.gz)
+          test "${#archive[@]}" = 1
+          cmp "${archive[0]}" "$RUNNER_TEMP/sdk-second/${archive[0]##*/}"
+          cmp "$RUNNER_TEMP/sdk/SHA256SUMS" "$RUNNER_TEMP/sdk-second/SHA256SUMS"
+          cmp "$RUNNER_TEMP/sdk/web-sdk-build.json" "$RUNNER_TEMP/sdk-second/web-sdk-build.json"
+
+      - name: Build the installed web SDK example
+        shell: bash
+        run: |
+          set -euo pipefail
+          export EMSDK_QUIET=1
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          python3 -I scripts/web_sdk_producer.py validate-installed \
+            --archive "$RUNNER_TEMP/sdk"/vellum-sdk-*-web-wasm32.tar.gz \
+            --work-dir "$RUNNER_TEMP/web-sdk-consumer"
+
+      - name: Install the pinned Chrome browser
+        id: setup-chrome
+        uses: browser-actions/setup-chrome@2e1d749697dd1612b833dba4a722266286fbefcd
+        with:
+          chrome-version: 151.0.7922.47
+
+      - name: Run the installed example in headless Chrome
+        shell: bash
+        env:
+          VELLUM_CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+          VELLUM_REQUIRE_CHROME_PROVENANCE: "1"
+        run: |
+          set -euo pipefail
+          export VELLUM_CHROME_PROVENANCE="$RUNNER_TEMP/sdk/browser-provenance.json"
+          python3 -I scripts/create_browser_provenance.py \
+            --browser "$VELLUM_CHROME_PATH" --requested-version 151.0.7922.47 \
+            --source-action browser-actions/setup-chrome@2e1d749697dd1612b833dba4a722266286fbefcd \
+            --output "$VELLUM_CHROME_PROVENANCE"
+          python3 -I web/host/tests/run_browser_test.py \
+            --root "$RUNNER_TEMP/web-sdk-consumer/page" --page 'index.html?test' \
+            | tee "$RUNNER_TEMP/sdk/browser-result.txt"
+
+      - name: Retain the web SDK and its release evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: vellum-gpu-web-wasm32-evidence-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/sdk/*
+          if-no-files-found: error
+          retention-days: 90
 
   build:
     # sdk-release.yml finds each leg's job by this name.

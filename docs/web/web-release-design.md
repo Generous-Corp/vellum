@@ -1,9 +1,11 @@
 # Vellum WebAssembly SDK
 
-The Web SDK producer builds `vellum-sdk-<version>-web-wasm32.tar.gz`.
-Download the archive and its `SHA256SUMS` from the producer's CI artifact.
-Release tags leave this leg disabled. Distribution uses a direct download
-and requires no npm account, package or registry.
+The web SDK is one archive, `vellum-sdk-<version>-web-wasm32.tar.gz`. The
+`sdk-web-wasm32-release` job of `sdk-desktop-release.yml` builds it. Releases
+do not carry it yet: its row in `WEB_RELEASE_LEGS` is disabled. Until then,
+start that workflow by hand for `web-wasm32` and take the archive and its
+`SHA256SUMS` from the run's artifact. It is a direct download and requires no
+npm account, package or registry.
 
 ## Archive layout
 
@@ -50,6 +52,9 @@ The headless browser check covers the example. Native GPU performance,
 mobile browsers and the Canvas2D shell are outside this check.
 
 The producer records the compressed archive size, total file bytes before
-compression and core WebAssembly file size in `web-sdk-build.json`. The
+compression and core WebAssembly file size in `web-sdk-build.json`. When the
+row is enabled, the release checks the archive, this record and the browser
+run again without running anything from the archive, and publishes the result
+as `sdk-verification-web-wasm32.json`. The
 download includes C++ link libraries. A deployed editor serves only the
 files from its own page build.

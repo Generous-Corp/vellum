@@ -30,6 +30,8 @@ ROOT = Path(__file__).resolve().parents[1]
 FINALIZER = ROOT / ".github/workflows/sdk-release.yml"
 PRODUCER = ROOT / ".github/workflows/sdk-desktop-release.yml"
 PLATFORMS = tuple(release.DESKTOP_RELEASE_LEGS)
+# Every leg the producer run supplies: the desktop ones and the browser SDK.
+PRODUCED = tuple(release.PRODUCER_LEGS)
 REPOSITORY, TAG, SOURCE, RUN = "Generous-Corp/vellum", "dry-run/v0.2.13/7-1", "a" * 40, 41
 GPU_RUN = 40
 RUNS = f"repos/{REPOSITORY}/actions/runs/{RUN}"
@@ -64,7 +66,7 @@ def producer_job(platform: str, **changes) -> dict:
             "status": "completed", "conclusion": "success", "workflow_name": "Desktop SDK producer",
             "created_at": "2026-12-24T01:00:00Z", "started_at": "2026-12-24T01:00:05Z",
             "completed_at": "2026-12-24T02:00:00Z", "runner_id": 7, "runner_name": "GitHub Actions 7",
-            "labels": [release.DESKTOP_RELEASE_LEGS[platform]["runner"]], **changes}
+            "labels": [release.PRODUCER_LEGS[platform]["runner"]], **changes}
 
 
 class FakeApi(unittest.TestCase):
@@ -189,11 +191,11 @@ class Selection(unittest.TestCase):
             self.assertEqual(release.desktop_legs("b3a316e926cab262e3c41890e8393b795f0bad4d"), [])
 
     def test_each_enabled_leg_joins_the_release_matrix(self) -> None:
-        for platforms in (*((name,) for name in PLATFORMS), PLATFORMS):
+        for platforms in (*((name,) for name in PRODUCED), PRODUCED):
             with self.subTest(platforms=platforms):
                 done = self.select(table=self.enable(*platforms))
                 self.assertEqual(done.returncode, 0, done.stderr)
-                desktop = [row for row in self.platforms() if row[0] in PLATFORMS]
+                desktop = [row for row in self.platforms() if row[0] in PRODUCED]
                 self.assertEqual(desktop, [(name, f"vellum-gpu-{name}-evidence") for name in platforms])
 
     def test_a_tagged_table_must_name_every_leg_this_workflow_enables(self) -> None:
@@ -232,12 +234,12 @@ class Selection(unittest.TestCase):
 
 class ProducerRun(FakeApi):
     def test_the_right_run_is_accepted_and_kept_as_evidence(self) -> None:
-        self.answer_run(producer_run(), *(producer_job(name, id=index + 1) for index, name in enumerate(PLATFORMS)))
-        done = self.command("verify-desktop-run", RELEASE_MATRIX=matrix_of(*PLATFORMS))
+        self.answer_run(producer_run(), *(producer_job(name, id=index + 1) for index, name in enumerate(PRODUCED)))
+        done = self.command("verify-desktop-run", RELEASE_MATRIX=matrix_of(*PRODUCED))
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(json.loads((self.temp / "desktop-run.json").read_text()), producer_run())
         jobs = json.loads((self.temp / "desktop-run-jobs.json").read_text())
-        self.assertEqual(len(jobs[0]["jobs"]), len(PLATFORMS))
+        self.assertEqual(len(jobs[0]["jobs"]), len(PRODUCED))
         self.assertEqual(json.loads((self.temp / "desktop-run-attempts.json").read_text()), [jobs])
 
     def test_a_partial_rerun_is_accepted_only_with_its_own_listing(self) -> None:
@@ -256,8 +258,8 @@ class ProducerRun(FakeApi):
                 self.assertEqual(done.returncode == 0, message is None)
 
     def test_a_wrong_producer_is_refused_for_each_platform(self) -> None:
-        for platform in PLATFORMS:
-            other = next(name for name in PLATFORMS if name != platform)
+        for platform in PRODUCED:
+            other = next(name for name in PRODUCED if name != platform)
             good = producer_job(platform)
             runs = {"workflow path": {"path": ".github/workflows/gpu-macos.yml"}, "workflow name": {"name": "Linux"},
                     "manual run": {"event": "workflow_dispatch"}, "tag": {"head_branch": "v0.2.13"},
@@ -367,7 +369,7 @@ class Artifacts(FakeApi):
         return self.command("download-source", "--platform", platform, *extra, RELEASE_MATRIX=matrix_of(platform))
 
     def test_a_missing_foreign_or_altered_artifact_is_refused(self) -> None:
-        for platform in PLATFORMS:
+        for platform in PRODUCED:
             with self.subTest(platform=platform):
                 self.publish(platform)
                 self.answer(f"{RUNS}/artifacts?name={self.row['name']}&per_page=100", [{"artifacts": []}])
@@ -384,7 +386,7 @@ class Artifacts(FakeApi):
         self.refused(self.download("linux-x64"), "changed after it was checked")
 
     def test_the_finalizer_takes_only_the_validated_artifact(self) -> None:
-        for platform in PLATFORMS:
+        for platform in PRODUCED:
             with self.subTest(platform=platform):
                 trusted = release.trusted_leg(self.temp, platform)
                 trusted.mkdir(parents=True)
@@ -402,7 +404,7 @@ class Artifacts(FakeApi):
     def test_a_leg_without_a_validation_bundle_refuses_the_release(self) -> None:
         release.trusted_leg(self.temp, "darwin-arm64").with_name(
             "vellum-trusted-sdk-validation-darwin-arm64-attempt-1").mkdir(parents=True)
-        for platform in PLATFORMS:
+        for platform in PRODUCED:
             with self.subTest(platform=platform), \
                     self.assertRaisesRegex(ValueError, f"no validation bundle for {platform}"):
                 release.select_validation(self.temp, [platform, "darwin-arm64"], 1)
@@ -412,7 +414,8 @@ class Reruns(FakeApi):
     """Which attempt's artifact `download-source` takes, for a macOS leg and a desktop leg."""
 
     LEGS = {"darwin-x64": ("sdk-intel-release", "Locked macOS GPU proof", GPU_RUN, "vellum-gpu-macos-intel-evidence"),
-            "linux-x64": ("sdk-linux-x64-release", "Desktop SDK producer", RUN, "vellum-gpu-linux-x64-evidence")}
+            "linux-x64": ("sdk-linux-x64-release", "Desktop SDK producer", RUN, "vellum-gpu-linux-x64-evidence"),
+            "web-wasm32": ("sdk-web-wasm32-release", "Desktop SDK producer", RUN, "vellum-gpu-web-wasm32-evidence")}
 
     relisted: dict = {}  # What the listing by name says instead.
 
@@ -423,7 +426,7 @@ class Reruns(FakeApi):
                 "run_attempt": attempt, "head_sha": SOURCE, "status": "completed", "conclusion": "success",
                 "created_at": f"2026-12-24T{attempt:02}:00:00Z", "started_at": f"2026-12-24T{ran:02}:00:05Z",
                 "completed_at": f"2026-12-24T{ran:02}:30:00Z", "runner_id": ran, "runner_name": f"runner {ran}",
-                "labels": [release.DESKTOP_RELEASE_LEGS.get(self.platform, {"runner": "macos"})["runner"]], **changes}
+                "labels": [release.PRODUCER_LEGS.get(self.platform, {"runner": "macos"})["runner"]], **changes}
 
     def take(self, jobs: list[dict], suffixes: list[str], *extra: str, **changes) -> subprocess.CompletedProcess:
         """Offer one artifact per suffix, each holding its own suffix, and download the leg's."""
@@ -634,6 +637,15 @@ class ProducerHelper(unittest.TestCase):
         with mock.patch.object(producer, "DESKTOP_RELEASE_LEGS", table):
             self.assertEqual(producer.select("push", ""), ["linux-x64"])
             self.assertEqual(producer.select("workflow_dispatch", "windows-x64"), ["windows-x64"])
+            self.assertEqual(producer.select("workflow_dispatch", "web-wasm32"), ["web-wasm32"])
+            with mock.patch.object(producer, "WEB_RELEASE_LEGS", {"web-wasm32": {"enabled": True, "runner": "a"}}):
+                for event, requested, lines in (("push", "", 'platforms=["linux-x64"]\nweb=true\n'),
+                                                ("workflow_dispatch", "web-wasm32", "platforms=[]\nweb=true\n"),
+                                                ("workflow_dispatch", "linux-x64", 'platforms=["linux-x64"]\nweb=false\n')):
+                    printed = io.StringIO()
+                    with mock.patch.dict(os.environ, {"GITHUB_EVENT_NAME": event}), contextlib.redirect_stdout(printed):
+                        self.assertEqual(producer.main(["select", "--platform", requested]), 0)
+                    self.assertEqual(printed.getvalue(), lines)
             for event, platform in (("workflow_dispatch", ""), ("workflow_dispatch", "darwin-arm64"),
                                     ("pull_request", "linux-x64")):
                 with self.subTest(event=event, platform=platform), self.assertRaises(ValueError):
@@ -943,7 +955,7 @@ class Workflows(unittest.TestCase):
         self.assertIn(f"    name: {release.desktop_job('${{ matrix.platform }}')}\n", text)
         self.assertIn("          name: vellum-gpu-${{ matrix.platform }}-evidence-attempt-${{ github.run_attempt }}\n",
                       text)
-        self.assertIn(f"options: [{', '.join(PLATFORMS)}]", text)
+        self.assertIn(f"options: [{', '.join(PRODUCED)}]", text)
         self.assertNotIn("continue-on-error", text)
         self.assertNotIn("secrets.", text)
         self.assertIn("permissions:\n  actions: read\n  contents: read\n", text)
@@ -1007,13 +1019,24 @@ class Workflows(unittest.TestCase):
             (root / "renderer-lock.json").write_text((ROOT / "gpu-runtime/renderer-lock.json").read_text())
             done = subprocess.run(["bash", "-euo", "pipefail", "-c", fakes + loop], cwd=ROOT, capture_output=True,
                                   text=True, env={**os.environ, "lock_root": directory, "RUNNER_TEMP": directory,
-                                                  "SOURCE_COMMIT": SOURCE, "RELEASE_MATRIX": matrix_of(*PLATFORMS)})
+                                                  "SOURCE_COMMIT": SOURCE, "RELEASE_MATRIX": matrix_of(*PRODUCED)})
             self.assertEqual(done.returncode, 0, done.stderr)
-            self.assertEqual((root / "seen").read_text(), "tagged evidence\n" * len(PLATFORMS))
+            self.assertEqual((root / "seen").read_text(), "tagged evidence\n" * len(PRODUCED))
         source = step_script(FINALIZER, "Bind the exact successful build run and signed tag")
         self.assertIn("sdk_release_matrix.py verify-desktop-run\n", source)
         download = step_script(FINALIZER, "Download the exact source-run GPU artifact")
         self.assertLess(download.index("verify-desktop-run"), download.index("download-source"))
+
+    def test_the_finalizer_binds_every_renderer_leg_but_the_browsers(self) -> None:
+        # The browser SDK's receipt names its renderer, and verify-sdk checks that against the tagged lock.
+        fake = ('python3() { case "$*" in *verify-renderer-binding*) while [ "$1" != --platform ]; do shift; done; '
+                'echo "$2" ;; *) command python3 "$@" ;; esac; }\n')
+        done = subprocess.run(["bash", "-euo", "pipefail", "-c",
+                               fake + step_script(FINALIZER, "Bind each renderer leg to its source job")], cwd=ROOT,
+                              capture_output=True, text=True, env={
+                                  **os.environ, "RUNNER_TEMP": "/x", "SOURCE_COMMIT": SOURCE, "LEGACY_ONLY": "false",
+                                  "RELEASE_MATRIX": matrix_of(*PRODUCED)})
+        self.assertEqual((done.returncode, done.stdout.split()), (0, ["darwin-arm64", *PLATFORMS]), done.stderr)
 
     def test_enabled_desktop_validation_prepares_dependencies_before_installed_validation(self) -> None:
         steps = yaml.safe_load(FINALIZER.read_text())["jobs"]["validate-sdk-artifacts"]["steps"]
@@ -1028,7 +1051,7 @@ class Workflows(unittest.TestCase):
                 step = steps[names.index(name, 0, journey)]
                 self.assertEqual((step.get("if"), step.get("continue-on-error")), (condition, None))
                 self.assertIn(command, step["run"])
-        self.assertNotIn("if", steps[journey])
+        self.assertEqual(steps[journey]["if"], "matrix.platform != 'web-wasm32'")
         self.assertRegex(steps[journey]["run"], r"linux-\*\|windows-\*\) python3 -I scripts/desktop_sdk_producer.py "
                          r'check-machine --platform "\$RELEASE_PLATFORM" ;;[\s\S]*validate_installed_sdk')
 

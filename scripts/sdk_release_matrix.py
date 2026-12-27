@@ -29,7 +29,9 @@ if not SUPPORT_ROOT.is_dir():
     SUPPORT_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(SUPPORT_ROOT / "tools/mirror"))
 sys.path.insert(0, str(SCRIPT_DIR))
-from install_core import InstallError, RUNTIME_IMAGES_MANIFEST, runtime_images  # noqa: E402
+from install_core import (  # noqa: E402
+    InstallError, RUNTIME_IMAGES_MANIFEST, WEB_VIEW_INVENTORY, WEB_VIEW_SKIA_ARCHIVES, runtime_images, web_view_problem,
+)
 from verify_mirror_inertness import (  # noqa: E402
     DEBTS, DEBT_SPELLINGS, LIBRARY_GLOBS, NAME_DEBTS, REFERENCE_DEBTS,
     SCHEMA as INERTNESS_SCHEMA, has_complete_plugin_view_host_exports,
@@ -56,9 +58,14 @@ DESKTOP_RELEASE_LEGS = {
     "windows-x64": {"enabled": False, "runner": "windows-2022"},
     "windows-arm64": {"enabled": False, "runner": "windows-11-arm"},
 }
+# The browser SDK. The desktop producer's run builds it too, so the release finds,
+# waits for and binds that run the same way. It holds no native library, mirror,
+# installer or view-audio archive, so verify_web_sdk checks it instead of verify_sdk.
 WEB_RELEASE_LEGS = {
     "web-wasm32": {"enabled": False, "runner": "ubuntu-24.04"},
 }
+# Every leg whose SDK comes from the desktop producer's run.
+PRODUCER_LEGS = {**DESKTOP_RELEASE_LEGS, **WEB_RELEASE_LEGS}
 DESKTOP_TABLE_SOURCE = "scripts/sdk_target_profile.py"
 DESKTOP_WORKFLOW = ".github/workflows/sdk-desktop-release.yml"
 DESKTOP_WORKFLOW_NAME = "Desktop SDK producer"
@@ -151,17 +158,18 @@ def desktop_job(platform: str) -> str:
 
 
 def desktop_legs_from_table(text: str) -> list[tuple[str, str]]:
-    """The enabled desktop legs a tagged sdk_target_profile.py declares, read without running it."""
-    table = desktop_release_table(text)
-    if any(row["enabled"] for row in web_release_table(text).values()):
-        raise ValueError("web SDK publication requires a release validator for the web producer")
-    missing = [platform for platform, row in DESKTOP_RELEASE_LEGS.items() if row["enabled"] and platform not in table]
-    if missing:
-        # Leaving a leg out takes an explicit disabled row in the tagged source.
-        raise ValueError(f"the tagged desktop release table does not mention {', '.join(missing)}, "
-                         "which this release workflow enables")
-    return [(platform, f"vellum-gpu-{platform}-evidence")
-            for platform in DESKTOP_RELEASE_LEGS if table.get(platform, {}).get("enabled")]
+    """The enabled desktop and web legs a tagged sdk_target_profile.py declares, read without running it."""
+    found = []
+    for label, legs_here, table in (("desktop", DESKTOP_RELEASE_LEGS, desktop_release_table(text)),
+                                    ("web", WEB_RELEASE_LEGS, web_release_table(text))):
+        missing = [platform for platform, row in legs_here.items() if row["enabled"] and platform not in table]
+        if missing:
+            # Leaving a leg out takes an explicit disabled row in the tagged source.
+            raise ValueError(f"the tagged {label} release table does not mention {', '.join(missing)}, "
+                             "which this release workflow enables")
+        found += [(platform, f"vellum-gpu-{platform}-evidence")
+                  for platform in legs_here if table.get(platform, {}).get("enabled")]
+    return found
 
 
 def desktop_release_table(text: str) -> dict[str, dict[str, object]]:
@@ -230,12 +238,12 @@ def desktop_legs(source: str, root: Path | None = None) -> list[tuple[str, str]]
 
 
 def selected_desktop_platforms(platforms: list[str]) -> list[str]:
-    return [platform for platform in platforms if platform in DESKTOP_RELEASE_LEGS]
+    return [platform for platform in platforms if platform in PRODUCER_LEGS]
 
 
 def producer_run_id(platform: str) -> int:
     """The workflow run that built a platform's SDK: the desktop producer's or the GPU proof's."""
-    name = "DESKTOP_RUN_ID" if platform in DESKTOP_RELEASE_LEGS else "SOURCE_RUN_ID"
+    name = "DESKTOP_RUN_ID" if platform in PRODUCER_LEGS else "SOURCE_RUN_ID"
     value = os.environ.get(name, "")
     if not re.fullmatch(r"[1-9][0-9]*", value):
         raise ValueError(f"{platform}: {name} is not a workflow run ID")
@@ -605,7 +613,9 @@ def asset_rows(root: Path, version: str, platforms: list[str]) -> dict[str, Path
         if platform == UNIVERSAL_PLATFORM:
             rows["universal-assembly-verification.json"] = (
                 root / "gpu" / platform / "universal-assembly-verification.json")
-        names = ["sdk-verification", "sdk-installed-validation"]
+        names = ["sdk-verification"]
+        if platform not in WEB_RELEASE_LEGS:  # Its one record also holds the producer's browser run.
+            names.append("sdk-installed-validation")
         if contract["companions"]:
             names.extend(("gpu-runtime-verification", "rmlui-sdk-verification"))
         if contract["web_payload"]:
@@ -898,12 +908,12 @@ def application_profile(platform: str) -> bool:
 def publication_contract(platform: str) -> dict[str, bool]:
     """Return the companion assets and web evidence this target publishes.
 
-    Intel macOS, Linux, Windows and iOS publish only the SDK. Other targets keep the full
+    Intel macOS, Linux, Windows, iOS and the browser publish only the SDK. Other targets keep the full
     asset set, whether or not they have a pinned-Skia build profile yet.
     """
     if platform == UNIVERSAL_PLATFORM:
         return {"companions": False, "web_payload": False}
-    sdk_only = platform == "darwin-x64" or platform in DESKTOP_RELEASE_LEGS or platform in IOS_PLATFORMS
+    sdk_only = platform == "darwin-x64" or platform in PRODUCER_LEGS or platform in IOS_PLATFORMS
     return {"companions": not sdk_only, "web_payload": not sdk_only}
 
 
@@ -1090,9 +1100,112 @@ def verify_sdk_receipts(trusted: Path, version: str, platform: str, commit: str,
         raise ValueError(str(error)) from error
 
 
+# Everything in the browser SDK outside web/, whose files web/manifest.json lists.
+WEB_SDK_FILES = frozenset((
+    "LICENSE.md", "NOTICE.md", "DEPENDENCIES.md", "README.md",
+    *(f"example/{name}" for name in ("CMakeLists.txt", "editor.cpp", "index.html")),
+    *(f"licenses/{name}.txt" for name in ("choc", "compiler-rt", "emscripten", "libcxx", "libcxxabi", "musl",
+                                          "nanosvg", "nanosvgrast", "yoga")),
+))
+WEB_PAYLOAD_FILES = frozenset((
+    "browser_component_adapter.cpp", "check_wasm_no_engine.py", "index.html", "style.css", "text_semantics.js",
+    "vellum_host.js", "vellum_web_core.js", "vellum_web_core.wasm",
+))
+# The producer's browser run of the installed example: the pinned Chrome, and
+# all three checks of the page with no failure line before them.
+WEB_BROWSER = {"schema": "vellum.browser-runtime-provenance.v1", "product": "Google Chrome",
+               "version": "151.0.7922.47", "requested_version": "151.0.7922.47",
+               "source_action": "browser-actions/setup-chrome@2e1d749697dd1612b833dba4a722266286fbefcd"}
+WEB_BROWSER_RESULT = "index.html?test: 3 checks\n"
+
+
+def same_json(left: object, right: object) -> bool:
+    """Whether two values are the same JSON, where Python's == takes 1, 1.0 and true for equal."""
+    return json.dumps(left, sort_keys=True, allow_nan=False) == json.dumps(right, sort_keys=True, allow_nan=False)
+
+
+def web_renderer(source: str) -> dict:
+    """The renderer lock's WebAssembly row at the release source."""
+    if not re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", source):
+        raise ValueError("the release source is not a full commit")
+    lock = json.loads(subprocess.check_output(["git", "show", f"{source}:gpu-runtime/renderer-lock.json"]),
+                      object_pairs_hook=reject_duplicates)
+    row = lock["platforms"]["wasm32"]
+    if not isinstance(row["archives"], dict) or not all(
+            isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
+            for digest in (row["sha256"], *(row["archives"].get(name) for name in WEB_VIEW_SKIA_ARCHIVES))):
+        raise ValueError("the renderer lock has no complete wasm32 row")
+    return row
+
+
+def verify_web_sdk(evidence: Path, version: str, platform: str, commit: str, renderer: dict) -> dict:
+    """Check the producer's evidence folder against the release, reading the archive without running it."""
+    archive = evidence / archives(version, platform)[0]
+    expected = {archive.name, "SHA256SUMS", "web-sdk-build.json", "browser-provenance.json", "browser-result.txt"}
+    if {path.name for path in evidence.iterdir()} != expected or any(
+            path.is_symlink() or not path.is_file() for path in evidence.iterdir()):
+        raise ValueError("web SDK evidence files differ")
+    line = checksum_line(archive)
+    if (evidence / "SHA256SUMS").read_bytes() != line.encode("ascii"):
+        raise ValueError("web SDK checksum differs from the archive")
+
+    files = {}
+    with tarfile.open(archive, "r:gz") as package:
+        members = package.getmembers()
+        safe_archive_members([member.name for member in members])
+        if any(not (member.isfile() or member.isdir()) for member in members):
+            raise ValueError("web SDK archive holds more than files and folders")
+        for member in members:
+            if member.isfile():
+                with package.extractfile(member) as stream:
+                    files[member.name] = stream.read()
+    payload = {name.removeprefix("web/"): data for name, data in files.items() if name.startswith("web/")}
+    if {name for name in files if not name.startswith("web/")} != WEB_SDK_FILES or not all(
+            files[name].strip() for name in WEB_SDK_FILES):
+        raise ValueError("web SDK license, document or example files differ")
+
+    manifest = json.loads(payload.pop("manifest.json", b"null"), object_pairs_hook=reject_duplicates)
+    records = {name: {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data)} for name, data in payload.items()}
+    view = {name: record for name, record in records.items() if name.startswith("view/")}
+    top = {name: record for name, record in records.items() if name not in view}
+    if (not isinstance(manifest, dict)
+            or set(manifest) != {"schema", "source_commit", "compiler", "backend", "files", "view"}
+            or manifest["schema"] != "vellum.web-payload.v1" or manifest["source_commit"] != commit
+            or manifest["backend"] != "wasm-shared-cpp-core+canvas2d-shell"
+            or not isinstance(manifest["compiler"], str) or not manifest["compiler"].strip()):
+        raise ValueError("web SDK manifest differs from the release")
+    if set(top) != WEB_PAYLOAD_FILES or not same_json([manifest["files"], manifest["view"]], [top, view]):
+        raise ValueError("web SDK files differ from its manifest")
+    if problem := web_view_problem(set(view), payload.get(WEB_VIEW_INVENTORY, b"")) if view else "no files":
+        raise ValueError(f"web SDK View library: {problem}")
+    for name in sorted(WEB_VIEW_SKIA_ARCHIVES):
+        if view[f"view/lib/{name}"]["sha256"] != renderer["archives"][name]:
+            raise ValueError(f"web SDK Skia archive differs from the renderer lock: {name}")
+
+    build = {"source_commit": commit, "renderer_sha256": renderer["sha256"], "archive": archive.name,
+             "archive_sha256": line.split()[0], "archive_bytes": archive.stat().st_size,
+             "content_bytes": sum(map(len, files.values())), "core_wasm_bytes": len(payload["vellum_web_core.wasm"])}
+    if not same_json(read_json(evidence / "web-sdk-build.json"), build):
+        raise ValueError("web SDK build receipt differs from the archive or the release")
+    browser = read_json(evidence / "browser-provenance.json")
+    executable = browser.get("executable_sha256")
+    if (not isinstance(executable, str) or not re.fullmatch(r"[0-9a-f]{64}", executable)
+            or not same_json(browser, {**WEB_BROWSER, "executable_sha256": executable})):
+        raise ValueError("web SDK browser is not the pinned Chrome")
+    if (evidence / "browser-result.txt").read_bytes() != WEB_BROWSER_RESULT.encode("ascii"):
+        raise ValueError("web SDK browser run did not pass its three checks")
+    return {"schema": "vellum.web-sdk-verification.v1", "ok": True, "target": platform, "framework_version": version,
+            "build": build, "browser": browser, "browser_checks": 3, "file_count": len(files)}
+
+
 def verify_sdk(root: Path, version: str, platform: str, commit: str) -> None:
     gpu = root / "gpu" / platform
     trusted = trusted_leg(root, platform)
+    if platform in WEB_RELEASE_LEGS:
+        record = verify_web_sdk(gpu, version, platform, commit, web_renderer(commit))
+        if not same_json(read_json(trusted / RECEIPTS[0][0]), record):
+            raise ValueError(f"{platform} verification differs from the validated one")
+        return
     archive = gpu / archives(version, platform)[0]
     archive_line = checksum_line(archive)
     digest = archive_line.split()[0]
@@ -1225,7 +1338,7 @@ def producer_job(platform: str) -> str:
         "ios-simulator-arm64": "sdk-ios-simulator-release",
         "android-arm64-v8a": "sdk-android-release",
         "android-x86_64": "sdk-android-release",
-        **{name: desktop_job(name) for name in DESKTOP_RELEASE_LEGS},
+        **{name: desktop_job(name) for name in PRODUCER_LEGS},
     }.get(platform, "gpu-macos-arm64")
 
 
@@ -1239,8 +1352,8 @@ def job_evidence(job: dict) -> str:
 
 
 def producer_attempt(pages: object, platform: str, attempt: object, run_id: int, source: str) -> dict:
-    """The job a listing shows for a platform's SDK in this attempt. A desktop leg is held to its hosted runner too."""
-    desktop = DESKTOP_RELEASE_LEGS.get(platform)
+    """The job a listing shows for a platform's SDK in this attempt. A producer leg is held to its hosted runner too."""
+    desktop = PRODUCER_LEGS.get(platform)
     try:
         job = attempt_job(pages, producer_job(platform), attempt, run_id, source,
                           DESKTOP_WORKFLOW_NAME if desktop else SOURCE_WORKFLOW_NAME)
@@ -1412,6 +1525,7 @@ def verify_renderer_binding(root: Path, platform: str, source: str, lock_path: P
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("legs", "require-android", "publication-companions", "assets", "checksums", "verify-sdk", "bind-trust",
+                                            "validate-web-sdk",
                                             "materialize-pin", "download-validation", "select-validation",
                                             "verify-renderer-binding", "download-source",
                                             "desktop-legs", "await-desktop-run", "verify-desktop-run",
@@ -1520,6 +1634,12 @@ def main() -> int:
                 print(f"{name}={path}")
         elif args.command == "checksums":
             write_checksums(root, version, platforms)
+        elif args.command == "validate-web-sdk":
+            if args.platform not in platforms or args.platform not in WEB_RELEASE_LEGS:
+                raise ValueError("not a web leg of the release matrix")
+            commit = os.environ["SOURCE_COMMIT"]
+            record = verify_web_sdk(root / "gpu", version, args.platform, commit, web_renderer(commit))
+            (root / RECEIPTS[0][0]).write_text(json.dumps(record, sort_keys=True) + "\n", encoding="utf-8")
         else:
             if args.platform not in platforms and not (args.platform == UNIVERSAL_PLATFORM
                     and {"darwin-arm64", "darwin-x64"}.issubset(platforms)):

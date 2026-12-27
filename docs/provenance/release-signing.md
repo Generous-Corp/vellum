@@ -156,8 +156,8 @@ is compared tree to tree, so a release file changed and changed back within it d
 
 `release-tag.yml` makes a release tag only when a dry run of equivalent source passed every job a pushed tag's own GPU
 and provenance runs need (`release_dry_run.REQUIRED_JOBS`), and the SDK finalizer run it started passed every job in
-`FINALIZER_JOBS`: each platform's installed SDK, the universal SDK and the draft release. Each Linux and Windows leg that
-commit enables in `DESKTOP_RELEASE_LEGS` adds its build and its finalizer check (`release_dry_run.required_jobs`). Two commits are equivalent when their trees differ only by
+`FINALIZER_JOBS`: each platform's installed SDK, the universal SDK and the draft release. Each Linux, Windows or browser
+leg that commit enables in `DESKTOP_RELEASE_LEGS` or `WEB_RELEASE_LEGS` adds its build and its finalizer check (`release_dry_run.required_jobs`). Two commits are equivalent when their trees differ only by
 what an observatory reconcile may change: the cursor, the two reports and new event files.
 
 A push whose commit would be tagged starts a dry run of that commit, unless the newest dry run of equivalent source is

@@ -99,7 +99,9 @@ DESKTOP_RELEASE_LEGS = {
 }
 
 
-# The web producer is available for manual qualification.
+# The browser SDK, which the same producer run builds with scripts/web_sdk_producer.py.
+# The release reads this row like the desktop rows; sdk_release_matrix.py holds the
+# other copy, and scripts/test_web_sdk_producer.py compares them.
 WEB_RELEASE_LEGS = {
     "web-wasm32": {"enabled": False, "runner": "ubuntu-24.04"},
 }

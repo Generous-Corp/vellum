@@ -78,10 +78,9 @@ EXPECTED_RUNNERS = {
         "VELLUM_MACOS_RUNS_ON_JSON",
         '["macos-15"]',
     ),
-    # Hosted runners only: one selection job, and the build job whose matrix
-    # picks among four literal labels.
+    # Hosted runners only: one selection job, the browser build, and the build
+    # job whose matrix picks among four literal labels.
     "sdk-desktop-release.yml": ("__desktop__", "ubuntu-24.04"),
-    "sdk-web-release.yml": ("__hosted__", "ubuntu-24.04"),
     "sdk-release.yml": ("__mixed__", ""),
     "sdk-mobile-qualification.yml": ("__hosted__", "macos-15"),
     "sdk-linux-arm64.yml": (
@@ -1087,6 +1086,7 @@ INTEL_CONDITIONAL_RUNS_ON = {
         "matrix.platform == 'linux-arm64' && '[\"ubuntu-24.04-arm\"]' || "
         "matrix.platform == 'windows-x64' && '[\"windows-2022\"]' || "
         "matrix.platform == 'windows-arm64' && '[\"windows-11-arm\"]' || "
+        "matrix.platform == 'web-wasm32' && '[\"ubuntu-24.04\"]' || "
         "vars.VELLUM_MACOS_RUNS_ON_JSON || '[\"macos-15\"]') }}",
 }
 
@@ -2954,7 +2954,7 @@ class RunnerPolicyTests(unittest.TestCase):
                 })
                 continue
             if variable == "__desktop__":
-                self.assertEqual(runs_on_lines, [f"runs-on: {fallback}", f"runs-on: {DESKTOP_RUNS_ON}"])
+                self.assertEqual(runs_on_lines, [f"runs-on: {fallback}"] * 2 + [f"runs-on: {DESKTOP_RUNS_ON}"])
                 continue
             for line in runs_on_lines:
                 with self.subTest(workflow=path.name, selector=line):
@@ -5064,7 +5064,7 @@ class NonInteractiveGitTests(unittest.TestCase):
     fails within its own timeout rather than the job's."""
 
     BUILD_WORKFLOWS = ("gpu-macos.yml", "rmlui.yml", "linux.yml", "windows.yml", "android.yml",
-                       "sdk-desktop-release.yml", "sdk-web-release.yml", "web-linux.yml")
+                       "sdk-desktop-release.yml", "web-linux.yml")
     GIT_ENV = (
         '  GIT_TERMINAL_PROMPT: "0"\n',
         "  GIT_ASKPASS: /usr/bin/false\n",
@@ -7366,7 +7366,7 @@ class WebEmsdkPinTests(unittest.TestCase):
                 versions.append(version)
 
         self.assertEqual(len(set(versions)), 1, "locked wasm archives require different Emscripten versions")
-        for name, job in (("gpu-macos.yml", "gpu-macos-arm64"), ("sdk-web-release.yml", "sdk-web-wasm32-release")):
+        for name, job in (("gpu-macos.yml", "gpu-macos-arm64"), ("sdk-desktop-release.yml", "web")):
             with self.subTest(name):
                 step = extract_workflow_step.step_script(
                     (WORKFLOWS / name).read_text(encoding="utf-8"), job, "Install the pinned Emscripten SDK")

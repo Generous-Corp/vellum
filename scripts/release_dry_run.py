@@ -106,6 +106,9 @@ RELEASE_PATHS = (
     "scripts/sdk_target_profile.py",
     "scripts/verify_sdk_artifact.py",
     "scripts/verify_sdk_renderer_platform.sh",
+    "scripts/web_sdk_producer.py",
+    "scripts/fetch_pinned_renderer.py",
+    "scripts/create_browser_provenance.py",
     "tools/mirror/fetch_view_audio_archive.py",
 )
 # The jobs a dry-run tag's own runs must pass before the release tag is made: a
@@ -410,7 +413,7 @@ def stale_validations(desktop: dict | None, finalizer: dict, rows: list[dict], r
         return []
     import sdk_release_matrix as sdk  # noqa: PLC0415
 
-    platforms = {name: platform for platform in sdk.DESKTOP_RELEASE_LEGS
+    platforms = {name: platform for platform in sdk.PRODUCER_LEGS
                  if (name := f"{VALIDATE_JOB}{platform})") in required}
     attempts = [[{"jobs": attempt_jobs({**desktop, "run_attempt": number}, read)}]
                 for number in range(1, desktop["run_attempt"] + 1)]
