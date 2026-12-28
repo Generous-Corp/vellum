@@ -1185,6 +1185,22 @@ class Tests(unittest.TestCase):
         self.assertTrue(any("versioned parity completion" in e for e in errors), errors)
         self.assertTrue(any("parity completion artifact is missing" in e for e in errors), errors)
 
+    def test_mirror_promotion_rejects_parity_lookup_failure(self) -> None:
+        fixture = self.mirror_promotion_fixture()
+        original_run = verifier.subprocess.run
+
+        def fail_parity_lookup(command, *args, **kwargs):
+            if command == [
+                "git", "-C", str(fixture["root"]), "ls-tree", fixture["commit"], "--",
+                verifier.PARITY_COMPLETION_PATH.as_posix()
+            ]:
+                return subprocess.CompletedProcess(command, 2, b"", b"object database failure")
+            return original_run(command, *args, **kwargs)
+
+        with mock.patch.object(verifier.subprocess, "run", side_effect=fail_parity_lookup):
+            errors = self.mirror_release_errors(fixture, fixture["data"])
+        self.assertTrue(any("cannot determine whether parity completion" in e for e in errors), errors)
+
     def test_mirror_promotion_binds_only_the_newest_receipt_by_digest(self) -> None:
         fixture = self.mirror_promotion_fixture()
         data = fixture["data"]
@@ -1290,17 +1306,17 @@ class Tests(unittest.TestCase):
     def test_mirror_promotion_is_only_for_the_listed_tags(self) -> None:
         # v0.1.10 is the Phase 4 promotion and v0.1.11 rides the same parity
         # waiver; v0.1.9 is retired, and anything later must prove parity.
-        # v0.2.0, v0.2.1, v0.2.2, v0.2.3, v0.2.4, v0.2.5, v0.2.6, v0.2.7, v0.2.8, v0.2.9, v0.2.11, v0.2.12, v0.2.13 and v0.2.14 are waived too. The names near them
+        # v0.2.0, v0.2.1, v0.2.2, v0.2.3, v0.2.4, v0.2.5, v0.2.6, v0.2.7, v0.2.8, v0.2.9, v0.2.11, v0.2.12, v0.2.13, v0.2.14 and v0.2.15 are waived too. The names near them
         # are refused, so the set cannot have become a prefix or a pattern.
         self.assertEqual(verifier.MIRROR_PROMOTION_RELEASE_TAGS, {"v0.1.10", "v0.1.11", "v0.2.0", "v0.2.1",
                                                                   "v0.2.2", "v0.2.3", "v0.2.4", "v0.2.5", "v0.2.6",
                                                                   "v0.2.7", "v0.2.8", "v0.2.9", "v0.2.11",
-                                                                  "v0.2.12", "v0.2.13", "v0.2.14"})
+                                                                  "v0.2.12", "v0.2.13", "v0.2.14", "v0.2.15"})
         fixture = self.mirror_promotion_fixture()
         for tag in ("v0.1.10", "v0.1.11", "v0.2.0", "v0.2.1", "v0.2.2", "v0.2.3", "v0.2.4", "v0.2.5", "v0.2.6",
-                    "v0.2.7", "v0.2.8", "v0.2.9", "v0.2.11", "v0.2.12", "v0.2.13", "v0.2.14"):
+                    "v0.2.7", "v0.2.8", "v0.2.9", "v0.2.11", "v0.2.12", "v0.2.13", "v0.2.14", "v0.2.15"):
             self.assertEqual(self.mirror_release_errors(fixture, fixture["data"], release_tag=tag), [], tag)
-        for tag in ("v0.1.9", "v0.1.12", "v0.2.10", "v0.2.15", "v0.2.140", "v0.2.90", "v0.2.00", "v0.2.0.1", "v0.2.14.1", "v0.3.0.0", "v0.2",
+        for tag in ("v0.1.9", "v0.1.12", "v0.2.10", "v0.2.16", "v0.2.150", "v0.2.90", "v0.2.00", "v0.2.0.1", "v0.2.15.1", "v0.3.0.0", "v0.2",
                     "0.2.0", "v0.3.0", "v1.0.0", None):
             errors = self.mirror_release_errors(fixture, fixture["data"], release_tag=tag)
             self.assertTrue(any("is not a mirror-promotion release" in e for e in errors),

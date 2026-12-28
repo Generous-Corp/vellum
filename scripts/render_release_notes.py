@@ -39,7 +39,7 @@ PLATFORMS = (
 ARCHIVE_EXTENSIONS = ("tar.gz", "zip")
 # Releases that ship without a parity record. This file runs on its own in the
 # finalizer, so a test holds the list to verify_authority_expansion.py's.
-NO_PARITY_CLAIM = frozenset({"v0.2.13", "v0.2.14"})
+NO_PARITY_CLAIM = frozenset({"v0.2.13", "v0.2.14", "v0.2.15"})
 # What one release's notes say about its macOS SDK. Exact tags, because a retry
 # must render a published release's notes again without a change.
 MACOS_CHANGES = {
@@ -92,6 +92,7 @@ MACOS_LIMITS = {
         *_MACOS_LIMITS[2:],
     ),
 }
+MACOS_LIMITS["v0.2.15"] = MACOS_LIMITS["v0.2.14"]
 LINUX_LIMITS = (
     "The Linux SDK does not declare a toolchain floor beyond the tested Ubuntu runner. Check the producer's "
     "glibc and libstdc++ requirements before distributing it to another Linux distribution.",
@@ -107,6 +108,25 @@ LINUX_LIMITS = (
     "The SDK contains no color emoji font. Emoji are drawn with a font installed on the system, Noto Color Emoji first. "
     "Without a font that has them, they are missing. On Ubuntu, install `fonts-noto-color-emoji`.",
 )
+_WINDOWS_LIMITS = (
+    "A plug-in editor made with `PluginViewHost` takes mouse, wheel and keyboard input and runs animations, but no "
+    "dropped files. Text from an input method appears once it is committed, without a preview. Frames come from a "
+    "timer, not from the display's refresh. A web view embedded in the editor gets no input.",
+    "The SDK opens no windows of its own. `WindowHost::create()` returns null until your program supplies a host with "
+    "`WindowHost::set_factory()`, `PopupWindow::open()` always returns null, and `SdlWindowHost` is not in the SDK.",
+    "The static libraries use the static release runtime. Build your program with `/MT`; `/MD` and debug builds do not link.",
+    "Your program needs the SDK's DLLs, its ICU data file and fonts beside it. `vellum_copy_windows_runtime` copies them.",
+    "The SDK has no C interface to the app host, packaged Node runtime, design debug runner, service discovery library "
+    "or timeline editor library, and it cannot decode Draco-compressed meshes.",
+    "Drawing was tested with Microsoft's software graphics adapter, not on graphics hardware. Plug-in editors were not "
+    "tested in a DAW.",
+)
+# Each Windows SDK states its limits on its own, because the two were tested differently.
+WINDOWS_LIMITS = {
+    "x64": (*_WINDOWS_LIMITS, "The tests ran on Windows Server 2022, not on Windows 10 or 11."),
+    "arm64": (*_WINDOWS_LIMITS, "The GPU and plug-in editor tests did not run on ARM64. Only the check of the finished package draws there: it "
+              "builds and runs small programs with the installed SDK."),
+}
 PACKAGES = (
     ("vellum-sdk", "Vellum SDK", "the `vellum` CLI and libraries for apps and plug-ins, with Skia and [Dawn](https://dawn.googlesource.com/dawn) for GPU rendering and your own GPU work."),
     ("vellum-gpu-runtime", "GPU runtime", "Dawn with a simple surface and compute API, safe to share across plug-ins in one host. For GPU work without Vellum, such as an audio plug-in that processes on the GPU and has no UI."),
@@ -311,6 +331,11 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
         if platform in sdk_platforms and items:
             sections.append(heading + "\n\n" + "\n".join(f"- {item}" for item in items))
 
+    if contents_required:
+        for architecture, limits in WINDOWS_LIMITS.items():
+            if any(f"vellum-sdk-{tag[1:]}-windows-{architecture}.{ext}" in assets for ext in ARCHIVE_EXTENSIONS):
+                sections.append(f"Known limits on Windows {architecture}:\n\n" + "\n".join(f"- {limit}" for limit in limits))
+
     # gpu-runtime/src/windows_std_exceptions.cpp has the details. Remove this once
     # the Windows Skia and Dawn archives are built with exceptions.
     if any(name.startswith(tuple(f"{prefix}-{tag[1:]}-windows-" for prefix in
@@ -321,6 +346,11 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
             "If you catch it, do not go on using Skia or Dawn: they can hang or give wrong results. "
             "If nobody catches it, the process ends.\n"
             "- A C++ stream set to throw on errors, with `exceptions()`, can end the process instead."
+        )
+    if "Windows" in sdk_platforms:
+        sections.append(
+            "To install the SDK on Windows, download it with `SHA256SUMS` and `install_core.py`, then run "
+            "`python install_core.py unpack --archive ARCHIVE --checksums SHA256SUMS --directory FOLDER`."
         )
 
     if tag in NO_PARITY_CLAIM:
