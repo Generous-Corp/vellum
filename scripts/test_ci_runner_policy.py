@@ -1915,6 +1915,15 @@ MUST_NOT_BE_RED = {
 }
 
 
+def trigger_names(on: object) -> set[str] | None:
+    """The exact event names of an `on` value: one name, a list of names or a
+    mapping by name. None for any other shape."""
+    names = [on] if isinstance(on, str) else on
+    if not isinstance(names, (list, dict)) or not names or not all(isinstance(name, str) for name in names):
+        return None
+    return set(names)
+
+
 def must_not_be_red_problems(files: dict[str, str], *, allow_pyyaml: bool = True) -> list[str]:
     """Why a name in MUST_NOT_BE_RED is not the check of exactly its one pull request job."""
     problems = []
@@ -1939,7 +1948,10 @@ def must_not_be_red_problems(files: dict[str, str], *, allow_pyyaml: bool = True
                     problems.append(f"{file}: job {key} reports {name}, not {check}")
                 # A matrix changes the name GitHub reports, and a called workflow adds its own.
                 problems += [f"{file}: job {key} has {field}" for field in ("strategy", "uses") if field in job]
-                if "pull_request" not in doc.get("on", doc.get("true")):
+                events = trigger_names(doc.get("on", doc.get("true")))
+                if events is None:
+                    problems.append(f"{file}: triggers are unreadable")
+                elif "pull_request" not in events:
                     problems.append(f"{file}: does not run on pull requests")
     return problems + [f"no job reports {check}" for check in MUST_NOT_BE_RED if check not in found]
 
@@ -1961,6 +1973,28 @@ class MustNotBeRedTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("ruby"), "ruby is not installed")
     def test_each_name_is_checked_without_pyyaml_too(self) -> None:
         self.assertEqual(must_not_be_red_problems(workflow_texts(), allow_pyyaml=False), [])
+
+    def test_every_trigger_form_is_read_as_exact_event_names(self) -> None:
+        files = workflow_texts()
+        for on, problem in (
+            ("pull_request", None),
+            ("[push, pull_request]", None),
+            ("{pull_request: {branches: [main]}, push: null}", None),
+            ("pull_request_target", "does not run on pull requests"),
+            ("[pull_request_target, push]", "does not run on pull requests"),
+            ("{pull_request_target: null}", "does not run on pull requests"),
+            ("null", "triggers are unreadable"),
+            ("7", "triggers are unreadable"),
+            ("[]", "triggers are unreadable"),
+            ("[{pull_request: null}]", "triggers are unreadable"),
+        ):
+            job = f"on: {on}\njobs:\n  ios-simulator:\n    runs-on: macos-15\n"
+            for allow_pyyaml in (True, False) if shutil.which("ruby") else (True,):
+                with self.subTest(on, allow_pyyaml=allow_pyyaml):
+                    self.assertEqual(
+                        must_not_be_red_problems({"ios.yml": job, "web-view-linux.yml": files["web-view-linux.yml"]},
+                                                 allow_pyyaml=allow_pyyaml),
+                        [f"ios.yml: {problem}"] if problem else [])
 
     def test_a_name_that_no_longer_means_its_job_is_refused(self) -> None:
         files = workflow_texts()
