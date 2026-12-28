@@ -8,6 +8,7 @@ way, so a lookup that depends on the by-tag endpoint fails here.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import io
 import tarfile
@@ -467,9 +468,10 @@ class ReleaseNotesTest(unittest.TestCase):
         return {*release_matrix.asset_rows(Path("/unused"), version, platforms), "release-assets-verification.json"}
 
     def test_the_published_page_of_v0_2_14_renders_again_without_a_change(self) -> None:
-        # The release as GitHub's API returns it, with the page's exact text.
-        published = json.loads((ROOT / "scripts/fixtures/release-v0.2.14.json").read_text(encoding="utf-8"))
-        self.assertEqual(self.render_fixture(published["tag_name"], self.release_assets("0.2.14")), published["body"])
+        # SHA-256 of the body GitHub's API returns for https://github.com/Generous-Corp/vellum/releases/tag/v0.2.14.
+        published = "aebfcb6f7b425c1c4f5de7e76e5bb9308e68c994e6f5be28469e2564ebe5b82c"
+        page = self.render_fixture("v0.2.14", self.release_assets("0.2.14"))
+        self.assertEqual(hashlib.sha256(page.encode()).hexdigest(), published, page)
 
     def test_a_cell_holds_only_the_link_named_after_its_file(self) -> None:
         notes = self.render_fixture("v0.2.15", self.release_assets("0.2.15", ("windows-x64", "windows-arm64")))
