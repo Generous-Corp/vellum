@@ -70,7 +70,7 @@ DESKTOP_RELEASE_LEGS = {
 # waits for and binds that run the same way. It holds no native library, mirror,
 # installer or view-audio archive, so verify_web_sdk checks it instead of verify_sdk.
 WEB_RELEASE_LEGS = {
-    "web-wasm32": {"enabled": False, "runner": "ubuntu-24.04"},
+    "web-wasm32": {"enabled": True, "runner": "ubuntu-24.04"},
 }
 # Every leg whose SDK comes from the desktop producer's run.
 PRODUCER_LEGS = {**DESKTOP_RELEASE_LEGS, **WEB_RELEASE_LEGS}

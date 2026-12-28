@@ -207,7 +207,9 @@ class Selection(unittest.TestCase):
 
     def test_a_tagged_table_must_name_every_leg_this_workflow_enables(self) -> None:
         with_all = {name: {**row, "enabled": name == "windows-arm64"} for name, row in release.DESKTOP_RELEASE_LEGS.items()}
-        with mock.patch.object(release, "DESKTOP_RELEASE_LEGS", with_all):
+        web_off = {name: {**row, "enabled": False} for name, row in release.WEB_RELEASE_LEGS.items()}
+        with mock.patch.object(release, "DESKTOP_RELEASE_LEGS", with_all), \
+                mock.patch.object(release, "WEB_RELEASE_LEGS", web_off):
             table = {name: {**row, "enabled": False} for name, row in with_all.items()}
             self.assertEqual(release.desktop_legs_from_table(f"DESKTOP_RELEASE_LEGS = {table}\n"), [])
             del table["linux-x64"]  # Not enabled here either, so the source may predate it.
@@ -678,7 +680,9 @@ class RendererBinding(FakeApi):
 class ProducerHelper(unittest.TestCase):
     def test_a_tag_builds_the_enabled_legs_and_a_manual_run_the_named_one(self) -> None:
         table = {"linux-x64": {"enabled": True, "runner": "a"}, "windows-x64": {"enabled": False, "runner": "b"}}
-        with mock.patch.object(producer, "DESKTOP_RELEASE_LEGS", table):
+        web_off = {"web-wasm32": {"enabled": False, "runner": "a"}}
+        with mock.patch.object(producer, "DESKTOP_RELEASE_LEGS", table), \
+                mock.patch.object(producer, "WEB_RELEASE_LEGS", web_off):
             self.assertEqual(producer.select("push", ""), ["linux-x64"])
             self.assertEqual(producer.select("workflow_dispatch", "windows-x64"), ["windows-x64"])
             self.assertEqual(producer.select("workflow_dispatch", "web-wasm32"), ["web-wasm32"])

@@ -103,7 +103,7 @@ DESKTOP_RELEASE_LEGS = {
 # The release reads this row like the desktop rows; sdk_release_matrix.py holds the
 # other copy, and scripts/test_web_sdk_producer.py compares them.
 WEB_RELEASE_LEGS = {
-    "web-wasm32": {"enabled": False, "runner": "ubuntu-24.04"},
+    "web-wasm32": {"enabled": True, "runner": "ubuntu-24.04"},
 }
 
 

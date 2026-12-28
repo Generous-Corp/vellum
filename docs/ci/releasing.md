@@ -43,8 +43,8 @@ their exported targets files to match.
 The Linux and Windows SDKs come from a second workflow,
 `sdk-desktop-release.yml`, that the same tag push starts.
 `DESKTOP_RELEASE_LEGS` in `scripts/sdk_target_profile.py` lists the four legs
-(`linux-x64`, `linux-arm64`, `windows-x64`, `windows-arm64`). All four are
-disabled today, so a release carries none of them. `sdk-release.yml` reads that
+(`linux-x64`, `linux-arm64`, `windows-x64`, `windows-arm64`). A release carries
+the ones whose row is enabled. `sdk-release.yml` reads that
 table at the tagged commit. For each enabled leg it waits up to three hours for
 the producer run, holds that run and its job to the tag, the commit and the
 runner, then validates the SDK on the same kind of runner. A leg that is
@@ -54,7 +54,7 @@ row that says so. These legs publish the SDK archive and its two verification
 records, without the gpu-runtime and RmlUi archives.
 
 The same workflow builds the browser SDK, `web-wasm32`, whose row is in
-`WEB_RELEASE_LEGS` and is disabled too. The release treats its run, job and
+`WEB_RELEASE_LEGS`. The release treats its run, job and
 artifact the same way. It has no native library to install, so the release
 reads the archive and the producer's browser run instead, and publishes one
 verification record.
