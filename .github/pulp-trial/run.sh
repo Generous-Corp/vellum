@@ -9,7 +9,7 @@ cd pulp
 git checkout -q fba709fa6308924fc58069adaea73775d733974a
 git apply --index "$here/recipe.patch"
 # This trial measures the floor itself, so the recipe's own ceiling must not stop it first.
-sed -i 's/^GLIBC_MAX = .*/GLIBC_MAX = (2, 39)/' tools/scripts/check_linux_sdk_elf.py
+sed -i 's/62: (2, 35)/62: (2, 39)/' tools/scripts/check_linux_sdk_elf.py; grep -q '62: (2, 39)' tools/scripts/check_linux_sdk_elf.py
 git -c user.name=trial -c user.email=trial@invalid commit -qam trial
 python3 tools/ci/install_linux_build_deps.py --profile native-webview
 ./setup.sh --ci --deps-only > ../setup.log 2>&1 || { tail -80 ../setup.log; exit 1; }

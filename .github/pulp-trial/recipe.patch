@@ -379,7 +379,7 @@ index 40f890e019..5210ded58c 100644
      `${CMAKE_SOURCE_DIR}/`, `${PROJECT_SOURCE_DIR}/` and the other source-dir
      variables (scripts it `execute_process`es, data it `file(READ)`s,
 diff --git a/docs/guides/release-pipeline.md b/docs/guides/release-pipeline.md
-index 3df642107e..f827f70520 100644
+index 3df642107e..0f0aba7433 100644
 --- a/docs/guides/release-pipeline.md
 +++ b/docs/guides/release-pipeline.md
 @@ -339,7 +339,6 @@ including the Intel `darwin-x64` CLI+SDK pair, which is now a REQUIRED leg
@@ -390,7 +390,7 @@ index 3df642107e..f827f70520 100644
  | `pulp-darwin-x64.tar.gz` | Intel (x86_64) CLI tarball — cross-compiled on Apple Silicon |
  | `pulp-linux-arm64.tar.gz` | " |
  | `pulp-linux-x64.tar.gz` | " |
-@@ -353,6 +352,21 @@ including the Intel `darwin-x64` CLI+SDK pair, which is now a REQUIRED leg
+@@ -353,6 +352,22 @@ including the Intel `darwin-x64` CLI+SDK pair, which is now a REQUIRED leg
  | `pulp-sdk-windows-x64.tar.gz` | " |
  | `SHA256SUMS` | SHA-256 manifest for every user-facing release asset above; `pulp upgrade` and `pulp sdk install` fetch it and refuse to extract an archive whose digest differs (see `checksum_manifest_floor` in `release_product_matrix.json`) |
  
@@ -402,7 +402,8 @@ index 3df642107e..f827f70520 100644
 +
 +Both Linux SDK legs can use the recipe when their source matrix and lock opt
 +in. They currently ship Pulp UI. In Vellum mode the Linux recipe checks ELF
-+loader paths, SONAME entries and the glibc 2.34 ceiling. It links and runs a
++loader paths, SONAME entries and the glibc limit: 2.35 for x64, 2.39 for ARM64,
++the versions the legs build with. It links and runs a
 +headless consumer from the extracted SDK archive. The
 +[Linux trial script](../../tools/scripts/trial_linux_vellum_sdk.sh) runs these
 +steps from a clean checkout with the release toolchain installed. Native
@@ -413,7 +414,7 @@ index 3df642107e..f827f70520 100644
  
  The platform token is part of the public filename and is deliberately stable:
 diff --git a/docs/guides/vellum-release-cutover-checklist.md b/docs/guides/vellum-release-cutover-checklist.md
-index 41798efc09..1b19fbe11a 100644
+index 41798efc09..a68bd98445 100644
 --- a/docs/guides/vellum-release-cutover-checklist.md
 +++ b/docs/guides/vellum-release-cutover-checklist.md
 @@ -10,14 +10,11 @@ steps.
@@ -436,7 +437,7 @@ index 41798efc09..1b19fbe11a 100644
  - [ ] **Make the SDK configure, install, and staging checks agree.** Linux
    uses a separate `build-sdk/` configure with WebView enabled. Windows
    installs from the CLI's `build/` tree and its archive step still requires
-@@ -75,27 +72,22 @@ steps.
+@@ -75,27 +72,24 @@ steps.
  
  ## Linux x64 and arm64
  
@@ -454,11 +455,13 @@ index 41798efc09..1b19fbe11a 100644
 -  belong upstream.
 +- [ ] **Check the ELF dependency chain and loader paths.** The Vellum SDK
 +  recipe checks each staged ELF for its architecture, direct dependencies,
-+  SONAME entries, relocatable loader paths, and glibc 2.34 ceiling. It repeats
++  SONAME entries, relocatable loader paths, and glibc limit. It repeats
 +  the checks after extraction and links a headless consumer against the
 +  relocated SDK. Fixtures cover a missing shared object and a removed SONAME
 +  link. Run the [hosted trial](../../tools/scripts/trial_linux_vellum_sdk.sh)
 +  on both architectures to confirm the observed dependency inventory.
++  Vellum v0.2.14 for x64 needs glibc 2.38. The x64 leg builds with 2.35, so
++  the check refuses it there until one of the two changes.
 +  Keep the verified upstream tree byte-for-byte. A CLI that needs Vellum
 +  shared libraries will need its own closure beside its executables.
  - [ ] **Run a clean-machine smoke on both architectures.** Check the CLI
@@ -477,7 +480,7 @@ index 41798efc09..1b19fbe11a 100644
  
  ## Archive verification and release rehearsal
  
-@@ -108,7 +100,9 @@ steps.
+@@ -108,7 +102,9 @@ steps.
    CLI member set exactly and checks required SDK members. Add only files
    that the corresponding product actually ships. Use the pinned staging
    and installed-consumer checks to cover links, loader behavior, and the
@@ -533,10 +536,10 @@ index 4c5f0240b8..3426a38c00 100644
      # group-writable umask does not make provenance refuse an honest copy.
 diff --git a/tools/scripts/check_linux_sdk_elf.py b/tools/scripts/check_linux_sdk_elf.py
 new file mode 100644
-index 0000000000..1f3bd6f4c7
+index 0000000000..9fbaeeba84
 --- /dev/null
 +++ b/tools/scripts/check_linux_sdk_elf.py
-@@ -0,0 +1,136 @@
+@@ -0,0 +1,138 @@
 +#!/usr/bin/env python3
 +"""Check Linux SDK ELF architecture, direct dependencies and glibc requirements."""
 +
@@ -549,7 +552,9 @@ index 0000000000..1f3bd6f4c7
 +import subprocess
 +
 +MACHINES = {"linux-x64": 62, "linux-arm64": 183}
-+GLIBC_MAX = (2, 34)
++# The glibc of the system each release leg builds on: linux-x64 in an
++# ubuntu:22.04 container, linux-arm64 on Ubuntu 24.04.
++GLIBC_MAX = {62: (2, 35), 183: (2, 39)}
 +INTERPRETERS = {62: "/lib64/ld-linux-x86-64.so.2", 183: "/lib/ld-linux-aarch64.so.1"}
 +SYSTEM_LIBRARIES = frozenset("""
 +ld-linux-aarch64.so.1 ld-linux-x86-64.so.2
@@ -600,8 +605,8 @@ index 0000000000..1f3bd6f4c7
 +    versions = report.partition("Version needs section")[2]
 +    for version in re.findall(r"Name: GLIBC_(\S+)", versions):
 +        if (not re.fullmatch(r"\d+(?:\.\d+)+", version)
-+                or tuple(map(int, version.split("."))) > GLIBC_MAX):
-+            raise ValueError(f"{path}: GLIBC_{version} exceeds the 2.34 floor")
++                or tuple(map(int, version.split("."))) > GLIBC_MAX[machine]):
++            raise ValueError(f"{path}: GLIBC_{version} exceeds the {'.'.join(map(str, GLIBC_MAX[machine]))} limit")
 +
 +    for soname in tags.get("SONAME", []):
 +        link = path.with_name(soname)
@@ -970,10 +975,10 @@ index e6efc08625..a3c6d36c35 100644
  class RunnerUiMode(unittest.TestCase):
 diff --git a/tools/scripts/test_release_vellum_sdk.py b/tools/scripts/test_release_vellum_sdk.py
 new file mode 100644
-index 0000000000..c7f62ca01f
+index 0000000000..5340f0ae80
 --- /dev/null
 +++ b/tools/scripts/test_release_vellum_sdk.py
-@@ -0,0 +1,176 @@
+@@ -0,0 +1,185 @@
 +#!/usr/bin/env python3
 +"""Exercise the release recipe and ELF checks without a Linux toolchain."""
 +
@@ -1138,14 +1143,23 @@ index 0000000000..c7f62ca01f
 +                check(prefix, "linux-arm64", self.consumer)
 +
 +    def test_newer_glibc_and_absolute_runpath_fail(self):
-+        prefix = self.packed_sdk("linux-x64")
-+        for old, new, error in (
-+            ("GLIBC_2.34", "GLIBC_2.35", "GLIBC_2.35 exceeds"),
-+            ("$ORIGIN/pulp-sdk/lib", "/tmp/pulp-sdk/lib", "non-relocatable RUNPATH"),
++        for platform, allowed, newer in (
++            ("linux-x64", "GLIBC_2.35", "GLIBC_2.36"), ("linux-arm64", "GLIBC_2.39", "GLIBC_2.40"),
 +        ):
-+            with patch("check_linux_sdk_elf.metadata", side_effect=lambda p: self.report(p).replace(old, new)):
-+                with self.assertRaisesRegex(ValueError, error):
-+                    check(prefix, "linux-x64", self.consumer)
++            prefix = self.packed_sdk(platform)
++            for old, new, error in (
++                ("GLIBC_2.34", allowed, None),
++                ("GLIBC_2.34", newer, f"{newer} exceeds"),
++                ("$ORIGIN/pulp-sdk/lib", "/tmp/pulp-sdk/lib", "non-relocatable RUNPATH"),
++            ):
++                with self.subTest(platform=platform, new=new), patch(
++                    "check_linux_sdk_elf.metadata", side_effect=lambda p: self.report(p).replace(old, new)
++                ):
++                    if error is None:
++                        check(prefix, platform, self.consumer)
++                        continue
++                    with self.assertRaisesRegex(ValueError, error):
++                        check(prefix, platform, self.consumer)
 +
 +
 +if __name__ == "__main__":
@@ -1197,10 +1211,10 @@ index 0000000000..bc9927a13d
 +bash "$recipe" smoke "$platform" "$work" "$work/relocated/pulp-sdk"
 diff --git a/tools/scripts/vellum-release-consumer/CMakeLists.txt b/tools/scripts/vellum-release-consumer/CMakeLists.txt
 new file mode 100644
-index 0000000000..ea477dfc2d
+index 0000000000..41a2231dbf
 --- /dev/null
 +++ b/tools/scripts/vellum-release-consumer/CMakeLists.txt
-@@ -0,0 +1,24 @@
+@@ -0,0 +1,25 @@
 +cmake_minimum_required(VERSION 3.24)
 +project(vellum_release_consumer LANGUAGES CXX)
 +
@@ -1216,6 +1230,7 @@ index 0000000000..ea477dfc2d
 +
 +if(PULP_SMOKE_LINK)
 +    file(RELATIVE_PATH vellum_lib "${PULP_SMOKE_PREFIX}/.." "${sdk}/lib")
++    file(RELATIVE_PATH mirror_lib "${PULP_SMOKE_PREFIX}/.." "${sdk}/mirror/lib")
 +    file(RELATIVE_PATH pulp_lib "${PULP_SMOKE_PREFIX}/.." "${PULP_SMOKE_PREFIX}/lib")
 +    add_executable(vellum-consumer main.cpp)
 +    target_link_libraries(vellum-consumer PRIVATE Pulp::view Pulp::vellum-scripted)
@@ -1223,7 +1238,7 @@ index 0000000000..ea477dfc2d
 +    set_target_properties(vellum-consumer PROPERTIES
 +        RUNTIME_OUTPUT_DIRECTORY "${PULP_SMOKE_PREFIX}/.."
 +        BUILD_WITH_INSTALL_RPATH TRUE
-+        INSTALL_RPATH "\$ORIGIN/${pulp_lib};\$ORIGIN/${vellum_lib}")
++        INSTALL_RPATH "\$ORIGIN/${pulp_lib};\$ORIGIN/${vellum_lib};\$ORIGIN/${mirror_lib}")
 +endif()
 diff --git a/tools/scripts/vellum-release-consumer/main.cpp b/tools/scripts/vellum-release-consumer/main.cpp
 new file mode 100644

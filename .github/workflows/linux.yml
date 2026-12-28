@@ -19,7 +19,6 @@ jobs:
         include:
           - {name: x64 on Ubuntu 24.04, os: ubuntu-24.04, platform: linux-x64, container: ""}
           - {name: ARM64 on Ubuntu 24.04, os: ubuntu-24.04-arm, platform: linux-arm64, container: ""}
-          - {name: x64 in the Ubuntu 22.04 container, os: ubuntu-24.04, platform: linux-x64, container: "ubuntu:22.04"}
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.container }}
     timeout-minutes: 150
