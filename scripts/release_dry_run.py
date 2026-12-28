@@ -505,8 +505,7 @@ def judge(tag: str, runs: list[dict], required: dict[str, tuple[str, ...]],
         return "failed", f"{tag}: " + "; ".join(failed)
     mixed = f"{tag}: its runs do not each name the same commit and signed tag object ({objects})"
     # An unfinished run may not name its object yet, but what the runs name already must agree.
-    if (len({run["head_sha"] for run in runs}) != 1 or len({name for row in objects for name in row}) > 1
-            or any(len(row) > 1 for row in objects)):
+    if len({run["head_sha"] for run in runs}) != 1 or len({name for row in objects for name in row}) > 1:
         return "unclear", mixed
     if waiting:
         # A run is repeated because it did not pass, so a repeated one is not just unfinished.
