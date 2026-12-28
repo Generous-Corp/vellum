@@ -4,9 +4,11 @@
 
 #include "framework_test.hpp"
 
+#include <vellum/canvas/recording_canvas.hpp>
 #include <vellum/view/ui_components.hpp>
 #include <vellum/view/view.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <utility>
@@ -113,6 +115,52 @@ FRAMEWORK_TEST(the_repaint_rect_keeps_its_margin) {
     view.set_scale(2);
     const Rect dirty = view.map_rect_through_own_transform({10, 10, 20, 20});
     CHECK(dirty.x == 19 && dirty.y == 19 && dirty.width == 42 && dirty.height == 42);
+}
+
+FRAMEWORK_TEST(plain_captured_opacity_layers_use_the_snapped_paint_rectangle) {
+    View view;
+    view.set_bounds({10.625f, 20.25f, 100, 50});
+    view.set_opacity(0.5f);
+    view.set_captured_box_paint_rect(10.5f, 20.0f, 110.5f, 70.0f, 2.0f);
+
+    vellum::canvas::RecordingCanvas canvas;
+    view.paint_all(canvas);
+
+    const auto layer =
+        std::find_if(canvas.commands().begin(), canvas.commands().end(), [](const auto& command) {
+            return command.type == vellum::canvas::DrawCommand::Type::save_layer;
+        });
+    CHECK(layer != canvas.commands().end());
+    if (layer == canvas.commands().end()) return;
+    CHECK(layer->f[0] == -0.125f);
+    CHECK(layer->f[1] == -0.25f);
+    CHECK(layer->f[2] == 100.0f);
+    CHECK(layer->f[3] == 50.0f);
+    CHECK(layer->f[4] == 0.5f);
+}
+
+FRAMEWORK_TEST(captured_mask_layers_keep_the_logical_rectangle) {
+    View view;
+    view.set_bounds({10.625f, 20.25f, 100, 50});
+    view.set_opacity(0.5f);
+    view.set_captured_box_paint_rect(10.5f, 20.0f, 110.5f, 70.0f, 2.0f);
+    view.set_mask_image("linear-gradient(to bottom, black, transparent)");
+    view.set_mask_size("100% 100%");
+
+    vellum::canvas::RecordingCanvas canvas;
+    view.paint_all(canvas);
+
+    const auto layer =
+        std::find_if(canvas.commands().begin(), canvas.commands().end(), [](const auto& command) {
+            return command.type == vellum::canvas::DrawCommand::Type::save_layer_mask;
+        });
+    CHECK(layer != canvas.commands().end());
+    if (layer == canvas.commands().end()) return;
+    CHECK(layer->f[0] == 0.0f);
+    CHECK(layer->f[1] == 0.0f);
+    CHECK(layer->f[2] == 100.0f);
+    CHECK(layer->f[3] == 50.0f);
+    CHECK(layer->f[4] == 0.5f);
 }
 
 }  // namespace

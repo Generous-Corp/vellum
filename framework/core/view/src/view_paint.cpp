@@ -511,8 +511,15 @@ View::EffectLayerState View::push_effect_layers(canvas::Canvas& canvas) {
     const float pad_t = blur_pad + shadow_pad.top;
     const float pad_r = blur_pad + shadow_pad.right;
     const float pad_b = blur_pad + shadow_pad.bottom;
-    const float layer_w = bounds_.width + pad_l + pad_r;
-    const float layer_h = bounds_.height + pad_t + pad_b;
+    // The captured paint edge can fall outside the fractional layout bounds.
+    // Use it for plain opacity so the layer includes ink on that edge.
+    const bool captured_opacity_layer =
+        has_captured_box_paint_rect() && opacity_ < 1.0f && !needs_backdrop_layer &&
+        !needs_mask_layer && !needs_blend_layer && filter_blur_ <= 0.0f && filter_chain_.empty() &&
+        !(effect_ && effect_->needs_layer());
+    const Rect layer_paint = captured_opacity_layer ? self_paint_bounds() : local_bounds();
+    const float layer_w = layer_paint.width + pad_l + pad_r;
+    const float layer_h = layer_paint.height + pad_t + pad_b;
 
     // How many layers we pushed, so we pop exactly that many below. Only an
     // effect can push more than one (EffectChain pushes one per child); every
@@ -604,7 +611,7 @@ View::EffectLayerState View::push_effect_layers(canvas::Canvas& canvas) {
             // clipped its outset shadows the same way; blend is only where it
             // was noticed, because it is the one layer whose visual signature
             // makes a missing halo obvious.
-            canvas.save_layer(-pad_l, -pad_t, layer_w, layer_h,
+            canvas.save_layer(layer_paint.x - pad_l, layer_paint.y - pad_t, layer_w, layer_h,
                               opacity_, filter_blur_);
         }
         // Every branch above except the effect chain and the filter branch
