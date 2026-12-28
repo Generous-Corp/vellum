@@ -1379,9 +1379,11 @@ jobs:
             test "$first_sdk_sum" = "$second_sdk_sum"
             if [ "$sidecar_present" = true ]; then
               test -f "$second/$sidecar"
-              first_sidecar_sum="$(shasum -a 256 "$first/$sidecar" | awk '{print $1}')"
-              second_sidecar_sum="$(shasum -a 256 "$second/$sidecar" | awk '{print $1}')"
-              test "$first_sidecar_sum" = "$second_sidecar_sum"
+              if ! python3 -I scripts/compare_sdk_archives.py "$first/$sidecar" "$second/$sidecar" \
+                > "$RUNNER_TEMP/provider-dsym-difference.txt" 2>&1; then
+                cat "$RUNNER_TEMP/provider-dsym-difference.txt"
+                exit 1
+              fi
             fi
           fi
           (cd scripts && shasum -a 256 -c INSTALLER_SHA256SUMS)
@@ -1418,6 +1420,7 @@ jobs:
             ${{ runner.temp }}/sdk-first/*-provider.dSYM.zip
             ${{ runner.temp }}/sdk-second/*.tar.gz
             ${{ runner.temp }}/sdk-second/*-provider.dSYM.zip
+            ${{ runner.temp }}/provider-dsym-difference.txt
           if-no-files-found: ignore
           retention-days: 7
 
@@ -2819,6 +2822,11 @@ jobs:
           test -s "$second/$sidecar"
           python3 -I scripts/compare_sdk_archives.py "$input/$archive" "$second/$archive"
           cmp "$input/SHA256SUMS" "$second/SHA256SUMS"
+          if ! python3 -I scripts/compare_sdk_archives.py "$input/$sidecar" "$second/$sidecar" \
+            > "$RUNNER_TEMP/provider-dsym-difference.txt" 2>&1; then
+            cat "$RUNNER_TEMP/provider-dsym-difference.txt"
+            exit 1
+          fi
           (cd scripts && shasum -a 256 -c INSTALLER_SHA256SUMS)
           cp scripts/install.sh scripts/install_core.py "$input/"
           (
@@ -2844,6 +2852,18 @@ jobs:
             --workflow .github/workflows/gpu-macos.yml --job gpu-macos-arm64 \
             --step "Build matching universal application payload" --output "$RUNNER_TEMP/universal-leg.sh"
           bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/universal-leg.sh"
+
+      - name: Keep both Intel provider dSYMs when they differ
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: vellum-sdk-intel-dsym-mismatch-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/sdk-intel/*-provider.dSYM.zip
+            ${{ runner.temp }}/sdk-intel-second/*-provider.dSYM.zip
+            ${{ runner.temp }}/provider-dsym-difference.txt
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Build Intel and universal companion archives
         env:

@@ -11,6 +11,7 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+import zipfile
 
 HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("compare_sdk_archives", HERE / "compare_sdk_archives.py")
@@ -124,6 +125,33 @@ class CompareSdkArchivesTest(unittest.TestCase):
         found = compare.differences(self.first, self.second)
         self.assertTrue(any(line.startswith("cannot read both archives") for line in found), found)
         self.assertEqual(compare.main(["x", str(self.first), str(self.second)]), 1)
+
+    def test_provider_zip_names_member_and_macho_offset(self) -> None:
+        first = self.root / "first.dSYM.zip"
+        second = self.root / "second.dSYM.zip"
+        header = b"\xcf\xfa\xed\xfe" + b"\0" * 28
+        with zipfile.ZipFile(first, "w") as archive:
+            archive.writestr("bundle/Contents/Resources/DWARF/provider", header + b"one")
+        with zipfile.ZipFile(second, "w") as archive:
+            archive.writestr("bundle/Contents/Resources/DWARF/provider", header + b"two")
+        found = compare.differences(first, second)
+        self.assertEqual(len(found), 1)
+        self.assertIn("bundle/Contents/Resources/DWARF/provider", found[0])
+        self.assertIn("offset 32", found[0])
+        self.assertIn("first 24:", found[0])
+        self.assertIn("second 24:", found[0])
+
+    def test_provider_zip_rejects_symlink(self) -> None:
+        first = self.root / "first.dSYM.zip"
+        second = self.root / "second.dSYM.zip"
+        with zipfile.ZipFile(first, "w") as archive:
+            info = zipfile.ZipInfo("bundle/link")
+            info.external_attr = 0o120777 << 16
+            archive.writestr(info, b"target")
+        with zipfile.ZipFile(second, "w") as archive:
+            archive.writestr("bundle/file", b"ok")
+        found = compare.differences(first, second)
+        self.assertTrue(found[0].startswith("cannot read both provider dSYM ZIPs: ZIP contains symlink"))
 
 if __name__ == "__main__":
     unittest.main()

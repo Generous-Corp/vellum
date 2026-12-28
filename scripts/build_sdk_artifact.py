@@ -102,7 +102,7 @@ MIRROR_REQUIRED_TARGETS = ("MirrorView_core",)
 UI_PAYLOAD_ENTRIES = (
     "LICENSE.md", "README.md", "package.json", "package-lock.json", "scripts", "src", "test",
 )
-def run(arguments: list[str], *, cwd: Path | None = None) -> None:
+def run(arguments: list[str], *, cwd: Path | None = None) -> str:
     completed = subprocess.run(
         arguments,
         cwd=cwd,
@@ -116,6 +116,7 @@ def run(arguments: list[str], *, cwd: Path | None = None) -> None:
             f"command failed ({completed.returncode}): {' '.join(arguments)}\n"
             f"{completed.stdout}"
         )
+    return completed.stdout
 
 
 def run_output(arguments: list[str], *, cwd: Path | None = None) -> str:
@@ -690,34 +691,51 @@ def emit_provider_dsym(install_tree: Path, output_dir: Path, version: str, targe
         raise ArtifactError(f"expected one installed provider for dSYM, found {len(providers)}")
     archive_name = f"vellum-sdk-{version}-{target}-provider.dSYM.zip"
     staging = Path(tempfile.mkdtemp(prefix=f".{archive_name}.", dir=output_dir))
-    temporary = staging / archive_name.removesuffix(".zip")
+    first_bundle = staging / "first" / archive_name.removesuffix(".zip")
+    second_bundle = staging / "second" / archive_name.removesuffix(".zip")
     archive = staging / archive_name
     partial = staging / f"{archive_name}.tmp"
     try:
-        # dsymutil can emit debug sections in worker-completion order. The
-        # provider sidecar is compared byte-for-byte between builds, so keep
-        # its producer single-threaded as well as its ZIP writer deterministic.
-        run([dsymutil, "--num-threads=1", str(providers[0]), "-o", str(temporary)])
-        dwarf = temporary / "Contents" / "Resources" / "DWARF" / providers[0].name
-        if not dwarf.is_file() or dwarf.stat().st_size == 0:
-            raise ArtifactError("dsymutil produced no usable DWARF for the provider")
-        # dsymutil also leaves its relocation map, which only dsymutil reads
-        # back. The release checks admit the DWARF and Info.plist alone.
-        relocations = temporary / "Contents" / "Resources" / "Relocations"
-        if relocations.is_dir():
-            shutil.rmtree(relocations)
-        # dsymutil needs the original debug-map paths while it resolves object
-        # files, but the resulting DWARF is part of the reproducible sidecar.
-        # Normalize them in every file before validation and archiving.
-        for path in sorted(temporary.rglob("*")):
-            if path.is_file() and not path.is_symlink():
-                canonicalize_macho_temp_root(path)
+        def generate(bundle: Path) -> None:
+            # Run twice from the same installed provider. This catches an
+            # unrepeatable dsymutil before the SDK's second full build starts.
+            output = run([dsymutil, "--num-threads=1", str(providers[0]), "-o", str(bundle)])
+            if output and re.search(r"\bwarning\b", output, re.IGNORECASE):
+                raise ArtifactError(f"dsymutil emitted a warning; refusing provider dSYM:\n{output}")
+            dwarf = bundle / "Contents" / "Resources" / "DWARF" / providers[0].name
+            if not dwarf.is_file() or dwarf.stat().st_size == 0:
+                raise ArtifactError("dsymutil produced no usable DWARF for the provider")
+            relocations = bundle / "Contents" / "Resources" / "Relocations"
+            if relocations.is_dir():
+                shutil.rmtree(relocations)
+            for path in sorted(bundle.rglob("*")):
+                if path.is_file() and not path.is_symlink():
+                    canonicalize_macho_temp_root(path)
+            from sdk_release_matrix import validate_provider_dwarf
+            try:
+                validate_provider_dwarf(providers[0], dwarf, output=run_output)
+            except ValueError as error:
+                raise ArtifactError(str(error)) from error
 
-        from sdk_release_matrix import validate_provider_dwarf
-        try:
-            validate_provider_dwarf(providers[0], dwarf, output=run_output)
-        except ValueError as error:
-            raise ArtifactError(str(error)) from error
+        generate(first_bundle)
+        generate(second_bundle)
+        first_files = {path.relative_to(first_bundle).as_posix(): path
+                       for path in first_bundle.rglob("*") if path.is_file()}
+        second_files = {path.relative_to(second_bundle).as_posix(): path
+                        for path in second_bundle.rglob("*") if path.is_file()}
+        if set(first_files) != set(second_files):
+            raise ArtifactError(
+                "dsymutil produced non-repeatable provider dSYM: member sets differ "
+                f"({sorted(set(first_files) ^ set(second_files))})"
+            )
+        for name in sorted(first_files):
+            if first_files[name].read_bytes() != second_files[name].read_bytes():
+                raise ArtifactError(
+                    "dsymutil produced non-repeatable provider dSYM: "
+                    f"canonical member differs: {name}"
+                )
+        temporary = staging / archive_name.removesuffix(".zip")
+        shutil.copytree(first_bundle, temporary)
 
         with zipfile.ZipFile(partial, "w") as bundle:
             for path in sorted((temporary, *temporary.rglob("*")), key=lambda item: item.as_posix()):

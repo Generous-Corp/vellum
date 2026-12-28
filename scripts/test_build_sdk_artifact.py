@@ -285,6 +285,39 @@ class StagedNode(unittest.TestCase):
 
 
 class ProviderDsym(unittest.TestCase):
+    def test_refuses_nonrepeatable_dsymutil_output_before_archiving(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            install = root / "install"
+            provider = touch(install, "lib/libvellum-skia-dawn-provider.dylib")
+            calls = 0
+
+            def fake_dsymutil(arguments):
+                nonlocal calls
+                calls += 1
+                dwarf = Path(arguments[-1]) / "Contents/Resources/DWARF" / provider.name
+                dwarf.parent.mkdir(parents=True, exist_ok=True)
+                dwarf.write_bytes(f"run-{calls}".encode())
+
+            with mock.patch.object(builder.shutil, "which", return_value="dsymutil"), \
+                 mock.patch.object(builder, "run", side_effect=fake_dsymutil), \
+                 mock.patch.object(builder, "run_output", side_effect=lambda arguments: (
+                     "UUID: 01234567-89AB-CDEF-0123-456789ABCDEF (arm64)\n"
+                     if "--uuid" in arguments else "0x00000000: DW_TAG_compile_unit\n")):
+                with self.assertRaisesRegex(builder.ArtifactError, "non-repeatable provider dSYM"):
+                    builder.emit_provider_dsym(install, root, "0.2.9", "darwin-arm64")
+            self.assertEqual(calls, 2)
+
+    def test_refuses_a_dsymutil_warning(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            install = root / "install"
+            touch(install, "lib/libvellum-skia-dawn-provider.dylib")
+            with mock.patch.object(builder.shutil, "which", return_value="dsymutil"), \
+                 mock.patch.object(builder, "run", return_value="warning: skipped object\n"):
+                with self.assertRaisesRegex(builder.ArtifactError, "dsymutil emitted a warning"):
+                    builder.emit_provider_dsym(install, root, "0.2.9", "darwin-arm64")
+
     def test_dsymutil_is_serialized_for_reproducibility(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
