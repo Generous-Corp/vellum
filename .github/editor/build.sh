@@ -33,6 +33,10 @@ clap=$(find build-x11 -name 'PulpEffect*.clap' | head -1); [ -f "$clap" ] || cla
 vst3=$(find build-x11 -path '*vst3*' -name 'PulpEffect.so' -type f | head -1); test -f "$clap"; test -f "$vst3"
 v3=$(find -L external/vst3sdk -maxdepth 0); g++ -std=c++20 -O1 -DRELEASE=1 -static-libstdc++ -static-libgcc "$here/open_plugin.cpp" "$v3/pluginterfaces/base/funknown.cpp" \
   -I"$v3" -I"$(dirname "$(dirname "$(find build-x11 "${FETCHCONTENT_BASE_DIR:-build-x11}" "$HOME/.cache" -path '*clap/clap.h' 2>/dev/null | head -1)")")" -o "$RUNNER_TEMP/open-plugin" -lX11 -ldl
+if [ "$hand" = new ]; then t=$GITHUB_WORKSPACE/cmake/linux-cxx-runtime/tests; l=$(find "$RUNNER_TEMP/vsdk" -name libvellum-linux-cxx-runtime.a | head -1); test -f "$l"; nm "$l" | grep -E ' [TtWw] '
+  g++ -std=c++20 -fPIC -shared "$t/throwing_library.cpp" "$l" -o "$RUNNER_TEMP/vsdk/libthrows.so"
+  g++ -std=c++20 "$t/runtime_test.cpp" "$RUNNER_TEMP/vsdk/libthrows.so" "$l" -Wl,-rpath,"$RUNNER_TEMP/vsdk" -o "$RUNNER_TEMP/vsdk/runtime-test"
+  python3 -I "$GITHUB_WORKSPACE/tools/mirror/check_elf_cxx_floor.py" "$clap" "$vst3" "$bin" "$RUNNER_TEMP/vsdk/libthrows.so" "$RUNNER_TEMP/vsdk/runtime-test" $(find "$RUNNER_TEMP/vsdk" -name '*.so*' -type f); fi
 mkdir "$RUNNER_TEMP/out"; echo "pulp/$bin" > "$RUNNER_TEMP/out/bin"; printf '%s\n' "pulp/$clap" "pulp/$vst3" > "$RUNNER_TEMP/out/plugins"
 for f in "$bin" "$clap" "$vst3" "$RUNNER_TEMP/open-plugin" $(find "$RUNNER_TEMP/vsdk" -name '*.so*' -type f); do
   echo "NEEDS $(basename "$f"): $(objdump -T "$f" | grep -oE '(GLIBCXX|CXXABI|GLIBC)_[0-9.]+' | sort -Vu | awk -F_ '{m[$1]=$0} END{for(k in m) printf "%s ", m[k]}')"; done
