@@ -1907,35 +1907,88 @@ def python_reach(entries: list[str]) -> set[str]:
     return found
 
 
+# The check names of [auto_merge] must_not_be_red, each with the workflow and job that report it.
+# A check whose failure may not block a macOS landing does not belong here.
+MUST_NOT_BE_RED = {
+    "web-view-library": ("web-view-linux.yml", "web-view-library"),
+    "ios-simulator": ("ios.yml", "ios-simulator"),
+}
+
+
+def must_not_be_red_problems(files: dict[str, str], *, allow_pyyaml: bool = True) -> list[str]:
+    """Why a name in MUST_NOT_BE_RED is not the check of exactly its one pull request job."""
+    problems = []
+    found = set()
+    for file, text in sorted(files.items()):
+        try:
+            doc = load_workflow_strict(text, allow_pyyaml=allow_pyyaml)
+        except (ParserUnavailable, ValueError) as error:
+            problems.append(f"{file}: cannot verify the workflow ({error})")
+            continue
+        for key, job in doc["jobs"].items():
+            name = str(job.get("name", key))
+            # An expression in a name can become any text.
+            pattern = ".*".join(map(re.escape, re.split(r"\$\{\{.*?\}\}", name)))
+            for check, home in MUST_NOT_BE_RED.items():
+                if (file, key) != home:
+                    if re.fullmatch(pattern, check):
+                        problems.append(f"{file}: job {key} can also report {check}")
+                    continue
+                found.add(check)
+                if name != check:
+                    problems.append(f"{file}: job {key} reports {name}, not {check}")
+                # A matrix changes the name GitHub reports, and a called workflow adds its own.
+                problems += [f"{file}: job {key} has {field}" for field in ("strategy", "uses") if field in job]
+                if "pull_request" not in doc.get("on", doc.get("true")):
+                    problems.append(f"{file}: does not run on pull requests")
+    return problems + [f"no job reports {check}" for check in MUST_NOT_BE_RED if check not in found]
+
+
 class MustNotBeRedTests(unittest.TestCase):
-    """The checks the steward keeps out of the merge queue while they are red."""
+    """The checks the steward keeps out of the merge queue while they are red.
 
-    def pull_request_check_names(self) -> list[str]:
-        """The names GitHub gives the jobs of the pull request workflows."""
-        import yaml
-        names = []
-        for path in sorted(WORKFLOWS.glob("*.yml")):
-            workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
-            if "pull_request" not in (workflow.get("on") or workflow.get(True) or {}):
-                continue
-            names += [str(job.get("name", key)) for key, job in workflow["jobs"].items()]
-        return names
+    How it does that is Shipyard's code and is tested there. A name or a form
+    that Shipyard cannot use is this repository's mistake, and is caught here."""
 
-    def test_each_named_check_is_one_job_of_a_pull_request(self) -> None:
+    def test_the_setting_is_one_shipyard_can_read(self) -> None:
         import tomllib
         with open(ROOT / ".shipyard/config.toml", "rb") as handle:
             settings = tomllib.load(handle)["auto_merge"]
-        checks = settings["must_not_be_red"]
-        self.assertIsInstance(checks, list)
-        # A check whose failure may not block a macOS landing does not belong here.
-        self.assertEqual(["web-view-library", "ios-simulator"], checks)
-        names = self.pull_request_check_names()
-        for check in checks:
-            # A renamed job would leave its name here without effect.
-            self.assertEqual(names.count(check), 1, f"{check!r} is not exactly one of {sorted(names)}")
+        self.assertEqual(settings["must_not_be_red"], list(MUST_NOT_BE_RED))
         # A missing runner may not hold the queue for long.
         self.assertIs(type(settings["must_not_be_red_wait_minutes"]), int)
         self.assertTrue(1 <= settings["must_not_be_red_wait_minutes"] <= 30)
+
+    def test_each_name_is_the_check_of_its_one_job(self) -> None:
+        self.assertEqual(must_not_be_red_problems(workflow_texts()), [])
+
+    @unittest.skipUnless(shutil.which("ruby"), "ruby is not installed")
+    def test_each_name_is_checked_without_pyyaml_too(self) -> None:
+        self.assertEqual(must_not_be_red_problems(workflow_texts(), allow_pyyaml=False), [])
+
+    def test_a_name_that_no_longer_means_its_job_is_refused(self) -> None:
+        files = workflow_texts()
+        ios = files["ios.yml"]
+        job = "    name: ios-simulator\n"
+        self.assertEqual(ios.count(job), 1)
+
+        def other(name: str) -> str:
+            return f"on: push\njobs:\n  other:\n    name: {name}\n    runs-on: ubuntu-24.04\n"
+
+        for label, change, problem in (
+            ("renamed", {"ios.yml": ios.replace(job, "    name: ios-sim\n")}, "ios.yml: job ios-simulator reports ios-sim, not"),
+            ("same name in a .yaml file", {"copy.yaml": other("ios-simulator")}, "copy.yaml: job other can also report ios-simulator"),
+            ("same name from an expression", {"copy.yml": other("ios-${{ matrix.kind }}")}, "copy.yml: job other can also report"),
+            ("matrix", {"ios.yml": ios.replace(job, job + "    strategy: {matrix: {os: [a, b]}}\n")}, "ios.yml: job ios-simulator has strategy"),
+            ("not on pull requests", {"ios.yml": ios.replace("  pull_request:\n", "  pull_request_target:\n")}, "ios.yml: does not run on"),
+            ("unreadable", {"copy.yml": other("&a x")}, "copy.yml: cannot verify the workflow"),
+        ):
+            with self.subTest(label):
+                problems = must_not_be_red_problems({**files, **change})
+                self.assertEqual(len(problems), 1, problems)
+                self.assertTrue(problems[0].startswith(problem), problems)
+        del files["ios.yml"]
+        self.assertEqual(must_not_be_red_problems(files), ["no job reports ios-simulator"])
 
 
 class ReviewGeneratedPathsTests(unittest.TestCase):

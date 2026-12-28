@@ -38,8 +38,9 @@ mq_stall_recover = "shadow"
 # Names are exact, and a value that is not a list of names stops every enqueue;
 # scripts/test_ci_runner_policy.py checks both.
 must_not_be_red = ["web-view-library", "ios-simulator"]
-# After this an unfinished one is no longer waited for. The slowest took 13
-# minutes from the push in a week.
+# After this an unfinished one no longer holds the head, and neither does the
+# failure a pending rerun follows. The slowest took 13 minutes from the push in
+# a week.
 must_not_be_red_wait_minutes = 20
 
 [queue.environment_requeue]
