@@ -18,6 +18,8 @@ for pair in gcc:gcc g++:g++ cc:gcc c++:g++; do
   sudo update-alternatives --install "/usr/bin/${pair%:*}" "${pair%:*}" "/usr/bin/${pair#*:}-13" 200
   sudo update-alternatives --set "${pair%:*}" "/usr/bin/${pair#*:}-13"
 done
+# The archive drops superseded versions, so none is pinned; the log names the one used.
+dpkg-query -W -f '${Package} ${Version}\n' g++-13 libstdc++-13-dev libstdc++6
 for compiler in cc c++; do
   test "$("$compiler" -dumpversion)" = 13 || { echo "$compiler is not GCC 13" >&2; exit 1; }
 done

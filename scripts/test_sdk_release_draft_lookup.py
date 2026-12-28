@@ -647,6 +647,16 @@ class ReleaseNotesTest(unittest.TestCase):
                 self.assertIn("The Vellum SDK for Linux also has no design import tools", notes)
                 self.assertIn("If it uses RTLD_GLOBAL, one plug-in can end up running the other's copy", notes)
 
+    def test_the_linux_minimum_is_named_from_the_first_sdk_built_on_ubuntu_22_04(self) -> None:
+        for version, declared in (("0.2.14", False), ("0.2.15", False), ("0.2.16", True), ("0.3.0", True)):
+            with self.subTest(version=version):
+                notes = self.render_fixture(f"v{version}", {f"vellum-sdk-{version}-linux-x64.tar.gz"})
+                self.assertEqual("| Linux | x64 | Ubuntu 22.04+ with GCC 13's C++ library |" in notes, declared)
+                self.assertEqual("| Linux | arm64 | Ubuntu 24.04+ |" in notes, declared)
+                self.assertEqual("links the C++ library statically" in notes, declared)
+                self.assertEqual("does not declare a toolchain floor" in notes, not declared)
+                self.assertEqual("Linux toolchain floor not declared" in notes, not declared)
+
     def test_a_release_without_a_parity_record_names_its_limits_on_macos(self) -> None:
         for tag in sorted(release_notes.NO_PARITY_CLAIM):
             with self.subTest(tag=tag):
