@@ -1,0 +1,1238 @@
+diff --git a/.agents/skills/agent-capabilities/SKILL.md b/.agents/skills/agent-capabilities/SKILL.md
+index 31b113294d..7f6bb36cdf 100644
+--- a/.agents/skills/agent-capabilities/SKILL.md
++++ b/.agents/skills/agent-capabilities/SKILL.md
+@@ -321,6 +321,10 @@ configured capability-handoff floor. The surface ledger, surface schema, legacy
+ baseline, and contract history are maintenance artifacts and must not be
+ installed.
+ 
++The Vellum SDK install check uses the lock selected at configure time. Keep
++that lock available through install so a hosted Linux trial can verify its
++pin from a clean checkout.
++
+ When adding an installed SDK library in `PulpInstallRules.cmake`, register its
+ archive stem in `release_product_matrix.json` and classify every newly covered
+ public header here in the same change. A successful CMake export alone does not
+diff --git a/.agents/skills/ci/SKILL.md b/.agents/skills/ci/SKILL.md
+index 36da814619..27d3736dda 100644
+--- a/.agents/skills/ci/SKILL.md
++++ b/.agents/skills/ci/SKILL.md
+@@ -492,6 +492,13 @@ GitHub Actions job build `all` and drive `ctest` themselves, so the CLAUDE.md
+ anything with tests); a focused green run proves the affected set, not the
+ graph. `PULP_BUILD_FOCUS=0` disables focus for scripts that wrap the CLI.
+ 
++## Configure the Linux Vellum SDK recipe
++
++The Linux Vellum SDK configure uses the shared `release_vellum_sdk.sh`
++recipe. List the platform in the source matrix and pin its SDK before
++expecting an ON result. The configure replay runs the same recipe as the
++release. Native loader checks run against the packed SDK.
++
+ ## The arm64 release SDK build needs a clean checkout
+ 
+ `release-cli.yml` configures the darwin-arm64 SDK with
+diff --git a/.agents/skills/ship/SKILL.md b/.agents/skills/ship/SKILL.md
+index 45e2bcd141..f85c6e7a54 100644
+--- a/.agents/skills/ship/SKILL.md
++++ b/.agents/skills/ship/SKILL.md
+@@ -1724,6 +1724,13 @@ visible tool list at startup. Leaving a tool out of the table = no
+ floor = runs on any project (matches pre-feature-detection behavior).
+ Never replace this with a launcher-side hard gate.
+ 
++### Check a Linux SDK built with Vellum UI
++
++Run `tools/scripts/trial_linux_vellum_sdk.sh` on each native Linux
++architecture before the switch. The trial verifies the pinned archive,
++checks ELF dependencies and the glibc floor, then links and runs a
++headless consumer against the relocated SDK.
++
+ ### Released SDK is missing WebView symbols
+ 
+ Symptom: a consumer links against a downloaded `pulp-sdk-<platform>`
+diff --git a/.github/vellum-expansion-watch-events/20261228-pulp-linux-release-vellum-recipe-watch.json b/.github/vellum-expansion-watch-events/20261228-pulp-linux-release-vellum-recipe-watch.json
+new file mode 100644
+index 0000000000..48fbc24602
+--- /dev/null
++++ b/.github/vellum-expansion-watch-events/20261228-pulp-linux-release-vellum-recipe-watch.json
+@@ -0,0 +1,21 @@
++{
++  "schema_version": 1,
++  "kind": "authority-expansion-watch-change",
++  "event_id": "20261228-pulp-linux-release-vellum-recipe-watch",
++  "created_at": "2026-12-28T09:23:17Z",
++  "acceptance_id": "full-design-import-render-v1-pulp-watch",
++  "acceptance_sha256": "1535d76e34dfc80eda55247c1b0d47b9f47b3e58a08b6f1ab4b749692e6056fd",
++  "capability_families": [
++    "design-output-and-packaging"
++  ],
++  "rationale": "The Pulp release workflow shares the pinned SDK recipe with the Linux legs and checks their archive layout. Pulp keeps release packaging authority and the Linux UI mode stays off.",
++  "tests": [
++    "python3 tools/scripts/test_release_artifact_contents.py",
++    "python3 tools/scripts/test_release_build_matrix.py",
++    "python3 tools/scripts/test_release_vellum_sdk.py",
++    "python3 tools/scripts/vellum_expansion_watch_check.py --repo . --base \"$(git merge-base origin/main HEAD)\" --head \"$(git rev-parse HEAD)\"",
++    "vellum-expansion-watch"
++  ],
++  "disposition": "watch-only-no-authority",
++  "authority_effect": "none"
++}
+diff --git a/.github/workflows/release-cli.yml b/.github/workflows/release-cli.yml
+index 9fe083bdc3..03fb70cfa3 100644
+--- a/.github/workflows/release-cli.yml
++++ b/.github/workflows/release-cli.yml
+@@ -1320,15 +1320,22 @@ jobs:
+           if python3 -c 'import sys; v=lambda s: tuple(map(int, s.split("."))); raise SystemExit(0 if v(sys.argv[1]) >= v(sys.argv[2]) else 1)' "${RELEASE_TAG#v}" "0.772.0"; then
+             INSPECTOR="-DPULP_ENABLE_INSPECTOR=ON"
+           fi
+-          cmake -S . -B build-sdk -DPULP_UI_FROM_VELLUM_IN_TREE=OFF \
+-            -DCMAKE_BUILD_TYPE=Release \
+-            -DPULP_PROFILE=release \
+-            -DPULP_ENABLE_SCENE3D=OFF \
+-            -DPULP_NODE_RUNTIME_EXECUTABLE="${PULP_NODE_RUNTIME_EXECUTABLE:-}" \
+-            $INSPECTOR \
+-            $REQUIRE_GPU \
+-            -DPULP_ENABLE_PULP_NATIVE=ON \
+-            -DPULP_BUILD_WEBVIEW=ON
++          if [ "$PULP_RELEASE_UI_FROM_VELLUM" = ON ]; then
++            unset PULP_RELEASE_VELLUM_LOCK
++            bash tools/scripts/release_vellum_sdk.sh configure "${{ matrix.platform }}" \
++              "$RUNNER_TEMP/pulp-vellum-release" build-sdk \
++              "$INSPECTOR"
++          else
++            cmake -S . -B build-sdk -DPULP_UI_FROM_VELLUM_IN_TREE=OFF \
++              -DCMAKE_BUILD_TYPE=Release \
++              -DPULP_PROFILE=release \
++              -DPULP_ENABLE_SCENE3D=OFF \
++              -DPULP_NODE_RUNTIME_EXECUTABLE="${PULP_NODE_RUNTIME_EXECUTABLE:-}" \
++              $INSPECTOR \
++              $REQUIRE_GPU \
++              -DPULP_ENABLE_PULP_NATIVE=ON \
++              -DPULP_BUILD_WEBVIEW=ON
++          fi
+           # Build everything the SDK install step needs. This is a full
+           # second build on Linux, but it's required to keep the CLI
+           # binary (built in `build/` with WebView=OFF) portable.
+@@ -1399,9 +1406,15 @@ jobs:
+           if python3 -c 'import sys; v=lambda s: tuple(map(int, s.split("."))); raise SystemExit(0 if v(sys.argv[1]) >= v(sys.argv[2]) else 1)' "${RELEASE_TAG#v}" "0.772.0"; then
+             INSPECTOR="-DPULP_ENABLE_INSPECTOR=ON"
+           fi
+-          VELLUM_FLAGS=(-DPULP_UI_FROM_VELLUM_IN_TREE=OFF)
+-          if [ "${{ matrix.platform }}" = "darwin-arm64" ]; then
+-            python3 -I - "${{ matrix.platform }}" <<'PY'
++          if [ "$PULP_RELEASE_UI_FROM_VELLUM" = ON ] && [ -f tools/scripts/release_vellum_sdk.sh ]; then
++            unset PULP_RELEASE_VELLUM_LOCK
++            bash tools/scripts/release_vellum_sdk.sh configure "${{ matrix.platform }}" \
++              "$RUNNER_TEMP/pulp-vellum-release" build-sdk \
++              -DPULP_SKIA_AUTOFETCH=OFF "$INSPECTOR" "${GPU_AUDIO_FLAGS[@]}"
++          else
++            VELLUM_FLAGS=(-DPULP_UI_FROM_VELLUM_IN_TREE=OFF)
++            if [ "${{ matrix.platform }}" = "darwin-arm64" ]; then
++              python3 -I - "${{ matrix.platform }}" <<'PY'
+           import json
+           import os
+           import sys
+@@ -1433,72 +1446,73 @@ jobs:
+           Path(os.environ["RUNNER_TEMP"], "pulp-vellum-sdk-digest").write_text(
+               sdk["digest"] + "\n", encoding="utf-8")
+           PY
+-            VELLUM_URL="$(cat "$RUNNER_TEMP/pulp-vellum-sdk-url")"
+-            VELLUM_DIGEST="$(cat "$RUNNER_TEMP/pulp-vellum-sdk-digest")"
+-            VELLUM_ARCHIVE="$RUNNER_TEMP/vellum-sdk.tar.gz"
+-            python3 -I tools/deps/pulp_lock.py
+-            case "$VELLUM_DIGEST" in
+-              *[!0-9a-f]*|"") echo "::error::vellum sdk_digest is not lowercase hex"; exit 1 ;;
+-            esac
+-            [ "${#VELLUM_DIGEST}" -eq 64 ] || { echo "::error::vellum sdk_digest is not 64 hex chars"; exit 1; }
+-            case "$VELLUM_URL" in
+-              https://*) ;;
+-              *) echo "::error::vellum sdk_url is not https"; exit 1 ;;
+-            esac
+-            curl --fail --location --silent --show-error --proto '=https' --retry 3 --retry-all-errors \
+-              "$VELLUM_URL" --output "$VELLUM_ARCHIVE"
+-            printf '%s  %s\n' "$VELLUM_DIGEST" "$VELLUM_ARCHIVE" | shasum -a 256 -c -
+-          fi
+-          if [ "${{ matrix.platform }}" = "darwin-arm64" ] && [ "$SOURCE_PRE_CUTOVER" -eq 1 ]; then
+-            # The pre-cutover recipe: the extracted pinned archive is the prefix
+-            # for the Vellum bridge integrations. It builds Pulp's own UI.
+-            VELLUM_ROOT="$RUNNER_TEMP/vellum-sdk"
+-            rm -rf "$VELLUM_ROOT"
+-            mkdir -p "$VELLUM_ROOT"
+-            tar -xzf "$VELLUM_ARCHIVE" -C "$VELLUM_ROOT"
+-            VELLUM_FLAGS=(
+-              "-DCMAKE_PREFIX_PATH=$VELLUM_ROOT/sdk"
+-              -DPULP_UI_FROM_VELLUM_IN_TREE=OFF
+-              -DPULP_ENABLE_PULP_VELLUM=ON
+-              -DPULP_ENABLE_PULP_VELLUM_AUDIO=ON
+-              -DPULP_ENABLE_PULP_VELLUM_COMPONENTS=ON
+-            )
+-          elif [ "${{ matrix.platform }}" = "darwin-arm64" ]; then
+-            # The configure resolves pulp.lock's pinned Vellum itself and
+-            # stages it with bundle_vellum_sdk.py into a fresh root, so
+-            # `cmake --install` records it as the verified pinned release.
+-            # A CMAKE_PREFIX_PATH at the extracted archive would be recorded
+-            # as an unverified local SDK, which bundle_vellum_sdk.py refuses.
+-            # The archive above stays the reference for --archive below.
+-            export PULP_VELLUM=pinned
+-            export PULP_VELLUM_SDK_ROOT="$RUNNER_TEMP/pulp-vellum-root"
+-            export PULP_VELLUM_SDK_CACHE="$RUNNER_TEMP/pulp-vellum-cache"
+-            rm -rf "$PULP_VELLUM_SDK_ROOT" "$PULP_VELLUM_SDK_CACHE"
+-            VELLUM_FLAGS=(
+-              -DPULP_ENABLE_PULP_VELLUM=ON
+-              -DPULP_ENABLE_PULP_VELLUM_AUDIO=ON
+-              -DPULP_ENABLE_PULP_VELLUM_SCRIPTED=ON
+-              -DPULP_ENABLE_PULP_VELLUM_GRAPH=ON
+-              -DPULP_ENABLE_PULP_VELLUM_COMPONENTS=ON
+-              # The macOS SDK's UI comes from the pinned Vellum: Pulp's own UI
+-              # libraries are not built, `cmake --install` stages that Vellum
+-              # with its provenance record, and bundle_vellum_sdk.py below then
+-              # only adds the integrations and the merged NOTICE.
+-              -DPULP_UI_FROM_VELLUM_IN_TREE=ON
+-            )
++              VELLUM_URL="$(cat "$RUNNER_TEMP/pulp-vellum-sdk-url")"
++              VELLUM_DIGEST="$(cat "$RUNNER_TEMP/pulp-vellum-sdk-digest")"
++              VELLUM_ARCHIVE="$RUNNER_TEMP/vellum-sdk.tar.gz"
++              python3 -I tools/deps/pulp_lock.py
++              case "$VELLUM_DIGEST" in
++                *[!0-9a-f]*|"") echo "::error::vellum sdk_digest is not lowercase hex"; exit 1 ;;
++              esac
++              [ "${#VELLUM_DIGEST}" -eq 64 ] || { echo "::error::vellum sdk_digest is not 64 hex chars"; exit 1; }
++              case "$VELLUM_URL" in
++                https://*) ;;
++                *) echo "::error::vellum sdk_url is not https"; exit 1 ;;
++              esac
++              curl --fail --location --silent --show-error --proto '=https' --retry 3 --retry-all-errors \
++                "$VELLUM_URL" --output "$VELLUM_ARCHIVE"
++              printf '%s  %s\n' "$VELLUM_DIGEST" "$VELLUM_ARCHIVE" | shasum -a 256 -c -
++            fi
++            if [ "${{ matrix.platform }}" = "darwin-arm64" ] && [ "$SOURCE_PRE_CUTOVER" -eq 1 ]; then
++              # The pre-cutover recipe: the extracted pinned archive is the prefix
++              # for the Vellum bridge integrations. It builds Pulp's own UI.
++              VELLUM_ROOT="$RUNNER_TEMP/vellum-sdk"
++              rm -rf "$VELLUM_ROOT"
++              mkdir -p "$VELLUM_ROOT"
++              tar -xzf "$VELLUM_ARCHIVE" -C "$VELLUM_ROOT"
++              VELLUM_FLAGS=(
++                "-DCMAKE_PREFIX_PATH=$VELLUM_ROOT/sdk"
++                -DPULP_UI_FROM_VELLUM_IN_TREE=OFF
++                -DPULP_ENABLE_PULP_VELLUM=ON
++                -DPULP_ENABLE_PULP_VELLUM_AUDIO=ON
++                -DPULP_ENABLE_PULP_VELLUM_COMPONENTS=ON
++              )
++            elif [ "${{ matrix.platform }}" = "darwin-arm64" ]; then
++              # The configure resolves pulp.lock's pinned Vellum itself and
++              # stages it with bundle_vellum_sdk.py into a fresh root, so
++              # `cmake --install` records it as the verified pinned release.
++              # A CMAKE_PREFIX_PATH at the extracted archive would be recorded
++              # as an unverified local SDK, which bundle_vellum_sdk.py refuses.
++              # The archive above stays the reference for --archive below.
++              export PULP_VELLUM=pinned
++              export PULP_VELLUM_SDK_ROOT="$RUNNER_TEMP/pulp-vellum-root"
++              export PULP_VELLUM_SDK_CACHE="$RUNNER_TEMP/pulp-vellum-cache"
++              rm -rf "$PULP_VELLUM_SDK_ROOT" "$PULP_VELLUM_SDK_CACHE"
++              VELLUM_FLAGS=(
++                -DPULP_ENABLE_PULP_VELLUM=ON
++                -DPULP_ENABLE_PULP_VELLUM_AUDIO=ON
++                -DPULP_ENABLE_PULP_VELLUM_SCRIPTED=ON
++                -DPULP_ENABLE_PULP_VELLUM_GRAPH=ON
++                -DPULP_ENABLE_PULP_VELLUM_COMPONENTS=ON
++                # The macOS SDK's UI comes from the pinned Vellum: Pulp's own UI
++                # libraries are not built, `cmake --install` stages that Vellum
++                # with its provenance record, and bundle_vellum_sdk.py below then
++                # only adds the integrations and the merged NOTICE.
++                -DPULP_UI_FROM_VELLUM_IN_TREE=ON
++              )
++            fi
++            cmake -S . -B build-sdk \
++              -DCMAKE_BUILD_TYPE=Release \
++              -DPULP_SKIA_AUTOFETCH=OFF \
++              -DPULP_PROFILE=release \
++              -DPULP_ENABLE_SCENE3D=OFF \
++              -DPULP_NODE_RUNTIME_EXECUTABLE="${PULP_NODE_RUNTIME_EXECUTABLE:-}" \
++              -DPULP_REQUIRE_GPU_FOR_SDK=ON \
++              -DPULP_BUILD_WEBVIEW=ON \
++              $INSPECTOR \
++              "${GPU_AUDIO_FLAGS[@]}" \
++              ${VELLUM_FLAGS[@]+"${VELLUM_FLAGS[@]}"} \
++              $EXTRA_ARCH
+           fi
+-          cmake -S . -B build-sdk \
+-            -DCMAKE_BUILD_TYPE=Release \
+-            -DPULP_SKIA_AUTOFETCH=OFF \
+-            -DPULP_PROFILE=release \
+-            -DPULP_ENABLE_SCENE3D=OFF \
+-            -DPULP_NODE_RUNTIME_EXECUTABLE="${PULP_NODE_RUNTIME_EXECUTABLE:-}" \
+-            -DPULP_REQUIRE_GPU_FOR_SDK=ON \
+-            -DPULP_BUILD_WEBVIEW=ON \
+-            $INSPECTOR \
+-            "${GPU_AUDIO_FLAGS[@]}" \
+-            ${VELLUM_FLAGS[@]+"${VELLUM_FLAGS[@]}"} \
+-            $EXTRA_ARCH
+           jobs="${NUMBER_OF_PROCESSORS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 4)}"
+           echo "SDK build parallelism request: --parallel ${jobs}"
+           PULP_BUILD_JOBS="$jobs" tools/ci/governed-build.sh cmake --build build-sdk --config Release
+@@ -1528,7 +1542,15 @@ jobs:
+                 --expect-ui-from-vellum OFF
+             fi
+           fi
+-          if [ "$MATRIX_PLATFORM" = "darwin-arm64" ] && { [ "$PULP_RELEASE_SOURCE_PRE_CUTOVER" = 1 ] || [ "$PULP_RELEASE_UI_FROM_VELLUM" = "ON" ]; }; then
++          if [ "$PULP_RELEASE_UI_FROM_VELLUM" = ON ] && [ -f tools/scripts/release_vellum_sdk.sh ]; then
++            unset PULP_RELEASE_VELLUM_LOCK
++            recipe=tools/scripts/release_vellum_sdk.sh
++            work="$RUNNER_TEMP/pulp-vellum-release"
++            bash "$recipe" stage "$MATRIX_PLATFORM" "$work" sdk-staging
++            if [ "$MATRIX_PLATFORM" = darwin-arm64 ]; then
++              bash "$recipe" smoke "$MATRIX_PLATFORM" "$work" sdk-staging
++            fi
++          elif [ "$MATRIX_PLATFORM" = "darwin-arm64" ] && { [ "$PULP_RELEASE_SOURCE_PRE_CUTOVER" = 1 ] || [ "$PULP_RELEASE_UI_FROM_VELLUM" = "ON" ]; }; then
+             python3 tools/scripts/bundle_vellum_sdk.py \
+               --lock pulp.lock \
+               --prefix sdk-staging \
+@@ -1668,6 +1690,12 @@ jobs:
+           python3 "$PULP_SDK_ARCHIVE_MTIME_CHECK" \
+             "pulp-sdk-${{ matrix.platform }}.tar.gz" \
+             --max-mtime "$SOURCE_DATE_EPOCH"
++          if [[ "$MATRIX_PLATFORM" == linux-* ]] && [ "$PULP_RELEASE_UI_FROM_VELLUM" = ON ]; then
++            relocated="$(mktemp -d "$RUNNER_TEMP/pulp-sdk-relocated.XXXXXX")"
++            tar -xzf "pulp-sdk-$MATRIX_PLATFORM.tar.gz" -C "$relocated"
++            bash tools/scripts/release_vellum_sdk.sh smoke "$MATRIX_PLATFORM" \
++              "$RUNNER_TEMP/pulp-vellum-release" "$relocated/pulp-sdk"
++          fi
+           rm -rf pulp-sdk
+         shell: bash
+ 
+diff --git a/.github/workflows/workflow-lint.yml b/.github/workflows/workflow-lint.yml
+index 0ac1f1d5fd..f7f9502a01 100644
+--- a/.github/workflows/workflow-lint.yml
++++ b/.github/workflows/workflow-lint.yml
+@@ -298,6 +298,7 @@ jobs:
+           # The active_platforms shipping knob: matrix-leg derivation and the
+           # subset-staleness allowance that keeps a platform pause temporary.
+           python3 tools/scripts/test_release_build_matrix.py
++          python3 tools/scripts/test_release_vellum_sdk.py
+           # Release runner routing: the build map and the smoke map.
+           python3 tools/scripts/test_resolve_release_runners.py
+           python3 tools/scripts/test_release_platform_subset_check.py
+diff --git a/.shipyard/changed-surface-families.toml b/.shipyard/changed-surface-families.toml
+index f28963ca57..20f3160b08 100644
+--- a/.shipyard/changed-surface-families.toml
++++ b/.shipyard/changed-surface-families.toml
+@@ -7,7 +7,6 @@
+ name = "script-readers-action_pin_lint"
+ paths = [
+   "tools/scripts/action_pin_lint.py",
+-  "tools/scripts/archive_sdk.py",
+   "tools/scripts/audio_inspect_crosscheck.py",
+   "tools/scripts/build_speed_proxies.py",
+   "tools/scripts/build_speed_scorecard.py",
+@@ -212,6 +211,7 @@ paths = [
+   "tools/scripts/test_release_platform_subset_check.py",
+   "tools/scripts/test_release_reconcile.py",
+   "tools/scripts/test_release_step_timeouts.py",
++  "tools/scripts/test_release_vellum_sdk.py",
+   "tools/scripts/test_release_workflow_test_step.py",
+   "tools/scripts/test_required_check_machinery.py",
+   "tools/scripts/test_required_gate_liveness.py",
+@@ -12898,7 +12898,6 @@ name = "script-surface-whole-tree"
+ paths = [
+   ".agents/skills/*/SKILL.md",
+   "tools/scripts/action_pin_lint.py",
+-  "tools/scripts/archive_sdk.py",
+   "tools/scripts/audio_inspect_crosscheck.py",
+   "tools/scripts/build_speed_proxies.py",
+   "tools/scripts/build_speed_scorecard.py",
+@@ -13285,6 +13284,7 @@ paths = [
+   "tools/scripts/test_release_reconcile.py",
+   "tools/scripts/test_release_step_timeouts.py",
+   "tools/scripts/test_release_trailer_guard.py",
++  "tools/scripts/test_release_vellum_sdk.py",
+   "tools/scripts/test_release_workflow_test_step.py",
+   "tools/scripts/test_render_upward_edge_check.py",
+   "tools/scripts/test_repo_source_scan.py",
+@@ -13592,7 +13592,6 @@ name = "script-surface-environment-bound"
+ paths = [
+   ".agents/skills/*/SKILL.md",
+   "tools/scripts/action_pin_lint.py",
+-  "tools/scripts/archive_sdk.py",
+   "tools/scripts/audio_inspect_crosscheck.py",
+   "tools/scripts/build_speed_proxies.py",
+   "tools/scripts/build_speed_scorecard.py",
+@@ -13979,6 +13978,7 @@ paths = [
+   "tools/scripts/test_release_reconcile.py",
+   "tools/scripts/test_release_step_timeouts.py",
+   "tools/scripts/test_release_trailer_guard.py",
++  "tools/scripts/test_release_vellum_sdk.py",
+   "tools/scripts/test_release_workflow_test_step.py",
+   "tools/scripts/test_render_upward_edge_check.py",
+   "tools/scripts/test_repo_source_scan.py",
+diff --git a/docs/guides/local-ci.md b/docs/guides/local-ci.md
+index 40f890e019..5210ded58c 100644
+--- a/docs/guides/local-ci.md
++++ b/docs/guides/local-ci.md
+@@ -3950,7 +3950,8 @@ and `darwin-arm64`.
+   - any `CMakeLists.txt` or `*.cmake` outside `test/` and `examples/` (the
+     release profile turns both off), `tools/cmake/`, `tools/deps/`,
+     `external/`, `setup.sh`, the toolchain pins, `pulp.lock`, the release
+-    workflow and matrix scripts;
++    workflow and matrix scripts, and the shared Vellum SDK configure recipe
++    and bundler;
+   - every file a configure-reachable CMake file names through
+     `${CMAKE_SOURCE_DIR}/`, `${PROJECT_SOURCE_DIR}/` and the other source-dir
+     variables (scripts it `execute_process`es, data it `file(READ)`s,
+diff --git a/docs/guides/release-pipeline.md b/docs/guides/release-pipeline.md
+index 3df642107e..f827f70520 100644
+--- a/docs/guides/release-pipeline.md
++++ b/docs/guides/release-pipeline.md
+@@ -339,7 +339,6 @@ including the Intel `darwin-x64` CLI+SDK pair, which is now a REQUIRED leg
+ |-------|---------|
+ | `appcast.xml` | Sparkle auto-update feed; consumed by `pulp upgrade --check-only` |
+ | `pulp-darwin-arm64.tar.gz` | CLI tarball (`pulp`, `pulp-cpp`, `pulp-mcp`, `pulp-import-design`, the health-only `pulp-control-broker`, browser-capture runtime, the sibling `jsx-runtime/materialized_binding_contract.mjs` contract, and GPU runtime library) |
+-| `pulp-darwin-arm64.tar.gz` (SDK) | The darwin-arm64 SDK also stages the lock-pinned Vellum SDK (SHA-256 verified against `pulp.lock`) under `share/pulp/vellum-sdk/<version>/sdk` and builds the optional `pulp-vellum`, `pulp-vellum-audio` and `pulp-vellum-scripted` bridge archives; `check_vellum_sdk_staging.py` fails the release if the installed SDK lacks them. The asset grows from about 253 MB to about 334 MB. An SDK whose UI comes from Vellum (`PULP_UI_FROM_VELLUM_IN_TREE`) carries its Vellum from `cmake --install` itself; there `bundle_vellum_sdk.py` only adds `share/pulp/integrations` and the merged `NOTICE.md`, and `check_vellum_sdk_staging.py --lock pulp.lock` refuses the release unless `pulp-vellum-provenance.json` records `pulp.lock`'s pinned release, verified file by file at install; with `--archive` it also re-derives the bundled tree from the pinned archive and compares paths, contents, symlink targets and file modes. That tree is the whole archive, the Vellum CLI included, the same layout the default darwin-arm64 SDK stages. |
+ | `pulp-darwin-x64.tar.gz` | Intel (x86_64) CLI tarball — cross-compiled on Apple Silicon |
+ | `pulp-linux-arm64.tar.gz` | " |
+ | `pulp-linux-x64.tar.gz` | " |
+@@ -353,6 +352,21 @@ including the Intel `darwin-x64` CLI+SDK pair, which is now a REQUIRED leg
+ | `pulp-sdk-windows-x64.tar.gz` | " |
+ | `SHA256SUMS` | SHA-256 manifest for every user-facing release asset above; `pulp upgrade` and `pulp sdk install` fetch it and refuse to extract an archive whose digest differs (see `checksum_manifest_floor` in `release_product_matrix.json`) |
+ 
++The Apple Silicon SDK uses the Vellum release recipe in
++[release_vellum_sdk.sh](../../tools/scripts/release_vellum_sdk.sh). CMake
++resolves the platform pin and stages the verified SDK. The bundle step adds
++the integrations and merged notice. The staging check compares all paths,
++bytes, modes, and links with the pinned archive.
++
++Both Linux SDK legs can use the recipe when their source matrix and lock opt
++in. They currently ship Pulp UI. In Vellum mode the Linux recipe checks ELF
++loader paths, SONAME entries and the glibc 2.34 ceiling. It links and runs a
++headless consumer from the extracted SDK archive. The
++[Linux trial script](../../tools/scripts/trial_linux_vellum_sdk.sh) runs these
++steps from a clean checkout with the release toolchain installed. Native
++trials will confirm the Linux Vellum-mode archive inventory. UI launch
++coverage is still open. See the [cutover checklist](vellum-release-cutover-checklist.md).
++
+ ### Platform names and Intel testing
+ 
+ The platform token is part of the public filename and is deliberately stable:
+diff --git a/docs/guides/vellum-release-cutover-checklist.md b/docs/guides/vellum-release-cutover-checklist.md
+index 41798efc09..1b19fbe11a 100644
+--- a/docs/guides/vellum-release-cutover-checklist.md
++++ b/docs/guides/vellum-release-cutover-checklist.md
+@@ -10,14 +10,11 @@ steps.
+ ## Source selection and SDK staging
+ 
+ - [ ] **Resolve the Vellum SDK for the exact platform.** The release build
+-  matrix currently gives Windows and Linux an OFF policy. The workflow checks
+-  that policy against the source matrix. The configure and bundling helpers
+-  also need a platform-specific Vellum URL, archive digest, and manifest
+-  digest. The [bundler](../../tools/scripts/bundle_vellum_sdk.py)
+-  selects any platform that has a lock entry, and the checked-in lock
+-  supplies only `darwin-arm64`, so activating another platform needs its
+-  lock entry first. Exercise the flipped leg with a missing or
+-  invalid lock entry and require a configure failure.
++  matrix requires a recipe, a source-matrix entry, and a platform lock entry.
++  Both Linux legs have the recipe and ship with Pulp UI. The shared recipe
++  downloads the archive through the configure resolver and checks the installed
++  tree against the same lock and archive. Policy fixtures cover a missing Linux
++  pin. Rehearse the Linux configure with the real pins before cutover.
+ - [ ] **Make the SDK configure, install, and staging checks agree.** Linux
+   uses a separate `build-sdk/` configure with WebView enabled. Windows
+   installs from the CLI's `build/` tree and its archive step still requires
+@@ -75,27 +72,22 @@ steps.
+ 
+ ## Linux x64 and arm64
+ 
+-- [ ] **Check the ELF dependency chain and loader paths.** The CLI packager
+-  stages `libwgpu_native.so` and rewrites the staged executables to
+-  `$ORIGIN` using `patchelf`. It has no general Vellum shared-library
+-  collection. If a CLI binary needs Vellum, stage its shared-library
+-  closure alongside it. Use `readelf -d` to verify each executable and
+-  shared object has a relocatable lookup path for its own direct
+-  dependencies. `DT_RUNPATH` on the executable does not cover indirect
+-  dependencies. Verify the SONAME filenames and links survive archive
+-  creation, extraction, install, and upgrade. Check the SDK's exported CMake
+-  paths and linked consumer separately. Keep the verified upstream SDK tree
+-  byte-for-byte, including its links, so fixes to that tree's ELF binaries
+-  belong upstream.
++- [ ] **Check the ELF dependency chain and loader paths.** The Vellum SDK
++  recipe checks each staged ELF for its architecture, direct dependencies,
++  SONAME entries, relocatable loader paths, and glibc 2.34 ceiling. It repeats
++  the checks after extraction and links a headless consumer against the
++  relocated SDK. Fixtures cover a missing shared object and a removed SONAME
++  link. Run the [hosted trial](../../tools/scripts/trial_linux_vellum_sdk.sh)
++  on both architectures to confirm the observed dependency inventory.
++  Keep the verified upstream tree byte-for-byte. A CLI that needs Vellum
++  shared libraries will need its own closure beside its executables.
+ - [ ] **Run a clean-machine smoke on both architectures.** Check the CLI
+   and SDK consumer against the release glibc floor. Start from a relocated
+   archive and then install with [install.sh](../../tools/install/install.sh).
+-  Use neither the build tree nor a custom `LD_LIBRARY_PATH`. The existing
+-  installed rpath checker covers Mach-O, so add ELF coverage alongside the
+-  Linux launch test. Exercise the actual UI or delegate command and check
+-  which system libraries it loads, including any WebKitGTK dependency
+-  inherited from the legacy host. Test a missing shared object and a
+-  removed SONAME link as negative controls.
++  Use the relocated SDK and the normal loader search. Exercise the actual UI
++  or delegate command and check which system libraries it loads, including
++  any WebKitGTK dependency inherited from the legacy host. Repeat the ELF
++  negative controls against the native archives.
+ 
+ ## Archive verification and release rehearsal
+ 
+@@ -108,7 +100,9 @@ steps.
+   CLI member set exactly and checks required SDK members. Add only files
+   that the corresponding product actually ships. Use the pinned staging
+   and installed-consumer checks to cover links, loader behavior, and the
+-  full Vellum tree. Exercise a successful artifact pair and repeat with
++  full Vellum tree. The matrix requires the Linux bridge archives only in
++  Vellum mode. Confirm the inventory against the hosted artifacts.
++  Exercise a successful artifact pair and repeat with
+   a required file removed. Verify an older source matrix in a backfill so
+   the current platform requirements do not leak into historical archives.
+ - [ ] **Rehearse the CLI's own mode record on every platform.** The packager
+diff --git a/tools/ci/release_configure_matrix.py b/tools/ci/release_configure_matrix.py
+index 74868a0f58..dbfc6a03e1 100755
+--- a/tools/ci/release_configure_matrix.py
++++ b/tools/ci/release_configure_matrix.py
+@@ -181,6 +181,8 @@ SCOPE_GLOBS = (
+     "tools/scripts/fetch_skia_for_release.py",
+     "tools/scripts/prepare_node_runtime.py",
+     "tools/scripts/release_build_matrix.py",
++    "tools/scripts/release_vellum_sdk.sh",
++    "tools/scripts/bundle_vellum_sdk.py",
+     "tools/scripts/release_product_matrix.json",
+     "tools/scripts/release_artifact_contents.py",
+ )
+diff --git a/tools/ci/workflow_lint_paths.txt b/tools/ci/workflow_lint_paths.txt
+index f3efb43487..a8d2b5b5f0 100644
+--- a/tools/ci/workflow_lint_paths.txt
++++ b/tools/ci/workflow_lint_paths.txt
+@@ -66,6 +66,12 @@ tools/scripts/package_cli.py
+ tools/scripts/test_package_cli.py
+ tools/scripts/release_build_matrix.py
+ tools/scripts/test_release_build_matrix.py
++tools/scripts/test_release_vellum_sdk.py
++tools/scripts/release_vellum_sdk.sh
++tools/scripts/check_linux_sdk_elf.py
++tools/scripts/archive_sdk.py
++tools/scripts/trial_linux_vellum_sdk.sh
++tools/scripts/vellum-release-consumer/**
+ # release_build_matrix.py reads which platforms the lock pins a Vellum SDK for.
+ pulp.lock
+ tools/deps/pulp_lock.py
+diff --git a/tools/cmake/PulpInstallRules.cmake b/tools/cmake/PulpInstallRules.cmake
+index 4c5f0240b8..3426a38c00 100644
+--- a/tools/cmake/PulpInstallRules.cmake
++++ b/tools/cmake/PulpInstallRules.cmake
+@@ -259,7 +259,7 @@ if(PULP_SDK_UI_FROM_VELLUM)
+         set(PULP_VELLUM_SDK_VERSION \"${PULP_SDK_VELLUM_VERSION}\")
+         set(PULP_VELLUM_SDK_DEST \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${_pulp_vellum_installed}\")
+         set(PULP_VELLUM_LOCK_PLATFORM \"${PULP_VELLUM_LOCK_PLATFORM}\")
+-        set(PULP_VELLUM_LOCK_FILE \"${CMAKE_CURRENT_SOURCE_DIR}/pulp.lock\")")
++        set(PULP_VELLUM_LOCK_FILE \"${PULP_VELLUM_LOCK_FILE}\")")
+     install(SCRIPT "${_pulp_vellum_scripts}/PulpVellumSdkInstallCheck.cmake")
+     # Directories are created 0755 whatever the installing user's umask, so a
+     # group-writable umask does not make provenance refuse an honest copy.
+diff --git a/tools/scripts/check_linux_sdk_elf.py b/tools/scripts/check_linux_sdk_elf.py
+new file mode 100644
+index 0000000000..1f3bd6f4c7
+--- /dev/null
++++ b/tools/scripts/check_linux_sdk_elf.py
+@@ -0,0 +1,136 @@
++#!/usr/bin/env python3
++"""Check Linux SDK ELF architecture, direct dependencies and glibc requirements."""
++
++from __future__ import annotations
++
++import argparse
++import os
++from pathlib import Path
++import re
++import subprocess
++
++MACHINES = {"linux-x64": 62, "linux-arm64": 183}
++GLIBC_MAX = (2, 34)
++INTERPRETERS = {62: "/lib64/ld-linux-x86-64.so.2", 183: "/lib/ld-linux-aarch64.so.1"}
++SYSTEM_LIBRARIES = frozenset("""
++ld-linux-aarch64.so.1 ld-linux-x86-64.so.2
++libc.so.6 libdl.so.2 libgcc_s.so.1 libm.so.6 libpthread.so.0 librt.so.1
++libresolv.so.2 libstdc++.so.6 libutil.so.1
++libasound.so.2 libdbus-1.so.3 libdrm.so.2 libEGL.so.1 libfontconfig.so.1
++libfreetype.so.6 libgbm.so.1 libGL.so.1 libGLX.so.0 libjack.so.0
++libX11.so.6 libX11-xcb.so.1 libxcb.so.1 libXcursor.so.1 libXext.so.6
++libXfixes.so.3 libXi.so.6 libXinerama.so.1 libXrandr.so.2 libXrender.so.1
++libXss.so.1 libXtst.so.6 libxkbcommon.so.0
++libwayland-client.so.0 libwayland-cursor.so.0 libwayland-egl.so.1
++libatk-1.0.so.0 libatk-bridge-2.0.so.0 libcairo.so.2 libgdk-3.so.0
++libgdk_pixbuf-2.0.so.0 libgio-2.0.so.0 libglib-2.0.so.0 libgobject-2.0.so.0
++libgtk-3.so.0 libjavascriptcoregtk-4.1.so.0 libpango-1.0.so.0
++libpangocairo-1.0.so.0 libsoup-3.0.so.0 libwebkit2gtk-4.1.so.0
++libudev.so.1 libvulkan.so.1 libz.so.1
++""".split())
++DYNAMIC = re.compile(r"\((NEEDED|SONAME|RUNPATH|RPATH)\).*?\[([^\]]*)\]")
++ORIGIN = re.compile(r"(?:\$ORIGIN|\$\{ORIGIN\})(/[^$]*)?")
++
++
++def elf_machine(path: Path) -> int | None:
++    with path.open("rb") as stream:
++        header = stream.read(20)
++    if not header.startswith(b"\x7fELF"):
++        return None
++    if len(header) != 20 or header[4:6] != b"\x02\x01":
++        raise ValueError(f"{path}: expected little-endian ELF64")
++    if int.from_bytes(header[16:18], "little") not in (2, 3):
++        return None
++    return int.from_bytes(header[18:20], "little")
++
++
++def metadata(path: Path) -> str:
++    return subprocess.check_output(
++        ["readelf", "-dW", "-VW", "-lW", str(path)], text=True, encoding="utf-8", env={**os.environ, "LC_ALL": "C"}
++    )
++
++
++def audit(path: Path, root: Path, machine: int) -> None:
++    report = metadata(path)
++    for loader in re.findall(r"Requesting program interpreter: ([^\]]+)\]", report):
++        if loader != INTERPRETERS[machine]:
++            raise ValueError(f"{path}: unexpected ELF interpreter {loader}")
++    tags: dict[str, list[str]] = {}
++    for key, value in DYNAMIC.findall(report):
++        tags.setdefault(key, []).append(value)
++    versions = report.partition("Version needs section")[2]
++    for version in re.findall(r"Name: GLIBC_(\S+)", versions):
++        if (not re.fullmatch(r"\d+(?:\.\d+)+", version)
++                or tuple(map(int, version.split("."))) > GLIBC_MAX):
++            raise ValueError(f"{path}: GLIBC_{version} exceeds the 2.34 floor")
++
++    for soname in tags.get("SONAME", []):
++        link = path.with_name(soname)
++        if not link.is_file() or not link.samefile(path):
++            raise ValueError(f"{path}: missing or incorrect SONAME entry {soname}")
++
++    # RUNPATH takes precedence. Check every recorded path, including an unused RPATH.
++    search: dict[str, list[Path]] = {}
++    for tag in ("RPATH", "RUNPATH"):
++        if tag not in tags:
++            continue
++        search[tag] = []
++        for entry in tags[tag][0].split(":"):
++            match = ORIGIN.fullmatch(entry)
++            directory = (path.parent / (match[1] or "").lstrip("/")).resolve() if match else None
++            if directory is None or not directory.is_relative_to(root):
++                raise ValueError(f"{path}: non-relocatable {tag} entry {entry!r}")
++            search[tag].append(directory)
++    for name in tags.get("NEEDED", []):
++        if "/" in name or not name:
++            raise ValueError(f"{path}: non-relocatable dependency {name!r}")
++        for directory in search.get("RUNPATH", search.get("RPATH", [])):
++            candidate = directory / name
++            if candidate.exists():
++                if (not candidate.resolve().is_relative_to(root) or not candidate.is_file()
++                        or elf_machine(candidate) != machine):
++                    raise ValueError(f"{path}: invalid ELF dependency {candidate}")
++                break
++        else:
++            if name not in SYSTEM_LIBRARIES:
++                raise ValueError(f"{path}: unresolved direct dependency {name}")
++
++
++def check(prefix: Path, platform: str, consumer: Path | None = None) -> None:
++    prefix = prefix.resolve(strict=True)
++    machine = MACHINES[platform]
++    count = 0
++    for path in prefix.rglob("*"):
++        if path.is_symlink() or not path.is_file():
++            continue
++        found = elf_machine(path)
++        if found is None:
++            continue
++        if found != machine:
++            raise ValueError(f"{path}: wrong ELF architecture for {platform}")
++        audit(path, prefix, machine)
++        count += 1
++    if not count:
++        raise ValueError(f"{prefix}: no SDK ELF binaries found")
++    if consumer is not None:
++        consumer = consumer.resolve(strict=True)
++        if consumer.parent != prefix.parent or elf_machine(consumer) != machine:
++            raise ValueError(f"{consumer}: expected an ELF consumer beside the SDK for {platform}")
++        audit(consumer, prefix.parent, machine)
++    print(f"Linux ELF audit passed for {platform} ({count} SDK binaries)")
++
++
++def main() -> None:
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("prefix", type=Path)
++    parser.add_argument("consumer", nargs="?", type=Path)
++    parser.add_argument("--platform", choices=MACHINES, required=True)
++    args = parser.parse_args()
++    try:
++        check(args.prefix, args.platform, args.consumer)
++    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
++        parser.exit(1, f"Linux ELF audit: {exc}\n")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tools/scripts/release_artifact_contents.py b/tools/scripts/release_artifact_contents.py
+index bf3338a2ee..b784897e84 100644
+--- a/tools/scripts/release_artifact_contents.py
++++ b/tools/scripts/release_artifact_contents.py
+@@ -463,6 +463,7 @@ class ProductMatrix:
+     # Platforms whose release builds their UI from Vellum. Matrices from
+     # before that mode list none.
+     ui_from_vellum_platforms: tuple[str, ...] = ()
++    ui_from_vellum_platform_library_stems: dict[str, frozenset[str]] = field(default_factory=dict)
+     # The first release whose CLI archive records its own UI mode. Matrices
+     # from before the record never require it.
+     cli_ui_mode_floor: str = "999999.0.0"
+@@ -601,6 +602,10 @@ class ProductMatrix:
+                 ui_from_vellum_absent_library_stems=frozenset(
+                     doc.get("ui_from_vellum_absent_library_stems", ())
+                 ),
++                ui_from_vellum_platform_library_stems=platform_member_map(
++                    doc.get("ui_from_vellum_platform_library_stems", {}),
++                    "ui_from_vellum_platform_library_stems", platforms,
++                ),
+                 ui_from_vellum_platforms=tuple(
+                     doc.get("ui_from_vellum_platforms", ())
+                 ),
+@@ -1811,6 +1816,9 @@ def expected_pulp_libraries(
+     expected.update(matrix.platform_library_stems.get(platform_family(platform), ()))
+     expected.update(matrix.platform_library_stems.get(platform, ()))
+     if ui_from_vellum:
++        additions = matrix.ui_from_vellum_platform_library_stems
++        expected.update(additions.get(platform_family(platform), ()))
++        expected.update(additions.get(platform, ()))
+         expected -= matrix.ui_from_vellum_absent_library_stems
+     return frozenset(expected)
+ 
+diff --git a/tools/scripts/release_build_matrix.py b/tools/scripts/release_build_matrix.py
+index e982eddf56..9e6bc2530c 100644
+--- a/tools/scripts/release_build_matrix.py
++++ b/tools/scripts/release_build_matrix.py
+@@ -67,7 +67,7 @@ BUILD_LEGS: dict[str, dict[str, str]] = {
+ # pulp.lock pins a Vellum SDK for it.
+ # A platform listed there before its leg has a Vellum recipe is refused here,
+ # before any runner starts, instead of failing deep inside the build.
+-VELLUM_UI_RECIPE_LEGS: frozenset[str] = frozenset({"darwin-arm64"})
++VELLUM_UI_RECIPE_LEGS: frozenset[str] = frozenset({"darwin-arm64", "linux-x64", "linux-arm64"})
+ 
+ 
+ class MatrixLegError(RuntimeError):
+diff --git a/tools/scripts/release_product_matrix.json b/tools/scripts/release_product_matrix.json
+index 2352345c0a..ddc6aedfae 100644
+--- a/tools/scripts/release_product_matrix.json
++++ b/tools/scripts/release_product_matrix.json
+@@ -179,8 +179,17 @@
+             "pulp-signal-mufft"
+         ]
+     },
++    "ui_from_vellum_platform_library_stems": {
++        "linux": [
++            "pulp-vellum",
++            "pulp-vellum-audio",
++            "pulp-vellum-components",
++            "pulp-vellum-scripted"
++        ]
++    },
+     "ui_from_vellum_absent_library_stems": [
+         "pulp-bundled-fonts",
++        "pulp-bundled-noto-color-emoji",
+         "pulp-canvas",
+         "pulp-design-import",
+         "pulp-design-import-audio-pack",
+diff --git a/tools/scripts/release_vellum_sdk.sh b/tools/scripts/release_vellum_sdk.sh
+new file mode 100644
+index 0000000000..0f412b3678
+--- /dev/null
++++ b/tools/scripts/release_vellum_sdk.sh
+@@ -0,0 +1,85 @@
++#!/usr/bin/env bash
++# Run from the Pulp source root. Configure owns the verified archive download.
++set -euo pipefail
++
++if [ "$#" -lt 4 ]; then
++    echo "usage: $0 configure|stage|smoke PLATFORM WORK_DIR BUILD_DIR|SDK_PREFIX [CMake options]" >&2
++    exit 2
++fi
++action=$1 platform=$2 work=$3 target=$4
++shift 4
++case "$platform" in
++    darwin-arm64|linux-x64|linux-arm64) ;;
++    *) echo "Unsupported Vellum release platform: $platform" >&2; exit 2 ;;
++esac
++mkdir -p "$work"
++work="$(cd "$work" && pwd -P)"
++lock="${PULP_RELEASE_VELLUM_LOCK:-$PWD/pulp.lock}"
++cache="$work/cache"
++
++case "$action" in
++    configure)
++        case "$platform" in
++            linux-*) set -- "$@" -DPULP_ENABLE_PULP_NATIVE=ON ;;
++        esac
++        # A local Vellum prefix would produce unverified install provenance.
++        PULP_VELLUM=pinned PULP_VELLUM_SDK_ROOT="$work/root" PULP_VELLUM_SDK_CACHE="$cache" \
++            cmake -S . -B "$target" "$@" \
++                -DCMAKE_BUILD_TYPE=Release \
++                -DPULP_PROFILE=release \
++                -DPULP_ENABLE_SCENE3D=OFF \
++                -DPULP_NODE_RUNTIME_EXECUTABLE="${PULP_NODE_RUNTIME_EXECUTABLE:-}" \
++                -DPULP_REQUIRE_GPU_FOR_SDK=ON \
++                -DPULP_BUILD_WEBVIEW=ON \
++                -DPULP_UI= \
++                -DPULP_VELLUM=pinned \
++                -DPULP_VELLUM_LOCK_FILE="$lock" \
++                -DPULP_ENABLE_PULP_VELLUM=ON \
++                -DPULP_ENABLE_PULP_VELLUM_AUDIO=ON \
++                -DPULP_ENABLE_PULP_VELLUM_SCRIPTED=ON \
++                -DPULP_ENABLE_PULP_VELLUM_GRAPH=ON \
++                -DPULP_ENABLE_PULP_VELLUM_COMPONENTS=ON \
++                -DPULP_UI_FROM_VELLUM_IN_TREE=ON
++        ;;
++    stage|smoke)
++        archive="$(python3 - "$lock" "$platform" "$cache" <<'PY'
++import sys
++from pathlib import Path, PurePosixPath
++
++sys.path.insert(0, "tools/scripts")
++from bundle_vellum_sdk import locked_sdk
++
++_, sdk = locked_sdk(Path(sys.argv[1]), sys.argv[2])
++print(Path(sys.argv[3]) / PurePosixPath(sdk["url"]).name)
++PY
++)"
++        if [ "$action" = stage ]; then
++            python3 tools/scripts/bundle_vellum_sdk.py --lock "$lock" \
++                --platform "$platform" --prefix "$target" --archive "$archive" \
++                --integrations integrations
++        fi
++        python3 tools/scripts/check_vellum_sdk_staging.py "$target" --lock "$lock" \
++            --platform "$platform" --expect-ui-from-vellum ON --archive "$archive"
++        if [ "$action" = stage ] && [[ "$platform" == linux-* ]]; then
++            python3 tools/scripts/check_linux_sdk_elf.py "$target" --platform "$platform"
++        fi
++        if [ "$action" = smoke ]; then
++            prefix="$(cd "$target" && pwd -P)"
++            case "$platform" in
++                linux-*) link=ON ;;
++                *) link=OFF ;;
++            esac
++            unset LD_LIBRARY_PATH LD_PRELOAD LD_AUDIT
++            cmake -S tools/scripts/vellum-release-consumer -B "$work/consumer-build" \
++                -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$prefix" -DPULP_SMOKE_PREFIX="$prefix" \
++                -DPULP_SMOKE_LINK="$link"
++            if [ "$link" = ON ]; then
++                tools/ci/governed-build.sh cmake --build "$work/consumer-build" --config Release
++                python3 tools/scripts/check_linux_sdk_elf.py "$prefix" "$prefix/../vellum-consumer" \
++                    --platform "$platform"
++                "$prefix/../vellum-consumer"
++            fi
++        fi
++        ;;
++    *) echo "Unknown Vellum release action: $action" >&2; exit 2 ;;
++esac
+diff --git a/tools/scripts/test_release_artifact_contents.py b/tools/scripts/test_release_artifact_contents.py
+index 3ab90e0d42..bb9e55a75d 100644
+--- a/tools/scripts/test_release_artifact_contents.py
++++ b/tools/scripts/test_release_artifact_contents.py
+@@ -5133,7 +5133,7 @@ class ProductionVellumModeSdk(unittest.TestCase):
+     PLATFORM = "darwin-arm64"
+     # The libraries PULP_UI_FROM_VELLUM_IN_TREE leaves out of the SDK.
+     STEMS = {
+-        "pulp-bundled-fonts", "pulp-canvas", "pulp-design-import",
++        "pulp-bundled-fonts", "pulp-bundled-noto-color-emoji", "pulp-canvas", "pulp-design-import",
+         "pulp-design-import-audio-pack", "pulp-render", "pulp-standalone",
+         "pulp-standalone-native", "pulp-view", "pulp-view-audio", "pulp-view-core",
+         "pulp-view-graph-editor", "pulp-view-native", "pulp-view-platform",
+@@ -5177,6 +5177,40 @@ class ProductionVellumModeSdk(unittest.TestCase):
+         with self.assertRaisesRegex(rac.ContentError, "missing SDK product.*libpulp-format"):
+             self.verify(members - {dropped})
+ 
++    def test_linux_requires_bridge_archives_only_for_vellum_mode(self) -> None:
++        bridges = {f"pulp-sdk/lib/libpulp-vellum{suffix}.a"
++                   for suffix in ("", "-audio", "-components", "-scripted")}
++        for platform in ("linux-x64", "linux-arm64"):
++            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as td:
++                root = Path(td)
++                _, legacy_members = make_platform(root, platform)
++                self.assertTrue(bridges.isdisjoint(legacy_members))
++                rac.verify_cli_archive(root / rac.cli_asset_name(platform), platform, VERSION)
++                archive = root / rac.sdk_asset_name(platform)
++                rac.verify_sdk_archive(archive, platform, VERSION, SOURCE_SHA)
++
++                members = set(rac.required_sdk_members(platform, rac.DEFAULT_MATRIX, VERSION, True))
++                self.assertTrue(bridges <= members)
++                self.assertNotIn("pulp-sdk/lib/libpulp-bundled-noto-color-emoji.a", members)
++                mode = vellum_mode_sdk_overrides(platform)
++                write_archive(archive, members, as_zip=False, platform=platform, payload_overrides=mode)
++                rac.verify_sdk_archive(archive, platform, VERSION, SOURCE_SHA)
++
++                dropped = "pulp-sdk/lib/libpulp-vellum-scripted.a"
++                write_archive(archive, members - {dropped}, as_zip=False, platform=platform,
++                              payload_overrides=mode)
++                with self.assertRaisesRegex(rac.ContentError, "missing SDK product.*libpulp-vellum-scripted"):
++                    rac.verify_sdk_archive(archive, platform, VERSION, SOURCE_SHA)
++
++                old_doc = json.loads(rac.DEFAULT_MATRIX_PATH.read_text(encoding="utf-8"))
++                del old_doc["ui_from_vellum_platform_library_stems"]
++                old_doc["ui_from_vellum_absent_library_stems"].remove("pulp-bundled-noto-color-emoji")
++                old_path = root / "old-matrix.json"
++                old_path.write_text(json.dumps(old_doc), encoding="utf-8")
++                old = rac.ProductMatrix.load(old_path)
++                write_archive(archive, legacy_members, as_zip=False, platform=platform)
++                rac.verify_sdk_archive(archive, platform, VERSION, SOURCE_SHA, old)
++
+ 
+ class StandaloneHostCapabilityMarkers(unittest.TestCase):
+     """The host must carry the broker's marker for every capability it declares."""
+diff --git a/tools/scripts/test_release_build_matrix.py b/tools/scripts/test_release_build_matrix.py
+index e6efc08625..a3c6d36c35 100644
+--- a/tools/scripts/test_release_build_matrix.py
++++ b/tools/scripts/test_release_build_matrix.py
+@@ -188,17 +188,24 @@ class UiModePolicyFollowsTheList(unittest.TestCase):
+         with self.assertRaises(MatrixLegError):
+             smoke_include(matrix)
+ 
+-    def test_flipping_a_locked_platform_with_a_recipe_is_one_list_entry(self) -> None:
+-        recipes = release_build_matrix.VELLUM_UI_RECIPE_LEGS | {"windows-x64"}
+-        with mock.patch.object(release_build_matrix, "VELLUM_UI_RECIPE_LEGS", recipes), \
+-                lock_every_platform():
+-            before = self.policies(matrix_with(FULL_PLATFORMS, ["darwin-arm64"]))
+-            after = self.policies(matrix_with(FULL_PLATFORMS, ["darwin-arm64", "windows-x64"]))
+-        self.assertEqual(before["windows-x64"], "OFF")
+-        self.assertEqual(after["windows-x64"], "ON")
+-        self.assertEqual(
+-            {p for p in after if after[p] != before[p]}, {"windows-x64"}
+-        )
++    def test_linux_policy_requires_both_a_list_entry_and_a_lock_entry(self) -> None:
++        lock = json.loads((REPO_ROOT / "pulp.lock").read_text(encoding="utf-8"))
++        sdk = lock["vellum"]["sdk"]
++        darwin = sdk["darwin-arm64"]
++        shipped = ProductMatrix.load(DEFAULT_MATRIX_PATH)
++        listed = matrix_with(FULL_PLATFORMS, ["darwin-arm64", "linux-x64", "linux-arm64"])
++        with tempfile.TemporaryDirectory() as tmp:
++            path = Path(tmp) / "pulp.lock"
++            for platform in ("linux-x64", "linux-arm64"):
++                with self.subTest(platform=platform):
++                    sdk.pop(platform, None)
++                    path.write_text(json.dumps(lock), encoding="utf-8")
++                    self.assertEqual(release_build_matrix.vellum_ui_mode(listed, platform, path), "OFF")
++                    sdk[platform] = dict(darwin, url=f"https://example.invalid/vellum-{platform}.tar.gz")
++                    path.write_text(json.dumps(lock), encoding="utf-8")
++                    self.assertEqual(release_build_matrix.vellum_ui_mode(shipped, platform, path), "OFF")
++                    self.assertEqual(release_build_matrix.vellum_ui_mode(listed, platform, path), "ON")
++                    self.assertEqual(release_build_matrix.vellum_ui_mode(shipped, "darwin-arm64", path), "ON")
+ 
+     def test_the_list_must_name_inventory_platforms(self) -> None:
+         for bad in (["freebsd-x64"], [7]):
+@@ -270,15 +277,9 @@ class ListFlipReachesEveryConsumer(unittest.TestCase):
+     gate configure."""
+ 
+     BEFORE = ["darwin-arm64"]
+-    AFTER = ["darwin-arm64", "windows-x64"]
++    AFTER = ["darwin-arm64", "linux-x64"]
+ 
+     def setUp(self) -> None:
+-        # Until release-cli.yml stages a Vellum SDK on every leg, a flip also
+-        # names the leg's recipe; the fixture supplies it.
+-        recipes = release_build_matrix.VELLUM_UI_RECIPE_LEGS | {"windows-x64"}
+-        patcher = mock.patch.object(release_build_matrix, "VELLUM_UI_RECIPE_LEGS", recipes)
+-        patcher.start()
+-        self.addCleanup(patcher.stop)
+         locked = lock_every_platform()
+         locked.start()
+         self.addCleanup(locked.stop)
+@@ -288,13 +289,6 @@ class ListFlipReachesEveryConsumer(unittest.TestCase):
+         scripts.mkdir(parents=True, exist_ok=True)
+         for name in MATRIX_MODULES:
+             text = (REPO_ROOT / "tools" / "scripts" / name).read_text(encoding="utf-8")
+-            if name == "release_build_matrix.py":
+-                shipped = 'VELLUM_UI_RECIPE_LEGS: frozenset[str] = frozenset({"darwin-arm64"})'
+-                self.assertIn(shipped, text)
+-                text = text.replace(
+-                    shipped,
+-                    'VELLUM_UI_RECIPE_LEGS: frozenset[str] = frozenset({"darwin-arm64", "windows-x64"})',
+-                )
+             (scripts / name).write_text(text, encoding="utf-8")
+         # build.yml's snippet runs the copy as its own process, on this lock.
+         (root / "tools" / "deps").mkdir(parents=True, exist_ok=True)
+@@ -378,8 +372,8 @@ class ListFlipReachesEveryConsumer(unittest.TestCase):
+         for consumer in before:
+             with self.subTest(consumer=consumer):
+                 changed = {p for p in after[consumer] if after[consumer][p] != before[consumer][p]}
+-                self.assertEqual(changed, {"windows-x64"})
+-                self.assertEqual(after[consumer]["windows-x64"], "ON")
++                self.assertEqual(changed, {"linux-x64"})
++                self.assertEqual(after[consumer]["linux-x64"], "ON")
+ 
+ 
+ class RunnerUiMode(unittest.TestCase):
+diff --git a/tools/scripts/test_release_vellum_sdk.py b/tools/scripts/test_release_vellum_sdk.py
+new file mode 100644
+index 0000000000..c7f62ca01f
+--- /dev/null
++++ b/tools/scripts/test_release_vellum_sdk.py
+@@ -0,0 +1,176 @@
++#!/usr/bin/env python3
++"""Exercise the release recipe and ELF checks without a Linux toolchain."""
++
++import json
++import os
++from pathlib import Path
++import subprocess
++import tarfile
++import shutil
++import tempfile
++import unittest
++from unittest.mock import patch
++
++from archive_sdk import archive_tree
++from check_linux_sdk_elf import MACHINES, check
++from test_release_build_matrix import _run_block, RELEASE_CLI
++import test_check_vellum_sdk_staging as staging_fixture
++
++REPO = Path(__file__).resolve().parents[2]
++RECIPE = REPO / "tools/scripts/release_vellum_sdk.sh"
++
++
++class ConfigureRecipe(unittest.TestCase):
++    def setUp(self):
++        temp = tempfile.TemporaryDirectory()
++        self.addCleanup(temp.cleanup)
++        self.root = Path(temp.name)
++        cmake = self.root / "cmake"
++        cmake.write_text(
++            '#!/bin/bash\nprintf "%s\\n" "$PULP_VELLUM_SDK_CACHE" "$@"\n', encoding="utf-8"
++        )
++        cmake.chmod(0o755)
++        self.env = dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}",
++                        RUNNER_TEMP=str(self.root), RELEASE_TAG="v1.0.0")
++        self.env["PULP_RELEASE_VELLUM_LOCK"] = str(self.root / "trial.lock")
++
++    def test_shared_configure_for_all_three_legs(self):
++        work = self.root / "work with spaces"
++        for platform in ("darwin-arm64", "linux-x64", "linux-arm64"):
++            with self.subTest(platform=platform):
++                run = subprocess.check_output(
++                    ["bash", str(RECIPE), "configure", platform, str(work), "build-sdk",
++                     "-DPULP_ENABLE_INSPECTOR=ON"],
++                    cwd=REPO, env=self.env, text=True, encoding="utf-8",
++                ).splitlines()
++                self.assertEqual(run[0], str(work.resolve() / "cache"))
++                self.assertIn("-DPULP_UI_FROM_VELLUM_IN_TREE=ON", run)
++                self.assertIn("-DPULP_VELLUM=pinned", run)
++                self.assertIn(f"-DPULP_VELLUM_LOCK_FILE={self.env['PULP_RELEASE_VELLUM_LOCK']}", run)
++                self.assertIn("-DPULP_ENABLE_INSPECTOR=ON", run)
++                self.assertFalse(any(arg.startswith("-DCMAKE_PREFIX_PATH") for arg in run))
++
++    def test_linux_workflow_reaches_recipe_only_when_on(self):
++        step = _run_block(RELEASE_CLI, "Prepare SDK build dir (Linux)")
++        for platform in ("linux-x64", "linux-arm64"):
++            source = step.replace("${{ matrix.platform }}", platform)
++            source = source.split("\njobs=", 1)[0]
++            for mode in ("OFF", "ON"):
++                with self.subTest(platform=platform, mode=mode):
++                    run = subprocess.check_output(
++                        ["bash", "-eo", "pipefail", "-c", source],
++                        cwd=REPO, env=dict(self.env, PULP_RELEASE_UI_FROM_VELLUM=mode), text=True, encoding="utf-8",
++                    )
++                    self.assertIn(f"-DPULP_UI_FROM_VELLUM_IN_TREE={mode}", run.splitlines())
++                    self.assertEqual("-DPULP_VELLUM=pinned" in run, mode == "ON")
++
++
++class StageRecipe(unittest.TestCase):
++    def test_linux_uses_the_selected_pin_and_refuses_changed_archive_bytes(self):
++        fixture = staging_fixture.CheckVellumSdkStagingTests()
++        fixture.setUp()
++        self.addCleanup(fixture.tearDown)
++        prefix, lock, archive = fixture.make_archived_mode_prefix()
++        platform = "linux-arm64"
++        data = json.loads(lock.read_text(encoding="utf-8"))
++        sdk = data["vellum"]["sdk"]
++        sdk[platform] = sdk.pop("darwin-arm64")
++        lock.write_text(json.dumps(data), encoding="utf-8")
++
++        work = prefix / "work"
++        (work / "cache").mkdir(parents=True)
++        reference = work / "cache/v.tar.gz"
++        shutil.copyfile(archive, reference)
++        (prefix / "lib/libpulp-fixture.so").write_bytes(
++            b"\x7fELF\x02\x01" + bytes(10) + b"\x03\x00" + MACHINES[platform].to_bytes(2, "little")
++        )
++        readelf = work / "readelf"
++        readelf.write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
++        readelf.chmod(0o755)
++        env = dict(os.environ, PATH=f"{work}:{os.environ['PATH']}", PULP_RELEASE_VELLUM_LOCK=str(lock))
++        command = ["bash", str(RECIPE), "stage", platform, str(work), str(prefix)]
++        good = subprocess.run(command, cwd=REPO, env=env, capture_output=True, text=True, encoding="utf-8")
++        self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
++        self.assertIn("Linux ELF audit passed", good.stdout)
++
++        with reference.open("ab") as stream:
++            stream.write(b"changed")
++        bad = subprocess.run(command, cwd=REPO, env=env, capture_output=True, text=True, encoding="utf-8")
++        self.assertNotEqual(bad.returncode, 0)
++        self.assertIn("archive digest mismatch", bad.stderr + bad.stdout)
++
++
++class ElfArchive(unittest.TestCase):
++    def setUp(self):
++        temp = tempfile.TemporaryDirectory()
++        self.addCleanup(temp.cleanup)
++        self.root = Path(temp.name).resolve()
++
++    def packed_sdk(self, platform):
++        prefix = self.root / platform / "pulp-sdk"
++        lib = prefix / "lib"
++        lib.mkdir(parents=True)
++        machine = MACHINES[platform].to_bytes(2, "little")
++        elf = b"\x7fELF\x02\x01" + bytes(10) + b"\x03\x00" + machine
++        self.consumer = prefix.parent / "vellum-consumer"
++        for binary in (lib / "libprovider.so.1.2", lib / "libsupport.so", self.consumer):
++            binary.write_bytes(elf)
++        (lib / "libprovider.so.1").symlink_to("libprovider.so.1.2")
++        out = prefix.parent / "sdk.tar.gz"
++        archive_tree(prefix, out, 0)
++        relocated = self.root / f"relocated-{platform}"
++        with tarfile.open(out) as archive:
++            archive.extractall(relocated)
++        self.consumer.rename(relocated / self.consumer.name)
++        self.consumer = relocated / self.consumer.name
++        return relocated / "pulp-sdk"
++
++    def report(self, path):
++        return {
++            "libprovider.so.1.2": """ 0x0000000000000001 (NEEDED) Shared library: [libsupport.so]
++ 0x000000000000000e (SONAME) Library soname: [libprovider.so.1]
++ 0x000000000000001d (RUNPATH) Library runpath: [$ORIGIN]
++""",
++            "libsupport.so": """ 0x0000000000000001 (NEEDED) Shared library: [libc.so.6]
++Version needs section '.gnu.version_r' contains 1 entry:
++  0x0010:   Name: GLIBC_2.34  Flags: none  Version: 2
++""",
++            "vellum-consumer": """ 0x0000000000000001 (NEEDED) Shared library: [libprovider.so.1]
++ 0x000000000000001d (RUNPATH) Library runpath: [$ORIGIN/pulp-sdk/lib]
++""",
++        }[path.name]
++
++    def test_archives_preserve_soname_and_direct_dependencies(self):
++        for platform in MACHINES:
++            with self.subTest(platform=platform):
++                prefix = self.packed_sdk(platform)
++                with patch("check_linux_sdk_elf.metadata", side_effect=self.report):
++                    check(prefix, platform, self.consumer)
++
++    def test_missing_indirect_library_fails(self):
++        prefix = self.packed_sdk("linux-x64")
++        (prefix / "lib/libsupport.so").unlink()
++        with patch("check_linux_sdk_elf.metadata", side_effect=self.report):
++            with self.assertRaisesRegex(ValueError, "unresolved direct dependency libsupport.so"):
++                check(prefix, "linux-x64", self.consumer)
++
++    def test_removed_soname_link_fails(self):
++        prefix = self.packed_sdk("linux-arm64")
++        (prefix / "lib/libprovider.so.1").unlink()
++        with patch("check_linux_sdk_elf.metadata", side_effect=self.report):
++            with self.assertRaisesRegex(ValueError, "missing or incorrect SONAME entry libprovider.so.1"):
++                check(prefix, "linux-arm64", self.consumer)
++
++    def test_newer_glibc_and_absolute_runpath_fail(self):
++        prefix = self.packed_sdk("linux-x64")
++        for old, new, error in (
++            ("GLIBC_2.34", "GLIBC_2.35", "GLIBC_2.35 exceeds"),
++            ("$ORIGIN/pulp-sdk/lib", "/tmp/pulp-sdk/lib", "non-relocatable RUNPATH"),
++        ):
++            with patch("check_linux_sdk_elf.metadata", side_effect=lambda p: self.report(p).replace(old, new)):
++                with self.assertRaisesRegex(ValueError, error):
++                    check(prefix, "linux-x64", self.consumer)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tools/scripts/trial_linux_vellum_sdk.sh b/tools/scripts/trial_linux_vellum_sdk.sh
+new file mode 100644
+index 0000000000..bc9927a13d
+--- /dev/null
++++ b/tools/scripts/trial_linux_vellum_sdk.sh
+@@ -0,0 +1,39 @@
++#!/usr/bin/env bash
++# Run from a clean Pulp checkout with the release Linux toolchain installed.
++set -euo pipefail
++
++if [ "$#" -ne 2 ]; then
++    echo "usage: $0 linux-x64|linux-arm64 NEW_WORK_DIR" >&2
++    exit 2
++fi
++platform=$1
++case "$platform:$(uname -s):$(uname -m)" in
++    linux-x64:Linux:x86_64|linux-arm64:Linux:aarch64) ;;
++    *) echo "The trial needs a native Linux host for $platform" >&2; exit 2 ;;
++esac
++for tool in cmake git python3 readelf tar; do
++    command -v "$tool" >/dev/null || { echo "Missing tool: $tool" >&2; exit 1; }
++done
++if [ -n "$(git status --porcelain)" ]; then
++    echo "The trial needs a clean checkout" >&2
++    exit 1
++fi
++mkdir "$2"
++work="$(cd "$2" && pwd -P)"
++export PULP_RELEASE_VELLUM_LOCK="${PULP_RELEASE_VELLUM_LOCK:-$PWD/pulp.lock}"
++python3 tools/scripts/prepare_node_runtime.py --platform "$platform" --output "$work/node"
++export PULP_NODE_RUNTIME_EXECUTABLE="$work/node"
++python3 tools/scripts/fetch_skia_for_release.py "$platform"
++
++recipe=tools/scripts/release_vellum_sdk.sh
++bash "$recipe" configure "$platform" "$work" "$work/build-sdk" \
++    -DPULP_ENABLE_INSPECTOR=ON
++tools/ci/governed-build.sh cmake --build "$work/build-sdk" --config Release
++cmake --install "$work/build-sdk" --prefix "$work/pulp-sdk" --config Release
++bash "$recipe" stage "$platform" "$work" "$work/pulp-sdk"
++archive="$work/pulp-sdk-$platform.tar.gz"
++python3 tools/scripts/archive_sdk.py --source "$work/pulp-sdk" --output "$archive" \
++    --epoch "$(git show -s --format=%ct HEAD)"
++mkdir "$work/relocated"
++tar -xzf "$archive" -C "$work/relocated"
++bash "$recipe" smoke "$platform" "$work" "$work/relocated/pulp-sdk"
+diff --git a/tools/scripts/vellum-release-consumer/CMakeLists.txt b/tools/scripts/vellum-release-consumer/CMakeLists.txt
+new file mode 100644
+index 0000000000..ea477dfc2d
+--- /dev/null
++++ b/tools/scripts/vellum-release-consumer/CMakeLists.txt
+@@ -0,0 +1,24 @@
++cmake_minimum_required(VERSION 3.24)
++project(vellum_release_consumer LANGUAGES CXX)
++
++find_package(Pulp CONFIG REQUIRED PATHS "${PULP_SMOKE_PREFIX}" NO_DEFAULT_PATH)
++file(GLOB sdk LIST_DIRECTORIES true "${PULP_SMOKE_PREFIX}/share/pulp/vellum-sdk/*/sdk")
++find_package(Vellum CONFIG REQUIRED PATHS ${sdk} NO_DEFAULT_PATH)
++file(REAL_PATH "${Vellum_DIR}" vellum_config)
++list(LENGTH sdk sdk_count)
++cmake_path(IS_PREFIX sdk "${vellum_config}" NORMALIZE inside_sdk)
++if(NOT sdk_count EQUAL 1 OR NOT inside_sdk OR NOT PULP_SDK_UI_FROM_VELLUM)
++    message(FATAL_ERROR "The consumer must use the bundled Vellum UI")
++endif()
++
++if(PULP_SMOKE_LINK)
++    file(RELATIVE_PATH vellum_lib "${PULP_SMOKE_PREFIX}/.." "${sdk}/lib")
++    file(RELATIVE_PATH pulp_lib "${PULP_SMOKE_PREFIX}/.." "${PULP_SMOKE_PREFIX}/lib")
++    add_executable(vellum-consumer main.cpp)
++    target_link_libraries(vellum-consumer PRIVATE Pulp::view Pulp::vellum-scripted)
++    target_link_options(vellum-consumer PRIVATE LINKER:--no-as-needed)
++    set_target_properties(vellum-consumer PROPERTIES
++        RUNTIME_OUTPUT_DIRECTORY "${PULP_SMOKE_PREFIX}/.."
++        BUILD_WITH_INSTALL_RPATH TRUE
++        INSTALL_RPATH "\$ORIGIN/${pulp_lib};\$ORIGIN/${vellum_lib}")
++endif()
+diff --git a/tools/scripts/vellum-release-consumer/main.cpp b/tools/scripts/vellum-release-consumer/main.cpp
+new file mode 100644
+index 0000000000..c509543751
+--- /dev/null
++++ b/tools/scripts/vellum-release-consumer/main.cpp
+@@ -0,0 +1,5 @@
++#include <pulp/vellum/scripted_editor.hpp>
++
++int main() {
++    return pulp::vellum::scripted_editor_factory() == nullptr;
++}
