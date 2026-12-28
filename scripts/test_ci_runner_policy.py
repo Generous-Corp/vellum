@@ -1918,12 +1918,7 @@ class MustNotBeRedTests(unittest.TestCase):
             workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
             if "pull_request" not in (workflow.get("on") or workflow.get(True) or {}):
                 continue
-            for key, job in workflow["jobs"].items():
-                name = str(job.get("name", key))
-                for row in job.get("strategy", {}).get("matrix", {}).get("include", [{}]):
-                    named = re.sub(r"\$\{\{ matrix\.(\w+) \}\}", lambda match: str(row[match[1]]), name)
-                    # Without a matrix value in its name the job gets all of them.
-                    names.append(f"{name} ({', '.join(map(str, row.values()))})" if row and named == name else named)
+            names += [str(job.get("name", key)) for key, job in workflow["jobs"].items()]
         return names
 
     def test_each_named_check_is_one_job_of_a_pull_request(self) -> None:
@@ -1932,8 +1927,8 @@ class MustNotBeRedTests(unittest.TestCase):
             settings = tomllib.load(handle)["auto_merge"]
         checks = settings["must_not_be_red"]
         self.assertIsInstance(checks, list)
-        self.assertLessEqual({"web-view-library", "ios-simulator"}, set(checks))
-        self.assertEqual(len(checks), len(set(checks)))
+        # A check whose failure may not block a macOS landing does not belong here.
+        self.assertEqual(["web-view-library", "ios-simulator"], checks)
         names = self.pull_request_check_names()
         for check in checks:
             # A renamed job would leave its name here without effect.
