@@ -27,6 +27,25 @@ flake_max_requeues = 1
 known_flaky_tests = ["vellum.app-host-agent-workflow"]
 # shadow records the merge-queue stall recovery the steward would take, with no reads or writes added; it does not act.
 mq_stall_recover = "shadow"
+# Checks that cannot be required, because their path filters skip most pull
+# requests, but whose red means a broken build. The steward does not enqueue a
+# head while the newest run of one is red. On 2026-12-27 two such heads were
+# enqueued and failed the queue entries behind them. Not listed: a check that
+# also fails on good heads (rmlui + Metal (macOS), CodeQL, actionlint).
+# Names are exact, and a value that is not a list of names stops every enqueue;
+# scripts/test_ci_runner_policy.py checks both.
+must_not_be_red = [
+  "web-view-library",
+  "web-linux",
+  "ios-simulator",
+  "android-framework (arm64-v8a, aarch64, aarch64, x86_64, x86_64)",
+  "android-framework (x86_64, x86_64, x86_64, aarch64, aarch64)",
+  "rmlui CPU renderer (Linux)",
+  "rmlui CPU renderer (Windows)",
+]
+# After this an unfinished one is no longer waited for. The slowest took 13
+# minutes from the push in a week.
+must_not_be_red_wait_minutes = 20
 
 [queue.environment_requeue]
 # Re-enqueue an approved head once when its merge-queue ejection was not the
