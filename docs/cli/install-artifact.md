@@ -8,7 +8,7 @@ example. Choose another published, immutable SDK release from the
 `vMAJOR.MINOR.PATCH` tag and the required assets (`install.sh`, `install_core.py`,
 `SHA256SUMS`, and the target SDK archive). Use the full tag for `gh release`
 and the same version without the `v` for `install.sh --version`. The source
-tree identifies as `0.2.13`.
+tree identifies as `0.2.14`.
 The name `v0.1.7` is retired and is never reused; [`provenance/retired-release-tags.json`](../../provenance/retired-release-tags.json)
 records why, and `scripts/verify_release_tag.py` refuses any retired tag.
 `v0.1.8` and `v0.1.9` are retired too: their tags stay in place, frozen, but no
@@ -28,14 +28,11 @@ unattended use. The recipes and their installer subprocesses use `github.com`.
 The minimum CLI version provides the immutable-release verification commands
 required by the installer.
 
-Verified archive and release installation is currently exposed only through
-`install.sh` on the supported macOS target. `install.ps1` installs explicit
-`-LocalRoot` development copies. Given `-Archive` and `-Checksums`, it runs
-`install_core.py verify-archive` beside it and then stops: it reports the
-verified archive and installs nothing, because activation is not yet available
-on Windows. Its release parameters fail closed before downloading anything.
-PowerShell parses no archive itself, so it never becomes a second
-artifact-verification authority.
+A release can be downloaded and installed in one step only with `install.sh` on
+the supported macOS target. On Windows, `install.ps1` installs a downloaded
+archive (see [Install an SDK on Windows](#install-an-sdk-on-windows)) or a
+`-LocalRoot` development copy. PowerShell parses no archive itself, so it never
+becomes a second artifact-verification authority.
 
 Each step runs only if the one before it succeeded, so a failed verification
 never reaches `sh`:
@@ -363,10 +360,10 @@ Build and validate the artifact:
 ```sh
 python3 scripts/build_sdk_artifact.py --output-dir dist --json
 python3 scripts/verify_sdk_artifact.py \
-  --archive dist/vellum-sdk-0.2.13-darwin-arm64.tar.gz \
+  --archive dist/vellum-sdk-0.2.14-darwin-arm64.tar.gz \
   --checksums dist/SHA256SUMS --json
 python3 scripts/validate_installed_sdk.py \
-  --archive dist/vellum-sdk-0.2.13-darwin-arm64.tar.gz \
+  --archive dist/vellum-sdk-0.2.14-darwin-arm64.tar.gz \
   --checksums dist/SHA256SUMS \
   --output dist/installed-validation.json --json
 ```
@@ -379,6 +376,21 @@ of `sdk-mobile-qualification.yml` builds both targets twice on Ubuntu each night
 and on dispatch, compares the archives and retains separate per-ABI evidence.
 Releases carry no Android or iOS SDK yet. These archives do not prove
 installed consumption, lifecycle, input or Vulkan readback on a device.
+
+An Android SDK contains no emoji font. Color emoji therefore need a font from the
+device; no device run has checked which one is used.
+
+SDL is not a supported Android host. The SDK's libraries export no
+`JNI_OnLoad`, so an app's own hook is the only one that runs, and SDL cannot
+start without the one it defines. Drive the view from an Android `Surface`
+instead. The SDL window host also registers no accessibility provider on
+Android or iOS, so TalkBack and VoiceOver find nothing in it.
+
+The Android libraries ship without debug information. The builder writes it to
+`vellum-sdk-<version>-<target>-symbols.zip` beside the SDK archive, with one
+debug file per shared library, under the library's install path and with its
+GNU build-id. Point `ndk-stack` or `llvm-symbolizer` at the unpacked files to
+read a crash. The static libraries are there too, unstripped.
 
 The normal builder refuses a dirty source tree so `source_commit` identifies
 the packaged bytes. Its explicit `--allow-dirty` mode exists for local testing
@@ -443,10 +455,35 @@ release attestation is required and verified. See
 [Immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)
 and [GitHub security features](https://docs.github.com/en/code-security/getting-started/github-security-features#artifact-attestations).
 
-These are release gates, not claims that `v0.2.13` exists before the tag workflow
+These are release gates, not claims that `v0.2.14` exists before the tag workflow
 has completed. The local artifact flow exercises the same archive verification
 and transactional installation logic but cannot claim hosted release
 immutability or GitHub asset digests.
+
+## Install an SDK on Windows
+
+You need Python 3.9 or newer. Download the SDK archive for your machine,
+`SHA256SUMS` and `install_core.py` from the release into one folder, then run
+this in PowerShell in that folder:
+
+```powershell
+python install_core.py unpack --archive vellum-sdk-0.2.15-windows-x64.tar.gz --checksums SHA256SUMS --directory "$HOME\vellum"
+```
+
+This checks the archive as `verify-archive` does and unpacks it to
+`$HOME\vellum\vellum-sdk-0.2.15-windows-x64`. Nothing is written if the check
+fails. A folder that already exists is refused, never changed: versions stay
+side by side, and removing one means deleting its folder. Nothing is added to
+`PATH`. Put the `sdk` folder in `CMAKE_PREFIX_PATH`, and `sdk\bin` in `PATH`
+for the `vellum` command.
+
+In a source checkout, `scripts\install.ps1` does the same:
+
+```powershell
+.\scripts\install.ps1 -Archive ARCHIVE -Checksums SHA256SUMS -InstallDir "$HOME\vellum"
+```
+
+Without `-InstallDir` it uses `$HOME\.local`.
 
 ## Native plug-in editors that use the GPU
 

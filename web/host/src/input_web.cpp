@@ -172,6 +172,9 @@ EM_JS(void, vellum_input_install, (Listeners* self, const char* selector), {
                 _vellum_input_blur(self);
         });
     }
+    // clipboard_web.cpp has read this event's text by now: its listener is on the
+    // document, in the capture phase. The editor takes the text from there when
+    // it gets the shortcut, so sending it as input too would paste it twice.
     on(field, "paste", (e) => {
         e.preventDefault();
         var modifiers = pasting || (apple ? 8 | 16 : 2);

@@ -4290,7 +4290,8 @@ class IndexedSourceTest(unittest.TestCase):
         rows, errors = mp.framework_ports.load(repo)
         self.assertEqual(errors, [])
         overrides = mp.framework_ports.platform_targets(rows)
-        for platform in ("linux-x64", "linux-arm64", "windows-x64", "windows-arm64"):
+        for platform in ("linux-x64", "linux-arm64", "windows-x64", "windows-arm64",
+                         "ios-device-arm64", "ios-simulator-arm64"):
             _, units = mp.platform_closures.load_record(repo, platform)
             for unit, closure in units:
                 for target in closure["targets"]:

@@ -91,9 +91,22 @@ struct PixelComparison final {
     std::uint32_t actual_width, std::uint32_t actual_height,
     int max_channel_delta = 0);
 
+/// Whether any pixel was written. A frame the GPU dropped reads back as all
+/// zero bytes, and two of those are identical without proving anything.
+[[nodiscard]] bool has_drawn_pixels(std::span<const std::uint8_t> rgba);
+
 /// Requires two captures to be byte-identical, naming the first differing
-/// pixel on failure.
+/// pixel on failure. Fails when nothing was drawn.
 [[nodiscard]] Verdict assert_identical(
+    const CaptureResult& expected, const CaptureResult& actual);
+
+/// Compares exactly, except for what `rounding_allowance` grants a software
+/// adapter. That difference is left out of the result and printed as a NOTE.
+[[nodiscard]] PixelComparison compare_redraw(
+    const CaptureResult& expected, const CaptureResult& actual);
+
+/// `assert_identical`, with the allowance of `compare_redraw`.
+[[nodiscard]] Verdict assert_redraw_identical(
     const CaptureResult& expected, const CaptureResult& actual);
 
 /// Renders `scene` twice on fresh surfaces and requires byte-identical

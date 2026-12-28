@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(Vellum
-    VERSION 0.2.13
+    VERSION 0.2.14
     DESCRIPTION "Experimental audio-free native application kernel"
     LANGUAGES CXX)
 
@@ -16,6 +16,11 @@ endif()
 # directory and its subdirectories and never the targets of a parent project
 # that adds Vellum with add_subdirectory().
 include(cmake/VellumMsvcRuntime.cmake)
+
+# MSVC otherwise reads sources and writes string literals in the machine's code
+# page, where a character such as U+65E5 has no encoding and becomes '?'.
+# Every other compiler Vellum uses already takes both as UTF-8.
+add_compile_options("$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CXX_COMPILER_ID:MSVC>>:/utf-8>")
 
 # Executables and DLLs share one directory on Windows (no rpath there).
 include(cmake/VellumWindowsRuntimeLayout.cmake)
@@ -97,6 +102,20 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND VELLUM_ENABLE_GPU AND
    NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "${VELLUM_MACOS_DEPLOYMENT_TARGET}" CACHE STRING
         "Minimum macOS version for the locked Vellum GPU artifact" FORCE)
+endif()
+
+# The minimum iOS of an SDK: libc++ makes the floating-point std::to_chars and
+# std::format the runtime uses available from 16.3. Without a value here Xcode
+# compiles for the newest iOS its SDK knows.
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    set(VELLUM_IOS_DEPLOYMENT_TARGET "16.3")
+    if(NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+        set(CMAKE_OSX_DEPLOYMENT_TARGET "${VELLUM_IOS_DEPLOYMENT_TARGET}" CACHE STRING
+            "Minimum iOS version for the Vellum libraries" FORCE)
+    elseif(CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS VELLUM_IOS_DEPLOYMENT_TARGET)
+        message(FATAL_ERROR "Vellum: iOS ${VELLUM_IOS_DEPLOYMENT_TARGET} is the oldest supported version; "
+            "CMAKE_OSX_DEPLOYMENT_TARGET is ${CMAKE_OSX_DEPLOYMENT_TARGET}")
+    endif()
 endif()
 
 include(cmake/VellumThreeJsPayload.cmake)
@@ -661,6 +680,7 @@ if(VELLUM_BUILD_TESTS)
                 "-DVELLUM_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
                 "-DVELLUM_BUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}"
                 "-DVELLUM_INSTALL_CONSUMER_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/apps/minimal-scene"
+                "-DVELLUM_INSTALL_CONSUMER_MEASURES_TEXT=$<TARGET_EXISTS:vellum-gpu>"
                 "-DVELLUM_INSTALL_LIBDIR=${CMAKE_INSTALL_LIBDIR}"
                 "-DTEST_CONFIG=$<CONFIG>"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/RunInstallConsumer.cmake")
@@ -963,6 +983,11 @@ if(VELLUM_BUILD_TESTS)
             set(_vellum_gpu_runtime_prefix_arg
                 "-DVELLUM_GPU_RUNTIME_PREFIX=${VELLUM_GPU_RUNTIME_PREFIX}")
         endif()
+        # Linux and Windows have their own proof; this one reads Mach-O images.
+        set(_vellum_mirror_consumer_script RunMirrorConsumer.cmake)
+        if(CMAKE_SYSTEM_NAME MATCHES "^(Linux|Windows)$")
+            set(_vellum_mirror_consumer_script RunPortableMirrorConsumer.cmake)
+        endif()
         add_test(NAME vellum.mirror-install-consumer
             COMMAND "${CMAKE_COMMAND}"
                 "-DVELLUM_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
@@ -972,6 +997,10 @@ if(VELLUM_BUILD_TESTS)
                 "-DVELLUM_INSTALL_LIBDIR=${CMAKE_INSTALL_LIBDIR}"
                 "-DPython3_EXECUTABLE=${Python3_EXECUTABLE}"
                 "-DVELLUM_TARGET_SYSTEM_NAME=${CMAKE_SYSTEM_NAME}"
+                "-DVELLUM_GENERATOR=${CMAKE_GENERATOR}"
+                "-DVELLUM_GENERATOR_PLATFORM=${CMAKE_GENERATOR_PLATFORM}"
+                "-DVELLUM_GENERATOR_INSTANCE=${CMAKE_GENERATOR_INSTANCE}"
+                "-DVELLUM_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
                 "-DVELLUM_PROVIDER_LINK_MAPS=${VELLUM_PROVIDER_LINK_MAPS}"
                 "-DVELLUM_ENABLE_V8=${VELLUM_MIRROR_HAS_V8}"
                 "-DVELLUM_V8_VERSION=${VELLUM_V8_VERSION}"
@@ -979,7 +1008,9 @@ if(VELLUM_BUILD_TESTS)
                 "-DVELLUM_PULP_CENSUS_LIBRARIES=${VELLUM_PULP_CENSUS_LIBRARIES}"
                 ${_vellum_gpu_runtime_prefix_arg}
                 ${_vellum_view_audio_archive_arg}
-                -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/mirror/RunMirrorConsumer.cmake")
+                "-DVELLUM_INSTALL_BINDIR=${CMAKE_INSTALL_BINDIR}"
+                "-DTEST_CONFIG=$<CONFIG>"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/mirror/${_vellum_mirror_consumer_script}")
         set_property(TEST vellum.mirror-install-consumer APPEND PROPERTY LABELS gui)
         # An installed consumer reaches Vellum's value model through the view
         # unit alone.
@@ -1179,7 +1210,7 @@ configure_package_config_file(
     cmake/VellumConfig.cmake.in
     "${CMAKE_CURRENT_BINARY_DIR}/VellumConfig.cmake"
     INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/Vellum"
-    PATH_VARS CMAKE_INSTALL_DATADIR)
+    PATH_VARS CMAKE_INSTALL_DATADIR CMAKE_INSTALL_BINDIR)
 write_basic_package_version_file(
     "${CMAKE_CURRENT_BINARY_DIR}/VellumConfigVersion.cmake"
     VERSION "${PROJECT_VERSION}"

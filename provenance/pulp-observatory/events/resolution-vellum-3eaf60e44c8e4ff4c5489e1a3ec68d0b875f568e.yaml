@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-3eaf60e44c8e4ff4c5489e1a3ec68d0b875f568e",
+  "kind": "resolution",
+  "created_at": "2026-12-27T13:04:56Z",
+  "resolves": "vellum-3eaf60e44c8e4ff4c5489e1a3ec68d0b875f568e",
+  "disposition": "framework-only",
+  "rationale": "Vellum schedules the first frame when attaching its embedded application view. Pulp's Mac GPU plug-in host already presents its pending first frame on window attachment in handle_window_change and suppresses the redundant repaint after success. Pulp main da5d07ff7bbb38aece8b771fb18bb7d7a00ca661. File counts from git grep -IlwF: VellumApplicationView (0), startFramesAfterAttachment (0). Control GpuSurface (185).",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "3eaf60e44c8e4ff4c5489e1a3ec68d0b875f568e"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}

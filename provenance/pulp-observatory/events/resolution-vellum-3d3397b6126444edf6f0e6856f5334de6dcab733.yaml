@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-3d3397b6126444edf6f0e6856f5334de6dcab733",
+  "kind": "resolution",
+  "created_at": "2026-12-27T13:04:56Z",
+  "resolves": "vellum-3d3397b6126444edf6f0e6856f5334de6dcab733",
+  "disposition": "framework-only",
+  "rationale": "Normalizes external module identities in source maps produced by the Vellum UI package. The change belongs to its application bundler. Pulp main da5d07ff7bbb38aece8b771fb18bb7d7a00ca661. File counts from git grep -IlwF: normalizeSourceMap (0), externalSourceUri (0), isVirtualSource (0). Control GpuSurface (185).",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "3d3397b6126444edf6f0e6856f5334de6dcab733"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}
