@@ -1185,6 +1185,22 @@ class Tests(unittest.TestCase):
         self.assertTrue(any("versioned parity completion" in e for e in errors), errors)
         self.assertTrue(any("parity completion artifact is missing" in e for e in errors), errors)
 
+    def test_mirror_promotion_rejects_parity_lookup_failure(self) -> None:
+        fixture = self.mirror_promotion_fixture()
+        original_run = verifier.subprocess.run
+
+        def fail_parity_lookup(command, *args, **kwargs):
+            if command == [
+                "git", "-C", str(fixture["root"]), "ls-tree", fixture["commit"], "--",
+                verifier.PARITY_COMPLETION_PATH.as_posix()
+            ]:
+                return subprocess.CompletedProcess(command, 2, b"", b"object database failure")
+            return original_run(command, *args, **kwargs)
+
+        with mock.patch.object(verifier.subprocess, "run", side_effect=fail_parity_lookup):
+            errors = self.mirror_release_errors(fixture, fixture["data"])
+        self.assertTrue(any("cannot determine whether parity completion" in e for e in errors), errors)
+
     def test_mirror_promotion_binds_only_the_newest_receipt_by_digest(self) -> None:
         fixture = self.mirror_promotion_fixture()
         data = fixture["data"]

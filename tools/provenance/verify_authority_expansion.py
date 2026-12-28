@@ -651,6 +651,19 @@ def git_output(root: Path, *args: str) -> bytes | None:
     return completed.stdout if completed.returncode == 0 else None
 
 
+def git_path_status(root: Path, commit: str, path: str) -> bool | None:
+    """Return whether a committed path exists, or None when Git could not tell."""
+    if not SHA40.fullmatch(commit):
+        return None
+    completed = subprocess.run(
+        ["git", "-C", str(root), "ls-tree", commit, "--", path],
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    return bool(completed.stdout) if completed.returncode == 0 else None
+
+
 def git_commit_tree(
     root: Path, commit: Any, where: str, errors: list[str]
 ) -> str | None:
@@ -1038,9 +1051,13 @@ def validate_mirror_promotion_release(
         )
     if release_source_commit is None or not SHA40.fullmatch(release_source_commit):
         return errors + ["mirror_promotion: release source commit unavailable"]
-    if git_output(
-        root, "cat-file", "-e", f"{release_source_commit}:{PARITY_COMPLETION_PATH.as_posix()}"
-    ) is not None:
+    parity_status = git_path_status(root, release_source_commit, PARITY_COMPLETION_PATH.as_posix())
+    if parity_status is None:
+        errors.append(
+            "mirror_promotion: cannot determine whether parity completion record exists "
+            "at the release commit"
+        )
+    elif parity_status:
         errors.append(
             "mirror_promotion: a parity completion record exists at the release commit; "
             "the release must carry the authority promotion attestation that proves it"
