@@ -2278,6 +2278,12 @@ class GreenRehearsal(unittest.TestCase):
             self.jobs[rows[final]["id"]] = self.jobs[rows[final]["id"]][:1]
             self.jobs[rows[final]["id"]][0]["conclusion"] = "failure"
 
+        def failed_whole(rows):
+            rows[final].update(status="completed", conclusion="failure")
+            job(rows[final], "finalize-sdk-release", conclusion="success")
+            job(rows[provenance], "provenance-verify", "in_progress", None)
+            rows[provenance].update(status="in_progress", conclusion=None)
+
         def wrong_sdk(rows):
             row = next(row for row in self.jobs[rows[final]["id"]] if row["name"] == leg)
             row["steps"][-1]["name"] = dry.PRODUCER_STEP.format(1, 1)
@@ -2305,6 +2311,7 @@ class GreenRehearsal(unittest.TestCase):
             ("another job failed", False, lambda rows: job(rows[gpu], "decide"), "decide concluded failure"),
             ("another finalizer job failed", True, lambda rows: job(rows[final], "extra"), "extra concluded failure"),
             ("a run failed as a whole", False, lambda rows: rows[provenance].update(conclusion="failure"), "run concluded failure"),
+            ("the finalizer failed as a whole", True, failed_whole, "run concluded failure"),
             ("a run started again", False, lambda rows: rows[gpu].update(run_attempt=2), "was started again"),
             ("the finalizer started again", True, lambda rows: rows[final].update(run_attempt=2), "was started again"),
             ("a workflow ran twice", False, lambda rows: self.runs.append({**rows[gpu], "id": rows[gpu]["id"] - 0.5}), "ran twice"),
@@ -2345,6 +2352,12 @@ class GreenRehearsal(unittest.TestCase):
                     self.runs = self.runs[len(jobs[self.commit]) - 1:]
                     self.slept = 0
                     self.refusal(self.later)
+
+    def test_a_finalizer_whose_first_job_failed_refuses_at_once(self) -> None:
+        self.finalized("in_progress")
+        self.jobs[500] = [{**self.jobs[500][0], "conclusion": "failure"}]
+        self.assertIn("release-platforms concluded failure", self.refusal())
+        self.assertEqual(self.slept, 0)
 
     def test_only_the_runs_own_dry_run_counts_beside_a_newer_one(self) -> None:
         self.dry_run("dry-run/v0.1.10/40-1")

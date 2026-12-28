@@ -505,10 +505,11 @@ def judge(tag: str, runs: list[dict], required: dict[str, tuple[str, ...]],
     if failed:
         return "failed", f"{tag}: " + "; ".join(failed)
     problems = misfits(runs, checked, bool(waiting))
+    unfinished_jobs = [f"{tag} has not finished " + ", ".join(waiting)] if waiting else []
     if problems:
-        return "unclear", f"{tag}: " + "; ".join(problems)
+        return "unclear", "; ".join([f"{tag}: {problems[0]}", *problems[1:], *unfinished_jobs])
     if waiting:
-        return "pending", f"{tag} has not finished " + ", ".join(waiting)
+        return "pending", unfinished_jobs[0]
     return "passed", tag
 
 
