@@ -293,7 +293,8 @@ the audit by commenting on it. A pull request the acceptance lists is still chec
 and paths whether or not it is landable.
 
 The parity re-freeze to the mirror is the next milestone. Every release after `v0.2.0` must carry the authority
-promotion attestation and prove full-matrix parity.
+promotion attestation and prove full-matrix parity, except the exact tags in `MIRROR_PROMOTION_RELEASE_TAGS`, the
+last of which is `v0.2.15`. Those carry the mirror-promotion attestation instead and claim no parity.
 
 ## Who can do what
 
