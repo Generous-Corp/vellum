@@ -265,9 +265,10 @@ accepts exactly one of two closed shapes:
   It states `"parity": "not-proven-deferred-to-matrix-refreeze"`. Parity completion, parity check runs and proof
   receipts are not required. Every other release-readiness check still applies.
 
-  The verifier refuses this shape in three cases:
+  The verifier refuses this shape in four cases:
   - for any other tag;
   - when a parity completion record exists at the release commit;
+  - when Git cannot tell whether that record exists;
   - when the receipt is not the newest one in the index.
 
 ## The open pull request audit
