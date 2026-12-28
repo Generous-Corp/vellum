@@ -11,7 +11,7 @@
 # GCC's headers add to it is covered by the GCC Runtime Library Exception 3.1, as
 # in every Vellum library, so it needs no notice of its own.
 #
-# The SDK ships the archive, and VellumConfig.cmake links it into every program
+# The SDK ships the archive, and VellumLinuxCxxRuntimePackage.cmake links it into every program
 # that uses Vellum, because GCC 13 puts the same names into that program.
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$" AND
    CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 13)
@@ -42,6 +42,8 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x8
     endif()
     string(APPEND CMAKE_CXX_STANDARD_LIBRARIES " \"${VELLUM_LINUX_CXX_RUNTIME}\"")
     install(FILES "${VELLUM_LINUX_CXX_RUNTIME}" DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+    install(FILES "${CMAKE_CURRENT_LIST_DIR}/VellumLinuxCxxRuntimePackage.cmake"
+        DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/Vellum")
 endif()
 
 # Reads every shared library of this build back. Call it once all of them exist.
@@ -78,6 +80,10 @@ function(vellum_test_linux_cxx_runtime)
     add_test(NAME vellum.linux-cxx-compiler-control COMMAND ${_compiler_check} -DVERSION=14.2.0 ${_compiler_script})
     set_tests_properties(vellum.linux-cxx-compiler-control PROPERTIES
         PASS_REGULAR_EXPRESSION "CMake Error at")
+    # A project that finds Vellum in several directories.
+    add_test(NAME vellum.linux-cxx-package COMMAND "${CMAKE_COMMAND}"
+        -S "${_source}/cmake/linux-cxx-runtime/tests/package"
+        -B "${CMAKE_BINARY_DIR}/linux-cxx-runtime-package")
     add_subdirectory("${_source}/cmake/linux-cxx-runtime/tests"
         "${CMAKE_BINARY_DIR}/linux-cxx-runtime-tests")
 endfunction()

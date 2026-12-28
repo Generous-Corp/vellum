@@ -7,6 +7,9 @@
 #include <string>
 
 std::string vellum_test_throw(std::string text);
+// <format> declares it like this; <charconv> offers it only from C++23 on.
+std::to_chars_result float128_to_chars(char*, char*, _Float128) noexcept
+    __asm__("_ZSt8to_charsPcS_DF128_");
 
 namespace {
 // Printed before main(), which needs the streams that ios_init.cpp sets up.
@@ -45,11 +48,9 @@ int main() {
     for (std::size_t length = 0; length <= 12; ++length)
         if (!replaces_within_itself(length, 64)) return 1;
     if (std::format("{:.3f} {}", 1.5, 0.1) != "1.500 0.1") return 2;
-#if defined(__SIZEOF_FLOAT128__)
     char out[64];
-    const auto end = std::to_chars(out, out + sizeof out, static_cast<_Float128>(0.5)).ptr;
+    const auto end = float128_to_chars(out, out + sizeof out, static_cast<_Float128>(0.5)).ptr;
     if (std::string(out, end) != "0.5") return 3;
-#endif
     // Strings and exceptions cross from a library with its own copy of the archive.
     if (vellum_test_throw("ab") != "abab") return 5;
     try {

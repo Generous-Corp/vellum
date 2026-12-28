@@ -220,6 +220,7 @@
       "vellum.linux-cxx-export-control",
       "vellum.linux-cxx-floor",
       "vellum.linux-cxx-floor-control",
+      "vellum.linux-cxx-package",
       "vellum.linux-cxx-runtime",
       "vellum.linux-cxx-runtime-floor",
       "vellum.linux-unique-symbols",
