@@ -720,6 +720,23 @@ class RenameTest(unittest.TestCase):
         with mock.patch.object(identity.subprocess, "run", return_value=half):
             self.assertEqual(identity.tree_entries(pulp, head), {})
 
+    def test_a_file_and_a_directory_of_one_name_are_refused(self) -> None:
+        import subprocess
+        import verify_mirror_rename_identity as identity
+        raw, _ = self.renamed_with_raw()
+        pulp, _, _ = self.pulp_repo_from(raw)
+        git = lambda *a, data=None: subprocess.run(["git", "-C", str(pulp), *a], check=True, capture_output=True,
+                                                   input=data).stdout.decode().strip()
+        blob = git("hash-object", "-w", "--stdin", data=b"int a;\n")
+        inner = git("mktree", data=f"100644 blob {blob}\tx.cpp\n".encode())
+        damaged = git("hash-object", "-w", "-t", "tree", "--literally", "--stdin",
+                      data=b"100644 a\0" + bytes.fromhex(blob) + b"40000 a\0" + bytes.fromhex(inner))
+        commit = git("-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", "-m", "damaged", damaged)
+        git("branch", "damaged", commit)
+        record = {"pulp_commit": commit, "pulp_path": "a", "pulp_git_blob_sha": blob}
+        files, errors = identity.raw_from_records(pulp, [record], commit, "damaged")
+        self.assertEqual((files, errors), ({}, [f"{commit}:a resolves to 2 entries, not one blob"]))
+
     def test_a_missing_or_damaged_object_is_left_to_the_single_read(self) -> None:
         import subprocess
         import zlib
