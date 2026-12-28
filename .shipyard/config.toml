@@ -36,7 +36,7 @@ mq_stall_recover = "shadow"
 # scripts/test_ci_runner_policy.py ties each name to its workflow and job. The
 # slower one took 13 minutes from the push in a week. Shipyard defines what both
 # keys do:
-# https://github.com/danielraffel/Shipyard/blob/v0.550.0/docs/automated-draining.md#named-checks-that-are-not-required
+# https://github.com/danielraffel/Shipyard/blob/v0.552.0/docs/automated-draining.md#named-checks-that-are-not-required
 must_not_be_red = ["web-view-library", "ios-simulator"]
 must_not_be_red_wait_minutes = 20
 
