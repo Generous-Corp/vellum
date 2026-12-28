@@ -367,16 +367,15 @@ bool WebInputRouter::text(const std::string& text) {
     return delivered;
 }
 
-WebInputRouter::TextTarget WebInputRouter::text_target() {
-    TextTarget target;
-    target.view = focused_input_under_root(root_);
-    if (target.view && !target.view->accepts_text_input())
-        target.view = nullptr;
+View* WebInputRouter::current_text_view() {
+    View* target = focused_input_under_root(root_);
+    if (target && !target->accepts_text_input())
+        target = nullptr;
     if (composing_) {
         View* view = composing_view_.live_in(root_);
-        if (!view || view != target.view) {
+        if (!view || view != target) {
             composing_ = false;
-            target.composition_ended = true;
+            composition_ended_ = true;
             if (auto* editor = dynamic_cast<TextEditor*>(view))
                 editor->unmark_text();
         }
@@ -384,14 +383,20 @@ WebInputRouter::TextTarget WebInputRouter::text_target() {
     return target;
 }
 
+WebInputRouter::TextTarget WebInputRouter::text_target() {
+    View* view = current_text_view();
+    return {view, std::exchange(composition_ended_, false)};
+}
+
 void WebInputRouter::compose_begin() {
-    View* view = text_target().view;
+    View* view = current_text_view();
+    composition_ended_ = false; // The input method is at a new one already.
     composing_ = view != nullptr;
     composing_view_.set(view);
 }
 
 void WebInputRouter::compose(const std::string& marked) {
-    text_target();
+    current_text_view();
     if (!composing_)
         return;
     const auto life = life_;
@@ -402,7 +407,8 @@ void WebInputRouter::compose(const std::string& marked) {
 }
 
 void WebInputRouter::compose_end(const std::string& result) {
-    text_target();
+    current_text_view();
+    composition_ended_ = false; // The input method has stopped by itself.
     if (!composing_)
         return;
     composing_ = false;
