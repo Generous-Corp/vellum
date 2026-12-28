@@ -57,6 +57,27 @@ DESKTOP_RELEASE_LEGS = release.desktop_release_table(PROFILE)
 WEB_RELEASE_LEGS = release.web_release_table(PROFILE, required=True)
 
 
+def verify_selected_run(env: Mapping[str, str], platform: str | None) -> None:
+    """Confirm the selected run is still the only producer for this tag and source."""
+    selected = dict(release.legs(env["RELEASE_MATRIX"]))
+    if platform is not None and platform not in selected:
+        raise ValueError("desktop run platform is outside the release matrix")
+    platforms = release.selected_desktop_platforms([platform] if platform else list(selected))
+    if not platforms:
+        return
+    root = Path(env["RUNNER_TEMP"])
+    repository, tag, source = (env[name] for name in ("GITHUB_REPOSITORY", "RELEASE_TAG", "SOURCE_COMMIT"))
+    run_id = release.producer_run_id(platforms[0])
+    listed = release.find_desktop_run(repository, tag, source)
+    if listed is None:
+        raise ValueError(f"the desktop producer run for {tag} is no longer listed")
+    if not release.positive_count(listed.get("id")) or listed["id"] != run_id:
+        raise ValueError(f"the desktop producer run for {tag} differs from selected run {run_id}")
+    if listed.get("status") != "completed" or listed.get("conclusion") != "success":
+        raise ValueError(f"the desktop producer run for {tag} is no longer successful")
+    release.verify_desktop_run(root, repository, tag, source, platforms)
+
+
 def file_sha256(path: Path) -> str:
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -218,6 +239,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("select").add_argument("--platform", default="")
+    commands.add_parser("verify-selected-run").add_argument("--platform")
     for name in ("fetch-renderer", "check-architecture", "stage", "bind"):
         commands.add_parser(name).add_argument("--platform", required=True, choices=sorted(DESKTOP_RELEASE_LEGS))
     for name in ("fetch-renderer", "check-architecture", "stage", "bind"):
@@ -237,6 +259,8 @@ def main(argv: list[str] | None = None) -> int:
             selected = select(os.environ["GITHUB_EVENT_NAME"], args.platform)
             print("platforms=" + json.dumps([name for name in selected if name in DESKTOP_RELEASE_LEGS]))
             print("web=" + json.dumps(any(name in WEB_RELEASE_LEGS for name in selected)))
+        elif args.command == "verify-selected-run":
+            verify_selected_run(os.environ, args.platform)
         elif args.command == "fetch-renderer":
             print(fetch_renderer(args.platform, args.directory).as_posix())
         elif args.command == "check-architecture":

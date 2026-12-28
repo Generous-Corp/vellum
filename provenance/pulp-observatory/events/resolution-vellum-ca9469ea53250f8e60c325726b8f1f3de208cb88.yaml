@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-ca9469ea53250f8e60c325726b8f1f3de208cb88",
+  "kind": "resolution",
+  "created_at": "2026-12-27T09:47:05Z",
+  "resolves": "vellum-ca9469ea53250f8e60c325726b8f1f3de208cb88",
+  "disposition": "framework-only",
+  "rationale": "Vellum test only. The check of the single Dawn owner matches the exact symbol of the bootstrap coordinator and refuses one file given in two roles, with tests for both. In Pulp aa630815630ca259b743651dacdc335f3d94a39a, git grep -w finds 0 files for ELF_DAWN_BOOTSTRAP, elf_main, check_stripped_provider; the control begin_host_frame finds 13 files.",
+  "owner": "@linux-landing",
+  "linked_commits": [
+    "ca9469ea53250f8e60c325726b8f1f3de208cb88"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}

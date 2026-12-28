@@ -2,11 +2,11 @@
 // negative control. A host carrying its own Skia/Dawn provider must be
 // rejected by the image census even when CMake target transitivity is hidden.
 
+#include "loaded_images.hpp"
+
 #include <dlfcn.h>
-#include <mach-o/dyld.h>
 
 #include <cstdio>
-#include <cstring>
 
 namespace {
 
@@ -28,11 +28,9 @@ int main(int argc, char** argv) {
 
     bool saw_provider = false;
     bool saw_duplicate = false;
-    for (uint32_t i = 0; i < _dyld_image_count(); ++i) {
-        const char* const image = _dyld_get_image_name(i);
-        if (image == nullptr) continue;
-        saw_provider |= std::strcmp(image, argv[1]) == 0;
-        saw_duplicate |= std::strcmp(image, argv[2]) == 0;
+    for (const std::string& image : loaded_images()) {
+        saw_provider |= image == argv[1];
+        saw_duplicate |= image == argv[2];
     }
     if (!saw_provider || !saw_duplicate)
         return fail("two distinct provider images were not present in the process");

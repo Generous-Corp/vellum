@@ -1,6 +1,6 @@
 // The macOS NSAccessibility role table and the window-host element tree, driven
-// in process against an NSView that is never put in a window. Nothing here shows
-// UI or starts VoiceOver: the elements are queried through the same
+// in process against an NSView that is never put in a visible window. Nothing here
+// shows UI or starts VoiceOver: the elements are queried through the same
 // NSAccessibility attributes an assistive client reads.
 
 #include "framework_test.hpp"
@@ -229,6 +229,56 @@ FRAMEWORK_TEST(plugin_editor_view_exposes_its_visible_tree) {
         if (children.count != 1U) return;
         CHECK([[children[0] accessibilityLabel] isEqualToString:@"Shown"]);
         CHECK([children[0] accessibilityParent] == view);
+    }
+}
+
+// VoiceOver outlines and presses an element where accessibilityFrame puts it, so
+// a scrolled or scaled view must report the place it is drawn at.
+FRAMEWORK_TEST(element_frames_follow_scrolling_and_scale) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        View root;
+        root.set_bounds({0, 0, 200, 200});
+        auto made = std::make_unique<vellum::view::ScrollView>();
+        auto* list = made.get();
+        root.add_child(std::move(made));
+        add_named(*list, Role::button, "Row");
+        View* row = list->child_at(0);
+
+        auto host = PluginViewHost::create(root, {.size = {200, 200}});
+        CHECK(host != nullptr);
+        if (!host) return;
+        NSView* view = editor_view(*host);
+        // Never ordered in: frames need a window to be converted through.
+        NSWindow* window = [[NSWindow alloc] initWithContentRect:NSMakeRect(100, 100, 200, 200)
+                                                       styleMask:NSWindowStyleMaskBorderless
+                                                         backing:NSBackingStoreBuffered
+                                                           defer:YES];
+        window.releasedWhenClosed = NO;
+        [window.contentView addSubview:view];
+        // Placed last: joining a window lays the tree out and would move them.
+        list->set_bounds({0, 20, 200, 100});
+        list->set_content_size({200, 400});
+        row->set_bounds({10, 100, 80, 20});
+        NSArray* elements = [view accessibilityChildren];
+        CHECK(elements.count == 1U);
+        if (elements.count == 1U) {
+            NSAccessibilityElement* element = elements[0];
+            const NSRect before = element.accessibilityFrame;
+            CHECK(NSWidth(before) == 80 && NSHeight(before) == 20);
+            list->set_scroll(0, 70);
+            const NSRect scrolled = element.accessibilityFrame;
+            CHECK(NSMinX(scrolled) == NSMinX(before));
+            CHECK(NSMinY(scrolled) == NSMinY(before) + 70);  // screen y grows upward
+            row->set_transform_origin(0, 0);
+            row->set_scale(2);
+            const NSRect scaled = element.accessibilityFrame;
+            CHECK(NSMinX(scaled) == NSMinX(before));
+            CHECK(NSMaxY(scaled) == NSMaxY(scrolled));
+            CHECK(NSWidth(scaled) == 160 && NSHeight(scaled) == 40);
+        }
+        [view removeFromSuperview];
+        [window close];
     }
 }
 

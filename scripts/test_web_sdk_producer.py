@@ -72,9 +72,15 @@ class ReleaseTable(unittest.TestCase):
 class Notes(unittest.TestCase):
     def test_the_notes_link_the_web_archive_and_name_the_tested_browser(self) -> None:
         name = "vellum-sdk-0.2.99-web-wasm32.tar.gz"
-        row = next(line for line in notes.render("o/r", "v0.2.99", {name}).splitlines() if "| Web/Wasm |" in line)
+        with tempfile.TemporaryDirectory() as temp:
+            archive = Path(temp) / name
+            with tarfile.open(archive, "w:gz") as package:
+                package.addfile(tarfile.TarInfo("web/manifest.json"))
+            text = notes.render("o/r", "v0.2.99", {name}, package_paths={name: archive})
+        row = next(line for line in text.splitlines() if "| Web/Wasm |" in line)
         self.assertIn(f"/v0.2.99/{name})", row)
         self.assertIn("| Tested with Chrome on macOS |", row)
+        self.assertIn("Contains: web payload.", row)
 
 
 class Evidence(unittest.TestCase):

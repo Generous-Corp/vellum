@@ -31,7 +31,7 @@ from vellum_manifest import (
 from vellum_interaction import InteractionPlanError, validate_interaction_plan
 
 
-FRAMEWORK_VERSION = "0.2.13"
+FRAMEWORK_VERSION = "0.2.14"
 CLI_VERSION = FRAMEWORK_VERSION
 UI_VERSION = "0.1.0-experimental.0"
 CLI_API_VERSION = 1
@@ -75,6 +75,20 @@ TEMPLATE_TOKENS = {
     "ARTIFACT_IDENTITY_JSON", "TEMPLATE_NAME",
 }
 TEMPLATE_TOKEN_RE = re.compile(r"{{([A-Z][A-Z0-9_]*)}}")
+
+
+def sdk_tools_root() -> Path | None:
+    """The SDK whose tools this CLI runs: $VELLUM_SDK_ROOT, else the unpacked SDK it is in.
+
+    The launcher of an installed SDK sets the variable. The one in an unpacked
+    archive does not, and that folder has no install manifest or backend
+    launchers, so only the lookups of tools and their data use this root.
+    """
+    configured = os.environ.get("VELLUM_SDK_ROOT")
+    if configured:
+        return Path(configured).expanduser()
+    root = Path(__file__).resolve().parent
+    return root if (root / "metadata.json").is_file() and (root / "sdk/bin").is_dir() else None
 
 
 def rmlui_renderer_catalog() -> dict[str, Any]:
@@ -1493,9 +1507,9 @@ def source_adapter_path() -> Path | None:
     override = os.environ.get("VELLUM_SOURCE_ADAPTER")
     if override:
         return Path(override).expanduser()
-    sdk_root = os.environ.get("VELLUM_SDK_ROOT")
+    sdk_root = sdk_tools_root()
     if sdk_root:
-        candidate = Path(sdk_root).expanduser() / "sdk/bin/vellum-source-adapter"
+        candidate = sdk_root / "sdk/bin/vellum-source-adapter"
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return candidate
     return None
@@ -1513,9 +1527,9 @@ def detect_command(args: argparse.Namespace) -> dict[str, Any]:
     arguments = [str(adapter), "detect"]
     if args.compat:
         arguments += ["--compat", str(Path(args.compat).expanduser())]
-    sdk_root = os.environ.get("VELLUM_SDK_ROOT")
+    sdk_root = sdk_tools_root()
     if sdk_root:
-        default = Path(sdk_root).expanduser() / "sdk/share/vellum/source-detection.json"
+        default = sdk_root / "sdk/share/vellum/source-detection.json"
         if default.is_file():
             arguments += ["--default-compat", str(default)]
     if args.report_new_format:
@@ -1577,10 +1591,10 @@ def design_emit_path() -> Path | None:
     if explicit:
         path = Path(explicit).expanduser()
         return path.resolve() if path.is_file() else None
-    sdk_root = os.environ.get("VELLUM_SDK_ROOT")
+    sdk_root = sdk_tools_root()
     if not sdk_root:
         return None
-    path = Path(sdk_root).expanduser() / "sdk" / "bin" / DESIGN_EMIT_NAME
+    path = sdk_root / "sdk" / "bin" / DESIGN_EMIT_NAME
     return path.resolve() if path.is_file() else None
 
 
@@ -1670,8 +1684,8 @@ def is_local_fig(args: argparse.Namespace) -> bool:
 
 def fig_decoder() -> tuple[str, Path]:
     """The Node runtime and fig_decode.mjs: the installed SDK's, else this checkout's."""
-    sdk_root = os.environ.get("VELLUM_SDK_ROOT")
-    roots = ([Path(sdk_root).expanduser()] if sdk_root else [])
+    sdk_root = sdk_tools_root()
+    roots = [sdk_root] if sdk_root else []
     script = next((root / "design-ir/src/fig-file/fig_decode.mjs" for root in roots
                    if (root / "design-ir/src/fig-file/fig_decode.mjs").is_file()), None)
     if script is None:
@@ -2086,10 +2100,10 @@ def design_tool_path() -> Path | None:
     if explicit:
         path = Path(explicit).expanduser()
         return path if path.is_file() else None
-    sdk_root = os.environ.get("VELLUM_SDK_ROOT")
+    sdk_root = sdk_tools_root()
     if not sdk_root:
         return None
-    path = Path(sdk_root).expanduser() / "sdk" / "bin" / DESIGN_TOOL_NAME
+    path = sdk_root / "sdk" / "bin" / DESIGN_TOOL_NAME
     return path if path.is_file() else None
 
 
@@ -2213,9 +2227,9 @@ def gpu_probe_path(explicit: str | None) -> Path | None:
     named = explicit or os.environ.get("VELLUM_GPU_ADAPTER_PROBE")
     if named:
         return executable_file(Path(named).expanduser())
-    sdk_root = os.environ.get("VELLUM_SDK_ROOT")
+    sdk_root = sdk_tools_root()
     # The SDK installs it beside the app host, in sdk/bin.
-    return executable_file(Path(sdk_root).expanduser() / "sdk" / "bin" / GPU_PROBE_NAME) if sdk_root else None
+    return executable_file(sdk_root / "sdk" / "bin" / GPU_PROBE_NAME) if sdk_root else None
 
 
 def app_host_path() -> Path | None:
@@ -2223,8 +2237,8 @@ def app_host_path() -> Path | None:
     named = os.environ.get("VELLUM_APP_HOST")
     if named:
         return executable_file(Path(named).expanduser())
-    sdk_root = os.environ.get("VELLUM_SDK_ROOT")
-    return executable_file(Path(sdk_root).expanduser() / "sdk" / "bin" / APP_HOST_NAME) if sdk_root else None
+    sdk_root = sdk_tools_root()
+    return executable_file(sdk_root / "sdk" / "bin" / APP_HOST_NAME) if sdk_root else None
 
 
 def parse_gpu_probe_report(stdout: str) -> dict[str, Any]:

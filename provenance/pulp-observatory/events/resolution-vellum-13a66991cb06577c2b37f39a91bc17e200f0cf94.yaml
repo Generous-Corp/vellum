@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-13a66991cb06577c2b37f39a91bc17e200f0cf94",
+  "kind": "resolution",
+  "created_at": "2026-12-27T13:04:56Z",
+  "resolves": "vellum-13a66991cb06577c2b37f39a91bc17e200f0cf94",
+  "disposition": "framework-only",
+  "rationale": "Restores export generation from the Vellum SDK provider's shared-library target. The provider export rules and their tests live in Vellum. Pulp consumes the built SDK. Pulp main da5d07ff7bbb38aece8b771fb18bb7d7a00ca661. File counts from git grep -IlwF: vellum-skia-dawn-provider (0), vellum-skia-dawn-provider-objects (0), vellum_mirror_windows_provider_export_def (0). Control GpuSurface (185).",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "13a66991cb06577c2b37f39a91bc17e200f0cf94"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}

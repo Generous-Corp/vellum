@@ -2,7 +2,11 @@
 """Render SDK release notes from the finalizer's publication allowlist."""
 
 import argparse
+import fnmatch
 import re
+import tarfile
+from pathlib import Path
+from zipfile import ZipFile
 
 
 VERSION = r"[0-9]+\.[0-9]+\.[0-9]+"
@@ -88,11 +92,28 @@ MACOS_LIMITS = {
         *_MACOS_LIMITS[2:],
     ),
 }
+LINUX_LIMITS = (
+    "The Linux SDK does not declare a toolchain floor beyond the tested Ubuntu runner. Check the producer's "
+    "glibc and libstdc++ requirements before distributing it to another Linux distribution.",
+    "The SDK has no app host, JavaScript app runtime, @vellum/ui, RmlUi package or design import tools. "
+    "The `vellum` CLI cannot build, run, test, capture or package apps there, and it cannot import HTML or Claude Design files.",
+    "The SDK also has no C interface to the app host, packaged Node runtime, design debug runner, service discovery "
+    "library or timeline editor library, and it cannot decode Draco-compressed meshes.",
+    "Linux plug-in editors are supported at display scale 1. Other X11 display scales are not qualified.",
+    "Accessibility uses the SDK's libdbus-1.so.3 at runtime. A plug-in editor does not start that connection, "
+    "so accessibility in plug-in editors remains a known limit.",
+    "Plug-ins built with different Vellum versions can run in one host if the host loads them with RTLD_LOCAL, "
+    "the default of dlopen. If it uses RTLD_GLOBAL, one plug-in can end up running the other's copy of Vellum.",
+    "The SDK contains no color emoji font. Emoji are drawn with a font installed on the system, Noto Color Emoji first. "
+    "Without a font that has them, they are missing. On Ubuntu, install `fonts-noto-color-emoji`.",
+)
 PACKAGES = (
     ("vellum-sdk", "Vellum SDK", "the `vellum` CLI and libraries for apps and plug-ins, with Skia and [Dawn](https://dawn.googlesource.com/dawn) for GPU rendering and your own GPU work."),
     ("vellum-gpu-runtime", "GPU runtime", "Dawn with a simple surface and compute API, safe to share across plug-ins in one host. For GPU work without Vellum, such as an audio plug-in that processes on the GPU and has no UI."),
     ("vellum-rmlui-sdk", "RmlUi SDK", "[RmlUi](https://mikke89.github.io/RmlUiDoc/), an HTML/CSS-style UI library, with a Metal renderer of our own, so it needs neither Vellum nor Dawn. Pulp supports it as a second UI option beside Vellum."),
 )
+# Platforms whose SDK has no design import tools.
+WITHOUT_DESIGN_TOOLS = ("Linux", "Windows")
 
 
 LEGACY_BODY = (
@@ -113,7 +134,49 @@ CHANGED_BEHAVIOR = {
 }
 
 
-def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False) -> str:
+def package_contents(path: Path) -> str:
+    """Describe the components present in the archive being published."""
+    if path.name.endswith(".zip"):
+        with ZipFile(path) as archive:
+            names = set(archive.namelist())
+    else:
+        with tarfile.open(path, "r:gz") as archive:
+            names = {member.name for member in archive if member.isfile()}
+    if not names:
+        raise ValueError(f"empty package: {path.name}")
+    components = (
+        ("CLI", ("bin/vellum", "bin/vellum.cmd")),
+        ("GPU renderer", tuple(f"*vellum-gpu.{ext}" for ext in ("dylib", "so", "a", "dll", "lib"))),
+        ("mirror libraries", "VellumMirrorTargets.cmake"),
+        ("authoring", tuple(f"*vellum-authoring.{ext}" for ext in ("dylib", "so", "a", "dll", "lib"))),
+        ("application host", "vellum-app-host"),
+        ("host C API", tuple(f"*vellum-host-c.{ext}" for ext in ("dylib", "so", "a", "dll", "lib"))),
+        ("RmlUi editor", "VellumRmlUiConfig.cmake"),
+        ("Node", "node/bin/node"),
+        ("native design tools", "vellum-design-tool"),
+        ("web payload", "web/manifest.json"),
+        ("GPU runtime", "VellumGpuRuntimeConfig.cmake"),
+        ("Dawn static archive", "libdawn_combined.a"),
+        ("RmlUi Native and Metal", "VellumRmlUiNativeConfig.cmake"),
+    )
+    present, absent = [], []
+    for label, suffixes in components:
+        suffixes = (suffixes,) if isinstance(suffixes, str) else suffixes
+        (present if any(fnmatch.fnmatchcase(name, pattern) for name in names for suffix in suffixes
+                        for pattern in (suffix, "*/" + suffix, "*/" + suffix + ".exe"))
+         else absent).append(label)
+    if not present:
+        raise ValueError(f"package contains no recognized components: {path.name}")
+    return "Contains: " + ", ".join(present) + ". Not packaged: " + ", ".join(absent) + "."
+
+
+def unavailable(prefix: str, platform: str) -> str:
+    if prefix == "vellum-rmlui-sdk" and platform != "macOS":
+        return "Not built: the standalone renderer requires macOS Metal."
+    return "Not published: no validated archive for this platform and architecture."
+
+
+def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False, package_paths: dict[str, Path] | None = None) -> str:
     # Both rehearsal passes use the same body so they can resume the same draft.
     status = ""
     if re.fullmatch(rf"publish-rehearsal/{RUN}", tag):
@@ -129,6 +192,8 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
     if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", repository):
         raise ValueError("invalid GitHub repository")
 
+    contents_required = tuple(map(int, tag[1:].split("."))) >= (0, 2, 14)
+
     def link(name: str, label: str) -> str:
         return f"[{label}](https://github.com/{repository}/releases/download/{tag}/{name})"
 
@@ -139,8 +204,10 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
     linked_archives = set()
     available_packages = set()
     available_families = set()
+    sdk_platforms = set()
     for platform, architecture, targets in PLATFORMS:
         cells = []
+        shipping = False
         for prefix, _, _ in PACKAGES:
             downloads = []
             for target in targets:
@@ -152,13 +219,26 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
                         linked_archives.add(name)
                         downloads.append((name, extension))
             if downloads:
+                shipping = True
                 available_packages.add(prefix)
                 available_families.add(platform.split()[0])
+                if prefix == "vellum-sdk":
+                    sdk_platforms.add(platform)
             formats = [extension for _, extension in downloads]
-            cells.append(", ".join(link(name, extension if formats.count(extension) == 1 else name)
-                                   for name, extension in downloads) or "—")
-        if any(cell != "—" for cell in cells):
-            rows.append("| " + " | ".join([platform, architecture, PLATFORM_MINIMUMS[platform], *cells]) + " |")
+            cell = ", ".join(link(name, extension if formats.count(extension) == 1 else name)
+                             for name, extension in downloads)
+            if contents_required:
+                for name, _ in downloads:
+                    if package_paths is None or name not in package_paths:
+                        raise ValueError(f"package contents required for {name}")
+                    cell += " " + package_contents(package_paths[name])
+                cell = cell or unavailable(prefix, platform)
+            cells.append(cell or "—")
+        if contents_required or shipping:
+            minimum = PLATFORM_MINIMUMS[platform]
+            if contents_required and platform == "macOS":
+                minimum = f"{MACOS_SDK_MINIMUM}+ for libraries; {MACOS_CLI_MINIMUM}+ for packaged CLI or apps"
+            rows.append("| " + " | ".join([platform, architecture, minimum, *cells]) + " |")
 
     platform_suffix = "|".join(target for _, _, targets in PLATFORMS for target in targets)
     web_payload_pattern = re.compile(rf"web-payload(-({platform_suffix}))?\.json")
@@ -167,7 +247,7 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
 
     archive_suffixes = tuple(f".{extension}" for extension in ARCHIVE_EXTENSIONS)
     auxiliary_archives = re.compile(
-        rf"vellum-sdk-{VERSION}-(darwin-[A-Za-z0-9_-]+)-provider\.dSYM\.zip"
+        rf"vellum-sdk-{VERSION}-(darwin-[A-Za-z0-9_-]+-provider\.dSYM|android-[A-Za-z0-9_-]+-symbols)\.zip"
     )
     unknown_archives = sorted(
         name for name in assets - linked_archives
@@ -176,33 +256,60 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
     if unknown_archives:
         raise ValueError("unmapped release archives: " + ", ".join(unknown_archives))
 
+    smaller = " and ".join(family for family in ("Linux", "Windows") if family in sdk_platforms)
+    everything = "on macOS it includes everything" if smaller else "it includes everything"
     sections = [
-        "Most people want the Vellum SDK for their platform; it includes everything. "
-        "The GPU runtime and RmlUi SDK are smaller pieces for using one part on its own.",
+        f"Most people want the Vellum SDK for their platform; {everything}. "
+        "The GPU runtime and RmlUi SDK are smaller pieces for using one part on its own."
+        if not contents_required else
+        "Choose the SDK for your platform and architecture. Package contents differ; "
+        "the table lists what each archive contains. The standalone GPU runtime and "
+        "RmlUi SDK provide separate CMake packages.",
         "\n".join(rows),
     ]
+    if smaller:
+        sections.append(
+            f"The Vellum SDK for {smaller} contains the GPU renderer, the framework libraries that Pulp uses "
+            "and the `vellum` CLI. It has no app host, JavaScript app runtime, `@vellum/ui` or RmlUi, "
+            "so the CLI cannot build, run, test, capture or package apps there, "
+            "or import HTML or Claude Design files into a project."
+        )
+    without_design_tools = " and ".join(family for family in WITHOUT_DESIGN_TOOLS if family in sdk_platforms)
+    if without_design_tools:
+        sections.append(
+            f"The Vellum SDK for {without_design_tools} also has no design import tools in this version. "
+            "There, `vellum import` cannot read Pencil, v0, Stitch or DESIGN.md files, detect a source with "
+            "`--detect-only`, or write C++ or SwiftUI with `--emit`. "
+            "`vellum design` commands such as `md-lint` and `scene` do not run."
+        )
     missing_families = [family for family in ("macOS", "Windows", "Linux", "iOS", "Android", "Web/Wasm")
                        if family not in available_families]
     if missing_families:
         sections.append("Not yet available: " + ", ".join(missing_families) + ".")
-    if available_packages:
+    if available_packages and not contents_required:
         sections.append("\n".join(f"- **{label}**: {use}" for prefix, label, use in PACKAGES
                                   if prefix in available_packages))
     if len(available_packages) > 1:
-        sections.append("Use the same version of all three.")
+        sections.append("Use matching versions when combining packages." if contents_required else
+                        "Use the same version of all three.")
     if tag in CHANGED_BEHAVIOR:
         sections.append("Changed behavior:\n\n" + CHANGED_BEHAVIOR[tag])
-    if any(f"vellum-sdk-{tag[1:]}-darwin-arm64.{ext}" in assets for ext in ARCHIVE_EXTENSIONS):
+    if not contents_required and any(f"vellum-sdk-{tag[1:]}-darwin-arm64.{ext}" in assets for ext in ARCHIVE_EXTENSIONS):
         sections.append(
             f"The Apple silicon SDK libraries target macOS {MACOS_SDK_MINIMUM} or later. "
             f"The `vellum` CLI and native macOS `.app` bundles it packages require macOS {MACOS_CLI_MINIMUM} or later. "
             "The CLI packages static web output separately for hosting and use in a browser."
         )
 
-    if any(name.startswith(f"vellum-sdk-{tag[1:]}-darwin-") for name in linked_archives):
-        for heading, items in (("Fixed on macOS:", MACOS_CHANGES), ("Known limits on macOS:", MACOS_LIMITS)):
-            if tag in items:
-                sections.append(heading + "\n\n" + "\n".join(f"- {item}" for item in items[tag]))
+    platform_notes = (
+        ("macOS", "Fixed on macOS:", MACOS_CHANGES.get(tag, ())),
+        ("macOS", "Known limits on macOS:", MACOS_LIMITS.get(tag, ())),
+        # These limits apply from the first published Linux SDK onward.
+        ("Linux", "Known limits on Linux:", LINUX_LIMITS if contents_required else ()),
+    )
+    for platform, heading, items in platform_notes:
+        if platform in sdk_platforms and items:
+            sections.append(heading + "\n\n" + "\n".join(f"- {item}" for item in items))
 
     # gpu-runtime/src/windows_std_exceptions.cpp has the details. Remove this once
     # the Windows Skia and Dawn archives are built with exceptions.
@@ -226,7 +333,8 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
     if "install.sh" in assets:
         installer.append(
             f"The {link('install.sh', 'macOS installer')} installs the full Vellum SDK "
-            "on Apple silicon with macOS 15 or later."
+            "on Apple silicon with macOS 15 or later." if not contents_required else
+            f"Use the {link('install.sh', 'macOS installer')} on Apple silicon with macOS 15 or later."
         )
     if "install_core.py" in assets:
         installer.append(f"See also the {link('install_core.py', 'installer helper')}.")
@@ -256,5 +364,8 @@ if __name__ == "__main__":
     parser.add_argument("--tag", required=True)
     parser.add_argument("--allowed-asset", action="append", default=[])
     parser.add_argument("--legacy", action="store_true")
+    parser.add_argument("--package", action="append", default=[], help="published name=local archive")
     args = parser.parse_args()
-    print(render(args.repository, args.tag, set(args.allowed_asset), legacy=args.legacy), end="")
+    paths = dict(item.split("=", 1) for item in args.package)
+    print(render(args.repository, args.tag, set(args.allowed_asset), legacy=args.legacy,
+                 package_paths={name: Path(path) for name, path in paths.items()}), end="")

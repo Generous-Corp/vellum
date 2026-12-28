@@ -23,6 +23,13 @@ vellum_add_js_bytecode(consumer_bridge_script_bytecode
     WIDGET_BRIDGE_SCRIPT)
 
 add_executable(vellum-js-bytecode-consumer main.cpp)
+# Packages from before this helper existed do not define it.
+if(COMMAND vellum_use_msvc_runtime)
+  vellum_use_msvc_runtime(vellum-js-bytecode-consumer)
+endif()
+if(COMMAND vellum_copy_windows_runtime)
+  vellum_copy_windows_runtime(vellum-js-bytecode-consumer)
+endif()
 target_compile_features(vellum-js-bytecode-consumer PRIVATE cxx_std_20)
 target_link_libraries(vellum-js-bytecode-consumer PRIVATE
     Vellum::MirrorView_script consumer_script_bytecode consumer_bridge_script_bytecode)

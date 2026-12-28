@@ -30,7 +30,7 @@ foreach(_unit IN ITEMS platform runtime events simd state dataplane canvas rende
         REGEX "/view/(scripted_ui|value_channel_json|widget_bridge)\\.hpp$" EXCLUDE
         REGEX "/render/bench/perf_counters\\.hpp$" EXCLUDE
         REGEX "/render/gpu_(compute|diagnostics|pass|proc_installer|render_time)\\.hpp$" EXCLUDE
-        REGEX "/render/(gpu_startup_report|gpu_surface|headless_surface|skia_surface)\\.hpp$" EXCLUDE)
+        REGEX "/render/(gpu_start|gpu_startup_report|gpu_surface|headless_surface|skia_surface)\\.hpp$" EXCLUDE)
 endforeach()
 install(DIRECTORY include/vellum
     DESTINATION include ${_vellum_web_install} FILES_MATCHING PATTERN "*.hpp")

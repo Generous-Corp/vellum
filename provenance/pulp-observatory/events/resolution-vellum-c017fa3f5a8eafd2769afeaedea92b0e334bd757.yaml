@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-c017fa3f5a8eafd2769afeaedea92b0e334bd757",
+  "kind": "resolution",
+  "created_at": "2026-12-27T13:04:34Z",
+  "resolves": "vellum-c017fa3f5a8eafd2769afeaedea92b0e334bd757",
+  "disposition": "framework-only",
+  "rationale": "A merge inside one Vellum branch. It takes apps/app-host/frame_failure_log_policy.hpp, apps/app-host/main.mm, apps/app-host/test_embedded_view.mm, apps/app-host/tests/component_registry_test.cpp, authoring/include/vellum/authoring/js_application.hpp, authoring/src/rendered_tree_materializer.mm, authoring/tests/rendered_tree_materializer_test.cpp, graphics/include/vellum/graphics/hit_test.hpp, graphics/include/vellum/graphics/skia_dawn_surface.hpp, graphics/src/hit_test.cpp, graphics/src/skia_dawn_surface.cpp, graphics/src/skia_dawn_surface_testing.hpp, graphics/tests/device_recovery_gpu_test.cpp, graphics/tests/gpu_frame_readback_test.cpp, graphics/tests/hit_test_test.cpp, graphics/tests/test_dawn_bootstrap_source.py, packages/vellum-design-ir/src/browser-svg-gradients.js, packages/vellum-design-ir/test/browser-capture.test.js, packages/vellum-ui/src/design.js, packages/vellum-ui/test/design.test.js from its parents 8a2d776e058b7e423336680cf0aa11b271f88cf4 and 25289885fae1cab455a0b61bb93e0edfa5fd8c65 and adds nothing of its own: git show --cc for these files is empty. The commits that made the changes have their own records. Nothing here is for Pulp aa630815630ca259b743651dacdc335f3d94a39a.",
+  "owner": "@linux-landing",
+  "linked_commits": [
+    "c017fa3f5a8eafd2769afeaedea92b0e334bd757"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}
