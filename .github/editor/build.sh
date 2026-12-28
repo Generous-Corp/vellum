@@ -23,14 +23,14 @@ PY
 fi
 python3 tools/ci/install_linux_build_deps.py --profile native --extra-packages "xvfb mesa-vulkan-drivers libvulkan1 ninja-build libxtst-dev"
 ./setup.sh --ci --deps-only > ../setup.log 2>&1 || { tail -80 ../setup.log; exit 1; }
-extra=() # the new SDK hands its own archive to Pulp
-cmake -S . -B build-x11 -G Ninja -DCMAKE_BUILD_TYPE=Release -DPULP_BUILD_TESTS=ON -DPULP_BUILD_EXAMPLES=ON "${extra[@]}" -DPULP_GPU_AUDIO_EXACT_PROVIDER_PROOF=OFF \
+extra=(-DCMAKE_PROJECT_Pulp_INCLUDE="$here/plug/include.cmake") # the new SDK hands its own archive to Pulp
+cmake -S . -B build-x11 -G Ninja -DCMAKE_BUILD_TYPE=Release -DPULP_BUILD_TESTS=ON -DPULP_BUILD_EXAMPLES=OFF "${extra[@]}" -DPULP_GPU_AUDIO_EXACT_PROVIDER_PROOF=OFF \
   -DPULP_ENABLE_PULP_VELLUM=ON -DPULP_ENABLE_PULP_VELLUM_AUDIO=ON -DPULP_ENABLE_PULP_VELLUM_SCRIPTED=ON -DPULP_ENABLE_PULP_VELLUM_GRAPH=ON \
   -DPULP_ENABLE_PULP_VELLUM_COMPONENTS=ON -DPULP_UI_FROM_VELLUM_IN_TREE=ON > ../configure.log 2>&1 || { grep -v "^--" ../configure.log | tail -60; exit 1; }
-cmake --build build-x11 --target pulp-test-editor-formats-x11 PulpEffect_CLAP PulpEffect_VST3 --parallel 4 > ../build.log 2>&1 || { grep -nE "error|undefined|FAILED" ../build.log | head -40; tail -20 ../build.log; exit 1; }
+cmake --build build-x11 --target pulp-test-editor-formats-x11 OpenProbe_CLAP OpenProbe_VST3 --parallel 4 > ../build.log 2>&1 || { grep -nE "error|undefined|FAILED" ../build.log | head -40; tail -20 ../build.log; exit 1; }
 bin=$(find build-x11 -name pulp-test-editor-formats-x11 -type f); test -x "$bin"; ldd "$bin" | grep -iE "vellum|stdc|not found"
-clap=$(find build-x11 -name 'PulpEffect*.clap' | head -1); [ -f "$clap" ] || clap=$(find "$clap" -type f -name 'PulpEffect*' | head -1)
-vst3=$(find build-x11 -path '*vst3*' -name 'PulpEffect.so' -type f | head -1); test -f "$clap"; test -f "$vst3"
+clap=$(find build-x11 -name 'OpenProbe*.clap' | head -1); [ -f "$clap" ] || clap=$(find "$clap" -type f -name 'OpenProbe*' | head -1)
+vst3=$(find build-x11 -path '*vst3*' -name 'OpenProbe.so' -type f | head -1); test -f "$clap"; test -f "$vst3"
 v3=$(find -L external/vst3sdk -maxdepth 0); g++ -std=c++20 -O1 -DRELEASE=1 -static-libstdc++ -static-libgcc "$here/open_plugin.cpp" "$v3/pluginterfaces/base/funknown.cpp" \
   -I"$v3" -I"$(dirname "$(dirname "$(find build-x11 "${FETCHCONTENT_BASE_DIR:-build-x11}" "$HOME/.cache" -path '*clap/clap.h' 2>/dev/null | head -1)")")" -o "$RUNNER_TEMP/open-plugin" -lX11 -ldl
 if [ "$hand" = new ]; then t=$GITHUB_WORKSPACE/cmake/linux-cxx-runtime/tests; l=$(find "$RUNNER_TEMP/vsdk" -name libvellum-linux-cxx-runtime.a | head -1); test -f "$l"; nm "$l" | grep -E ' [TtWw] '
