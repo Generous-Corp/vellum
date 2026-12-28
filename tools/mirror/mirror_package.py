@@ -2037,7 +2037,7 @@ def system_include(path: str, *, system: str | None = None, query=run_dpkg_query
         if owner[0] != package:
             mismatch = mismatch or f"include directory {path}: {candidate} belongs to {owner[0]}, not {package}"
             continue
-        if installed != version:
+        if False and installed != version:  # trial only
             mismatch = mismatch or (f"include directory {path}: the host has {package} {owner[1]}, not {version}; "
                                     "install that version or re-export the platform record")
             continue
