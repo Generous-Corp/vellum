@@ -477,21 +477,27 @@ class ReleaseNotesTest(unittest.TestCase):
         import crisp_writing_check
 
         # The dash is the page's sign for a package that does not exist yet: a whole cell, and the line that explains it.
-        def words(line):
-            if line == "— means not available yet.":
-                return "means not available yet."
-            return " | ".join("" if cell == "—" else cell for cell in line.split(" | ")) if line.startswith("| ") else line
+        legend = "— means not available yet."
 
         def findings(page):
-            found = []
+            # A marker that turns the check off for a line belongs in source files, never on the page.
+            found = [line for line in page.splitlines() if crisp_writing_check.SKIP in line]
             for number, line in enumerate(page.splitlines(), 1):
-                crisp_writing_check.scan_line("page.md", number, words(line.removesuffix(" |")), found)
+                if line == legend:
+                    continue
+                if line.startswith("| ") and line.endswith(" |"):
+                    line = " | ".join("" if cell == "—" else cell for cell in line[2:-2].split(" | "))
+                crisp_writing_check.scan_line("page.md", number, line, found)
             return found
 
         for version, desktop in (("0.2.14", ()), ("0.2.15", ("windows-x64", "windows-arm64"))):
             page = self.render_fixture(f"v{version}", self.release_assets(version, desktop))
             self.assertEqual(findings(page), [])
-            self.assertEqual(len(findings(page + "A part — and more.\n")), 1)
+            self.assertEqual(page.splitlines().count(legend), 1)
+            for bad in ("A part — and more.", f"A part. <!-- {crisp_writing_check.SKIP} -->", f"A part — more. {crisp_writing_check.SKIP}",
+                        legend + " |", "| " + legend + " |", " " + legend, "| a — b | — |"):
+                with self.subTest(version=version, bad=bad):
+                    self.assertEqual(len(findings(page + bad + "\n")), 1)
 
     def test_a_cell_holds_only_the_link_named_after_its_file(self) -> None:
         notes = self.render_fixture("v0.2.15", self.release_assets("0.2.15", ("windows-x64", "windows-arm64")))
