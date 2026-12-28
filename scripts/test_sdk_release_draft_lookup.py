@@ -250,23 +250,6 @@ class DraftLookupTest(unittest.TestCase):
                 self.assertNotIn("release create", log)
                 self.assertEqual(state["releases"], [existing])
 
-    def test_retries_accept_the_previous_renderer_body(self) -> None:
-        assets = {"vellum-sdk-0.2.15-linux-arm64.tar.gz"}
-        with tempfile.TemporaryDirectory() as directory:
-            archive = Path(directory) / next(iter(assets))
-            with tarfile.open(archive, "w:gz") as package:
-                info = tarfile.TarInfo("bin/vellum")
-                info.size = 1
-                package.addfile(info, io.BytesIO(b"x"))
-            package_paths = {archive.name: archive}
-            current = release_notes.render("o/r", "v0.2.15", assets, package_paths=package_paths)
-            previous = release_notes.render(
-                "o/r", "v0.2.15", assets, include_release_specific_limits=False,
-                package_paths=package_paths,
-            )
-        self.assertNotEqual(current, previous)
-        self.assertIn('--accepted-body-file "$previous_notes"', WORKFLOW.read_text())
-
     def test_retries_accept_the_exact_legacy_pair_without_rewriting_it(self) -> None:
         for draft in (True, False):
             with self.subTest(draft=draft):
@@ -955,9 +938,7 @@ class TrustedCheckoutTest(unittest.TestCase):
                 self.assertIs(checkout["with"]["persist-credentials"], False)
         shell = ews.step_script(WORKFLOW.read_text(), "finalize-sdk-release", PUBLISH_STEP)
         self.assertIn('git show "$GITHUB_SHA:scripts/render_release_notes.py" > "$notes_renderer"', shell)
-        self.assertEqual(shell.count('python3 -I "$notes_renderer"'), 3)
-        self.assertIn('--without-release-specific-limits', shell)
-        self.assertIn('--accepted-body-file "$previous_notes"', shell)
+        self.assertEqual(shell.count('python3 -I "$notes_renderer"'), 2)
 
 
 class PublishRehearsalWiringTest(unittest.TestCase):

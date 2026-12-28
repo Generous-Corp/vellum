@@ -1389,10 +1389,6 @@ jobs:
           notes="$RUNNER_TEMP/release-notes.md"
           python3 -I "$notes_renderer" --repository "$GITHUB_REPOSITORY" \
             --tag "$RELEASE_TAG" "${select_args[@]}" ${package_args[@]+"${package_args[@]}"} > "$notes"
-          previous_notes="$RUNNER_TEMP/release-notes-previous.md"
-          python3 -I "$notes_renderer" --repository "$GITHUB_REPOSITORY" \
-            --tag "$RELEASE_TAG" --without-release-specific-limits \
-            "${select_args[@]}" ${package_args[@]+"${package_args[@]}"} > "$previous_notes"
           legacy_name="$RELEASE_NAME"
           case "$RELEASE_TAG" in
             v*) legacy_name="Vellum ${RELEASE_TAG#v} experimental SDK" ;;
@@ -1408,8 +1404,7 @@ jobs:
             python3 scripts/select_release.py \
               --releases-json "$RUNNER_TEMP/releases.json" \
               --tag "$RELEASE_TAG" --expected-name "$RELEASE_NAME" \
-              --expected-body-file "$notes" --accepted-body-file "$previous_notes" \
-              "${select_args[@]}" "$@" \
+              --expected-body-file "$notes" "${select_args[@]}" "$@" \
               --output "$RUNNER_TEMP/release.json"
           }
           select_status=0

@@ -74,23 +74,6 @@ class RetiredReleaseTagTests(unittest.TestCase):
                     with self.assertRaises(VERIFY["ReleaseTagVerificationError"]):
                         VERIFY["retired_release_tags"](path)
 
-    def test_release_selection_accepts_only_an_explicit_previous_body(self) -> None:
-        row = {
-            "id": 1, "tag_name": "v0.2.15", "name": "Vellum 0.2.15 SDK",
-            "body": "previous\n", "draft": True, "immutable": False,
-            "published_at": None, "prerelease": False, "assets": [],
-        }
-        selected = SELECT["select_release"](
-            [row], "v0.2.15", expected_name=row["name"],
-            expected_body="current\n", accepted_bodies=("previous\n",),
-        )
-        self.assertEqual(selected, row)
-        with self.assertRaises(SELECT["ReleaseSelectionError"]):
-            SELECT["select_release"](
-                [row], "v0.2.15", expected_name=row["name"],
-                expected_body="current\n", accepted_bodies=("other\n",),
-            )
-
     def test_a_missing_record_is_an_error_not_an_empty_set(self) -> None:
         with self.assertRaises(record.RetiredTagsError):
             record.load(Path("/nonexistent/retired-release-tags.json"))
