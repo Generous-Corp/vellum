@@ -7,6 +7,9 @@ and runs `ui_tests.m` on it in a new, headless simulator:
 python3 scripts/ios_installed_runtime.py --prefix "$SIMULATOR_SDK" --work-directory "$NEW_DIRECTORY"
 ```
 
+`.github/workflows/ios-installed-runtime.yml` does this on an iPhone simulator when a pull
+request changes the iOS hosts or these tests.
+
 The tests judge the app only by screenshots. Vellum's own frame counters can report a
 frame that never reached the screen.
 
