@@ -914,14 +914,16 @@ FRAMEWORK_TEST(captured_dot_leaves_no_pixels_at_the_previous_value) {
             const float value = dial->value();
             uint32_t width = 0, height = 0;
             auto bytes = render_to_rgba(*dial, 100, 100, static_cast<float>(scale), &width, &height);
-            require(width == 100 * scale && height == width && bytes.size() == 4 * width * height);
+            require(width == 100 * scale && height == width);
+            const size_t stride = static_cast<size_t>(width) * 4;
+            require(bytes.size() == stride * height);
             const float angle = (value - 0.5f) * 4.712389f;
             const float cx = scale * (50.0f + 40.0f * std::sin(angle));
             const float cy = scale * (50.0f - 40.0f * std::cos(angle));
             int missing = 0, stray = 0;
-            for (unsigned y = 0; y < height; ++y)
-                for (unsigned x = 0; x < width; ++x) {
-                    const auto* pixel = &bytes[(y * width + x) * 4];
+            for (size_t y = 0; y < height; ++y)
+                for (size_t x = 0; x < width; ++x) {
+                    const auto* pixel = &bytes[y * stride + x * 4];
                     const bool colored = pixel[0] > 235 && pixel[1] < 48 && pixel[2] < 64;
                     const float distance = std::hypot(x + 0.5f - cx, y + 0.5f - cy);
                     if (distance < 4 * scale - 1 && !colored) ++missing;
