@@ -165,6 +165,8 @@ class Evidence(unittest.TestCase):
                 ("another Skia", {"files": {**self.files, skia: b"other"}}, "renderer lock: libskia.a"),
                 ("another commit's manifest", {"manifest": {"source_commit": "b" * 40}}, "manifest differs"),
                 ("another schema", {"manifest": {"schema": "vellum.web-payload.v2"}}, "manifest differs"),
+                ("another backend", {"manifest": {"backend": "x"}}, "manifest differs"),
+                ("no compiler", {"manifest": {"compiler": " "}}, "manifest differs"),
                 ("another manifest field", {"manifest": {"note": "x"}}, "manifest differs"),
                 ("a member path escape", {"files": {**self.files, "web/../../x": b"x"}}, "invalid archive paths"),
                 ("a repeated member", {"files": {**self.files, "web/INDEX.html": b"x"}}, "collide"),
@@ -172,6 +174,12 @@ class Evidence(unittest.TestCase):
             with self.subTest(name):
                 self.write(**changes)
                 self.refuse(message)
+
+    def test_evidence_that_is_a_link_is_refused(self) -> None:
+        self.write()
+        (self.folder / "SHA256SUMS").rename(self.root / "outside")
+        (self.folder / "SHA256SUMS").symlink_to(self.root / "outside")
+        self.refuse("evidence files differ")
 
     def test_a_receipt_that_does_not_describe_the_archive_is_refused(self) -> None:
         self.write()
