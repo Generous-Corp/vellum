@@ -25,6 +25,7 @@ class _SlowScreenshotClient:
     """A healthy browser whose screenshot answers in 3 s, as on a loaded VM."""
 
     created: list["_SlowScreenshotClient"] = []
+    waits = 0
 
     def __init__(self, endpoint, *, timeout):
         self.timeout = timeout
@@ -46,6 +47,9 @@ class _SlowScreenshotClient:
 
     def wait_for_dom(self):
         pass
+
+    def wait_for_document(self):
+        _SlowScreenshotClient.waits += 1
 
     def execute_interaction_plan(self, plan):
         return {}
@@ -72,6 +76,7 @@ def _admission(*_args, **_kwargs):
 class CaptureTimeoutTests(unittest.TestCase):
     def run_capture(self):
         _SlowScreenshotClient.created.clear()
+        _SlowScreenshotClient.waits = 0
         with tempfile.TemporaryDirectory() as directory:
             build = Path(directory)
             (build / "index.html").write_text("<p>x</p>\n")
@@ -90,6 +95,8 @@ class CaptureTimeoutTests(unittest.TestCase):
 
     def test_capture_commands_get_the_capture_bound_not_the_readiness_poll(self) -> None:
         error, client = self.run_capture()
+        # Chrome was started on the page itself, which may not have opened yet.
+        self.assertEqual(_SlowScreenshotClient.waits, 1)
         # The readiness poll keeps its short bound; the capture runs under the
         # longer one, so the slow screenshot is answered.
         self.assertEqual(client.timeouts, [2.0, backend.CAPTURE_COMMAND_TIMEOUT])

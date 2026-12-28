@@ -400,6 +400,11 @@ class WorkflowShapeTests(unittest.TestCase):
                 for block in re.split(r"(?m)^(?=      - name: )", body)[1:]:
                     name = block.split("\n", 1)[0].removeprefix("      - name: ")
                     condition = re.search(r"(?m)^        if: (.*)$", block)
+                    if name.endswith(", second try"):
+                        # It runs only when the step it repeats failed, and that step is required.
+                        self.assertIn(name.removesuffix(", second try"), required)
+                        self.assertTrue(condition and condition.group(1).endswith(".outcome == 'failure'"))
+                        continue
                     if condition and "steps.reuse.outputs.run_id == ''" in condition.group(1):
                         skipped.append(name)
                 self.assertTrue(skipped)

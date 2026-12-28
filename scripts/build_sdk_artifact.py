@@ -42,6 +42,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import check_release_hooks  # noqa: E402
+import ios_static_provider  # noqa: E402
 import pinned_cmake  # noqa: E402
 import provider_exports  # noqa: E402
 from install_core import (  # noqa: E402
@@ -52,6 +53,10 @@ from sdk_target_profile import (  # noqa: E402,F401  (re-exported for the tests)
     WEBASSEMBLY_RENDERERS, ArtifactError, SdkProfile, require_sdk_archive_target, sdk_profile, signed_vendor_binaries,
     universal_leg_profile,
 )
+from sdk_android_binaries import (  # noqa: E402
+    check_android_libraries, check_no_builder_paths, split_debug_info, symbols_archive_name,
+    write_symbols_archive,
+)
 from sdk_native_binaries import (  # noqa: E402,F401  (re-exported for the tests)
     MACHO_TEMP_ROOT, canonicalize_macho_temp_root, clear_macho_signature_padding, native_identity, normalize_elf_binary,
     normalize_native_binaries, normalize_pe_binary, pe_checksum, target_architecture,
@@ -60,7 +65,7 @@ from sdk_native_binaries import (  # noqa: E402,F401  (re-exported for the tests
 
 
 REPO = SCRIPT_DIR.parent
-FRAMEWORK_VERSION = "0.2.13"
+FRAMEWORK_VERSION = "0.2.14"
 CLI_VERSION = FRAMEWORK_VERSION
 CLI_API = 1
 METADATA_SCHEMA = "vellum.sdk-artifact.v1"
@@ -958,12 +963,13 @@ def windows_builder_roots(temporary: Path, repo: Path) -> list[str]:
     return [str(root) for root in roots]
 
 
-def deterministic_build_flags(target: str, temporary: Path,
-                              canonical_root: str) -> dict[str, str]:
+def deterministic_build_flags(target: str, temporary: Path, canonical_root: str,
+                              ndk: Path | None = None) -> dict[str, str]:
     """Compiler and linker flags that keep a target's build reproducible.
 
     GCC and Clang remap the per-build temporary root in source, macro and
-    debug paths. On Linux the linker always writes a GNU build-id, which
+    debug paths, and an Android build its NDK, whose headers debug
+    information names. On Linux the linker always writes a GNU build-id, which
     normalization requires. MSVC has no prefix map: /Brepro replaces its
     object, library and image timestamps with content hashes, and the
     temporary root is canonicalized in the installed binaries afterwards. It
@@ -976,13 +982,15 @@ def deterministic_build_flags(target: str, temporary: Path,
         return {f"CMAKE_{name}_FLAGS_INIT": "/Brepro" for name in (
             "C", "CXX", "EXE_LINKER", "SHARED_LINKER", "STATIC_LINKER",
         )}
-    # macOS temporary directories sit under /var, a link to /private/var, and
-    # CMake gives fetched sources the resolved spelling. Map both.
+    # macOS temporary directories sit under /var, a link to /private/var. CMake
+    # gives fetched sources the resolved spelling, and the compiler records its
+    # working directory by it. Map both.
+    prefixes = [(root, canonical_root) for root in dict.fromkeys((temporary, temporary.resolve()))]
+    if ndk is not None:
+        prefixes.append((ndk.resolve(), "/android-ndk"))
     path_map_flags = " ".join(
-        f"-f{kind}-prefix-map={root}={canonical_root}"
-        for root in dict.fromkeys((temporary, temporary.resolve()))
-        for kind in ("file", "macro", "debug")
-    )
+        f"-f{kind}-prefix-map={source}={mapped}"
+        for source, mapped in prefixes for kind in ("file", "macro", "debug"))
     flags = {f"CMAKE_{language}_FLAGS": path_map_flags
              for language in ("C", "CXX", "OBJC", "OBJCXX")}
     if target.startswith("linux-"):
@@ -1008,13 +1016,20 @@ def android_toolchain_options(target: str, ndk: Path | None) -> list[str]:
             "-DANDROID_PLATFORM=android-26"]
 
 
+def check_ios_archives(install_tree: Path) -> None:
+    """Refuse an iOS install tree whose archives an app could not link together."""
+    if errors := ios_static_provider.check(install_tree):
+        raise ArtifactError("the iOS SDK's archives do not form one SDK:\n  " + "\n  ".join(errors))
+
+
 def generator_options(target: str) -> list[str]:
     """Ninja where it is on PATH, except on Windows, which uses the Visual Studio generator."""
 
     if target.startswith("windows-"):
         return ["-A", {"x64": "x64", "arm64": "ARM64"}[target_architecture(target)]]
     if target.startswith("ios-"):
-        return ["-G", "Xcode"]
+        # The SDK ships unsigned (the consumer signs its app), and a build host has no development team.
+        return ["-G", "Xcode", "-DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO"]
     return ["-G", "Ninja"] if shutil.which("ninja") else []
 
 
@@ -1314,7 +1329,9 @@ def build(args: argparse.Namespace) -> dict[str, object]:
                     "-DCMAKE_OSX_SYSROOT=" + ("iphoneos" if target == "ios-device-arm64" else "iphonesimulator"),
                     "-DCMAKE_OSX_ARCHITECTURES=arm64",
                 ])
-            for name, value in deterministic_build_flags(target, temporary, canonical_root).items():
+            for name, value in deterministic_build_flags(
+                target, temporary, canonical_root, args.android_ndk if android_options else None,
+            ).items():
                 configure.append(f"-D{name}={value}")
             if profile:
                 configure.extend(profile.configure_options(skia_archive))
@@ -1344,10 +1361,23 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             if target.startswith("windows-"):
                 # Before normalization, which stamps identities over the bytes.
                 rewrite_builder_roots(install_tree, builder_roots, signed_vendor_binaries(target))
-            for archive in static_archives(install_tree, target):
+            symbols_tree = temporary / "symbols"
+            if android_options:
+                split_debug_info(install_tree, symbols_tree, static_archives(install_tree, target),
+                                 args.android_ndk, run)
+            for archive in (*static_archives(install_tree, target), *static_archives(symbols_tree, target)):
                 normalize_static_archive(archive)
-            if target.startswith(("linux-", "windows-")):
+            if target.startswith(("linux-", "windows-", "android-")):
                 normalize_native_binaries(install_tree, commit, target, signed_vendor_binaries(target))
+            if android_options:
+                # The same install path, commit and target give each debug
+                # file the build-id its library just received.
+                normalize_native_binaries(symbols_tree, commit, target, {})
+                check_android_libraries(install_tree, target)
+                check_no_builder_paths(install_tree, (args.android_ndk, temporary, repo))
+                sidecar_archive = write_symbols_archive(
+                    install_tree, symbols_tree, publication_dir / symbols_archive_name(
+                        f"vellum-sdk-{FRAMEWORK_VERSION}-{target}.tar.gz"), target)
             if profile and target.startswith("darwin-"):
                 # Keep the original debug-map paths resolvable for dsymutil,
                 # while assigning the deterministic UUID that the final
@@ -1366,6 +1396,8 @@ def build(args: argparse.Namespace) -> dict[str, object]:
                 normalize_darwin_binaries(install_tree, commit, target, profile)
                 if problems := provider_exports.release_problems(provider_binary):
                     raise ArtifactError("SDK is not fit for release: " + "; ".join(problems))
+            if profile and target.startswith("ios-"):
+                check_ios_archives(install_tree)
             if profile:
                 check_profile_install(install_tree, profile, target)
             metadata = copy_payload(

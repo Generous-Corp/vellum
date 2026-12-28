@@ -166,6 +166,48 @@ class GatesTest(unittest.TestCase):
         "raise SystemExit('verify must not run for a change with no mapped paths')\n"
     )
 
+    def test_the_printed_reconcile_command_records_only_the_branchs_own_events(self) -> None:
+        # The real observatory.py, on a branch with one mapped commit and a Pulp main two mapped commits past the cursor.
+        tools = SCRIPTS.parent / "tools" / "provenance"
+        sys.path.insert(0, str(tools))
+        self.addCleanup(sys.path.remove, str(tools))
+        import test_observatory as fixture  # noqa: PLC0415
+        pulp = Path(self.tmp.name).parent / f"{Path(self.tmp.name).name}-pulp"
+        self.addCleanup(shutil.rmtree, pulp, ignore_errors=True)
+        cursor_sha, _ = fixture.init_repo(pulp, "core/render/a.cpp")
+        fixture.write(pulp / "core/render/a.cpp", "int value = 3;\n")
+        fixture.commit_all(pulp, "a second mapped change after the cursor")
+        (self.repo / "tools").mkdir()
+        shutil.copytree(tools, self.repo / "tools" / "provenance", ignore=shutil.ignore_patterns("__pycache__"))
+        fixture.write(self.repo / ".gitignore", ".worktrees/\n__pycache__/\n")
+        base = self.head()
+        fixture.make_state(self.repo, cursor_sha, base)
+        fixture.commit_all(self.repo, "observatory state")
+        git(self.repo, "tag", "-f", "base")
+        git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        self.commit("graphics/mapped.cpp", "int x = 1;\n")
+        result = self.run_observatory_events(pulp)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        printed = re.search(r"^  python3 -I tools/provenance/observatory\.py reconcile \\\n(?:    .*\\\n)*    .*$",
+                            re.sub(r"^    \| ", "", result.stdout, flags=re.M), re.M)
+        self.assertIsNotNone(printed, result.stdout)
+        ran = subprocess.run(["bash", "-c", printed[0]], cwd=self.repo, capture_output=True, text=True, check=False)
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        events = {path.name for path in (self.repo / "provenance/pulp-observatory/events").glob("*.yaml")}
+        self.assertEqual(events, {f"vellum-{self.head()}.yaml"})
+
+    def head(self) -> str:
+        return subprocess.run(["git", "-C", str(self.repo), "rev-parse", "HEAD"], capture_output=True,
+                              text=True, check=True).stdout.strip()
+
+    def run_observatory_events(self, pulp: Path) -> subprocess.CompletedProcess[str]:
+        env = {**os.environ, "GATES_ONLY": "observatory-events", "PULP_WORKTREES_ROOT": str(self.repo / ".worktrees"),
+               "VELLUM_GATES_UPSTREAM_URL": str(pulp)}
+        env.pop("VELLUM_GATES_CACHE", None)
+        env.pop("VELLUM_GATES_UPSTREAM_CLONE", None)
+        return subprocess.run(["bash", "scripts/gates.sh", "base"], cwd=self.repo, env=env,
+                              capture_output=True, text=True, check=False)
+
     def observatory_gates(self, stub: str, change_path: str = "graphics/mapped.cpp") -> subprocess.CompletedProcess[str]:
         pulp = Path(self.tmp.name).parent / f"{Path(self.tmp.name).name}-pulp"
         self.addCleanup(shutil.rmtree, pulp, ignore_errors=True)
@@ -187,13 +229,7 @@ class GatesTest(unittest.TestCase):
         git(self.repo, "commit", "-q", "-m", "observatory fixture")
         git(self.repo, "tag", "-f", "base")
         self.commit(change_path, "int x = 1;\n")
-        worktrees = self.repo / ".worktrees"
-        env = {**os.environ, "GATES_ONLY": "observatory-events", "PULP_WORKTREES_ROOT": str(worktrees),
-               "VELLUM_GATES_UPSTREAM_URL": str(pulp)}
-        env.pop("VELLUM_GATES_CACHE", None)
-        env.pop("VELLUM_GATES_UPSTREAM_CLONE", None)
-        return subprocess.run(["bash", "scripts/gates.sh", "base"], cwd=self.repo, env=env,
-                              capture_output=True, text=True, check=False)
+        return self.run_observatory_events(pulp)
 
     def test_a_missing_observation_event_fails_and_prints_the_reconcile_command(self) -> None:
         result = self.observatory_gates(self.GAP_STUB)
@@ -251,6 +287,85 @@ class GatesTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("SKIP observatory-events", result.stdout)
 
+
+    MAC_CHECKS = {"platform-selection", "mirror-mac", "draco-check"}
+
+    def mac_checks(self, *, base: str = "base") -> tuple[set[str], subprocess.CompletedProcess[str]]:
+        """The checks with a Mac-only part that gates.sh started for the committed change."""
+        env = {**os.environ, "GATES_ONLY": ",".join(sorted(self.MAC_CHECKS)),
+               "PULP_WORKTREES_ROOT": str(self.repo / ".worktrees")}
+        result = subprocess.run(["bash", "scripts/gates.sh", base], cwd=self.repo, env=env,
+                                capture_output=True, text=True, check=False)
+        return set(re.findall(r"^gates: START (\S+)$", result.stdout, re.M)), result
+
+    def test_a_check_with_a_mac_only_part_runs_for_the_files_it_reads(self) -> None:
+        for path, expected in (
+            ("tools/framework-tests/CMakeLists.txt", {"platform-selection", "mirror-mac"}),
+            ("scripts/framework_test_architecture/CMakeLists.txt", {"platform-selection"}),
+            ("scripts/test_skia_dawn_platform_selection.cmake", {"platform-selection"}),
+            ("cmake/skia_dawn_provider.exports", {"platform-selection", "mirror-mac"}),
+            ("tools/mirror/verify_mirror_inertness.py", {"mirror-mac"}),
+            ("tools/draco/check_draco.py", {"draco-check"}),
+            ("CMakeLists.txt", {"platform-selection", "draco-check"}),
+            ("docs/new.md", set()),
+            ("tools/mirror-notes.md", set()),
+        ):
+            with self.subTest(path=path):
+                git(self.repo, "tag", "-f", "base")
+                self.commit(path, "x\n")
+                started, result = self.mac_checks()
+                self.assertEqual(started, expected, result.stdout + result.stderr)
+                # Nothing stands behind the checks in this fixture, so one that runs fails.
+                self.assertEqual(result.returncode, 1 if expected else 0, result.stdout + result.stderr)
+        with self.subTest("a file moved away"):
+            git(self.repo, "tag", "-f", "base")
+            git(self.repo, "mv", "tools/framework-tests/CMakeLists.txt", "docs/moved.txt")
+            git(self.repo, "commit", "-q", "-m", "move")
+            self.assertEqual(self.mac_checks()[0], {"platform-selection", "mirror-mac"})
+
+    def test_every_file_the_platform_selection_script_reads_selects_it(self) -> None:
+        pattern = re.search(r"^PLATFORM_SELECTION_RE='(.*)'$", (SCRIPTS / "gates.sh").read_text(encoding="utf-8"), re.M)[1]
+        script = (SCRIPTS / "test_skia_dawn_platform_selection.cmake").read_text(encoding="utf-8")
+        read = {f"scripts/{name}" for name in re.findall(r"CURRENT_LIST_DIR\}/(test_[\w.]+)", script)}
+        read |= set(re.findall(r"CURRENT_LIST_DIR\}/\.\./([\w./-]+)", script)) - {"asset"}
+        pinned = re.search(r"foreach\(_path IN ITEMS (.*?)\)", script, re.S)[1].split()
+        self.assertGreater(len(read), 5, read)
+        self.assertGreater(len(pinned), 5, pinned)
+        for path in sorted(read | set(pinned)):
+            path = f"{path.rstrip('/')}/x" if (SCRIPTS.parent / path).is_dir() else path
+            self.assertRegex(path, pattern)
+
+    def test_a_target_the_platform_selection_script_cannot_generate_fails_the_gate(self) -> None:
+        # The real script on this host: its framework test part runs only on a Mac.
+        if sys.platform != "darwin" or not shutil.which("cmake"):
+            self.skipTest("needs cmake on a Mac")
+        root = SCRIPTS.parent
+        for name in ("CMakeLists.txt", "apps", "cmake", "fixtures", "framework", "gpu-runtime", "graphics", "tools"):
+            source = root / name
+            (shutil.copytree if source.is_dir() else shutil.copy)(source, self.repo / name)
+        for source in (root / "scripts").glob("test_skia_dawn_*.cmake"):
+            shutil.copy(source, self.repo / "scripts")
+        shutil.copytree(root / "scripts/framework_test_architecture", self.repo / "scripts/framework_test_architecture")
+        git(self.repo, "add", "-A", "-f")
+        git(self.repo, "commit", "-q", "-m", "tree")
+        git(self.repo, "tag", "-f", "base")
+        self.commit("scripts/test_skia_dawn_note.cmake", "# selects the check\n")
+        env = {**os.environ, "GATES_ONLY": "platform-selection", "PULP_WORKTREES_ROOT": str(self.repo / ".worktrees")}
+        command = ["bash", "scripts/gates.sh", "base"]
+        passing = subprocess.run(command, cwd=self.repo, env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(passing.returncode, 0, passing.stdout + passing.stderr)
+        # The shape that reached the merge queue: an Objective-C++ source in a target the script generates.
+        cmake = self.repo / "tools/framework-tests/CMakeLists.txt"
+        (cmake.parent / "planted_test.mm").write_text("int main() { return 0; }\n")
+        cmake.write_text(cmake.read_text(encoding="utf-8")
+                         + "\nadd_executable(planted planted_test.mm)\nset_source_files_properties(planted_test.mm PROPERTIES LANGUAGE OBJCXX)\n",
+                         encoding="utf-8")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "planted")
+        failing = subprocess.run(command, cwd=self.repo, env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(failing.returncode, 1, failing.stdout + failing.stderr)
+        self.assertIn("gates: FAIL platform-selection", failing.stdout)
+        self.assertIn("framework test architecture for arm64 failed", failing.stdout)
 
     def test_planted_prose_violation_fails(self) -> None:
         self.commit("docs/new.md", f"A sentence {EM_DASH} with an em dash.\n")
