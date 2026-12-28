@@ -84,6 +84,7 @@ endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     include(cmake/VellumElfUniqueSymbols.cmake)
+    include(cmake/VellumLinuxCxxRuntime.cmake)
 endif()
 
 # The minimum macOS every Vellum binary declares. It is 13.3, not the 13.0 the
