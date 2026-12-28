@@ -1,0 +1,15 @@
+cmake_minimum_required(VERSION 3.24)
+project(StaticPlug VERSION 1.0.0 LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(PULP_PLUGIN_ENTRY_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/entry")
+find_package(Pulp REQUIRED)
+pulp_add_plugin(StaticPlug
+    SOURCES src/plug.cpp FORMATS CLAP PLUGIN_NAME "StaticPlug" BUNDLE_ID "invalid.example.staticplug"
+    MANUFACTURER "Trial" VERSION "1.0.0" CATEGORY Effect PLUGIN_CODE "Stpl" MANUFACTURER_CODE "Tria")
+target_include_directories(StaticPlug_Core INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+if(STATIC_CXX)
+  target_link_options(StaticPlug_CLAP PRIVATE -static-libstdc++ -static-libgcc)
+endif()
+add_executable(clap-load clap_load.c)
+target_link_libraries(clap-load PRIVATE ${CMAKE_DL_LIBS})
