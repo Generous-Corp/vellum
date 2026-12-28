@@ -3,6 +3,8 @@ name: Linux build
 # Throwaway: Pulp's Linux release recipe on Ubuntu 22.04 with a Vellum SDK built there. Never merged.
 on:
   workflow_dispatch:
+    inputs:
+      sdk_run: {description: run with the linux-x64 SDK, required: true}
 
 permissions:
   contents: read
@@ -17,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        stdlib: [shared, static]
+        stdlib: [shared]
     runs-on: ubuntu-24.04
     container: ubuntu:22.04
     timeout-minutes: 90
@@ -35,7 +37,7 @@ jobs:
           curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
-        with: {name: "sdk-${{ matrix.stdlib }}", path: "${{ runner.temp }}/a", run-id: "52272519451", github-token: "${{ github.token }}"}
+        with: {name: vellum-gpu-linux-x64-evidence-attempt-1, path: "${{ runner.temp }}/a", run-id: "${{ inputs.sdk_run }}", github-token: "${{ github.token }}"}
       - name: Run the trial
         shell: bash
         run: |
@@ -56,7 +58,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        stdlib: [shared, static]
+        stdlib: [shared]
         image: ["ubuntu:22.04", "ubuntu:24.04"]
     runs-on: ubuntu-24.04
     container: ${{ matrix.image }}
@@ -66,7 +68,7 @@ jobs:
       - name: A desktop's libraries
         shell: bash
         run: |
-          apt-get update; apt-get install -y --no-install-recommends ca-certificates curl software-properties-common libfontconfig1 libfreetype6 \
+          apt-get update; apt-get install -y --no-install-recommends ca-certificates curl gnupg gpg-agent software-properties-common libfontconfig1 libfreetype6 \
             libx11-6 libx11-xcb1 libxcursor1 libxext6 libxfixes3 libxi6 libxinerama1 libxkbcommon0 libxrandr2 libxrender1 libxss1 libxtst6 \
             libegl1 libgl1 libgbm1 libdrm2 libvulkan1 libdbus-1-3 libwayland-client0 libwayland-cursor0 libwayland-egl1
           apt-get install -y --no-install-recommends libasound2 libglib2.0-0 || apt-get install -y --no-install-recommends libasound2t64 libglib2.0-0t64

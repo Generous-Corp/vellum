@@ -6,10 +6,10 @@ export CARGO_TERM_COLOR=never
 cd "$RUNNER_TEMP"
 git clone -q --filter=blob:none https://github.com/Generous-Corp/pulp pulp
 cd pulp
-git checkout -q fba709fa6308924fc58069adaea73775d733974a
+git checkout -q 3ac58df188118f331cf61261de10b6b03844fcb7
 git apply --index "$here/recipe.patch"
 # The locally built SDK stands in for the release archive: same name, its own digests.
-sdk=$(ls "$RUNNER_TEMP"/a/vellum-sdk-*.tar.gz); export TRIAL_SDK=$sdk
+sdk=$(ls "$RUNNER_TEMP"/a/vellum-sdk-*-linux-x64.tar.gz); export TRIAL_SDK=$sdk
 python3 - "$sdk" "$here/pulp.lock" <<'PY'
 import json, sys, hashlib, pathlib
 sys.path.insert(0, "tools/scripts")
