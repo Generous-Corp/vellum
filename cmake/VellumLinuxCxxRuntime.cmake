@@ -7,9 +7,9 @@
 # libstdc++_nonshared.a. On x64 only: the ARM64 SDK is built on Ubuntu 24.04.
 #
 # The archive is Vellum's own code under Vellum's licence, written from what each
-# function has to do; nothing in it is copied from GCC's library sources. What GCC's headers add
-# to it is covered by the GCC Runtime Library Exception 3.1, as in every Vellum
-# library, so it needs no notice of its own.
+# function has to do; nothing in it is copied from GCC's library sources. What
+# GCC's headers add to it is covered by the GCC Runtime Library Exception 3.1, as
+# in every Vellum library, so it needs no notice of its own.
 #
 # The SDK ships the archive, and VellumConfig.cmake links it into every program
 # that uses Vellum, because GCC 13 puts the same names into that program.
