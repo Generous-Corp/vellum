@@ -8,8 +8,19 @@ git clone -q --filter=blob:none https://github.com/Generous-Corp/pulp pulp
 cd pulp
 git checkout -q fba709fa6308924fc58069adaea73775d733974a
 git apply --index "$here/recipe.patch"
-# This trial measures the floor itself, so the recipe's own ceiling must not stop it first.
-sed -i 's/62: (2, 35)/62: (2, 39)/' tools/scripts/check_linux_sdk_elf.py; grep -q '62: (2, 39)' tools/scripts/check_linux_sdk_elf.py
+# The locally built SDK stands in for the release archive: same name, its own digests.
+sdk=$(ls "$RUNNER_TEMP"/a/vellum-sdk-*.tar.gz); export TRIAL_SDK=$sdk
+python3 - "$sdk" "$here/pulp.lock" <<'PY'
+import json, sys, hashlib, pathlib
+sys.path.insert(0, "tools/scripts")
+from bundle_vellum_sdk import archive_manifest_digest
+sdk = pathlib.Path(sys.argv[1]); lock = pathlib.Path(sys.argv[2]); d = json.loads(lock.read_text())
+row = d["vellum"]["sdk"]["linux-x64"]; row["digest"] = hashlib.sha256(sdk.read_bytes()).hexdigest()
+row["manifest_digest"] = archive_manifest_digest(sdk, row["digest"]); lock.write_text(json.dumps(d, indent=2) + "\n")
+print(row)
+PY
+sed -i 's|^work="$(cd "$2" .*|&\nmkdir "$work/cache"; cp "$TRIAL_SDK" "$work/cache/vellum-sdk-0.2.14-linux-x64.tar.gz"|' tools/scripts/trial_linux_vellum_sdk.sh
+grep -q TRIAL_SDK tools/scripts/trial_linux_vellum_sdk.sh
 git -c user.name=trial -c user.email=trial@invalid commit -qam trial
 python3 tools/ci/install_linux_build_deps.py --profile native-webview
 ./setup.sh --ci --deps-only > ../setup.log 2>&1 || { tail -80 ../setup.log; exit 1; }
