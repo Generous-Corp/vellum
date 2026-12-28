@@ -6,7 +6,8 @@
 # inside that library. Red Hat's gcc-toolset does the same with its
 # libstdc++_nonshared.a. On x64 only: the ARM64 SDK is built on Ubuntu 24.04.
 #
-# The archive is Vellum's own code under Vellum's licence. What GCC's headers add
+# The archive is Vellum's own code under Vellum's licence, written from what each
+# function has to do; nothing in it is copied from GCC's library sources. What GCC's headers add
 # to it is covered by the GCC Runtime Library Exception 3.1, as in every Vellum
 # library, so it needs no notice of its own.
 #
@@ -14,6 +15,10 @@
 # that uses Vellum, because GCC 13 puts the same names into that program.
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$" AND
    CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 13)
+    include("${CMAKE_CURRENT_LIST_DIR}/VellumLinuxCxxRuntimeCompiler.cmake")
+    cmake_host_system_information(RESULT _vellum_distribution QUERY DISTRIB_ID DISTRIB_VERSION_ID)
+    string(REPLACE ";" " " _vellum_distribution "${_vellum_distribution}")
+    vellum_check_linux_cxx_runtime_compiler("${_vellum_distribution}" "${CMAKE_CXX_COMPILER_VERSION}")
     set(VELLUM_PACKAGE_LINUX_CXX_RUNTIME ON)
     set(VELLUM_LINUX_CXX_RUNTIME "${CMAKE_BINARY_DIR}/libvellum-linux-cxx-runtime.a")
     set(_vellum_try_compile_target_type "${CMAKE_TRY_COMPILE_TARGET_TYPE}")
@@ -63,6 +68,13 @@ function(vellum_test_linux_cxx_runtime)
     add_test(NAME vellum.linux-cxx-runtime-floor
         COMMAND "${Python3_EXECUTABLE}" -I "${_source}/tools/mirror/check_elf_cxx_floor.py"
             "$<TARGET_FILE:vellum-linux-cxx-runtime-test>" "$<TARGET_FILE:vellum-linux-cxx-runtime-throws>")
+    set(_compiler_check "${CMAKE_COMMAND}" "-DDISTRIBUTION=ubuntu 22.04")
+    set(_compiler_script -P "${_source}/cmake/VellumLinuxCxxRuntimeCompiler.cmake")
+    add_test(NAME vellum.linux-cxx-compiler
+        COMMAND ${_compiler_check} "-DVERSION=${VELLUM_LINUX_CXX_RUNTIME_GCC}" ${_compiler_script})
+    add_test(NAME vellum.linux-cxx-compiler-control COMMAND ${_compiler_check} -DVERSION=13.3.0 ${_compiler_script})
+    set_tests_properties(vellum.linux-cxx-compiler-control PROPERTIES
+        PASS_REGULAR_EXPRESSION "but this build uses GCC 13.3.0")
     add_subdirectory("${_source}/cmake/linux-cxx-runtime/tests"
         "${CMAKE_BINARY_DIR}/linux-cxx-runtime-tests")
 endfunction()
