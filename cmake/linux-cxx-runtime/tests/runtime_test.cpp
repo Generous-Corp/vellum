@@ -1,8 +1,12 @@
 // The functions of the private C++ runtime archive, called the way GCC's
 // headers call them. The test itself links that archive.
+#include <charconv>
 #include <format>
 #include <iostream>
+#include <stdexcept>
 #include <string>
+
+std::string vellum_test_throw(std::string text);
 
 namespace {
 // Printed before main(), which needs the streams that ios_init.cpp sets up.
@@ -46,6 +50,14 @@ int main() {
     const auto end = std::to_chars(out, out + sizeof out, static_cast<_Float128>(0.5)).ptr;
     if (std::string(out, end) != "0.5") return 3;
 #endif
+    // Strings and exceptions cross from a library with its own copy of the archive.
+    if (vellum_test_throw("ab") != "abab") return 5;
+    try {
+        vellum_test_throw("abc");
+        return 6;
+    } catch (const std::runtime_error& error) {
+        if (std::string(error.what()) != "abcabc") return 7;
+    }
     std::cout << "ok\n";
     return std::cout.good() ? 0 : 4;
 }

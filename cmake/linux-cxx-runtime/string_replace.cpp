@@ -5,6 +5,7 @@
 // The capacity is already checked. `at` is the first replaced character, `text`
 // may point anywhere into the string, and `tail` characters follow the
 // replaced ones. The caller sets the new length.
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 
@@ -19,15 +20,10 @@ extern "C" __attribute__((visibility("hidden"))) void vellum_string_replace_cold
     if (tail != 0 && new_length != old_length) std::memmove(at + new_length, at + old_length, tail);
     if (new_length <= old_length) return;
 
-    char* const old_end = at + old_length;
-    const std::size_t shift = new_length - old_length;
-    if (text >= old_end) {  // the text moved with the tail
-        std::memmove(at, text + shift, new_length);
-    } else if (text + new_length <= old_end) {  // the text did not move
-        std::memmove(at, text, new_length);
-    } else {  // the text began before the tail and ended in it
-        const std::size_t before = static_cast<std::size_t>(old_end - text);
-        std::memmove(at, text, before);
-        std::memcpy(at + before, at + new_length, new_length - before);
-    }
+    // The text up to the end of the replaced characters is still in place. The
+    // rest of it moved with the tail.
+    const char* const old_end = at + old_length;
+    const std::size_t in_place = text < old_end ? std::min<std::size_t>(old_end - text, new_length) : 0;
+    std::memmove(at, text, in_place);
+    std::memmove(at + in_place, text + in_place + (new_length - old_length), new_length - in_place);
 }
