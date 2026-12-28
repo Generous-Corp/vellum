@@ -70,11 +70,14 @@ function(vellum_test_linux_cxx_runtime)
             "$<TARGET_FILE:vellum-linux-cxx-runtime-test>" "$<TARGET_FILE:vellum-linux-cxx-runtime-throws>")
     set(_compiler_check "${CMAKE_COMMAND}" "-DDISTRIBUTION=ubuntu 22.04")
     set(_compiler_script -P "${_source}/cmake/VellumLinuxCxxRuntimeCompiler.cmake")
-    add_test(NAME vellum.linux-cxx-compiler
-        COMMAND ${_compiler_check} "-DVERSION=${VELLUM_LINUX_CXX_RUNTIME_GCC}" ${_compiler_script})
-    add_test(NAME vellum.linux-cxx-compiler-control COMMAND ${_compiler_check} -DVERSION=13.3.0 ${_compiler_script})
+    # Another 13.x passes with a warning that names it; another major version stops.
+    add_test(NAME vellum.linux-cxx-compiler COMMAND ${_compiler_check} -DVERSION=13.5.0 ${_compiler_script})
+    set_tests_properties(vellum.linux-cxx-compiler PROPERTIES
+        PASS_REGULAR_EXPRESSION "CMake Warning.*this build uses GCC[ \r\n]+13.5.0"
+        FAIL_REGULAR_EXPRESSION "CMake Error")
+    add_test(NAME vellum.linux-cxx-compiler-control COMMAND ${_compiler_check} -DVERSION=14.2.0 ${_compiler_script})
     set_tests_properties(vellum.linux-cxx-compiler-control PROPERTIES
-        PASS_REGULAR_EXPRESSION "but this build uses GCC 13.3.0")
+        PASS_REGULAR_EXPRESSION "CMake Error.*this build uses GCC[ \r\n]+14.2.0")
     add_subdirectory("${_source}/cmake/linux-cxx-runtime/tests"
         "${CMAKE_BINARY_DIR}/linux-cxx-runtime-tests")
 endfunction()
