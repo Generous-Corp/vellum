@@ -4,7 +4,8 @@
 //
 // The capacity is already checked. `at` is the first replaced character, `text`
 // may point anywhere into the string, and `tail` characters follow the
-// replaced ones. The caller sets the new length.
+// replaced ones. The caller sets the new length. Written from that description;
+// not copied from GCC's library sources.
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
