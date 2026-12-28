@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -38,7 +39,9 @@ constexpr std::uint32_t kYellow = 0xF0D020;
 
 struct Quad : vellum::view::View {
     std::uint32_t color = kRed;
+    std::function<void()> before_paint;
     void paint(vellum::canvas::Canvas& canvas) override {
+        if (before_paint) before_paint();
         canvas.set_fill_color(Color::hex(color));
         canvas.fill_rect(0, 0, bounds().width, bounds().height);
     }
@@ -267,8 +270,9 @@ FRAMEWORK_TEST(x11_pixels_failed_frames_do_not_reset_gpu_loss_limit) {
     CHECK(editor.host->present_first_frame());
     CHECK(editor.host->is_gpu_backed());
     for (unsigned i = 0; i < vellum::render::GpuLossRecovery::frames_to_trust; ++i) {
-        inject_failed_frame(*editor.host);
-        CHECK_FALSE(editor.host->present_first_frame());
+        editor.quad->before_paint = [&] { inject_failed_frame(*editor.host); };
+        CHECK(!editor.host->present_first_frame());
+        editor.quad->before_paint = {};
         editor.host->detach();
         editor.host->attach_to_parent(reinterpret_cast<void*>(static_cast<uintptr_t>(parent)));
     }
@@ -281,7 +285,7 @@ FRAMEWORK_TEST(x11_pixels_failed_frames_do_not_reset_gpu_loss_limit) {
         editor.host->present_first_frame();
         if (loss < 2) CHECK(editor.host->is_gpu_backed());
     }
-    CHECK_FALSE(editor.host->is_gpu_backed());
+    CHECK(!editor.host->is_gpu_backed());
 }
 
 FRAMEWORK_TEST(x11_pixels_a_gpu_lost_again_and_again_is_given_up_until_a_resize) {
