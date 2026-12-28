@@ -3435,7 +3435,7 @@ class VerifyExtractionTests(unittest.TestCase):
             run = lambda *args: subprocess.check_output(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=pulp, text=True).strip()
             names = ["a.cpp", "b c.cpp", "gone.cpp", "line\nend.cpp", "ends missing"]
             run("init", "-q", "-b", "main")
-            for name in names:
+            for name in [*names, "a.cpp..HEAD"]:
                 (pulp / name).write_text(f"// {name}\n")
             run("add", "."); run("commit", "-q", "-m", "main")
             main = run("rev-parse", "HEAD"); run("update-ref", "refs/remotes/origin/main", main)
@@ -3445,17 +3445,21 @@ class VerifyExtractionTests(unittest.TestCase):
             good = [row(name) for name in names]
             wrong = [row("a.cpp", git_blob_sha="0" * 40), row("a.cpp", pulp_path="none.cpp"), row("a.cpp", side),
                      row("a.cpp", "1" * 40), row("a.cpp", pulp_path="b c.cpp")]
+            # Paths that batch mode reads differently: it drops the carriage return and takes a range for a file.
+            odd = [row("a.cpp", pulp_path="a.cpp\r"),
+                   row("a.cpp", pulp_path="a.cpp..HEAD", git_blob_sha=verify_extraction.git_blob_sha(b"// a.cpp..HEAD\n"))]
             lost = run("rev-parse", f"{main}:gone.cpp")
             (pulp / ".git/objects" / lost[:2] / lost[2:]).unlink()  # its name still resolves
             identity = verify_extraction.load_rename_identity_verifier()
-            for records, count in ((good, 0), (wrong, 5), ([good[0], wrong[0], good[1], wrong[2], good[3]], 2)):
+            for records, count in ((good, 0), (wrong, 5), (odd, 2), ([good[0], wrong[0], good[1], wrong[2], good[3]], 2)):
                 batched = verify_extraction.verify_origins_against_pulp(pulp, records)
                 self.assertEqual(len(batched), count, batched)
                 with mock.patch.object(identity, "objects_named", return_value={}), mock.patch.object(
                         verify_extraction, "load_rename_identity_verifier", return_value=identity):
                     self.assertEqual(verify_extraction.verify_origins_against_pulp(pulp, records), batched)
             specs = [f"{main}:{name}" for name in names]
-            self.assertEqual(identity.objects_named(pulp, [*specs, "main:a.cpp"]),
+            unasked = ["main:a.cpp", *(f"{main}:a.cpp{end}" for end in ("\r", "\0junk", "\ud800", "..HEAD"))]
+            self.assertEqual(identity.objects_named(pulp, [*specs, *unasked]),
                              {spec: run("rev-parse", spec) for spec in specs[:2] + specs[4:]})
             stopped = subprocess.CompletedProcess([], 128, f"{lost} blob 1\n".encode(), b"")
             short = subprocess.CompletedProcess([], 0, f"{lost} blob 1\n".encode(), b"")

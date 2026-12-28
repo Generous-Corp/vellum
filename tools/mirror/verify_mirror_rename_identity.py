@@ -143,8 +143,9 @@ def read_blobs(repo: Path, shas) -> dict[str, bytes]:
 
 def objects_named(repo: Path, specs) -> dict[str, str]:
     """{`commit:path`: object id} for each spec git resolved to an object it holds."""
-    asked = [spec for spec in dict.fromkeys(specs)
-             if OBJECT_ID.fullmatch(spec.partition(":")[0]) and not re.search(r"[\n\0]", spec)]
+    # Batch mode drops a trailing carriage return, ends a name at a NUL and takes `a..b` for a file name.
+    asked = [spec for spec in dict.fromkeys(specs) if OBJECT_ID.fullmatch(spec.partition(":")[0])
+             and re.fullmatch(r"[ -~]+", spec) and ".." not in spec]
     if not asked:
         return {}
     answer = cat_file(repo, "--batch-check", asked)
