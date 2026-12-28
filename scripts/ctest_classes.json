@@ -1335,7 +1335,11 @@
       "web/tests/run_editor_session_browser.py"
     ],
     "vellum.web.input-web": [
+      "web/host/src/clipboard_web.cpp",
+      "web/host/src/input_router.cpp",
+      "web/host/src/input_router.hpp",
       "web/host/src/input_web.cpp",
+      "web/host/src/input_web.hpp",
       "web/host/tests/input_web_test.cpp",
       "web/host/tests/input_web_test.html",
       "web/host/tests/input_web_test.py",

@@ -429,6 +429,24 @@ void test_composition() {
     page.router->compose_end("n");
     check(first->text() == "\u304bn" && second->text().empty(), "and its text stays where it was");
 
+    transfer_input_focus(page.root, first);
+    page.router->compose_begin();
+    page.router->compose("a");
+    transfer_input_focus(page.root, second);
+    page.router->compose("ab");
+    check(first->text() == "\u304bna" && second->text().empty(),
+          "an update after the focus moved goes nowhere");
+    check(page.router->text_target().composition_ended && !page.router->text_target().composition_ended,
+          "and the end it noticed is reported once");
+
+    transfer_input_focus(page.root, first);
+    page.router->compose_begin();
+    transfer_input_focus(page.root, second);
+    page.router->compose("x");
+    page.router->compose_begin();
+    check(!page.router->text_target().composition_ended, "a new composition is not stopped for it");
+    page.router->compose_end("");
+
     second->input_filter = [](std::string_view text) {
         return text == "ok" ? std::string(text) : std::string();
     };

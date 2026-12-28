@@ -9,6 +9,7 @@
 #include <emscripten/emscripten.h>
 
 #include <cstdlib>
+#include <optional>
 
 namespace vellum::view::web {
 
@@ -22,11 +23,21 @@ struct WebInputListeners::State {
     CanvasBox box;
     std::shared_ptr<bool> alive = std::make_shared<bool>(true);
 
+    /// Asks the host, which may take the listeners down: then there is none.
+    std::optional<RootPlacement> placed() const {
+        const auto still = alive;
+        const auto ask = placement;
+        const RootPlacement at = ask();
+        return *still ? std::optional(at) : std::nullopt;
+    }
     /// From a fraction of the canvas box, which holds under a CSS transform
     /// that only moves and scales.
-    Point to_root(float u, float v) const {
-        const RootPlacement at = placement();
-        return {(u * box.width - at.left) / at.scale, (v * box.height - at.top) / at.scale};
+    std::optional<Point> to_root(float u, float v) const {
+        const auto at = placed();
+        if (!at)
+            return std::nullopt;
+        return Point{(u * box.width - at->left) / at->scale,
+                     (v * box.height - at->top) / at->scale};
     }
     void sync();
 };
@@ -54,17 +65,24 @@ EM_JS(void, vellum_input_install, (Listeners* self, const char* selector), {
     var all = Module["vellumInput"] || (Module["vellumInput"] = new Map());
     var stop = new AbortController();
     var field = document.createElement("textarea");
-    var state = { canvas, field, stop, composing: false, moving: false };
+    var state = { canvas, field, stop, composing: false, moving: false, styles: new Map() };
     all.set(self, state);
+    // Remembers what the page had, and what it reads as now.
+    state.style = (name, value) => {
+        if (!(name in canvas.style)) return;
+        var had = state.styles.has(name) ? state.styles.get(name).had : canvas.style[name];
+        canvas.style[name] = value;
+        state.styles.set(name, { had, ours: canvas.style[name] });
+    };
 
     // A press on a control must not pan the page, select its text or raise a
     // callout. A page that wants touches along one axis to scroll it says so
     // with its own touch-action.
-    var style = canvas.style;
-    if (getComputedStyle(canvas).touchAction === "auto") style.touchAction = "none";
-    style.userSelect = style.webkitUserSelect = "none";
-    style.webkitTouchCallout = "none";
-    if (!canvas.hasAttribute("tabindex")) canvas.tabIndex = 0;
+    if (getComputedStyle(canvas).touchAction === "auto") state.style("touchAction", "none");
+    state.style("userSelect" in canvas.style ? "userSelect" : "webkitUserSelect", "none");
+    state.style("webkitTouchCallout", "none");
+    state.ownTab = !canvas.hasAttribute("tabindex");
+    if (state.ownTab) canvas.tabIndex = 0;
     state.tab = canvas.tabIndex;
     var pannable = () => getComputedStyle(canvas).touchAction !== "none";
 
@@ -109,6 +127,8 @@ EM_JS(void, vellum_input_install, (Listeners* self, const char* selector), {
         // a pointer that is already gone.
         if (ours) try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
         if (document.activeElement !== field) canvas.focus({ preventScroll: true });
+        // A focus handler of the page may have taken the host down.
+        if (stop.signal.aborted) return;
         pressed.add(e.pointerId);
         down(e);
         if (ours) e.preventDefault();
@@ -233,6 +253,10 @@ EM_JS(void, vellum_input_remove, (Listeners* self), {
     state.canvas.tabIndex = state.tab;
     if (document.activeElement === state.field) state.canvas.focus({ preventScroll: true });
     state.field.remove();
+    // The canvas gets back what it had, except where the page changed it since.
+    if (state.ownTab) state.canvas.removeAttribute("tabindex");
+    for (var [name, { had, ours }] of state.styles)
+        if (state.canvas.style[name] === ours) state.canvas.style[name] = had;
 });
 
 // The field takes the keyboard only from the canvas, never from the page.
@@ -252,6 +276,7 @@ EM_JS(void, vellum_input_field, (Listeners* self, int wanted, int restart, float
     if ((focused !== canvas && focused !== field) || state.moving) return;
     state.moving = true;
     if (restart && focused === field) field.blur();
+    if (state.stop.signal.aborted) return;
     var target = wanted ? field : canvas;
     if (document.activeElement !== target) target.focus({ preventScroll: true });
     state.moving = false;
@@ -260,7 +285,7 @@ EM_JS(void, vellum_input_field, (Listeners* self, int wanted, int restart, float
 EM_JS(void, vellum_input_cursor, (Listeners* self, const char* name), {
     var all = Module["vellumInput"];
     var state = all && all.get(self);
-    if (state) state.canvas.style.cursor = UTF8ToString(name);
+    if (state) state.style("cursor", UTF8ToString(name));
 });
 
 EM_JS_DEPS(vellum_input, "$UTF8ToString,$lengthBytesUTF8,$stringToUTF8");
@@ -334,10 +359,12 @@ void WebInputListeners::State::sync() {
             caret.x += view->bounds().x;
             caret.y += view->bounds().y;
         }
-        const RootPlacement at = placement();
-        u = (caret.x * at.scale + at.left) / box.width;
-        v = (caret.y * at.scale + at.top) / box.height;
-        height = caret.height * at.scale / box.height;
+        const auto at = placed();
+        if (!at)
+            return;
+        u = (caret.x * at->scale + at->left) / box.width;
+        v = (caret.y * at->scale + at->top) / box.height;
+        height = caret.height * at->scale / box.height;
     }
     const auto still = alive;
     vellum_input_field(this, target.view != nullptr, target.composition_ended, u, v, height);
@@ -365,8 +392,8 @@ void WebInputListeners::sync() { state_->sync(); }
 
 } // namespace vellum::view::web
 
-// Called by the listeners above. A view callback may destroy the host, and the
-// listeners with it: nothing of `self` is touched after one unless it is alive.
+// Called by the listeners above. A callback of a view or the host may destroy the
+// listeners: nothing of `self` is touched after one unless it is alive.
 extern "C" {
 
 EMSCRIPTEN_KEEPALIVE char* vellum_input_buffer(int size) {
@@ -378,8 +405,11 @@ EMSCRIPTEN_KEEPALIVE void vellum_input_pointer(Listeners* self, int phase, float
                                                float pressure, int modifiers, double time_ms) {
     using namespace vellum::view;
     using namespace vellum::view::web;
+    const auto position = self->to_root(u, v);
+    if (!position)
+        return;
     PointerInput input;
-    input.position = self->to_root(u, v);
+    input.position = *position;
     input.pointer.type = type == 1   ? PointerType::touch
                          : type == 2 ? PointerType::pen
                                      : PointerType::mouse;
@@ -409,8 +439,11 @@ EMSCRIPTEN_KEEPALIVE void vellum_input_pointer(Listeners* self, int phase, float
 EMSCRIPTEN_KEEPALIVE void vellum_input_wheel(Listeners* self, float u, float v, float dx, float dy,
                                              int mode, int modifiers) {
     using namespace vellum::view::web;
+    const auto position = self->to_root(u, v);
+    if (!position)
+        return;
     const auto alive = self->alive;
-    self->router.wheel(self->to_root(u, v), wheel_pixels(dx, mode, self->box.height),
+    self->router.wheel(*position, wheel_pixels(dx, mode, self->box.height),
                        wheel_pixels(dy, mode, self->box.height), modifiers_from(modifiers));
     if (*alive) self->sync();
 }
@@ -444,7 +477,8 @@ EMSCRIPTEN_KEEPALIVE void vellum_input_sync(Listeners* self) { self->sync(); }
 
 EMSCRIPTEN_KEEPALIVE void vellum_input_resized(Listeners* self) {
     self->box = vellum::view::web::measure_canvas(self->selector);
-    if (self->resized) self->resized(self->box);
+    // A copy, because the host may destroy the listeners in it.
+    if (const auto resized = self->resized) resized(self->box);
 }
 
 } // extern "C"
