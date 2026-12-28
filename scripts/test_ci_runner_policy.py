@@ -1957,6 +1957,17 @@ def must_not_be_red_problems(files: dict[str, str], *, allow_pyyaml: bool = True
     return problems + [f"no job reports {check}" for check in MUST_NOT_BE_RED if check not in found]
 
 
+def must_not_be_red_setting_problems(settings: dict) -> list[str]:
+    """Why `[auto_merge]` does not hold exactly these names with a short wait. Neither key is fine."""
+    listed, wait = settings.get("must_not_be_red"), settings.get("must_not_be_red_wait_minutes")
+    if "must_not_be_red" not in settings and "must_not_be_red_wait_minutes" not in settings:
+        return []
+    problems = [] if listed == list(MUST_NOT_BE_RED) else [f"must_not_be_red is {listed!r}"]
+    if type(wait) is not int or not 1 <= wait <= 30:
+        problems.append(f"must_not_be_red_wait_minutes is {wait!r}")
+    return problems
+
+
 class MustNotBeRedTests(unittest.TestCase):
     """The names and the form of [auto_merge] must_not_be_red in .shipyard/config.toml."""
 
@@ -1964,9 +1975,20 @@ class MustNotBeRedTests(unittest.TestCase):
         import tomllib
         with open(ROOT / ".shipyard/config.toml", "rb") as handle:
             settings = tomllib.load(handle)["auto_merge"]
-        self.assertEqual(settings["must_not_be_red"], list(MUST_NOT_BE_RED))
-        self.assertIs(type(settings["must_not_be_red_wait_minutes"]), int)
-        self.assertTrue(1 <= settings["must_not_be_red_wait_minutes"] <= 30)
+        self.assertEqual(must_not_be_red_setting_problems(settings), [])
+
+    def test_a_setting_in_another_form_is_refused(self) -> None:
+        names = list(MUST_NOT_BE_RED)
+        for wait in (1, 20, 30):
+            self.assertEqual(must_not_be_red_setting_problems({"must_not_be_red": names, "must_not_be_red_wait_minutes": wait}), [])
+        for listed, wait in (
+            (names[0], 20), (names[:1], 20), ([*names, "web-linux"], 20), ([], 20), (None, 20),
+            (names, None), (names, 0), (names, 31), (names, "20"), (names, True), (names, 20.0),
+        ):
+            settings = {"must_not_be_red": listed, "must_not_be_red_wait_minutes": wait}
+            with self.subTest(settings):
+                self.assertEqual(len(must_not_be_red_setting_problems(
+                    {key: value for key, value in settings.items() if value is not None})), 1)
 
     def test_shipyards_rule_is_tested_at_one_exact_commit(self) -> None:
         workflow = load_workflow_strict((WORKFLOWS / "shipyard-admission-rule.yml").read_text(encoding="utf-8"))
