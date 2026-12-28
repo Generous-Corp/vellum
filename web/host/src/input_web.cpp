@@ -65,7 +65,8 @@ EM_JS(void, vellum_input_install, (Listeners* self, const char* selector), {
     var all = Module["vellumInput"] || (Module["vellumInput"] = new Map());
     var stop = new AbortController();
     var field = document.createElement("textarea");
-    var state = { canvas, field, stop, composing: false, moving: false, styles: new Map() };
+    var state = { canvas, field, stop, composing: false, moving: false,
+        updating: false, restart: false, styles: new Map() };
     all.set(self, state);
     // Remembers what the page had, and what it reads as now.
     state.style = (name, value) => {
@@ -205,7 +206,11 @@ EM_JS(void, vellum_input_install, (Listeners* self, const char* selector), {
     // Every event sends the text there is and empties the field, except during
     // a composition, which the input method edits in place.
     on(field, "input", () => {
-        if (state.composing || !field.value) return;
+        if (state.composing) {
+            if (state.restart) _vellum_input_sync(self);
+            return;
+        }
+        if (!field.value) return;
         var text = field.value;
         field.value = "";
         _vellum_input_text(self, 0, string(text));
@@ -214,9 +219,13 @@ EM_JS(void, vellum_input_install, (Listeners* self, const char* selector), {
         state.composing = true;
         _vellum_input_text(self, 1, 0);
     });
-    on(field, "compositionupdate", (e) => _vellum_input_text(self, 2, string(e.data || "")));
+    on(field, "compositionupdate", (e) => {
+        state.updating = true;
+        _vellum_input_text(self, 2, string(e.data || ""));
+        state.updating = false;
+    });
     on(field, "compositionend", (e) => {
-        state.composing = false;
+        state.composing = state.restart = false;
         field.value = "";
         _vellum_input_text(self, 3, string(e.data || ""));
     });
@@ -275,7 +284,13 @@ EM_JS(void, vellum_input_field, (Listeners* self, int wanted, int restart, float
     var focused = document.activeElement;
     if ((focused !== canvas && focused !== field) || state.moving) return;
     state.moving = true;
-    if (restart && focused === field) field.blur();
+    // The browser goes on with its composition after an update event, whatever
+    // the focus did in it. The input event that follows is the time to stop it.
+    if (restart && state.updating) state.restart = true;
+    else if ((restart || state.restart) && focused === field) {
+        state.restart = false;
+        field.blur();
+    }
     if (state.stop.signal.aborted) return;
     var target = wanted ? field : canvas;
     if (document.activeElement !== target) target.focus({ preventScroll: true });
