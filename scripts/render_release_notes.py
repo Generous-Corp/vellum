@@ -204,7 +204,9 @@ def unavailable(prefix: str, platform: str) -> str:
     return "Not published: no validated archive for this platform and architecture."
 
 
-def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False, package_paths: dict[str, Path] | None = None) -> str:
+def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
+           package_paths: dict[str, Path] | None = None,
+           include_release_specific_limits: bool = True) -> str:
     # Both rehearsal passes use the same body so they can resume the same draft.
     status = ""
     if re.fullmatch(rf"publish-rehearsal/{RUN}", tag):
@@ -333,7 +335,9 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
         ("macOS", "Fixed on macOS:", MACOS_CHANGES.get(tag, ())),
         ("macOS", "Known limits on macOS:", MACOS_LIMITS.get(tag, ())),
         # These limits apply from the first published Linux SDK onward.
-        ("Linux", "Known limits on Linux:", (*LINUX_RELEASE_LIMITS.get(tag, ()), *LINUX_LIMITS) if contents_required else ()),
+        ("Linux", "Known limits on Linux:",
+         ((*LINUX_RELEASE_LIMITS.get(tag, ()), *LINUX_LIMITS)
+          if include_release_specific_limits else LINUX_LIMITS) if contents_required else ()),
     )
     for platform, heading, items in platform_notes:
         if platform in sdk_platforms and items:
@@ -402,8 +406,10 @@ if __name__ == "__main__":
     parser.add_argument("--tag", required=True)
     parser.add_argument("--allowed-asset", action="append", default=[])
     parser.add_argument("--legacy", action="store_true")
+    parser.add_argument("--without-release-specific-limits", action="store_true")
     parser.add_argument("--package", action="append", default=[], help="published name=local archive")
     args = parser.parse_args()
     paths = dict(item.split("=", 1) for item in args.package)
     print(render(args.repository, args.tag, set(args.allowed_asset), legacy=args.legacy,
+                 include_release_specific_limits=not args.without_release_specific_limits,
                  package_paths={name: Path(path) for name, path in paths.items()}), end="")

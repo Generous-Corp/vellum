@@ -61,6 +61,7 @@ def select_release(
     retired_tags: Path = RETIRED_RELEASE_TAGS,
     expected_name: str | None = None,
     expected_body: str | None = None,
+    accepted_bodies: tuple[str, ...] = (),
     legacy_metadata: tuple[str, str] | None = None,
     expected_author: str | None = None,
     expected_target: str | None = None,
@@ -106,6 +107,8 @@ def select_release(
         "target_commitish": expected_target,
     }
     for field, expected in expected_fields.items():
+        if field == "body" and expected is not None and release.get(field) in accepted_bodies:
+            continue
         if expected is not None and release.get(field) != expected:
             raise ReleaseSelectionError(
                 f"GitHub release {field} does not match the expected value"
@@ -158,6 +161,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     parser.add_argument("--tag", required=True)
     parser.add_argument("--expected-name")
     parser.add_argument("--expected-body-file", type=Path)
+    parser.add_argument("--accepted-body-file", type=Path, action="append", default=[])
     parser.add_argument("--legacy-name")
     parser.add_argument("--legacy-body-file", type=Path)
     parser.add_argument("--expected-author")
@@ -180,6 +184,9 @@ def main(argv: Iterable[str] | None = None) -> int:
             args.tag,
             expected_name=args.expected_name,
             expected_body=expected_body,
+            accepted_bodies=tuple(
+                path.read_text(encoding="utf-8") for path in args.accepted_body_file
+            ),
             legacy_metadata=(
                 (args.legacy_name, args.legacy_body_file.read_text(encoding="utf-8"))
                 if args.legacy_body_file is not None else None
