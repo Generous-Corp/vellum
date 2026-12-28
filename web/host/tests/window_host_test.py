@@ -11,6 +11,32 @@ from page_driver import Page, run
 RED, GREEN, BLUE = [200, 0, 0], [0, 200, 0], [0, 0, 200]
 
 
+def leaves(page: Page) -> None:
+    """A view may destroy the window while the window lays it out or paints it."""
+    for what, cause in (("resized", "style('width', '320px')"), ("resized", "call('host_design', null, 100, 100)"),
+                        ("painted", "call('host_repaint_tree', 'number')"), ("painted", "call('host_capture_bytes', 'number')")):
+        page.expect("call('host_open', 'number', '#canvas')", 1, "a window opens")
+        page.fixture("framesIn(10)")
+        page.fixture(f"call('host_drop_window_when_{what}', null)")
+        page.fixture(cause)
+        page.fixture("framesIn(100)")
+        page.expect("call('host_has_window', 'number')", 0, f"a view that is {what} by {cause} destroys it")
+        page.expect("call('host_repaint_tree', 'number')", 0, "and the tree forgets it")
+        page.expect("fields()", 0, "with all it had in the page")
+        page.expect("framesIn(100)", 0, "or in the frame queue")
+        page.fixture("style('width', '300px')")
+    page.expect("errors", [], "none of it raises an error")
+
+    page.expect("call('host_open', 'number', '#canvas')", 1, "and one more")
+    page.expect("call('host_fail_capture', 'number')", 1, "an error in a view reaches who asked for a capture")
+    page.check(page.fixture("call('host_capture_bytes', 'number')") > 100, "the next capture works")
+    before = page.fixture("call('host_paints', 'number')")
+    page.fixture("call('host_repaint_tree', 'number')")
+    page.fixture("framesIn(10)")
+    page.expect(f"call('host_paints', 'number') - {before}", 1, "and so does the next frame")
+    page.fixture("call('host_drop', null)")
+
+
 def verify(page: Page) -> None:
     size = Path(__file__).with_name("window_host_test.html").stat().st_size
     page.expect("call('host_asset_bytes', 'number', '/window@host.html')", size, "the editor opens its asset")
@@ -18,6 +44,7 @@ def verify(page: Page) -> None:
     page.expect("call('host_stack_bytes', 'number')", 512 * 1024, "the editor has the helper's stack")
     page.expect("call('host_open', 'number', '#absent')", 0, "a missing canvas opens no window")
     page.fixture("style('display', 'block')")
+    closed = [page.fixture("written('canvas')")[0] + " width: 400px;", "", ""]
     page.expect("call('host_open', 'number', '#canvas')", 1, "a window opens")
     page.expect("shown()", "block", "and leaves the page's own display alone")
     page.expect("call('host_open_second', 'number', '#canvas')", 0, "a second one in its canvas is refused")
@@ -98,6 +125,7 @@ def verify(page: Page) -> None:
     page.expect("call('host_seen', 'string')", "later;", "for its delay")
 
     page.fixture("call('host_post', 'number', 'last', 5000)")
+    page.expect("shown()", "block", "the canvas is shown until the window closes")
     page.fixture("call('host_close', null)")
     page.expect("call('host_seen', 'string')", "last;closed;", "closing runs what was accepted")
     page.expect("call('host_is_open', 'number')", 0, "and the callback may drop the window")
@@ -105,12 +133,33 @@ def verify(page: Page) -> None:
     page.expect("call('host_has_dispatcher', 'number')", 0, "or in the dispatcher")
     page.expect("framesIn(300)", 0, "or in the frame queue")
 
+    page.expect("shown()", "block", "and its canvas is shown again")
+    page.expect("written('canvas')", closed, "with the buffer and the styles it had")
+
+    unsized = page.fixture("written('unsized')")
     page.expect("call('host_open', 'number', '#unsized')", 1, "a canvas without a size in CSS works")
     page.expect("buffer('unsized')", [240, 120], "at the screen's density")
     page.expect("laidOut('unsized')", [120, 60], "without growing")
     page.expect("call('host_open_second', 'number', '#canvas')", 1, "two canvases hold two windows")
     page.fixture("call('host_drop', null)")
     page.expect("framesIn(300)", 0, "a window dropped without closing stops")
+    page.expect("written('unsized')", unsized, "and gives its canvas back as it was")
+
+    fluid = page.fixture("written('fluid')")
+    page.expect("call('host_open', 'number', '#fluid')", 1, "a canvas with only a width in CSS works")
+    page.expect("laidOut('fluid')", [200, 100], "at its own proportions")
+    page.fixture("frameWidth('300px')")
+    page.expect("buffer('fluid')", [600, 300], "it follows its parent")
+    page.expect("laidOut('fluid')", [300, 150], "in those proportions")
+    page.fixture("call('host_drop', null)")
+    page.expect("written('fluid')", fluid, "and is given back as it was")
+
+    drawn = page.fixture("written('drawn')")
+    page.expect("call('host_open', 'number', '#drawn')", 0, "a canvas the page draws in opens no window")
+    page.expect("pixel(10, 10, 'drawn')", GREEN, "and keeps its drawing")
+    page.expect("written('drawn')", drawn, "and its size")
+
+    leaves(page)
 
     page.expect("call('host_open', 'number', '#late')", 1, "a window opens in a hidden part of the page")
     page.expect("framesIn(300)", 0, "and waits without asking for frames")

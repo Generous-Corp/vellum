@@ -7,10 +7,15 @@ canvas { position: absolute; left: 0; }
 #canvas { top: 0; width: 300px; height: 200px; }
 #unsized { top: 300px; }
 #late { top: 400px; }
+#frame { position: absolute; top: 500px; width: 200px; }
+#fluid { width: 100%; height: auto; }
+#drawn { top: 700px; }
 </style>
 <canvas id="canvas"></canvas>
 <canvas id="unsized" width="120" height="60"></canvas>
 <div id="hidden" hidden><canvas id="late" width="120" height="60"></canvas></div>
+<div id="frame"><canvas id="fluid" width="200" height="100"></canvas></div>
+<canvas id="drawn" width="30" height="20"></canvas>
 <script>
 // Before the module loads, so that every frame it asks for is counted.
 let frames = 0;
@@ -22,6 +27,9 @@ const errors = [];
 addEventListener('error', (event) => errors.push(String(event.message)));
 addEventListener('unhandledrejection', (event) => errors.push(String(event.reason)));
 const canvas = document.getElementById('canvas');
+const drawn = document.getElementById('drawn').getContext('2d');
+drawn.fillStyle = 'rgb(0, 200, 0)';
+drawn.fillRect(0, 0, 30, 20);
 const after = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const { default: create } = await import('./editor/vellum-web-window-host-test.js');
@@ -54,6 +62,9 @@ window.__editorFixture = {
   },
   buffer: async (id = 'canvas') => { await after(100); const c = document.getElementById(id); return [c.width, c.height]; },
   laidOut: (id) => { const c = document.getElementById(id); return [c.clientWidth, c.clientHeight]; },
+  // What the page wrote on a canvas.
+  written: (id) => ['style', 'width', 'height'].map((name) => document.getElementById(id).getAttribute(name) || ''),
+  frameWidth: (value) => { document.getElementById('frame').style.width = value; },
   style: (name, value) => { canvas.style[name] = value; },
   reveal: () => { document.getElementById('hidden').hidden = false; },
   takeOut: () => canvas.remove(),

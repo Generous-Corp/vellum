@@ -32,6 +32,7 @@ window.__editorFixture = {
   events: () => settle().then(() => call('input_events', 'string')),
   text: (index) => call('input_text', 'string', index),
   focus: (index) => call('input_focus', null, index),
+  focusBeforeFrame: (index) => call('input_focus_before_frame', null, index),
   stop: () => call('input_stop', null),
   // As a browser on another system: listeners read the platform once.
   startOn: (platform) => {
@@ -40,6 +41,8 @@ window.__editorFixture = {
   },
   running: () => call('input_running', 'number'),
   destroyOnPress: () => call('input_destroy_on_press', null),
+  destroyOnPlacement: (calls) => call('input_destroy_on_placement', null, calls),
+  destroyOnFocus: () => canvas.addEventListener('focus', () => call('input_stop', null), { once: true }),
   active: () => document.activeElement.id || document.activeElement.tagName,
   give: (id) => document.getElementById(id).focus(),
   fieldBox: () => { const box = field().getBoundingClientRect(); return [box.left, box.top, box.height]; },
@@ -47,6 +50,11 @@ window.__editorFixture = {
   cursor: () => canvas.style.cursor,
   scrolled: () => { const y = scrollY; scrollTo(0, 0); return y; },
   tabIndex: () => canvas.tabIndex,
+  tabAttribute: (value) => {
+    if (value !== undefined) canvas.setAttribute('tabindex', value);
+    return canvas.getAttribute('tabindex');
+  },
+  styles: () => canvas.getAttribute('style') || '',
   hideParent: (hidden) => { document.body.style.display = hidden ? 'none' : ''; },
   style: (name, value) => { canvas.style[name] = value; },
   loseCapture: (id) => canvas.releasePointerCapture(id),

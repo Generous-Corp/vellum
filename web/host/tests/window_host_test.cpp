@@ -14,9 +14,12 @@
 
 #include <cstdio>
 #include <exception>
+#include <functional>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 using namespace vellum;
 using namespace vellum::view;
@@ -39,6 +42,25 @@ int bytes_left_by_errors(int times, Call call) {
     return static_cast<int>(mallinfo().uordblks - before);
 }
 
+/// Runs once, where a test asks for it.
+struct Hook {
+    std::function<void()> call;
+    void run() {
+        if (const auto once = std::exchange(call, nullptr))
+            once();
+    }
+};
+
+/// The root, which hears when the window lays it out at another size.
+class Ground : public View {
+public:
+    void on_resized() override {
+        View::on_resized();
+        when_resized.run();
+    }
+    Hook when_resized;
+};
+
 /// Blue, or green once pressed.
 class Lamp : public View {
 public:
@@ -48,6 +70,7 @@ public:
     }
     void paint(canvas::Canvas& canvas) override {
         ++paints;
+        when_painted.run();
         if (failing_recordings > 0) {
             recording_leak = bytes_left_by_errors(failing_recordings, [&] {
                 canvas.record_scene(10, 10, [](canvas::Canvas& recorded) {
@@ -67,10 +90,11 @@ public:
     int repaint_while_painting = 0;
     int failing_recordings = 0;
     int recording_leak = -1;
+    Hook when_painted;
 };
 
 struct Editor {
-    View root;
+    Ground root;
     Lamp* lamp;
     std::unique_ptr<WindowHost> window;
 };
@@ -85,6 +109,17 @@ void place(View& root, std::unique_ptr<View> view, Rect at) {
     view->flex().preferred_width = at.width;
     view->flex().preferred_height = at.height;
     root.add_child(std::move(view));
+}
+
+/// Destroys the window but not the tree, and overwrites what it leaves in
+/// memory, so that a later use shows.
+void drop_window() {
+    static std::vector<std::vector<unsigned char>> rubble;
+    editor->window.reset();
+    rubble.clear();
+    for (std::size_t size = 16; size <= 4096; size += 16)
+        for (int i = 0; i < 4; ++i)
+            rubble.emplace_back(size, 0xFF);
 }
 
 const char* hold(const std::string& text) {
@@ -154,6 +189,28 @@ EMSCRIPTEN_KEEPALIVE int host_open(const char* selector) {
     editor = std::move(next);
     editor->window->run_event_loop();
     return 1;
+}
+
+EMSCRIPTEN_KEEPALIVE int host_has_window() { return editor->window != nullptr; }
+EMSCRIPTEN_KEEPALIVE void host_drop_window() { drop_window(); }
+EMSCRIPTEN_KEEPALIVE void host_drop_window_when_resized() { editor->root.when_resized.call = drop_window; }
+EMSCRIPTEN_KEEPALIVE void host_drop_window_when_painted() {
+    editor->lamp->when_painted.call = drop_window;
+}
+/// Asks the tree for a repaint. Whether the tree still knows a window.
+EMSCRIPTEN_KEEPALIVE int host_repaint_tree() {
+    editor->lamp->request_repaint();
+    return editor->root.window_host() != nullptr || editor->lamp->window_host() != nullptr;
+}
+/// Whether an error thrown while painting for a capture reaches the caller.
+EMSCRIPTEN_KEEPALIVE int host_fail_capture() {
+    editor->lamp->when_painted.call = [] { throw std::runtime_error("paint"); };
+    try {
+        editor->window->capture_back_buffer_png();
+        return 0;
+    } catch (const std::runtime_error&) {
+        return 1;
+    }
 }
 
 /// Whether a second window can open while the first is there.

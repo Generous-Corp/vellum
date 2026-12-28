@@ -63,8 +63,8 @@ ANDROID_RELEASE_LEGS = (
 DESKTOP_RELEASE_LEGS = {
     "linux-x64": {"enabled": True, "runner": "ubuntu-24.04"},
     "linux-arm64": {"enabled": True, "runner": "ubuntu-24.04-arm"},
-    "windows-x64": {"enabled": False, "runner": "windows-2022"},
-    "windows-arm64": {"enabled": False, "runner": "windows-11-arm"},
+    "windows-x64": {"enabled": True, "runner": "windows-2022"},
+    "windows-arm64": {"enabled": True, "runner": "windows-11-arm"},
 }
 # The browser SDK. The desktop producer's run builds it too, so the release finds,
 # waits for and binds that run the same way. It holds no native library, mirror,
