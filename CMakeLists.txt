@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(Vellum
-    VERSION 0.2.13
+    VERSION 0.2.14
     DESCRIPTION "Experimental audio-free native application kernel"
     LANGUAGES CXX)
 
@@ -102,6 +102,20 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND VELLUM_ENABLE_GPU AND
    NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "${VELLUM_MACOS_DEPLOYMENT_TARGET}" CACHE STRING
         "Minimum macOS version for the locked Vellum GPU artifact" FORCE)
+endif()
+
+# The minimum iOS of an SDK: libc++ makes the floating-point std::to_chars and
+# std::format the runtime uses available from 16.3. Without a value here Xcode
+# compiles for the newest iOS its SDK knows.
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    set(VELLUM_IOS_DEPLOYMENT_TARGET "16.3")
+    if(NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+        set(CMAKE_OSX_DEPLOYMENT_TARGET "${VELLUM_IOS_DEPLOYMENT_TARGET}" CACHE STRING
+            "Minimum iOS version for the Vellum libraries" FORCE)
+    elseif(CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS VELLUM_IOS_DEPLOYMENT_TARGET)
+        message(FATAL_ERROR "Vellum: iOS ${VELLUM_IOS_DEPLOYMENT_TARGET} is the oldest supported version; "
+            "CMAKE_OSX_DEPLOYMENT_TARGET is ${CMAKE_OSX_DEPLOYMENT_TARGET}")
+    endif()
 endif()
 
 include(cmake/VellumThreeJsPayload.cmake)

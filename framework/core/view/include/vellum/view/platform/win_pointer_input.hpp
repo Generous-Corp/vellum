@@ -23,7 +23,10 @@
 #include <vellum/view/pointer_dispatch.hpp>  // HostPointerSession button bits
 #include <vellum/view/view.hpp>  // CursorStyle
 
+#include <algorithm>
 #include <cstdint>
+#include <string>
+#include <utility>
 
 namespace vellum::view::win_input {
 
@@ -271,6 +274,54 @@ constexpr uint16_t system_cursor(View::CursorStyle style) noexcept {
         default: return 32512;                                            // IDC_ARROW
     }
 }
+
+// ── Keyboard ─────────────────────────────────────────────────────────────
+
+constexpr bool is_modifier_key(uint32_t vk) noexcept {
+    return vk == 0x10 || vk == 0x11 || vk == 0x12 ||  // Shift, Control, Alt
+           vk == 0x5B || vk == 0x5C;                  // left and right Windows
+}
+
+// AltGr reaches a window as Control plus the right Alt key. It selects a
+// character, so neither counts as held: the key is not a shortcut.
+constexpr uint16_t without_alt_gr(uint16_t modifiers, bool right_alt_down) noexcept {
+    constexpr uint16_t kAltGr = kModCtrl | kModAlt;
+    return right_alt_down && (modifiers & kAltGr) == kAltGr
+               ? static_cast<uint16_t>(modifiers & ~kAltGr) : modifiers;
+}
+
+// Collects WM_CHAR messages into characters. One outside the basic plane
+// arrives as two messages; control codes are not text.
+class CharacterInput {
+public:
+    // The UTF-16 units to insert now, or an empty string. One message can stand
+    // for several of the same character; its lParam holds the count.
+    std::u16string push(char16_t unit, int64_t lparam = 1) {
+        const std::u16string character = complete(unit);
+        // A program that sends a character may leave the count at 0.
+        const auto count = std::max<size_t>(static_cast<size_t>(lparam & 0xFFFF), 1);
+        std::u16string all;
+        all.reserve(character.size() * count);
+        for (size_t i = 0; i < count; ++i) all += character;
+        return all;
+    }
+    void reset() noexcept { lead_ = u'\0'; }
+
+private:
+    std::u16string complete(char16_t unit) {
+        const char16_t lead = std::exchange(lead_, u'\0');
+        if (unit >= 0xD800 && unit <= 0xDBFF) {
+            lead_ = unit;
+            return {};
+        }
+        if (unit >= 0xDC00 && unit <= 0xDFFF)
+            return lead ? std::u16string{lead, unit} : std::u16string{};
+        if (unit < 0x20 || unit == 0x7F) return {};
+        return {unit};
+    }
+
+    char16_t lead_ = u'\0';
+};
 
 constexpr uint16_t key_modifiers(bool shift_down, bool control_down,
                                  bool alt_down, bool meta_down) noexcept {

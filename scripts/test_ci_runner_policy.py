@@ -958,6 +958,31 @@ def pulp_reach_problems(workflow: str, text: str) -> tuple[list[str], int]:
     return problems, reaching
 
 
+SECOND_TRY = re.compile(
+    r"^      - name: (?P<name>.+)\n(?P<notes>(?:        #.*\n)*)(?:        if: (?P<if>.+)\n)?"
+    r"        id: (?P<id>[a-z-]+)\n        timeout-minutes: 5\n        continue-on-error: true\n"
+    r"(?P<rest>        uses: actions/checkout@.*\n        with:\n(?:          .*\n)+)\n"
+    r"      - name: (?P=name), second try\n        if: (?P<again>.+)\n        timeout-minutes: 5\n(?P=rest)",
+    re.M,
+)
+
+
+def without_second_tries(text: str) -> str:
+    """The workflow with each checkout that is tried twice written as one step.
+
+    The two must be the same checkout, the second right after the first and
+    run exactly when the first ran and failed. Anything else stays as it is,
+    for the rules on checkouts to judge as two steps.
+    """
+    def one(match: re.Match[str]) -> str:
+        failed = f"steps.{match['id']}.outcome == 'failure'"
+        if match["again"] != (f"{match['if']} && {failed}" if match["if"] else failed) or "||" in match["again"]:
+            return match.group(0)
+        condition = f"        if: {match['if']}\n" if match["if"] else ""
+        return f"      - name: {match['name']}\n{match['notes']}{condition}{match['rest']}"
+    return SECOND_TRY.sub(one, text)
+
+
 def pulp_checkouts(text: str) -> list[dict[str, str]]:
     """Return every actions/checkout step that reads Generous-Corp/pulp."""
     found: list[dict[str, str]] = []
@@ -3696,7 +3721,8 @@ class RunnerPolicyTests(unittest.TestCase):
         build = steps["Build both Android SDKs"]
         for required in ("for abi in arm64-v8a x86_64", "--target", "--android-ndk",
                          "build_sdk_artifact.py", "compare_sdk_archives.py",
-                         "scan_sdk_builder_paths.py", "build_sterile_acceptance_bundle.py"):
+                         "scan_sdk_builder_paths.py", "build_sterile_acceptance_bundle.py",
+                         'test -s "$second/$symbols"', 'shasum -a 256 "$archive" "$symbols" install.sh'):
             self.assertIn(required, build)
         binding = steps["Bind renderer evidence to the Android build"]
         self.assertIn("len(jobs) != 1", binding)
@@ -4235,6 +4261,7 @@ class RunnerPolicyTests(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             if not queue_gated(text):
                 continue
+            text = without_second_tries(text)
             for checkout in pulp_checkouts(text):
                 seen += 1
                 with self.subTest(workflow=path.name, checkout=checkout["path"]):
@@ -4307,8 +4334,58 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn(PINNED_PULP_FETCH + "\n", workflow)
         self.assertEqual(workflow.count(PINNED_PULP_GIT_DIR_USE), 1)
 
+    # Jobs of the queue's workflows without a time limit, and why.
+    NO_TIME_LIMIT = {
+        ("gpu-macos.yml", "sterile-consumer"): "a Mac job; how long it takes varies too much for a limit",
+        ("release-policy.yml", "release-policy"): "the base's RUN_ALLOWLIST judges its settings, so the policy "
+                                                  "lists the limit before the workflow can set it",
+    }
+
+    def jobs_without_a_time_limit(self, workflows: dict[str, str]) -> set[tuple[str, str]]:
+        return {(name, job) for name, text in workflows.items() if re.search(r"(?m)^  merge_group:", text)
+                for job, body in workflow_jobs(text).items()
+                if not re.search(r"(?m)^    timeout-minutes: [1-9][0-9]*$", body)}
+
+    def test_every_hosted_job_the_queue_waits_for_has_a_time_limit(self) -> None:
+        # Without one GitHub's limit is six hours, and a hung step holds the
+        # entry and everything behind it.
+        workflows = {path.name: path.read_text(encoding="utf-8") for path in WORKFLOWS.glob("*.yml")}
+        self.assertEqual(self.jobs_without_a_time_limit(workflows), set(self.NO_TIME_LIMIT))
+        # Control: a limit on a step is not one on the job.
+        text = workflows["provenance.yml"]
+        for job in ("forbidden-deps", "provenance-verify", "observatory-verify"):
+            body = workflow_jobs(text)[job]
+            changed = text.replace(body, body.replace("    timeout-minutes: 30\n", "", 1))
+            self.assertEqual(self.jobs_without_a_time_limit({"provenance.yml": changed}), {("provenance.yml", job)})
+
+    def test_every_full_history_checkout_of_provenance_is_limited_and_pulps_is_tried_twice(self) -> None:
+        text = (WORKFLOWS / "provenance.yml").read_text(encoding="utf-8")
+        steps = [step for step in re.split(r"(?m)^(?=      - name: )", text) if "uses: actions/checkout@" in step]
+        self.assertEqual([step.splitlines()[0] for step in steps
+                          if "\n          fetch-depth: 0\n" not in step or "\n        timeout-minutes: 5\n" not in step], [])
+        once = without_second_tries(text)
+        checkouts = pulp_checkouts(once)
+        self.assertEqual(len(checkouts), 5)
+        self.assertEqual(len(pulp_checkouts(text)), 2 * len(checkouts))
+        self.assertNotIn("second try", once)
+        self.assertNotIn("continue-on-error", "".join(
+            step for step in re.split(r"(?m)^(?=      - name: )", once) if "uses: actions/checkout@" in step))
+        # A second step that is another checkout, or that runs at another
+        # time, is not a second try: it stays a step of its own.
+        for old, new in (("second try\n        if: steps.observatory-pulp-checkout.outcome == 'failure'\n",
+                          "second try\n        if: always()\n"),
+                         ("steps.mirror-pulp-checkout.outcome == 'failure'\n",
+                          "steps.mirror-pulp-checkout.outcome == 'success'\n"),
+                         ("steps.mirror-pulp-checkout.outcome == 'failure'\n",
+                          "steps.source-checkout.outcome == 'failure'\n")):
+            self.assertIn(old, text)
+            self.assertNotEqual(without_second_tries(text.replace(old, new)), once)
+        first, _, second = text.partition("full history for mirror identity, second try\n")
+        self.assertNotEqual(without_second_tries(first + "full history for mirror identity, second try\n"
+                                                 + second.replace("ref: main\n", "ref: other\n", 1)), once)
+
     def test_pulp_reach_bypasses_fail_closed(self) -> None:
-        workflow = (WORKFLOWS / "provenance.yml").read_text(encoding="utf-8")
+        workflow = without_second_tries((WORKFLOWS / "provenance.yml").read_text(encoding="utf-8"))
         self.assertEqual(pulp_reach_problems("provenance.yml", workflow)[0], [])
         fetch = PINNED_PULP_FETCH
         tail = '          test "$(git -C "$pulp_git" rev-parse HEAD)" = "$pin_commit"'

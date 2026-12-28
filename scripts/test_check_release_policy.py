@@ -1344,6 +1344,11 @@ class RunAllowlist(unittest.TestCase):
             self.assertEqual(len(judging), 1)
             self.assertEqual(judging[0].get("env"), {"BASE_SHA": "${{ github.event.pull_request.base.sha }}"})
             self.assertTrue(str(judging[0]["run"]).startswith(run_prefix), str(judging[0]["run"])[:400])
+        # The one time limit the job may set, one change before it does.
+        limited = text.replace("    runs-on: ubuntu-latest\n", "    runs-on: ubuntu-latest\n    timeout-minutes: 20\n")
+        self.assertNotEqual(limited, text)
+        self.assertEqual(policy.run_body_problems(name, limited), [])
+        self.assertTrue(policy.run_body_problems(name, limited.replace("minutes: 20\n", "minutes: 1\n")))
         # The event-base step it replaced is no longer allowed.
         old = text.replace(self.QUEUE_BASE_NEW, self.QUEUE_BASE_OLD)
         self.assertNotEqual(old, text)
