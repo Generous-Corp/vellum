@@ -33,7 +33,6 @@ jobs:
           bash .github/jammy-trial/jammy-setup.sh
           bash scripts/install_linux_sdk_deps.sh linux-x64
           update-alternatives --set g++ /usr/bin/g++-13; update-alternatives --set gcc /usr/bin/gcc-13
-          python3 -m pip install 'cmake>=3.24,<4'
           g++ --version | head -1; cmake --version | head -1; which cmake
       - name: Link the C++ library statically
         if: matrix.stdlib == 'static'

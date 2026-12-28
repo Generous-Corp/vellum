@@ -31,7 +31,7 @@ update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-13 130
 update-alternatives --install /usr/bin/cc  cc  /usr/bin/gcc-13 130
 update-alternatives --install /usr/bin/c++ c++ /usr/bin/g++-13 130
 # jammy apt cmake (3.22) is below Pulp's 3.24 floor — use a pip wheel.
-pip3 install --no-cache-dir "cmake>=3.24"
+python3 -m pip install --no-cache-dir "cmake>=3.24"
 # The workdir (/__w/pulp/pulp) is owned by the runner-host UID, not the
 # container's root — so git-lfs's `git rev-parse` in setup.sh trips
 # "detected dubious ownership". Trust the repo for every later git/git-lfs
