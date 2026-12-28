@@ -38,14 +38,17 @@ jobs:
         with: {name: "sdk-${{ matrix.stdlib }}", path: "${{ runner.temp }}/a", run-id: "52272519451", github-token: "${{ github.token }}"}
       - name: Run the trial
         shell: bash
-        run: bash .github/pulp-trial/run.sh linux-x64
+        run: |
+          bash .github/pulp-trial/run.sh linux-x64
+          ls "$RUNNER_TEMP/trial/relocated"; test -x "$RUNNER_TEMP/trial/relocated/vellum-consumer"
+          tar -C "$RUNNER_TEMP/trial" -czf "$RUNNER_TEMP/relocated.tgz" relocated
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: ${{ !cancelled() }}
         with:
           name: "pulp-${{ matrix.stdlib }}"
           path: |
             ${{ runner.temp }}/trial.log
-            ${{ runner.temp }}/trial/relocated
+            ${{ runner.temp }}/relocated.tgz
           retention-days: 5
 
   run:
@@ -75,7 +78,7 @@ jobs:
       - name: The consumer, and Pulp v1.321.0's own tools for comparison
         shell: bash
         run: |
-          cd "$RUNNER_TEMP"; c=$(find p -name vellum-consumer | head -1); chmod +x "$c"
+          cd "$RUNNER_TEMP"; find p -type f | head; tar -xzf "$(find p -name relocated.tgz)"; c=$PWD/relocated/vellum-consumer; test -x "$c"
           mkdir r; curl -fsSL https://github.com/Generous-Corp/pulp/releases/download/v1.321.0/pulp-linux-x64.tar.gz | tar -xz -C r
           t=$(find r -name pulp-cpp -type f | head -1)
           look() { echo "== $1"; "$c"; echo "consumer: $?"; "$t" --version 2>&1 | head -3; }
