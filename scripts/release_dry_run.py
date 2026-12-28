@@ -465,8 +465,8 @@ def judge(tag: str, runs: list[dict], required: dict[str, tuple[str, ...]],
     """`passed`, `failed`, `pending` or `unclear` for one dry run, and what decided it.
 
     `required` is required_jobs of the tagged commit. Runs that do not all name
-    one commit and one signed tag object are unclear: never green, and still
-    asked for until the deadline. The desktop producer checks no tag, so it is
+    one commit and one signed tag object are unclear, as are unfinished runs that
+    were started again: never green, and still asked for until the deadline. The desktop producer checks no tag, so it is
     held to the tag's name and commit, as the finalizer holds it.
     """
     waiting, failed, objects, finalizer = [], [], [], None
@@ -503,10 +503,17 @@ def judge(tag: str, runs: list[dict], required: dict[str, tuple[str, ...]],
         failed += stale_validations(desktop, *finalizer, required[FINALIZER_PATH], read)
     if failed:
         return "failed", f"{tag}: " + "; ".join(failed)
+    mixed = f"{tag}: its runs do not each name the same commit and signed tag object ({objects})"
+    # An unfinished run may not name its object yet, but what the runs name already must agree.
+    if (len({run["head_sha"] for run in runs}) != 1 or len({name for row in objects for name in row}) > 1
+            or any(len(row) > 1 for row in objects)):
+        return "unclear", mixed
     if waiting:
-        return "pending", f"{tag} has not finished " + ", ".join(waiting)
-    if len({run["head_sha"] for run in runs}) != 1 or len(objects[0]) != 1 or any(row != objects[0] for row in objects):
-        return "unclear", f"{tag}: its runs do not each name the same commit and signed tag object ({objects})"
+        # A run is repeated because it did not pass, so a repeated one is not just unfinished.
+        first = all(run["run_attempt"] == 1 for run in (*runs, *(finalizer or ())[:1]))
+        return "pending" if first else "unclear", f"{tag} has not finished " + ", ".join(waiting)
+    if any(len(row) != 1 for row in objects):
+        return "unclear", mixed
     return "passed", tag
 
 
@@ -584,7 +591,7 @@ def require_green(root: Path, commit: str, version: str, run_id: int, attempt: i
 
     The newest dry run of equivalent source decides. While it is still running, a
     green one that this run `run_id` itself started also counts, unless a dry run
-    between the two has failed. Until one is green, this
+    between the two, or a job of a newer one, has failed. Until one is green, this
     waits for the one that attempt `attempt` of run `run_id` starts beside this job
     (dry-run-gate, SIGN_JOB), so that run then signs the commit it rehearsed
     and no later reconcile is needed. An answer that cannot be read is asked

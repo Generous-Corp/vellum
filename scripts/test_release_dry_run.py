@@ -2264,6 +2264,50 @@ class GreenRehearsal(unittest.TestCase):
                 for row in newer:
                     self.dry_run(**row)
                 self.refusal()
+        # A required job of the newer one has failed while the rest of it still runs, in each of its runs.
+        for name in ("gpu_macos_arm64", "provenance_verify"):
+            with self.subTest(failed=name):
+                self.runs, self.finalizers, self.slept = [], [], 0
+                self.dry_run()
+                self.dry_run("dry-run/v0.1.10/77-1", **running, **{name: "failure"})
+                self.assertIn(f"77-1: {name.replace('_', '-')} concluded failure", self.refusal())
+                self.assertEqual(self.slept, 0)
+        self.runs, self.finalizers, self.slept = [], [], 0
+        self.dry_run()
+        count = len(self.runs)
+        self.dry_run("dry-run/v0.1.10/77-1")
+        self.finalizers.pop()
+        self.finalizer(self.runs[count]["id"], "in_progress", validate_universal_sdk="failure", finalize_sdk_release=None)
+        self.assertIn("77-1: validate-universal-sdk concluded failure", self.refusal())
+        self.assertEqual(self.slept, 0)
+        # A newer one that runs again has failed before, and its new attempt does not show that.
+        for repeated in ("gpu", "finalizer"):
+            with self.subTest(repeated=repeated):
+                self.runs, self.finalizers, self.slept = [], [], 0
+                self.dry_run()
+                count = len(self.runs)
+                if repeated == "gpu":
+                    self.dry_run("dry-run/v0.1.10/77-1", **running)
+                    self.runs[count]["run_attempt"] = 2
+                else:
+                    self.dry_run("dry-run/v0.1.10/77-1")
+                    self.finalizers.pop()
+                    self.finalizer(self.runs[count]["id"], "in_progress", finalize_sdk_release=None)
+                    self.finalizers[-1]["run_attempt"] = 2
+                self.assertIn("77-1 has not finished", self.refusal())
+        # What a newer one names already contradicts itself while a required job still runs.
+        for contradiction in ("two runs", "one run", "commit"):
+            with self.subTest(contradiction=contradiction):
+                self.runs, self.finalizers, self.slept = [], [], 0
+                later = self.history.land(self.history.reconcile(self.commit)) if contradiction == "commit" else self.commit
+                self.dry_run()
+                count = len(self.runs)
+                self.dry_run("dry-run/v0.1.10/77-1", **running)
+                if contradiction == "commit":
+                    self.runs[count]["head_sha"] = later
+                else:
+                    self.name_tag(self.runs[count]["id"], ("e" * 40,) if contradiction == "two runs" else (TAG_OBJECT, "e" * 40))
+                self.assertIn("77-1: its runs do not each name", self.refusal(later))
         # All jobs of the newer one passed, but its runs name two tag objects.
         self.runs, self.finalizers, self.slept = [], [], 0
         self.dry_run()
