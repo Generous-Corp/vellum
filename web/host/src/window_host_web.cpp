@@ -31,61 +31,88 @@
 #include <vector>
 
 // clang-format off
-// A canvas without a size in CSS is as large as its pixel buffer, which the
-// surface sets to device pixels: the canvas would grow with every frame.
-EM_JS(void, vellum_canvas_hold_size, (const char* selector), {
-    var canvas = document.querySelector(UTF8ToString(selector));
-    if (!canvas) return;
-    var size = () => { var s = getComputedStyle(canvas); return [s.width, s.height]; };
-    var before = size();
-    var pixels = [canvas.width, canvas.height];
-    canvas.width = pixels[0] * 2 + 1;
-    canvas.height = pixels[1] * 3 + 1;
-    var after = size();
-    [canvas.width, canvas.height] = pixels;
-    if (after[0] !== before[0]) canvas.style.width = before[0];
-    if (after[1] !== before[1]) canvas.style.height = before[1];
-});
-
 // Two windows in one canvas would both draw and listen there. The canvas itself
-// says who has it, since different selectors can find the same one. The owner
-// also hears when the browser gives a lost context back: what it had drawn is
-// gone, and an idle window would stay blank.
+// says who has it, since different selectors can find the same one. The claim
+// holds the element, which the page may take out before the window is gone, and
+// what the page had on it. The owner also hears when the browser gives a lost
+// context back: what it had drawn is gone, and an idle window would stay blank.
 EM_JS(bool, vellum_canvas_claim, (const char* selector, vellum::view::WindowHost* owner), {
     var canvas = document.querySelector(UTF8ToString(selector));
     if (!canvas) return true;  // Creating the surface reports it.
     if (canvas.vellumWindow) return false;
     var stop = new AbortController();
+    var claim = { canvas, stop, styles: new Map(), buffer: new Map() };
+    for (var name of ["width", "height"]) claim.buffer.set(name, canvas.getAttribute(name));
+    // Remembers what the page had, and what it reads as now.
+    claim.style = (name, value) => {
+        var known = claim.styles.get(name);
+        var had = known ? known.had : canvas.style[name];
+        canvas.style[name] = value;
+        claim.styles.set(name, { had, ours: canvas.style[name] });
+    };
     var claims = Module["vellumWindows"] || (Module["vellumWindows"] = new Map());
-    claims.set(owner, { canvas, stop });
+    claims.set(owner, claim);
     canvas.vellumWindow = owner;
     canvas.addEventListener("webglcontextrestored", () => _vellum_window_restored(owner),
                             { signal: stop.signal });
     return true;
 });
 
-// Not by selector: the page may have taken the canvas out by now.
+// The page gets its canvas back empty, with its own size and styles, except for
+// a style it has changed since.
 EM_JS(void, vellum_canvas_release, (vellum::view::WindowHost* owner), {
     var claims = Module["vellumWindows"];
     var claim = claims && claims.get(owner);
     if (!claim) return;
     claims.delete(owner);
     claim.stop.abort();
-    delete claim.canvas.vellumWindow;
+    var canvas = claim.canvas;
+    delete canvas.vellumWindow;
+    for (var [name, { had, ours }] of claim.styles)
+        if (canvas.style[name] === ours) canvas.style[name] = had;
+    for (var [name, had] of claim.buffer) {
+        if (canvas.getAttribute(name) === had) continue;
+        if (had === null) canvas.removeAttribute(name);
+        else canvas.setAttribute(name, had);
+    }
 });
 
-// The page's own inline display is kept on the canvas while a window hides it,
-// so that a later window can show it again.
-EM_JS(void, vellum_canvas_show, (const char* selector, bool visible), {
-    var canvas = document.querySelector(UTF8ToString(selector));
-    if (!canvas) return;
-    var hidden = canvas.vellumDisplay !== undefined;
+// Where CSS leaves its size open, a canvas is as large as its pixel buffer, which
+// the surface sets to device pixels: the canvas would grow with every frame. One
+// that has only its proportions from the buffer keeps those and still follows
+// the page. Changing the buffer empties it.
+EM_JS(void, vellum_canvas_hold_size, (vellum::view::WindowHost* owner), {
+    var claims = Module["vellumWindows"];
+    var claim = claims && claims.get(owner);
+    if (!claim) return;
+    var canvas = claim.canvas;
+    var size = () => { var s = getComputedStyle(canvas); return [s.width, s.height]; };
+    var before = size();
+    var pixels = [canvas.width, canvas.height];
+    var with_buffer = (width, height) => {
+        [canvas.width, canvas.height] = [width, height];
+        var seen = size();
+        [canvas.width, canvas.height] = pixels;
+        return seen;
+    };
+    var larger = with_buffer(pixels[0] * 2, pixels[1] * 2);
+    if (larger[0] !== before[0]) claim.style("width", before[0]);
+    if (larger[1] !== before[1]) claim.style("height", before[1]);
+    var wider = with_buffer(pixels[0] * 2, pixels[1]);
+    if (wider[0] !== before[0] || wider[1] !== before[1])
+        claim.style("aspectRatio", pixels[0] + " / " + pixels[1]);
+});
+
+EM_JS(void, vellum_canvas_show, (vellum::view::WindowHost* owner, bool visible), {
+    var claims = Module["vellumWindows"];
+    var claim = claims && claims.get(owner);
+    if (!claim) return;
+    var hidden = claim.styles.get("display");
     if (visible && hidden) {
-        canvas.style.display = canvas.vellumDisplay;
-        delete canvas.vellumDisplay;
+        claim.canvas.style.display = hidden.had;
+        claim.styles.delete("display");
     } else if (!visible && !hidden) {
-        canvas.vellumDisplay = canvas.style.display;
-        canvas.style.display = "none";
+        claim.style("display", "none");
     }
 });
 
@@ -158,8 +185,11 @@ public:
         stop_dispatcher();
         // Before the router and the tree they report to.
         input_.reset();
-        if (surface_)
+        // The tree may outlive its window. A window that was refused never had it.
+        if (surface_) {
             root_.set_frame_clock(nullptr);
+            root_.set_window_host(nullptr);
+        }
         vellum_canvas_release(this);
     }
 
@@ -168,7 +198,6 @@ public:
             runtime::log_error("WindowHost: the canvas '{}' already has a window", selector_);
             return false;
         }
-        vellum_canvas_hold_size(selector_.c_str());
         box_ = measure_canvas(selector_);
         render::SkiaSurface::WebGlConfig config;
         config.canvas_selector = selector_.c_str();
@@ -178,22 +207,23 @@ public:
         surface_ = render::SkiaSurface::create_webgl(config);
         if (!surface_)
             return false;
+        // Not before: a canvas that cannot take a window keeps what it shows.
+        vellum_canvas_hold_size(this);
         root_.set_frame_clock(&clock_);
         input_ = std::make_unique<WebInputListeners>(
             selector_, root_, router_, [this] { return placement(); },
             [this](CanvasBox box) { resized(box); });
-        lay_out();
-        return true;
+        return lay_out();
     }
 
     void show() override {
         visible_ = true;
-        vellum_canvas_show(selector_.c_str(), true);
+        vellum_canvas_show(this, true);
         repaint();
     }
     void hide() override {
         visible_ = false;
-        vellum_canvas_show(selector_.c_str(), false);
+        vellum_canvas_show(this, false);
     }
     bool is_visible() const override { return visible_; }
 
@@ -254,8 +284,8 @@ public:
     void set_design_viewport(float width, float height) override {
         design_width_ = std::max(0.0f, width);
         design_height_ = std::max(0.0f, height);
-        lay_out();
-        repaint();
+        if (lay_out())
+            repaint();
     }
     bool design_viewport_transform(float& sx, float& sy, float& tx, float& ty) const override {
         return compute_design_viewport_transform(box_.width, box_.height, design_width_,
@@ -266,6 +296,7 @@ public:
     std::vector<uint8_t> capture_back_buffer_png() override {
         std::vector<uint8_t> pixels;
         uint32_t width = 0, height = 0;
+        // Not painted, or the window was destroyed by a view that painted.
         if (!paint() || !surface_->read_current_rgba(pixels, width, height))
             return {};
         const auto info = SkImageInfo::Make(static_cast<int>(width), static_cast<int>(height),
@@ -286,11 +317,16 @@ private:
 
     bool has_box() const { return box_.width > 0 && box_.height > 0; }
 
-    void lay_out() {
+    /// False when a view's resize or layout callback destroyed this host.
+    [[nodiscard]] bool lay_out() {
+        const auto alive = alive_;
+        View& root = root_;
         const bool fixed = design_width_ > 0 && design_height_ > 0;
-        root_.set_bounds({0, 0, fixed ? design_width_ : box_.width,
-                          fixed ? design_height_ : box_.height});
-        root_.layout_children();
+        root.set_bounds({0, 0, fixed ? design_width_ : box_.width,
+                         fixed ? design_height_ : box_.height});
+        if (*alive)
+            root.layout_children();
+        return *alive;
     }
 
     void resized(CanvasBox box) {
@@ -302,13 +338,14 @@ private:
             return;
         // It had no size to hold when the window opened.
         if (!has_box())
-            vellum_canvas_hold_size(selector_.c_str());
+            vellum_canvas_hold_size(this);
         box_ = box;
         surface_->resize(static_cast<uint32_t>(std::lround(box.width)),
                          static_cast<uint32_t>(std::lround(box.height)), box.device_pixel_ratio);
         // Now, so that input before the next frame meets the new layout.
-        lay_out();
         const auto alive = alive_;
+        if (!lay_out())
+            return;
         if (!same_size && resize_callback_) {
             const auto size = get_content_size();
             const auto callback = resize_callback_;
@@ -341,12 +378,16 @@ private:
             needs_repaint_ = true;
         const auto tick = begin_host_frame(&root_, clock_, pump_, emscripten_get_now() / 1000.0,
                                            needs_repaint_);
+        if (!*alive)
+            return;
         if (tick.should_render) {
             advance_host_frame(&root_, clock_, tick.dt);
             if (!*alive)
                 return;
             if (host_frame_composites(tick, needs_repaint_))
                 paint();
+            if (!*alive)
+                return;
         }
 
         if (needs_repaint_ || tick.continuous || idle_callback_ || retry_.pending())
@@ -355,6 +396,31 @@ private:
             pump_.note_frame_skipped();
     }
 
+    /// Ends a paint on every way out, unless the host is gone. After an error the
+    /// repaint stays owed, for the next frame anything asks for.
+    struct Painting {
+        explicit Painting(BrowserWindowHost& host) : host_(host), alive_(host.alive_) {
+            host_.painting_ = true;
+            host_.needs_repaint_ = false;
+        }
+        ~Painting() {
+            if (!*alive_)
+                return;
+            host_.painting_ = false;
+            if (!finished)
+                host_.needs_repaint_ = true;
+        }
+        Painting(const Painting&) = delete;
+        Painting& operator=(const Painting&) = delete;
+        bool alive() const { return *alive_; }
+        bool finished = false;
+
+    private:
+        BrowserWindowHost& host_;
+        const std::shared_ptr<bool> alive_;
+    };
+
+    /// Whether a frame was painted and this host is still there.
     bool paint() {
         if (painting_)
             return false;
@@ -363,7 +429,11 @@ private:
             needs_repaint_ = false;
             return false;
         }
-        auto* canvas = surface_->begin_frame();
+        // A view that paints may destroy this host. The surface then stays until
+        // its canvas is no longer in use.
+        const auto surface = surface_;
+        View& root = root_;
+        auto* canvas = surface->begin_frame();
         if (!canvas) {
             // The repaint stays owed, and every frame tries again.
             needs_repaint_ = true;
@@ -371,9 +441,9 @@ private:
         }
         // A view may ask for a repaint while it paints. That one is for the next
         // frame, so the request this frame answers is cleared first.
-        painting_ = true;
-        needs_repaint_ = false;
-        lay_out();
+        Painting painting(*this);
+        if (!lay_out())
+            return false;
         canvas->set_fill_color(canvas::Color::rgba8((background_ >> 16) & 0xFF,
                                                     (background_ >> 8) & 0xFF,
                                                     background_ & 0xFF));
@@ -385,12 +455,16 @@ private:
         canvas->save();
         canvas->translate(at.left, at.top);
         canvas->scale(at.scale, at.scale);
-        paint_root(*canvas, root_);
+        paint_root(*canvas, root);
+        if (!painting.alive())
+            return false;
         // In root coordinates, like the input that reaches them.
-        View::paint_overlays(*canvas, &root_);
+        View::paint_overlays(*canvas, &root);
+        if (!painting.alive())
+            return false;
         canvas->restore_to_count(saved);
-        const auto outcome = surface_->end_frame();
-        painting_ = false;
+        const auto outcome = surface->end_frame();
+        painting.finished = true;
         retry_.finish(outcome, render::FrameRetry::Clock::now());
         return render::frame_reached_output(outcome);
     }
@@ -425,7 +499,7 @@ private:
     bool closing_ = false;
 
     std::unique_ptr<render::RenderLoop> loop_ = render::RenderLoop::create();
-    std::unique_ptr<render::SkiaSurface> surface_;
+    std::shared_ptr<render::SkiaSurface> surface_;
     render::FrameRetry retry_;
     FrameClock clock_;
     HostFramePump pump_;
