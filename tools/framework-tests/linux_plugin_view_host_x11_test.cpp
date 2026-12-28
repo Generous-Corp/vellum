@@ -159,6 +159,28 @@ struct Probe : vellum::view::View {
 using vellum::view::MouseButton;
 using vellum::view::MousePhase;
 
+// Turns the X server's key repeat off, and back as it was. A key stays down here
+// while the editor paints, and the first text on a software adapter can take
+// two seconds to compile.
+class NoKeyRepeat {
+public:
+    explicit NoKeyRepeat(Display* display) : display_(display) {
+        XKeyboardState state{};
+        XGetKeyboardControl(display, &state);
+        was_on_ = state.global_auto_repeat == AutoRepeatModeOn;
+        XAutoRepeatOff(display);
+    }
+    ~NoKeyRepeat() { restore(); }
+    // Before the connection closes.
+    void restore() {
+        if (std::exchange(was_on_, false)) XAutoRepeatOn(display_);
+    }
+
+private:
+    Display* display_;
+    bool was_on_ = false;
+};
+
 // A 640x480 DAW window holding a 400x300 editor at (60, 40).
 class Editor {
 public:
@@ -166,7 +188,7 @@ public:
 
     explicit Editor(Display* display, float design_width = 0, float design_height = 0,
                     Keyboard keyboard = Keyboard::shared_with_host)
-        : display_(display) {
+        : display_(display), no_repeat_(display) {
         daw = XCreateSimpleWindow(display, DefaultRootWindow(display), 30, 20, 640, 480, 0, 0, 0);
         XSelectInput(display, daw, KeyPressMask | KeyReleaseMask);
         XMapWindow(display, daw);
@@ -186,6 +208,7 @@ public:
     ~Editor() {
         host.reset();
         if (daw) XDestroyWindow(display_, daw);
+        no_repeat_.restore();
         XCloseDisplay(display_);
     }
 
@@ -271,6 +294,7 @@ public:
 
 private:
     Display* display_;
+    NoKeyRepeat no_repeat_;
 };
 
 // The connection an input case uses, or null after marking the case skipped.
