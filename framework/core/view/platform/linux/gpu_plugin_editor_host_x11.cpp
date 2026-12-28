@@ -657,7 +657,7 @@ private:
         auto outcome = skia_->present_frame(*gpu_, skia_->end_frame());
         // Dawn takes work for a lost GPU without an error, and shows nothing.
         if (gpu_lost()) outcome = render::FrameOutcome::failed;
-        else gpu_loss_.frame_shown();
+        else if (render::frame_reached_output(outcome)) gpu_loss_.frame_shown();
 #if SK_MILESTONE >= 160
         attempt_outcome_ = outcome;
 #endif
@@ -669,8 +669,13 @@ private:
     }
 
     void start_gpu() {
+        // A replacement can fail transiently while the driver is rebuilding.
+        // Keep the resize and reattach recovery path enabled until a surface
+        // is actually ready.
+        gpu_given_up_ = true;
         if (create_surface()) {
             gpu_ready_ = true;
+            gpu_given_up_ = false;
             publish_gpu_surface(gpu_.get(), GpuSurfaceState::ready);
         } else {
             release_gpu(GpuSurfaceState::unavailable);
