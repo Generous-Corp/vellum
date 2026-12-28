@@ -41,14 +41,12 @@ jobs:
         run: |
           bash .github/pulp-trial/run.sh linux-x64
           ls "$RUNNER_TEMP/trial/relocated"; test -x "$RUNNER_TEMP/trial/relocated/vellum-consumer"
-          tar -C "$RUNNER_TEMP/trial" -czf "$RUNNER_TEMP/relocated.tgz" relocated
+          mkdir "$RUNNER_TEMP/out"; tar -C "$RUNNER_TEMP/trial" -czf "$RUNNER_TEMP/out/relocated.tgz" relocated; ls -la "$RUNNER_TEMP/out"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        if: ${{ !cancelled() }}
         with:
           name: "pulp-${{ matrix.stdlib }}"
-          path: |
-            ${{ runner.temp }}/trial.log
-            ${{ runner.temp }}/relocated.tgz
+          path: "${{ runner.temp }}/out"
+          if-no-files-found: error
           retention-days: 5
 
   run:
