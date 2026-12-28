@@ -27,20 +27,17 @@ flake_max_requeues = 1
 known_flaky_tests = ["vellum.app-host-agent-workflow"]
 # shadow records the merge-queue stall recovery the steward would take, with no reads or writes added; it does not act.
 mq_stall_recover = "shadow"
-# Checks that cannot be required, because their path filters skip most pull
-# requests, but whose red means a broken build. The steward does not enqueue a
-# head while the newest run of one is red. web-view-library runs on Linux, but
-# the required macOS job builds the same browser library in the merge queue: on
-# 2026-12-27 a head with it red failed there, and so did the entries behind it.
-# Not listed: a check that also fails on good heads (rmlui + Metal (macOS),
+# Two pull request checks that are not required, because their path filters skip
+# most pull requests, but whose failure is a broken build. web-view-library runs
+# on Linux and builds the browser library that the required macOS job builds
+# too. Not listed: a check that also fails on good heads (rmlui + Metal (macOS),
 # CodeQL, actionlint), or one whose failure must not block a macOS landing
 # (web-linux, android-framework, the Linux and Windows rmlui renderers).
-# Names are exact, and a value that is not a list of names stops every enqueue;
-# scripts/test_ci_runner_policy.py checks both.
+# scripts/test_ci_runner_policy.py ties each name to its workflow and job. The
+# slower one took 13 minutes from the push in a week. Shipyard defines what both
+# keys do:
+# https://github.com/danielraffel/Shipyard/blob/v0.550.0/docs/automated-draining.md#named-checks-that-are-not-required
 must_not_be_red = ["web-view-library", "ios-simulator"]
-# After this an unfinished one no longer holds the head, and neither does the
-# failure a pending rerun follows. The slowest took 13 minutes from the push in
-# a week.
 must_not_be_red_wait_minutes = 20
 
 [queue.environment_requeue]

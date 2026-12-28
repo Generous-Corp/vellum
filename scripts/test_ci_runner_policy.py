@@ -1945,17 +1945,13 @@ def must_not_be_red_problems(files: dict[str, str], *, allow_pyyaml: bool = True
 
 
 class MustNotBeRedTests(unittest.TestCase):
-    """The checks the steward keeps out of the merge queue while they are red.
+    """The names and the form of [auto_merge] must_not_be_red in .shipyard/config.toml."""
 
-    How it does that is Shipyard's code and is tested there. A name or a form
-    that Shipyard cannot use is this repository's mistake, and is caught here."""
-
-    def test_the_setting_is_one_shipyard_can_read(self) -> None:
+    def test_the_setting_lists_these_names_and_a_short_wait(self) -> None:
         import tomllib
         with open(ROOT / ".shipyard/config.toml", "rb") as handle:
             settings = tomllib.load(handle)["auto_merge"]
         self.assertEqual(settings["must_not_be_red"], list(MUST_NOT_BE_RED))
-        # A missing runner may not hold the queue for long.
         self.assertIs(type(settings["must_not_be_red_wait_minutes"]), int)
         self.assertTrue(1 <= settings["must_not_be_red_wait_minutes"] <= 30)
 
