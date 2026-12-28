@@ -97,6 +97,24 @@ def text(page: Page) -> None:
     compose(page, "")
     page.expect("text(0)", "h@\u65e5\u672c", "a dropped composition leaves nothing")
 
+    compose(page, "\u306b")
+    page.fixture("focusBeforeFrame(1)")
+    compose(page, "\u306b\u307b")
+    page.expect("text(0)", "h@\u65e5\u672c\u306b", "the tree moving the focus ends a composition")
+    page.expect("text(1)", "", "and the next editor gets none of it")
+    compose(page, "\u6728")
+    page.expect("text(1)", "\u6728*", "the browser starts the next one afresh")
+    compose(page, "")
+    page.fixture("focus(0)")
+    page.key("Backspace")
+    compose(page, "\u6728")
+    page.fixture("focusBeforeFrame(2)")
+    compose(page, "\u6728\u6797")
+    page.expect("text(0)", "h@\u65e5\u672c\u6728", "a control taking the focus ends one too")
+    page.expect("active()", "canvas", "and gives the keyboard back to the canvas")
+    page.fixture("focus(0)")
+    page.key("Backspace")
+
     compose(page, "\u00e9")
     page.click(*SECOND)
     page.expect("text(0)", "h@\u65e5\u672c\u00e9", "a press elsewhere keeps what was composed")
@@ -185,6 +203,19 @@ def teardown(page: Page) -> None:
     heard(page, "", "and its listeners")
 
 
+def teardown_in_callbacks(page: Page) -> None:
+    for cause, spot in (("destroyOnFocus()", KNOB), ("destroyOnPlacement(1)", KNOB), ("destroyOnPlacement(2)", SECOND)):
+        page.fixture("startOn(navigator.platform)")
+        page.fixture("give('before')")
+        page.fixture("events()")
+        page.fixture(cause)
+        page.click(*spot)
+        page.expect("running()", 0, f"{cause} takes the host down")
+        page.expect("fields()", 0, "with its text field")
+        heard(page, "", "and no view hears of the press")
+    page.expect("errors.length", 0, "none of it raises an error")
+
+
 def alt_graph(page: Page) -> None:
     typed = "key({key: '@', ctrlKey: true, altKey: true, modifierAltGraph: true})"
     for system, ours in (("Win32", False), ("MacIntel", True)):
@@ -199,11 +230,26 @@ def alt_graph(page: Page) -> None:
 
 
 def stop_while_typing(page: Page) -> None:
+    page.fixture("stop()")
+    page.expect("tabAttribute()", None, "a canvas without a place in the tab order gets none")
+    page.fixture("style('cursor', 'help')")
+    page.fixture("style('userSelect', 'text')")
+    before = page.fixture("styles()")
+    page.fixture("startOn(navigator.platform)")
+    page.click(*FIRST)
+    page.expect("cursor()", "text", "the host shows its own cursor")
+    page.fixture("stop()")
+    page.expect("styles()", before, "a host taken down leaves the page's styles as they were")
+
+    page.fixture("tabAttribute('0')")
+    page.fixture("startOn(navigator.platform)")
+    page.fixture("style('touchAction', 'pan-x')")
     page.click(*FIRST)
     page.expect("tabIndex()", -1, "while an editor types, Tab skips the canvas")
     page.fixture("stop()")
     page.expect("tabIndex()", 0, "a host taken down then gives the canvas its place back")
     page.expect("active()", "canvas", "and the keyboard")
+    page.check("touch-action: pan-x" in page.fixture("styles()"), "but keeps what the page set meanwhile")
 
 
 def verify(page: Page) -> None:
@@ -212,6 +258,7 @@ def verify(page: Page) -> None:
     focus(page)
     box(page)
     teardown(page)
+    teardown_in_callbacks(page)
     alt_graph(page)
     stop_while_typing(page)
 
