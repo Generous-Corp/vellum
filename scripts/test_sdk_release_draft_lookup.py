@@ -508,6 +508,13 @@ class ReleaseNotesTest(unittest.TestCase):
                 self.assertIn(limit, notes)
                 self.assertIn("do not go on using Skia or Dawn", notes)
 
+    def test_the_notes_say_how_to_install_the_sdk_on_windows(self) -> None:
+        said = "`python install_core.py unpack --archive ARCHIVE --checksums SHA256SUMS --directory FOLDER`"
+        for name, stated in (("vellum-sdk-0.2.8-windows-x64.tar.gz", True), ("vellum-sdk-0.2.8-windows-arm64.tar.gz", True),
+                             ("vellum-gpu-runtime-0.2.8-windows-x64.tar.gz", False), ("vellum-sdk-0.2.8-linux-x64.tar.gz", False)):
+            with self.subTest(name=name):
+                self.assertEqual(said in release_notes.render(self.REPOSITORY, "v0.2.8", {name}), stated)
+
     def test_the_macos_fixes_and_limits_belong_to_one_release(self) -> None:
         headings = ("Fixed on macOS:", "Known limits on macOS:")
 
@@ -545,7 +552,7 @@ class ReleaseNotesTest(unittest.TestCase):
         self.assertEqual(release_notes.NO_PARITY_CLAIM,
                          {tag for tag in MIRROR_PROMOTION_RELEASE_TAGS if version(tag) > (0, 2, 12)})
         disclaimer = "This release does not claim that Vellum matches Pulp's own UI"
-        for tag, stated in (("v0.2.13", True), ("v0.2.14", True), ("v0.2.15", False)):
+        for tag, stated in (("v0.2.13", True), ("v0.2.14", True), ("v0.2.15", True), ("v0.2.16", False)):
             with self.subTest(tag=tag):
                 assets = {name.replace("0.2.8", tag[1:]) for name in self.DARWIN_ASSETS}
                 self.assertEqual(disclaimer in self.render_fixture(tag, assets), stated)
@@ -630,6 +637,7 @@ class ReleaseNotesTest(unittest.TestCase):
             with self.subTest(version=version):
                 notes = self.render_fixture(f"v{version}", {f"vellum-sdk-{version}-linux-arm64.tar.gz"})
                 self.assertEqual(notes.count("Known limits on Linux:"), 1)
+                self.assertEqual("you cannot type into its text fields" in notes, version == "0.2.15")
                 self.assertIn("display scale 1", notes)
                 self.assertIn("libdbus-1.so.3", notes)
                 self.assertIn("contains no color emoji font", notes)
@@ -639,6 +647,29 @@ class ReleaseNotesTest(unittest.TestCase):
                     "Draco-compressed meshes.", notes)
                 self.assertIn("The Vellum SDK for Linux also has no design import tools", notes)
                 self.assertIn("If it uses RTLD_GLOBAL, one plug-in can end up running the other's copy", notes)
+
+    def test_a_release_without_a_parity_record_names_its_limits_on_macos(self) -> None:
+        for tag in sorted(release_notes.NO_PARITY_CLAIM):
+            with self.subTest(tag=tag):
+                notes = self.render_fixture(tag, {name.replace("0.2.8", tag[1:]) for name in self.DARWIN_ASSETS})
+                self.assertEqual(notes.count("Known limits on macOS:"), 1)
+
+    def test_each_windows_sdk_names_its_own_limits(self) -> None:
+        heading = "Known limits on Windows {}:"
+        for version in ("0.2.15", "0.2.16"):
+            both = [f"vellum-sdk-{version}-windows-{arch}.tar.gz" for arch in ("x64", "arm64")]
+            for shipped in (both[:1], both[1:], both):
+                with self.subTest(version=version, shipped=shipped):
+                    notes = self.render_fixture(f"v{version}", set(shipped))
+                    for arch, name in zip(("x64", "arm64"), both):
+                        self.assertEqual(notes.count(heading.format(arch)), int(name in shipped))
+                    for text in ("takes mouse, wheel and keyboard input and runs animations, but no dropped files", "Build your program with `/MT`",
+                                 "The SDK has no C interface to the app host, packaged Node runtime, design debug runner"):
+                        self.assertEqual(notes.count(text), len(shipped), text)
+                    self.assertEqual("The GPU and plug-in editor tests did not run on ARM64" in notes, both[1] in shipped)
+                    self.assertEqual("Windows Server 2022" in notes, both[0] in shipped)
+        companion = self.render_fixture("v0.2.15", {"vellum-gpu-runtime-0.2.15-windows-x64.tar.gz"})
+        self.assertNotIn(heading.format("x64"), companion)
 
     def test_linux_limits_require_the_sdk_not_just_a_companion(self) -> None:
         name = "vellum-gpu-runtime-0.2.15-linux-x64.tar.gz"
