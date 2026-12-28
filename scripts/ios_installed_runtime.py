@@ -60,6 +60,18 @@ def unfinished(output: str, status: int) -> str | None:
     return None
 
 
+def accepted_broken_app(output: str) -> str | None:
+    """Why the run with a wrong corner colour is not the expected failure, or None. A runner that
+    never started, or a test that failed for another reason, does not show that the check works."""
+    results = re.findall(r"Test Case '-\[RuntimeTests (\w+)\]' (passed|failed|skipped)", output)
+    if results != [("testWindowDrawsAndAnimates", "failed")]:
+        return f"with a wrong corner colour the tests reported {results}, not one failure"
+    corner = re.search(r"window-portrait: corner 0 of \d+x\d+ is (\d+),(\d+),(\d+)", output)
+    if not corner or not (int(corner[1]) <= 8 and int(corner[2]) >= 247 and int(corner[3]) >= 247):
+        return "with a wrong corner colour the test failed for another reason"
+    return None
+
+
 def build(prefix: Path, work: Path) -> Path:
     directory = work / "build"
     run(["cmake", "-S", str(SOURCES), "-B", str(directory), "-G", "Xcode", "-DCMAKE_SYSTEM_NAME=iOS",
@@ -70,7 +82,7 @@ def build(prefix: Path, work: Path) -> Path:
     return directory / "Release-iphonesimulator"
 
 
-def drive(device: str, products: Path, evidence: Path) -> tuple[str, int]:
+def drive(device: str, products: Path, evidence: Path) -> tuple[str, int, str]:
     run(["xcrun", "simctl", "boot", device])
     run(["xcrun", "simctl", "bootstatus", device, "-b"], timeout=TIMEOUT)
     for app in ("vellum-runtime-app.app", "vellum-runtime-tests-Runner.app"):
@@ -91,7 +103,12 @@ def drive(device: str, products: Path, evidence: Path) -> tuple[str, int]:
         for path in (container / "Documents").iterdir():
             if path.suffix in (".log", ".png"):
                 shutil.copyfile(path, evidence / path.name)
-    return log.read_text(errors="replace"), status
+    control = evidence / "broken-app.log"
+    with control.open("w") as output:
+        subprocess.run(["xcrun", "simctl", "launch", "--console-pty", device, RUNNER], stdout=output,
+                       stderr=subprocess.STDOUT, env=dict(environment, SIMCTL_CHILD_RUNTIME_BREAK_APP="1"),
+                       timeout=TIMEOUT, check=False)
+    return log.read_text(errors="replace"), status, control.read_text(errors="replace")
 
 
 def main() -> None:
@@ -115,7 +132,7 @@ def main() -> None:
         device = run(["xcrun", "simctl", "create", f"vellum-runtime-{os.getpid()}-{model}",
                       DEVICE_TYPE + model, runtime]).split()[-1]
         try:
-            output, status = drive(device, products, evidence)
+            output, status, broken = drive(device, products, evidence)
         finally:
             subprocess.run(["xcrun", "simctl", "shutdown", device], capture_output=True, check=False)
             subprocess.run(["xcrun", "simctl", "delete", device], capture_output=True, check=False)
@@ -123,6 +140,10 @@ def main() -> None:
         print(f"{model}: {len(expected) - len(missing)} of {len(expected)} tests passed, evidence in {evidence}")
         if problem := unfinished(output, status):
             missing.append(problem)
+        if problem := accepted_broken_app(broken):
+            missing.append(problem)
+        else:
+            print(f"{model}: testWindowDrawsAndAnimates failed as it must when the app draws a wrong corner")
         if missing:
             failures[model] = missing
     if failures:

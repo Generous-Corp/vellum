@@ -42,6 +42,21 @@ class RuntimeRunnerTests(unittest.TestCase):
             with self.subTest(output=output):
                 self.assertEqual(self.runtime.unfinished(output, 0), "the test suite did not finish")
 
+    def test_the_broken_app_must_fail_at_its_wrong_corner(self):
+        def output(result, corner="0,255,255", name="testWindowDrawsAndAnimates"):
+            return (f"ui_tests.m:1: error: -[RuntimeTests {name}] : failed - window-portrait: "
+                    f"corner 0 of 1206x2622 is {corner}\r\n"
+                    f"Test Case '-[RuntimeTests {name}]' {result} (11.0 seconds).\r\n")
+        self.assertIsNone(self.runtime.accepted_broken_app(output("failed")))
+        for text in ("", output("passed"), output("skipped"), output("failed", name="testRotation"),
+                     output("failed") + output("passed", name="testRotation")):
+            with self.subTest(text=text):
+                self.assertIn("not one failure", self.runtime.accepted_broken_app(text))
+        for text in (output("failed", "0,0,0"), output("failed", "255,0,0"),
+                     output("failed").replace("corner 0", "corner 1")):
+            with self.subTest(text=text):
+                self.assertIn("another reason", self.runtime.accepted_broken_app(text))
+
     def test_every_ui_test_is_expected(self):
         source = (self.runtime.SOURCES / "ui_tests.m").read_text()
         names = self.runtime.test_names(source)

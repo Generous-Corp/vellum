@@ -10,6 +10,9 @@ python3 scripts/ios_installed_runtime.py --prefix "$SIMULATOR_SDK" --work-direct
 `.github/workflows/ios-installed-runtime.yml` does this on an iPhone simulator when a pull
 request changes the iOS hosts or these tests.
 
+After the tests, the script starts `testWindowDrawsAndAnimates` once more while the app draws
+one corner in a wrong colour. The run is an error unless that test fails at that corner.
+
 The tests judge the app only by screenshots. Vellum's own frame counters can report a
 frame that never reached the screen.
 
@@ -30,5 +33,5 @@ frame that never reached the screen.
 | `testScreenshotOfUIKitCorners` | control: the same check passes on plain UIKit views |
 | `testWrongColourIsRejected` | control: the check fails when one corner has the wrong colour |
 
-Each device's directory holds the screenshots, `tests.log` and the app's own `app.log`.
+Each device's directory holds the screenshots, `tests.log`, `broken-app.log` and the app's own `app.log`.
 The simulator draws with the Mac's GPU, so this does not show that a physical device works.

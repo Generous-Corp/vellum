@@ -2,7 +2,7 @@ name: iOS installed runtime
 
 # Builds the simulator SDK, then the app and UI tests in
 # tools/mirror/consumer/ios-installed-runtime against it, and runs them on a
-# headless iPhone simulator. Only for changes to the iOS hosts or these tests.
+# headless iPhone simulator. A second, short run breaks the app and must fail. Only for changes to the iOS hosts or these tests.
 # Not a required check.
 on:
   pull_request:
@@ -35,7 +35,7 @@ jobs:
   ios-installed-runtime:
     name: ios-installed-runtime
     runs-on: macos-26
-    timeout-minutes: 60
+    timeout-minutes: 40
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -63,7 +63,6 @@ jobs:
           mkdir "$RUNNER_TEMP/x"
           tar -xzf "$RUNNER_TEMP"/sdk/vellum-sdk-*-ios-simulator-arm64.tar.gz -C "$RUNNER_TEMP/x"
       - name: Build the app against the SDK and run its tests
-        timeout-minutes: 30
         shell: bash
         run: |
           set -euo pipefail

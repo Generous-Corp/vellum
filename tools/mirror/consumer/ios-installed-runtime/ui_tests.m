@@ -33,6 +33,16 @@ static const CGPoint kEmoji = {-55, -65}, kUnassigned = {55, -65};
 
 @implementation RuntimeTests
 
+// Set by scripts/ios_installed_runtime.py for a second run, in which this one test must fail.
+static BOOL appIsBroken(void) { return NSProcessInfo.processInfo.environment[@"RUNTIME_BREAK_APP"] != nil; }
+
++ (XCTestSuite *)defaultTestSuite {
+    if (!appIsBroken()) return [super defaultTestSuite];
+    XCTestSuite *suite = [XCTestSuite testSuiteWithName:@"RuntimeTests"];
+    [suite addTest:[self testCaseWithSelector:@selector(testWindowDrawsAndAnimates)]];
+    return suite;
+}
+
 - (void)setUp {
     self.continueAfterFailure = NO;
     XCUIDevice.sharedDevice.orientation = UIDeviceOrientationPortrait;
@@ -40,7 +50,7 @@ static const CGPoint kEmoji = {-55, -65}, kUnassigned = {55, -65};
 
 - (void)launch:(NSString *)mode {
     self.app = [[XCUIApplication alloc] initWithBundleIdentifier:@"org.vellum.installed-ios-runtime"];
-    self.app.launchArguments = @[ mode ];
+    self.app.launchArguments = @[ appIsBroken() ? @"wrong-colour" : mode ];
     [self.app launch];
 }
 
