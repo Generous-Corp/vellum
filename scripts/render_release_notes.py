@@ -162,8 +162,31 @@ CHANGED_BEHAVIOR = {
 }
 
 
-def package_contents(path: Path) -> str:
-    """Describe the components present in the archive being published."""
+# Every part a package can have: its name on the page and the files that show it.
+# The order is the order on the page.
+PARTS = (
+    ("the `vellum` CLI", ("bin/vellum", "bin/vellum.cmd")),
+    ("the GPU renderer", tuple(f"*vellum-gpu.{ext}" for ext in ("dylib", "so", "a", "dll", "lib"))),
+    ("the framework libraries that Pulp uses", ("VellumMirrorTargets.cmake",)),
+    ("authoring", tuple(f"*vellum-authoring.{ext}" for ext in ("dylib", "so", "a", "dll", "lib"))),
+    ("application host", ("vellum-app-host",)),
+    ("C host", tuple(f"*vellum-host-c.{ext}" for ext in ("dylib", "so", "a", "dll", "lib"))),
+    ("RmlUi editor support", ("VellumRmlUiConfig.cmake",)),
+    ("Node", ("node/bin/node",)),
+    ("the native design tools", ("vellum-design-tool",)),
+    ("the files for web output", ("web/manifest.json",)),
+    ("Dawn", ("libdawn_combined.a",)),
+    ("a small GPU library for surfaces and compute", ("VellumGpuRuntimeConfig.cmake",)),
+    ("RmlUi", ("VellumRmlUiNativeConfig.cmake",)),
+    ("a Metal renderer", ("VellumRmlUiMetalTargets.cmake",)),
+)
+DESIGN_TOOLS = "the native design tools"
+LIBRARY_PARTS = ("authoring", "application host", "C host")
+SMALL_SDK = frozenset(name for name, _ in PARTS[:3])
+
+
+def package_contents(path: Path) -> frozenset[str]:
+    """Name the parts present in the archive being published."""
     if path.name.endswith(".zip"):
         with ZipFile(path) as archive:
             names = set(archive.namelist())
@@ -172,36 +195,74 @@ def package_contents(path: Path) -> str:
             names = {member.name for member in archive if member.isfile()}
     if not names:
         raise ValueError(f"empty package: {path.name}")
-    components = (
-        ("CLI", ("bin/vellum", "bin/vellum.cmd")),
-        ("GPU renderer", tuple(f"*vellum-gpu.{ext}" for ext in ("dylib", "so", "a", "dll", "lib"))),
-        ("mirror libraries", "VellumMirrorTargets.cmake"),
-        ("authoring", tuple(f"*vellum-authoring.{ext}" for ext in ("dylib", "so", "a", "dll", "lib"))),
-        ("application host", "vellum-app-host"),
-        ("host C API", tuple(f"*vellum-host-c.{ext}" for ext in ("dylib", "so", "a", "dll", "lib"))),
-        ("RmlUi editor", "VellumRmlUiConfig.cmake"),
-        ("Node", "node/bin/node"),
-        ("native design tools", "vellum-design-tool"),
-        ("web payload", "web/manifest.json"),
-        ("GPU runtime", "VellumGpuRuntimeConfig.cmake"),
-        ("Dawn static archive", "libdawn_combined.a"),
-        ("RmlUi Native and Metal", "VellumRmlUiNativeConfig.cmake"),
-    )
-    present, absent = [], []
-    for label, suffixes in components:
-        suffixes = (suffixes,) if isinstance(suffixes, str) else suffixes
-        (present if any(fnmatch.fnmatchcase(name, pattern) for name in names for suffix in suffixes
-                        for pattern in (suffix, "*/" + suffix, "*/" + suffix + ".exe"))
-         else absent).append(label)
+    present = frozenset(
+        part for part, suffixes in PARTS
+        if any(fnmatch.fnmatchcase(name, pattern) for name in names for suffix in suffixes
+               for pattern in (suffix, "*/" + suffix, "*/" + suffix + ".exe")))
     if not present:
         raise ValueError(f"package contains no recognized components: {path.name}")
-    return "Contains: " + ", ".join(present) + ". Not packaged: " + ", ".join(absent) + "."
+    return present
 
 
-def unavailable(prefix: str, platform: str) -> str:
-    if prefix == "vellum-rmlui-sdk" and platform != "macOS":
-        return "Not built: the standalone renderer requires macOS Metal."
-    return "Not published: no validated archive for this platform and architecture."
+def package_name(platform: str, architecture: str) -> str:
+    """Name one package's platform in running text."""
+    short = re.search(r"\((Intel|Apple silicon)\)", architecture)
+    return f"{platform} {short[1] if short else architecture.split(' (')[0]}"
+
+
+def listing(items: list[str]) -> str:
+    return " and ".join(filter(None, [", ".join(items[:-1]), items[-1]]))
+
+
+def describe(parts: frozenset[str]) -> str:
+    """Name the parts in one phrase."""
+    libraries = [part for part, _ in PARTS if part in LIBRARY_PARTS and part in parts]
+    phrases = []
+    for part, _ in PARTS:
+        if part not in parts:
+            continue
+        if part in LIBRARY_PARTS:
+            if part == libraries[0]:
+                phrases.append(f"the {listing(libraries)} {'libraries' if len(libraries) > 1 else 'library'}")
+        elif part == "a Metal renderer" and "RmlUi" in parts:
+            phrases[-1] += f" with {part}"
+        else:
+            phrases.append(part)
+    return listing(phrases)
+
+
+def all_parts(packages: list[tuple[str, frozenset[str]]]) -> frozenset[str]:
+    return frozenset().union(*(parts for _, parts in packages))
+
+
+def explain_packages(contents: dict[str, list[tuple[str, frozenset[str]]]], *, dash: bool) -> list[str]:
+    """Say what each column contains and which packages have fewer parts, from the archives alone."""
+    columns, differences = [], []
+    for prefix, label, _ in PACKAGES:
+        packages = contents[prefix]
+        if not packages:
+            continue
+        every = all_parts(packages)
+        text = describe(every)
+        if prefix != "vellum-sdk":
+            text = text[0].upper() + text[1:] + ", without the rest of Vellum. It is a separate CMake package"
+        columns.append(f"- **{label}**: {text}.")
+        groups: dict[tuple[frozenset[str], bool], list[str]] = {}
+        for name, parts in packages:
+            if parts != every:
+                # Windows has its own line even where another platform has the same parts.
+                groups.setdefault((parts, name.startswith("Windows")), []).append(name)
+        lines = []
+        for (parts, _), names in sorted(groups.items(), key=lambda group: -len(group[0][0])):
+            missing = every - parts
+            short = f"everything except {describe(missing)}" if len(missing) < len(parts) else f"only {describe(parts)}"
+            lines.append(f"- **{listing(names)}**: {short}.")
+        if lines:
+            differences.append(f"\\* This {label} has fewer parts:\n\n" + "\n".join(lines))
+    sections = ["— means not available yet."] if dash else []
+    if columns:
+        sections.append("What is in each column:\n\n" + "\n".join(columns))
+    return sections + differences
 
 
 def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False, package_paths: dict[str, Path] | None = None) -> str:
@@ -224,6 +285,20 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
 
     def link(name: str, label: str) -> str:
         return f"[{label}](https://github.com/{repository}/releases/download/{tag}/{name})"
+
+    contents: dict[str, list[tuple[str, frozenset[str]]]] = {prefix: [] for prefix, _, _ in PACKAGES}
+    found = {}
+    if contents_required:
+        for prefix, _, _ in PACKAGES:
+            for platform, architecture, targets in PLATFORMS:
+                for name in (f"{prefix}-{tag[1:]}-{target}.{extension}"
+                             for target in targets for extension in ARCHIVE_EXTENSIONS):
+                    if name not in assets:
+                        continue
+                    if package_paths is None or name not in package_paths:
+                        raise ValueError(f"package contents required for {name}")
+                    found[name] = package_contents(package_paths[name])
+                    contents[prefix].append((package_name(platform, architecture), found[name]))
 
     rows = [
         "| Platform | Architecture | Minimum OS | " + " | ".join(label for _, label, _ in PACKAGES) + " |",
@@ -253,14 +328,11 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
                 if prefix == "vellum-sdk":
                     sdk_platforms.add(platform)
             formats = [extension for _, extension in downloads]
-            cell = ", ".join(link(name, extension if formats.count(extension) == 1 else name)
-                             for name, extension in downloads)
             if contents_required:
-                for name, _ in downloads:
-                    if package_paths is None or name not in package_paths:
-                        raise ValueError(f"package contents required for {name}")
-                    cell += " " + package_contents(package_paths[name])
-                cell = cell or unavailable(prefix, platform)
+                cell = ", ".join(link(name, name) + ("" if found[name] == all_parts(contents[prefix]) else "\\*") for name, _ in downloads)
+            else:
+                cell = ", ".join(link(name, extension if formats.count(extension) == 1 else name)
+                                 for name, extension in downloads)
             cells.append(cell or "—")
         if contents_required or shipping:
             minimum = PLATFORM_MINIMUMS[platform]
@@ -290,11 +362,18 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
         f"Most people want the Vellum SDK for their platform; {everything}. "
         "The GPU runtime and RmlUi SDK are smaller pieces for using one part on its own."
         if not contents_required else
-        "Choose the SDK for your platform and architecture. Package contents differ; "
-        "the table lists what each archive contains. The standalone GPU runtime and "
-        "RmlUi SDK provide separate CMake packages.",
+        "Choose the package for your platform and architecture. "
+        "What each column contains is explained below the table.",
         "\n".join(rows),
     ]
+    if contents_required:
+        sections += explain_packages(contents, dash=any("| — |" in row for row in rows))
+
+        def every_sdk(family: str, fits) -> bool:
+            return all(fits(parts) for name, parts in contents["vellum-sdk"] if name.startswith(family))
+
+        smaller = " and ".join(family for family in ("Linux", "Windows")
+                               if family in sdk_platforms and every_sdk(family, lambda parts: parts == SMALL_SDK))
     if smaller:
         sections.append(
             f"The Vellum SDK for {smaller} contains the GPU renderer, the framework libraries that Pulp uses "
@@ -302,7 +381,8 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
             "so the CLI cannot build, run, test, capture or package apps there, "
             "or import HTML or Claude Design files into a project."
         )
-    without_design_tools = " and ".join(family for family in WITHOUT_DESIGN_TOOLS if family in sdk_platforms)
+    without_design_tools = " and ".join(family for family in WITHOUT_DESIGN_TOOLS if family in sdk_platforms and
+                                       (not contents_required or every_sdk(family, lambda parts: DESIGN_TOOLS not in parts)))
     if without_design_tools:
         sections.append(
             f"The Vellum SDK for {without_design_tools} also has no design import tools in this version. "
