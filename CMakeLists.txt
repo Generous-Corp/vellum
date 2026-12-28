@@ -82,6 +82,7 @@ if(VELLUM_ENABLE_ADDRESS_SANITIZER)
     add_link_options(-fsanitize=address)
 endif()
 
+set(VELLUM_PACKAGE_LINUX_CXX_RUNTIME OFF)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     include(cmake/VellumElfUniqueSymbols.cmake)
     include(cmake/VellumLinuxCxxRuntime.cmake)
@@ -1163,6 +1164,7 @@ endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND VELLUM_BUILD_TESTS)
     vellum_test_elf_unique_symbols()
+    vellum_test_linux_cxx_runtime()
 endif()
 
 # Every test carries one of the pr-fast, gpu or slow class labels.
