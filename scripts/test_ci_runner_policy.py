@@ -67,6 +67,7 @@ EXPECTED_RUNNERS = {
         '["macos-15"]',
     ),
     "review-verdict-trigger.yml": ("__hosted__", "ubuntu-24.04"),
+    "shipyard-admission-rule.yml": ("__hosted__", "ubuntu-24.04"),
     "release-cadence-check.yml": ("__hosted__", "ubuntu-latest"),
     "release-path-review.yml": ("__hosted__", "ubuntu-24.04"),
     "release-path-review-trigger.yml": ("__hosted__", "ubuntu-24.04"),
@@ -1966,6 +1967,17 @@ class MustNotBeRedTests(unittest.TestCase):
         self.assertEqual(settings["must_not_be_red"], list(MUST_NOT_BE_RED))
         self.assertIs(type(settings["must_not_be_red_wait_minutes"]), int)
         self.assertTrue(1 <= settings["must_not_be_red_wait_minutes"] <= 30)
+
+    def test_shipyards_rule_is_tested_at_one_exact_commit(self) -> None:
+        workflow = load_workflow_strict((WORKFLOWS / "shipyard-admission-rule.yml").read_text(encoding="utf-8"))
+        self.assertRegex(workflow["env"]["SHIPYARD_REVISION"], r"\A[0-9a-f]{40}\Z")
+        self.assertIn(".shipyard/config.toml", workflow["on" if "on" in workflow else "true"]["pull_request"]["paths"])
+        job = workflow["jobs"]["shipyard-admission-rule"]
+        checkout = job["steps"][0]["with"]
+        self.assertEqual((checkout["repository"], checkout["ref"]),
+                         ("danielraffel/Shipyard", "${{ env.SHIPYARD_REVISION }}"))
+        # A failure must not be passed over.
+        self.assertFalse([step for step in [job, *job["steps"]] if "continue-on-error" in step or "if" in step])
 
     def test_each_name_is_the_check_of_its_one_job(self) -> None:
         self.assertEqual(must_not_be_red_problems(workflow_texts()), [])
