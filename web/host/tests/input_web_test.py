@@ -107,6 +107,13 @@ def text(page: Page) -> None:
     compose(page, "")
     page.fixture("focus(0)")
     page.key("Backspace")
+    compose(page, "\u6728")
+    page.fixture("focusBeforeFrame(2)")
+    compose(page, "\u6728\u6797")
+    page.expect("text(0)", "h@\u65e5\u672c\u6728", "a control taking the focus ends one too")
+    page.expect("active()", "canvas", "and gives the keyboard back to the canvas")
+    page.fixture("focus(0)")
+    page.key("Backspace")
 
     compose(page, "\u00e9")
     page.click(*SECOND)

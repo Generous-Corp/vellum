@@ -138,9 +138,10 @@ EMSCRIPTEN_KEEPALIVE const char* input_text(int field) {
     return hold(editor.text() + (editor.has_marked_text() ? "*" : ""));
 }
 
-/// Focus given by the program rather than by a press.
+/// Focus given by the program rather than by a press. 2 is the knob.
 EMSCRIPTEN_KEEPALIVE void input_focus_before_frame(int field) {
-    transfer_input_focus(page->root, page->fields[field]);
+    View* const views[] = {page->fields[0], page->fields[1], page->knob};
+    transfer_input_focus(page->root, views[field]);
 }
 
 EMSCRIPTEN_KEEPALIVE void input_focus(int field) {

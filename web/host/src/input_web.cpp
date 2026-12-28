@@ -283,14 +283,13 @@ EM_JS(void, vellum_input_field, (Listeners* self, int wanted, int restart, float
     }
     var focused = document.activeElement;
     if ((focused !== canvas && focused !== field) || state.moving) return;
-    state.moving = true;
     // The browser goes on with its composition after an update event, whatever
     // the focus did in it. The input event that follows is the time to stop it.
-    if (restart && state.updating) state.restart = true;
-    else if ((restart || state.restart) && focused === field) {
-        state.restart = false;
-        field.blur();
-    }
+    if (restart) state.restart = true;
+    if (state.restart && state.updating) return;
+    state.moving = true;
+    if (state.restart && focused === field) field.blur();
+    state.restart = false;
     if (state.stop.signal.aborted) return;
     var target = wanted ? field : canvas;
     if (document.activeElement !== target) target.focus({ preventScroll: true });
