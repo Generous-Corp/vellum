@@ -81,7 +81,7 @@ bool ensure_editor_dawn_procs(std::string* error) {
     if (ensure_dawn_procs(&reason))
         return true;
     std::string refusal;
-    if (gpu_runtime::dawn_proc_installer_is_registered())
+    if (gpu_runtime::dawn_proc_installer_is_registered() && !registry().has_host_installer())
         reason = "an installer was registered with gpu_runtime::set_dawn_proc_installer(), which "
                  "this device layer does not ask; register it with "
                  "vellum::render::set_dawn_proc_installer()";

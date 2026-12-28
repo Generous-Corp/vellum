@@ -116,8 +116,9 @@ pin, dependency records and docs agree.
   against the published chrome/m161-attested.3 bundle (`VELLUM_REQUIRE_REAL_SIGSTORE=1`
   makes them mandatory), and, when the lock is eligible, downloads the
   builder's records and runs `--require-release-eligible` on every commit.
-- `sdk-release.yml` runs `--require-release-eligible` against the lock and
-  record at the exact release source commit before publishing.
+- `sdk-release.yml` runs `--require-release-eligible` against the lock, record,
+  `NOTICE.md` and `DEPENDENCIES.md` at the exact release source commit before
+  publishing.
 - `--require-release-eligible` fails unless the lock declares the renderer
   eligible and `--archive`, `--legal-manifest`, `--toolchain-receipt`,
   `--provenance-bundle` and `--release-json` are all given and all verify.

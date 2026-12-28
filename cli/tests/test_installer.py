@@ -6,7 +6,7 @@ import io
 import json
 import re
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import runpy
 import shutil
 import stat
@@ -28,28 +28,41 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+# Windows has no executable bit, so a fixture there takes it from the file's name.
+WINDOWS_FIXTURE_EXECUTABLES = frozenset({
+    "vellum-app-host", "vellum-source-adapter", "vellum-design-emit",
+    "vellum-design-tool", "vellum-gpu-adapter-probe", "vellum-design-debug",
+    "vellum-backend.js", "node", "node.exe",
+})
+
+
+def _fixture_executable(name: str, mode: int) -> bool:
+    return name in WINDOWS_FIXTURE_EXECUTABLES if os.name == "nt" else bool(mode & stat.S_IXUSR)
+
+
 def _artifact_inventory(payload: Path) -> list[dict[str, object]]:
     return [
         {
             "path": path.relative_to(payload).as_posix(),
             "sha256": _sha256(path),
             "size": path.stat().st_size,
-            "executable": bool(path.stat().st_mode & stat.S_IXUSR),
+            "executable": _fixture_executable(path.name, path.stat().st_mode),
         }
-        for path in sorted(payload.rglob("*"))
+        for path in sorted(payload.rglob("*"), key=lambda item: item.relative_to(payload).as_posix())
         if path.is_file() and path.name != "metadata.json"
     ]
 
 
 def _normalize_fixture_member(info: tarfile.TarInfo) -> tarfile.TarInfo:
     """Give installer fixtures the same canonical mode contract as real SDKs."""
-    info.mode = 0o755 if info.isdir() or info.mode & stat.S_IXUSR else 0o644
+    executable = _fixture_executable(PurePosixPath(info.name).name, info.mode)
+    info.mode = 0o755 if info.isdir() or executable else 0o644
     return info
 
 
 def _write_fixture_archive(payload: Path, archive: Path) -> None:
     with tarfile.open(archive, "w:gz") as handle:
-        for path in sorted(payload.iterdir()):
+        for path in sorted(payload.iterdir(), key=lambda item: item.name):
             handle.add(
                 path,
                 arcname=path.name,
@@ -62,7 +75,7 @@ def _build_verified_fixture(
     *,
     fixture_name: str = "test",
     source_commit: str = "a" * 40,
-    framework_version: str = "0.2.13",
+    framework_version: str = "0.2.14",
     target: str = "test",
 ) -> tuple[Path, Path, str]:
     payload = root / f"{fixture_name}-payload"
@@ -86,12 +99,12 @@ def _build_verified_fixture(
     shutil.copytree(REPO / "templates", payload / "templates")
     shutil.copytree(REPO / "packages/vellum-design-ir", payload / "design-ir")
     (payload / "sdk/include").mkdir(parents=True)
-    (payload / "sdk/include/placeholder.hpp").write_text("// fixture\n", encoding="utf-8")
+    (payload / "sdk/include/placeholder.hpp").write_text("// fixture\n", encoding="utf-8", newline="\n")
     (payload / "metadata.json").write_text(
         json.dumps({
             "schema": "vellum.sdk-artifact.v1",
             "framework_version": framework_version,
-            "cli_version": "0.2.13",
+            "cli_version": "0.2.14",
             "cli_api": 1,
             "source_commit": source_commit,
             "source_tree_clean": True,
@@ -162,6 +175,7 @@ def _build_verified_fixture(
             "files": _artifact_inventory(payload),
         }),
         encoding="utf-8",
+        newline="\n",
     )
     archive = root / f"vellum-sdk-{fixture_name}.tar.gz"
     _write_fixture_archive(payload, archive)
@@ -180,10 +194,11 @@ def _repack_fixture(
     metadata_path.write_text(
         json.dumps(metadata, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
+        newline="\n",
     )
     _write_fixture_archive(payload, archive)
     digest = _sha256(archive)
-    sums.write_text(f"{digest}  {archive.name}\n", encoding="utf-8")
+    sums.write_text(f"{digest}  {archive.name}\n", encoding="utf-8", newline="\n")
     return archive, sums, digest
 
 
@@ -510,7 +525,7 @@ class InstallerTests(unittest.TestCase):
                 "verified": False,
                 "artifact": None,
                 "artifact_sha256": None,
-                "framework_version": "0.2.13",
+                "framework_version": "0.2.14",
                 "target": "local-development",
                 "source_commit": None,
             })
@@ -798,7 +813,7 @@ class InstallerTests(unittest.TestCase):
             )
             self.assertEqual(verified.returncode, 0, verified.stderr)
             self.assertEqual(
-                json.loads(verified.stdout)["cli_version"], "0.2.13"
+                json.loads(verified.stdout)["cli_version"], "0.2.14"
             )
 
             payload = root / "test-payload"
@@ -988,7 +1003,7 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual((prefix / "lib/vellum").resolve(), active_before)
             self.assertEqual(
                 [path.name for path in (prefix / "lib/vellum-installs").iterdir()],
-                [f"0.2.13-test-{digest}"],
+                [f"0.2.14-test-{digest}"],
             )
             self.assertEqual(
                 {
@@ -1028,7 +1043,7 @@ class InstallerTests(unittest.TestCase):
             )
             self.assertEqual(first.returncode, 0, first.stderr)
             active_before = (prefix / "lib/vellum").resolve()
-            self.assertEqual(active_before.name, f"0.2.13-test-{first_digest}")
+            self.assertEqual(active_before.name, f"0.2.14-test-{first_digest}")
 
             failed = _run_installer(
                 prefix,
@@ -1041,7 +1056,7 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual((prefix / "lib/vellum").resolve(), active_before)
             self.assertNotEqual(first_digest, second_digest)
             self.assertTrue(
-                (prefix / "lib/vellum-installs" / f"0.2.13-test-{second_digest}").is_dir()
+                (prefix / "lib/vellum-installs" / f"0.2.14-test-{second_digest}").is_dir()
             )
             version = subprocess.run(
                 [str(prefix / "bin/vellum"), "--version"],
@@ -1074,7 +1089,7 @@ class InstallerTests(unittest.TestCase):
             )
             self.assertEqual(first.returncode, 0, first.stderr)
             active_before = (prefix / "lib/vellum").resolve()
-            self.assertEqual(active_before.name, f"0.2.13-test-{first_digest}")
+            self.assertEqual(active_before.name, f"0.2.14-test-{first_digest}")
 
             interrupted = _run_installer(
                 prefix,
@@ -1090,7 +1105,7 @@ class InstallerTests(unittest.TestCase):
             staged_install = (
                 prefix
                 / "lib/vellum-installs"
-                / f"0.2.13-test-{second_digest}"
+                / f"0.2.14-test-{second_digest}"
             )
             self.assertTrue(staged_install.is_dir())
             self.assertFalse(
@@ -1198,7 +1213,7 @@ class InstallerTests(unittest.TestCase):
                     "--archive", str(archive),
                     "--checksums", str(sums),
                     "--prefix", str(prefix),
-                    "--expected-version", "0.2.13",
+                    "--expected-version", "0.2.14",
                     "--expected-target", "wrong-target",
                 ],
                 text=True,
@@ -1215,7 +1230,7 @@ class InstallerTests(unittest.TestCase):
             archive = root / "vellum-sdk-collision.tar.gz"
             metadata = json.dumps({
                 "schema": "vellum.sdk-artifact.v1",
-                "framework_version": "0.2.13",
+                "framework_version": "0.2.14",
                 "cli_api": 1,
                 "source_commit": "a" * 40,
                 "target": "test",

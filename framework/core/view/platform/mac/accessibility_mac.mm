@@ -166,17 +166,7 @@ static void collect_accessible(View& root, std::vector<View*>& out) {
     NSView* host = _hostView;
     if (!view || !host) return NSZeroRect;
 
-    // Compute root-relative position
-    float rx = 0, ry = 0;
-    auto* v = view;
-    while (v) {
-        rx += v->bounds().x;
-        ry += v->bounds().y;
-        v = v->parent();
-    }
-    auto b = view->bounds();
-
-    return vellum::view::accessibility_rect_to_screen(host, {rx, ry, b.width, b.height});
+    return vellum::view::accessibility_rect_to_screen(host, view->painted_bounds_in_root());
 }
 
 - (BOOL)isAccessibilityElement {

@@ -1412,7 +1412,7 @@ jobs:
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && failure() && steps.sdk-reproducible.outcome == 'failure'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: vellum-sdk-reproducibility-mismatch
+          name: vellum-sdk-reproducibility-mismatch-attempt-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/sdk-first/*.tar.gz
             ${{ runner.temp }}/sdk-first/*-provider.dSYM.zip
@@ -1575,6 +1575,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-gpu-input-key-${{ steps.input-key.outputs.key }}
+          overwrite: true  # A retry replaces the earlier attempt's.
           path: ${{ runner.temp }}/gpu-input-key/key.json
           if-no-files-found: ignore
           retention-days: 14
@@ -1776,7 +1777,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: vellum-flake-input
+          name: vellum-flake-input-attempt-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/flake/meta.json
             ${{ runner.temp }}/flake/ctest/
@@ -2145,6 +2146,33 @@ jobs:
               print(f"CDP {method}: n={len(values)} median={values[len(values) // 2]:.3f}s "
                     f"p99={p99:.3f}s max={values[-1]:.3f}s")
           PY
+
+      # Every other full build has V8 on. A pull request that leaves its Mac proof
+      # to the merge queue skips the cheap lane, the only lane that builds the
+      # tree on a Mac without V8, so the nightly run builds it, after
+      # every other proof step. A failure still keeps sterile-consumer from running.
+      - name: Build the tree without V8
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && github.event_name == 'schedule'
+        timeout-minutes: 30
+        run: |
+          cmake -S . -B build-no-v8 \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_C_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_CXX_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_OBJC_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_OBJCXX_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DVELLUM_BUILD_TESTS=ON \
+            -DVELLUM_REQUIRE_GPU=ON \
+            -DVELLUM_AUTHORING_TEST_BUNDLE="$VELLUM_AUTHORING_TEST_BUNDLE" \
+            -DVELLUM_PHASE3_TEST_BUNDLE="$VELLUM_PHASE3_TEST_BUNDLE" \
+            -DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE" \
+            -DVELLUM_ENABLE_MIRROR=ON \
+            -DVELLUM_MIRROR_DEPS_DIR="$VELLUM_MIRROR_DEPS_DIR" \
+            -DVELLUM_ENABLE_DRACO=ON \
+            -DVELLUM_VIEW_AUDIO_ARCHIVE="$VELLUM_VIEW_AUDIO_ARCHIVE" \
+            -DVELLUM_ENABLE_RMLUI=ON \
+            -DVELLUM_RMLUI_VELLUM_RENDERER=ON
+          cmake --build build-no-v8 --parallel "$VELLUM_BUILD_JOBS"
 
       # The receipt a later merge-queue run compares its own tree against.
       # Written only after every proof step above has passed.
@@ -2817,11 +2845,34 @@ jobs:
             --step "Build matching universal application payload" --output "$RUNNER_TEMP/universal-leg.sh"
           bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/universal-leg.sh"
 
+      - name: Build Intel and universal companion archives
+        env:
+          CCACHE_DISABLE: "1"
+        run: |
+          set -euo pipefail
+          for target in darwin-x64 darwin-universal; do
+            output="$RUNNER_TEMP"
+            if [ "$target" = darwin-universal ]; then
+              output="$RUNNER_TEMP/universal-companions"
+            fi
+            python3 -I scripts/build_release_companions.py \
+              --target "$target" --source-commit "$GITHUB_SHA" \
+              --renderer-archive "$VELLUM_SKIA_ARCHIVE" --output-dir "$output" --jobs 2
+          done
+
       - name: Retain the Intel SDK and sterile controls
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-gpu-macos-intel-evidence-attempt-${{ github.run_attempt }}
           path: |
+            ${{ runner.temp }}/universal-companions/
+            ${{ runner.temp }}/vellum-gpu-runtime-*-darwin-x64.tar.gz
+            ${{ runner.temp }}/vellum-rmlui-sdk-*-darwin-x64.tar.gz
+            ${{ runner.temp }}/gpu-runtime-verification.json
+            ${{ runner.temp }}/rmlui-sdk-verification.json
+            ${{ runner.temp }}/vellum-gpu-runtime.sha256
+            ${{ runner.temp }}/vellum-rmlui-sdk.sha256
+            ${{ runner.temp }}/companion-builder-paths.json
             ${{ runner.temp }}/universal-leg/
             ${{ runner.temp }}/vellum-sdk-*-darwin-x64.tar.gz
             ${{ runner.temp }}/vellum-sdk-*-darwin-x64-provider.dSYM.zip

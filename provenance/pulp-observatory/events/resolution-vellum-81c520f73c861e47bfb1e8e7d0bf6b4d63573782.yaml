@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-81c520f73c861e47bfb1e8e7d0bf6b4d63573782",
+  "kind": "resolution",
+  "created_at": "2026-12-27T05:38:18Z",
+  "resolves": "vellum-81c520f73c861e47bfb1e8e7d0bf6b4d63573782",
+  "disposition": "framework-only",
+  "rationale": "Vellum test only. It documents and tests which GOT slots of an ELF provider count as a duplicate. In Pulp aa630815630ca259b743651dacdc335f3d94a39a, git grep -w finds 0 files for elf_duplicate_got_binds, ElfTopologyProbe; the control begin_host_frame finds 13 files.",
+  "owner": "@linux-landing",
+  "linked_commits": [
+    "81c520f73c861e47bfb1e8e7d0bf6b4d63573782"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}

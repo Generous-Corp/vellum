@@ -77,6 +77,25 @@ class Fixture(unittest.TestCase):
 
 
 class Validate(Fixture):
+    def test_each_companion_target_validates_and_binds_its_own_record(self):
+        for target in release.COMPANION_TARGETS:
+            with self.subTest(target=target):
+                name = release.archive_name(VERSION, target)
+                (self.gpu / name).write_bytes(BYTES)
+                (self.gpu / release.CHECKSUM_NAME).write_text(f"{DIGEST}  {name}\n")
+                source = source_record(archive=name, target=target)
+                (self.gpu / release.SOURCE_RECORD).write_text(json.dumps(source))
+                record = self.run_validate(platform=target, verify=self.verify(archive=name, target=target))
+                record_path = self.root / "record.json"
+                record_path.write_text(json.dumps(record))
+                output = self.root / "checksum"
+                self.assertEqual(self.finalize(self.gpu, record_path, VERSION, COMMIT, output,
+                                              platform=target), DIGEST)
+                record["target"] = "wrong-target"
+                record_path.write_text(json.dumps(record))
+                with self.assertRaisesRegex(release.ReleaseError, "target differs"):
+                    self.finalize(self.gpu, record_path, VERSION, COMMIT, output, platform=target)
+
     def test_cli_writes_the_record_without_logging_it(self):
         record = self.run_validate()
         output = self.root / "trusted-verification.json"
