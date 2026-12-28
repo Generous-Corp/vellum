@@ -5,8 +5,12 @@
 # line; the linker takes a function from it only where one is needed and keeps it
 # inside that library. Red Hat's gcc-toolset does the same with its
 # libstdc++_nonshared.a. On x64 only: the ARM64 SDK is built on Ubuntu 24.04.
+#
+# The SDK ships the archive, and VellumConfig.cmake links it into every program
+# that uses Vellum, because GCC 13 puts the same names into that program.
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$" AND
    CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 13)
+    set(VELLUM_PACKAGE_LINUX_CXX_RUNTIME ON)
     set(VELLUM_LINUX_CXX_RUNTIME "${CMAKE_BINARY_DIR}/libvellum-linux-cxx-runtime.a")
     set(_vellum_try_compile_target_type "${CMAKE_TRY_COMPILE_TARGET_TYPE}")
     set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
@@ -16,7 +20,7 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x8
             "${CMAKE_CURRENT_LIST_DIR}/linux-cxx-runtime/ios_init.cpp"
             "${CMAKE_CURRENT_LIST_DIR}/linux-cxx-runtime/string_replace.cpp"
             "${CMAKE_CURRENT_LIST_DIR}/linux-cxx-runtime/to_chars_float128.cpp"
-        CMAKE_FLAGS "-DCMAKE_POSITION_INDEPENDENT_CODE=ON" "-DCMAKE_BUILD_TYPE=Release"
+        CMAKE_FLAGS "-DCMAKE_POSITION_INDEPENDENT_CODE=ON"
         COMPILE_DEFINITIONS -O2
         CXX_STANDARD 20
         CXX_EXTENSIONS ON
@@ -28,4 +32,30 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x8
             "Vellum: could not build the Linux C++ runtime archive:\n${_vellum_linux_cxx_runtime_log}")
     endif()
     string(APPEND CMAKE_CXX_STANDARD_LIBRARIES " \"${VELLUM_LINUX_CXX_RUNTIME}\"")
+    install(FILES "${VELLUM_LINUX_CXX_RUNTIME}" DESTINATION "${CMAKE_INSTALL_LIBDIR}")
 endif()
+
+# Reads every shared library of this build back. Call it once all of them exist.
+function(vellum_test_linux_cxx_runtime)
+    if(NOT VELLUM_PACKAGE_LINUX_CXX_RUNTIME)
+        return()
+    endif()
+    set(_source "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/..")
+    set(_files)
+    _vellum_shared_libraries(_libraries "${PROJECT_SOURCE_DIR}")
+    foreach(_library IN LISTS _libraries)
+        if(NOT _library MATCHES "-control$")
+            list(APPEND _files "$<TARGET_FILE:${_library}>")
+        endif()
+    endforeach()
+    add_test(NAME vellum.linux-cxx-floor
+        COMMAND "${Python3_EXECUTABLE}" -I "${_source}/tools/mirror/check_elf_cxx_floor.py" ${_files})
+    add_executable(vellum-linux-cxx-runtime-test "${_source}/cmake/linux-cxx-runtime/tests/runtime_test.cpp")
+    target_compile_features(vellum-linux-cxx-runtime-test PRIVATE cxx_std_20)
+    add_test(NAME vellum.linux-cxx-runtime COMMAND vellum-linux-cxx-runtime-test)
+    add_test(NAME vellum.linux-cxx-runtime-floor
+        COMMAND "${Python3_EXECUTABLE}" -I "${_source}/tools/mirror/check_elf_cxx_floor.py"
+            "$<TARGET_FILE:vellum-linux-cxx-runtime-test>")
+    add_subdirectory("${_source}/cmake/linux-cxx-runtime/tests"
+        "${CMAKE_BINARY_DIR}/linux-cxx-runtime-tests")
+endfunction()

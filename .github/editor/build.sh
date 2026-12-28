@@ -23,10 +23,7 @@ PY
 fi
 python3 tools/ci/install_linux_build_deps.py --profile native --extra-packages "xvfb mesa-vulkan-drivers libvulkan1 ninja-build libxtst-dev"
 ./setup.sh --ci --deps-only > ../setup.log 2>&1 || { tail -80 ../setup.log; exit 1; }
-extra=(); if [ "$hand" = new ]; then
-  shim=$RUNNER_TEMP/shim; mkdir "$shim"; src=$GITHUB_WORKSPACE/cmake/linux-cxx-runtime
-  for f in "$src"/*.cpp; do c++ -std=gnu++20 -O2 -fPIC -c "$f" -o "$shim/$(basename "$f" .cpp).o"; done
-  ar rcsD "$shim/libshim.a" "$shim"/*.o; nm -C "$shim/libshim.a"; extra=(-DCMAKE_CXX_STANDARD_LIBRARIES="$shim/libshim.a"); fi
+extra=() # the new SDK hands its own archive to Pulp
 cmake -S . -B build-x11 -G Ninja -DCMAKE_BUILD_TYPE=Release -DPULP_BUILD_TESTS=ON -DPULP_BUILD_EXAMPLES=ON "${extra[@]}" -DPULP_GPU_AUDIO_EXACT_PROVIDER_PROOF=OFF \
   -DPULP_ENABLE_PULP_VELLUM=ON -DPULP_ENABLE_PULP_VELLUM_AUDIO=ON -DPULP_ENABLE_PULP_VELLUM_SCRIPTED=ON -DPULP_ENABLE_PULP_VELLUM_GRAPH=ON \
   -DPULP_ENABLE_PULP_VELLUM_COMPONENTS=ON -DPULP_UI_FROM_VELLUM_IN_TREE=ON > ../configure.log 2>&1 || { grep -v "^--" ../configure.log | tail -60; exit 1; }

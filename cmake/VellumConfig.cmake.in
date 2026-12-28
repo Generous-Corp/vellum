@@ -179,6 +179,23 @@ if(@VELLUM_PACKAGE_HAS_MIRROR@)
     endif()
 endif()
 
+# GCC 13's headers name a few C++ library functions that Ubuntu 22.04's library
+# lacks, in this program as in Vellum's own libraries. The archive holds them.
+# Each is asked for by name, so its place on the link line does not matter.
+if(@VELLUM_PACKAGE_LINUX_CXX_RUNTIME@)
+    add_library(Vellum::LinuxCxxRuntime STATIC IMPORTED)
+    set_target_properties(Vellum::LinuxCxxRuntime PROPERTIES
+        IMPORTED_LOCATION "${PACKAGE_PREFIX_DIR}/@CMAKE_INSTALL_LIBDIR@/libvellum-linux-cxx-runtime.a"
+        INTERFACE_LINK_OPTIONS "LINKER:--undefined=_ZSt21ios_base_library_initv;LINKER:--undefined=_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE15_M_replace_coldEPcmPKcmm;LINKER:--undefined=_ZSt8to_charsPcS_DF128_")
+    foreach(_vellum_target IN ITEMS Vellum::Foundation Vellum::SkiaDawnProvider)
+        if(TARGET ${_vellum_target})
+            set_property(TARGET ${_vellum_target} APPEND PROPERTY
+                INTERFACE_LINK_LIBRARIES Vellum::LinuxCxxRuntime)
+        endif()
+    endforeach()
+    unset(_vellum_target)
+endif()
+
 # VELLUM_ENABLE_TRACING: ON when the foundation library carries the process's
 # one Perfetto runtime and exports it, with the Perfetto release it was built
 # from. A consumer that traces links that runtime rather than its own and
