@@ -15,6 +15,8 @@
 #include <vellum/render/skia_surface.hpp>
 #include "include/core/SkMilestone.h"
 
+#include "../host_test_faults.hpp"
+
 #include <X11/XKBlib.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
@@ -673,6 +675,10 @@ private:
         // Keep the resize and reattach recovery path enabled until a surface
         // is actually ready.
         gpu_given_up_ = true;
+        if (test_faults::gpu_start_fails(gpu_start_attempts_++)) {
+            release_gpu(GpuSurfaceState::unavailable);
+            return;
+        }
         if (create_surface()) {
             gpu_ready_ = true;
             gpu_given_up_ = false;
@@ -719,11 +725,23 @@ private:
     bool release_gpu(GpuSurfaceState next) {
         const auto alive = pointer_.alive_token();
         gpu_ready_ = false;
+        gpu_release_in_progress_ = true;
         publish_gpu_surface(nullptr, next);
         if (!*alive) return false;
         gpu_device_ = {};
         skia_.reset();
         gpu_.reset();
+        gpu_release_in_progress_ = false;
+        if (std::exchange(gpu_recovery_requested_, false) && !gpu_recovery_dispatching_ &&
+            gpu_given_up_) {
+            gpu_recovery_dispatching_ = true;
+            const bool still_open = try_given_up_gpu_again();
+            if (!still_open) return false;
+            gpu_recovery_dispatching_ = false;
+            // A failed deferred retry remains eligible for a later resize or
+            // attach, but must not recursively retry from this notification.
+            gpu_recovery_requested_ = false;
+        }
         return true;
     }
 
@@ -746,6 +764,10 @@ private:
 
     // Returns whether the editor is still open.
     bool try_given_up_gpu_again() {
+        if (gpu_release_in_progress_) {
+            if (gpu_given_up_) gpu_recovery_requested_ = true;
+            return true;
+        }
         if (!gpu_given_up_) return true;
         const auto alive = pointer_.alive_token();
         gpu_given_up_ = false;
@@ -758,7 +780,7 @@ private:
     }
 
     void resize_surfaces() {
-        if (!gpu_) return;
+        if (gpu_release_in_progress_ || !gpu_) return;
         gpu_->resize(static_cast<uint32_t>(size_.width * scale_factor_),
                      static_cast<uint32_t>(size_.height * scale_factor_));
         if (skia_) skia_->resize(size_.width, size_.height, scale_factor_);
@@ -790,6 +812,9 @@ private:
     bool ticked_ = false;  // advance_frame() runs since the attach
     bool attached_ = false;
     bool gpu_ready_ = false;
+    bool gpu_release_in_progress_ = false;
+    bool gpu_recovery_requested_ = false;
+    bool gpu_recovery_dispatching_ = false;
     float scale_factor_ = 1.0f;
     float design_width_ = 0.0f;
     float design_height_ = 0.0f;
@@ -799,6 +824,7 @@ private:
     std::unique_ptr<render::SkiaSurface> skia_;
     render::GpuDevice gpu_device_;  // gpu_'s, to ask whether it was lost
     bool gpu_given_up_ = false;
+    unsigned long gpu_start_attempts_ = 0;
     render::GpuLossRecovery gpu_loss_;
 };
 

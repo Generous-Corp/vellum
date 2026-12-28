@@ -288,6 +288,69 @@ FRAMEWORK_TEST(x11_pixels_failed_frames_do_not_reset_gpu_loss_limit) {
     CHECK(!editor.host->is_gpu_backed());
 }
 
+FRAMEWORK_TEST(x11_pixels_resize_during_failed_gpu_replacement_is_deferred) {
+    Editor editor(shared_display);
+    bool resized = false;
+    const auto subscription = editor.host->observe_gpu_surface(
+        [&](const PluginViewHost::GpuSurfaceStatus& status) {
+            if (status.state == State::unavailable && !resized) {
+                resized = true;
+                editor.host->set_size(420, 320);
+            }
+        });
+    // The first replacement fails, then the resize requested by the observer
+    // must retry after the failed release has finished.
+    setenv("VELLUM_TEST_GPU_STARTS_FAIL", "2", 1);
+    lose_gpu(*editor.host);
+    CHECK(editor.host->present_first_frame());
+    unsetenv("VELLUM_TEST_GPU_STARTS_FAIL");
+    CHECK(resized);
+    CHECK(editor.host->is_gpu_backed());
+    CHECK(editor.host->gpu_surface() != nullptr);
+    CHECK(editor.host->present_first_frame());
+}
+
+FRAMEWORK_TEST(x11_pixels_resize_during_restart_limit_is_deferred) {
+    Editor editor(shared_display);
+    bool resized = false;
+    const auto subscription = editor.host->observe_gpu_surface(
+        [&](const PluginViewHost::GpuSurfaceStatus& status) {
+            if (status.state == State::unavailable && !resized) {
+                resized = true;
+                editor.host->set_size(420, 320);
+            }
+        });
+    for (int loss = 0; loss < 4; ++loss) {
+        lose_gpu(*editor.host);
+        CHECK(editor.host->present_first_frame());
+    }
+    CHECK(resized);
+    CHECK(editor.host->is_gpu_backed());
+    CHECK(editor.host->gpu_surface() != nullptr);
+    CHECK(editor.host->present_first_frame());
+}
+
+FRAMEWORK_TEST(x11_pixels_deferred_gpu_recovery_observer_may_close_editor) {
+    Editor editor(shared_display);
+    bool requested = false;
+    const auto subscription = editor.host->observe_gpu_surface(
+        [&](const PluginViewHost::GpuSurfaceStatus& status) {
+            if (status.state == State::unavailable && !requested) {
+                requested = true;
+                editor.host->set_size(420, 320);
+            } else if (status.state == State::ready && requested) {
+                editor.host.reset();
+            }
+        });
+    for (int loss = 0; loss < 4; ++loss) {
+        lose_gpu(*editor.host);
+        editor.host->present_first_frame();
+        if (editor.host == nullptr) break;
+    }
+    CHECK(requested);
+    CHECK(editor.host == nullptr);
+}
+
 FRAMEWORK_TEST(x11_pixels_a_gpu_lost_again_and_again_is_given_up_until_a_resize) {
     Editor editor(shared_display);
     int made = 0;
