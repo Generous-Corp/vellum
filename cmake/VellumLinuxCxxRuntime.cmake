@@ -6,6 +6,10 @@
 # inside that library. Red Hat's gcc-toolset does the same with its
 # libstdc++_nonshared.a. On x64 only: the ARM64 SDK is built on Ubuntu 24.04.
 #
+# The archive is Vellum's own code under Vellum's licence. What GCC's headers add
+# to it is covered by the GCC Runtime Library Exception 3.1, as in every Vellum
+# library, so it needs no notice of its own.
+#
 # The SDK ships the archive, and VellumConfig.cmake links it into every program
 # that uses Vellum, because GCC 13 puts the same names into that program.
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$" AND
@@ -52,10 +56,13 @@ function(vellum_test_linux_cxx_runtime)
         COMMAND "${Python3_EXECUTABLE}" -I "${_source}/tools/mirror/check_elf_cxx_floor.py" ${_files})
     add_executable(vellum-linux-cxx-runtime-test "${_source}/cmake/linux-cxx-runtime/tests/runtime_test.cpp")
     target_compile_features(vellum-linux-cxx-runtime-test PRIVATE cxx_std_20)
+    add_library(vellum-linux-cxx-runtime-throws SHARED
+        "${_source}/cmake/linux-cxx-runtime/tests/throwing_library.cpp")
+    target_link_libraries(vellum-linux-cxx-runtime-test PRIVATE vellum-linux-cxx-runtime-throws)
     add_test(NAME vellum.linux-cxx-runtime COMMAND vellum-linux-cxx-runtime-test)
     add_test(NAME vellum.linux-cxx-runtime-floor
         COMMAND "${Python3_EXECUTABLE}" -I "${_source}/tools/mirror/check_elf_cxx_floor.py"
-            "$<TARGET_FILE:vellum-linux-cxx-runtime-test>")
+            "$<TARGET_FILE:vellum-linux-cxx-runtime-test>" "$<TARGET_FILE:vellum-linux-cxx-runtime-throws>")
     add_subdirectory("${_source}/cmake/linux-cxx-runtime/tests"
         "${CMAKE_BINARY_DIR}/linux-cxx-runtime-tests")
 endfunction()

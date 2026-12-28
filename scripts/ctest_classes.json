@@ -215,6 +215,7 @@
       "vellum.legacy-config-caller",
       "vellum.limits-drift",
       "vellum.limits-production-drift",
+      "vellum.linux-cxx-export-control",
       "vellum.linux-cxx-floor",
       "vellum.linux-cxx-floor-control",
       "vellum.linux-cxx-runtime",
