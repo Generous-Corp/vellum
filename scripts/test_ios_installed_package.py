@@ -43,19 +43,30 @@ class RuntimeRunnerTests(unittest.TestCase):
                 self.assertEqual(self.runtime.unfinished(output, 0), "the test suite did not finish")
 
     def test_the_broken_app_must_fail_at_its_wrong_corner(self):
+        # As XCTest printed it in a run on an iPhone simulator.
+        end = ("Test Suite 'All tests' failed at 2026-12-28 03:42:56.456.\r\n"
+               "\t Executed 1 test, with 1 failure (0 unexpected) in 16.373 (16.379) seconds\r\n")
+
         def output(result, corner="0,255,255", name="testWindowDrawsAndAnimates"):
-            return (f"ui_tests.m:1: error: -[RuntimeTests {name}] : failed - window-portrait: "
-                    f"corner 0 of 1206x2622 is {corner}\r\n"
-                    f"Test Case '-[RuntimeTests {name}]' {result} (11.0 seconds).\r\n")
-        self.assertIsNone(self.runtime.accepted_broken_app(output("failed")))
-        for text in ("", output("passed"), output("skipped"), output("failed", name="testRotation"),
-                     output("failed") + output("passed", name="testRotation")):
+            return (f"ui_tests.m:115: error: -[RuntimeTests {name}] : ((fault) == nil) failed: "
+                    f"\"corner 0 of 1206x2622 is {corner}\" - window-portrait: corner 0 of 1206x2622 is {corner}\r\n"
+                    f"Test Case '-[RuntimeTests {name}]' {result} (16.373 seconds).\r\n")
+        judge = self.runtime.accepted_broken_app
+        self.assertIsNone(judge(output("failed") + end, 0))
+        self.assertIn("status 1", judge(output("failed") + end, 1))
+        for text in ("", output("passed") + end, output("skipped") + end, output("failed", name="testRotation") + end,
+                     output("failed") + output("passed", name="testRotation") + end):
             with self.subTest(text=text):
-                self.assertIn("not one failure", self.runtime.accepted_broken_app(text))
+                self.assertIn("not one failure", judge(text, 0))
         for text in (output("failed", "0,0,0"), output("failed", "255,0,0"),
                      output("failed").replace("corner 0", "corner 1")):
             with self.subTest(text=text):
-                self.assertIn("another reason", self.runtime.accepted_broken_app(text))
+                self.assertIn("another reason", judge(text + end, 0))
+        # A runner that crashed after the failure was reported.
+        for tail in ("", end.replace("All tests", "RuntimeTests"), end.replace("(0 unexpected)", "(1 unexpected)"),
+                     end.replace("failed at", "passed at")):
+            with self.subTest(tail=tail):
+                self.assertIn("did not finish", judge(output("failed") + tail, 0))
 
     def test_every_ui_test_is_expected(self):
         source = (self.runtime.SOURCES / "ui_tests.m").read_text()

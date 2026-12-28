@@ -60,15 +60,21 @@ def unfinished(output: str, status: int) -> str | None:
     return None
 
 
-def accepted_broken_app(output: str) -> str | None:
+def accepted_broken_app(output: str, status: int) -> str | None:
     """Why the run with a wrong corner colour is not the expected failure, or None. A runner that
-    never started, or a test that failed for another reason, does not show that the check works."""
+    never started or crashed, or a test that failed for another reason, does not show that the check works.
+    The runner ends with status 0 when a test fails and the suite finishes."""
+    if status:
+        return f"with a wrong corner colour the test runner ended with status {status}"
     results = re.findall(r"Test Case '-\[RuntimeTests (\w+)\]' (passed|failed|skipped)", output)
     if results != [("testWindowDrawsAndAnimates", "failed")]:
         return f"with a wrong corner colour the tests reported {results}, not one failure"
     corner = re.search(r"window-portrait: corner 0 of \d+x\d+ is (\d+),(\d+),(\d+)", output)
     if not corner or not (int(corner[1]) <= 8 and int(corner[2]) >= 247 and int(corner[3]) >= 247):
         return "with a wrong corner colour the test failed for another reason"
+    if not re.search(r"^Test Suite 'All tests' failed at .*\s+Executed 1 test, with 1 failure \(0 unexpected\)",
+                     output, re.MULTILINE):
+        return "with a wrong corner colour the test suite did not finish"
     return None
 
 
@@ -82,7 +88,7 @@ def build(prefix: Path, work: Path) -> Path:
     return directory / "Release-iphonesimulator"
 
 
-def drive(device: str, products: Path, evidence: Path) -> tuple[str, int, str]:
+def drive(device: str, products: Path, evidence: Path) -> tuple[str, int, str, int]:
     run(["xcrun", "simctl", "boot", device])
     run(["xcrun", "simctl", "bootstatus", device, "-b"], timeout=TIMEOUT)
     for app in ("vellum-runtime-app.app", "vellum-runtime-tests-Runner.app"):
@@ -105,10 +111,10 @@ def drive(device: str, products: Path, evidence: Path) -> tuple[str, int, str]:
                 shutil.copyfile(path, evidence / path.name)
     control = evidence / "broken-app.log"
     with control.open("w") as output:
-        subprocess.run(["xcrun", "simctl", "launch", "--console-pty", device, RUNNER], stdout=output,
-                       stderr=subprocess.STDOUT, env=dict(environment, SIMCTL_CHILD_RUNTIME_BREAK_APP="1"),
-                       timeout=TIMEOUT, check=False)
-    return log.read_text(errors="replace"), status, control.read_text(errors="replace")
+        broken_status = subprocess.run(["xcrun", "simctl", "launch", "--console-pty", device, RUNNER], stdout=output,
+                                       stderr=subprocess.STDOUT, timeout=TIMEOUT, check=False,
+                                       env=dict(environment, SIMCTL_CHILD_RUNTIME_BREAK_APP="1")).returncode
+    return log.read_text(errors="replace"), status, control.read_text(errors="replace"), broken_status
 
 
 def main() -> None:
@@ -132,7 +138,7 @@ def main() -> None:
         device = run(["xcrun", "simctl", "create", f"vellum-runtime-{os.getpid()}-{model}",
                       DEVICE_TYPE + model, runtime]).split()[-1]
         try:
-            output, status, broken = drive(device, products, evidence)
+            output, status, broken, broken_status = drive(device, products, evidence)
         finally:
             subprocess.run(["xcrun", "simctl", "shutdown", device], capture_output=True, check=False)
             subprocess.run(["xcrun", "simctl", "delete", device], capture_output=True, check=False)
@@ -140,7 +146,7 @@ def main() -> None:
         print(f"{model}: {len(expected) - len(missing)} of {len(expected)} tests passed, evidence in {evidence}")
         if problem := unfinished(output, status):
             missing.append(problem)
-        if problem := accepted_broken_app(broken):
+        if problem := accepted_broken_app(broken, broken_status):
             missing.append(problem)
         else:
             print(f"{model}: testWindowDrawsAndAnimates failed as it must when the app draws a wrong corner")
