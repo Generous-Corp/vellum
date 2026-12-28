@@ -120,6 +120,14 @@ LINUX_LIMITS = (
     "The SDK contains no color emoji font. Emoji are drawn with a font installed on the system, Noto Color Emoji first. "
     "Without a font that has them, they are missing. On Ubuntu, install `fonts-noto-color-emoji`.",
 )
+# Limits of one release's Linux SDK. A retry must render v0.2.14's published page
+# without a change, so its page does not name this one.
+LINUX_RELEASE_LIMITS = {
+    "v0.2.15": (
+        "A plug-in editor made with `PluginViewHost` takes mouse and wheel input, but you cannot type into its text "
+        "fields. Nothing in it moves by itself, and the mouse cursor does not change shape.",
+    ),
+}
 _WINDOWS_LIMITS = (
     "A plug-in editor made with `PluginViewHost` takes mouse, wheel and keyboard input and runs animations, but no "
     "dropped files. Text from an input method appears once it is committed, without a preview. Frames come from a "
@@ -341,7 +349,7 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
         ("macOS", "Fixed on macOS:", MACOS_CHANGES.get(tag, ())),
         ("macOS", "Known limits on macOS:", MACOS_LIMITS.get(tag, ())),
         # These limits apply from the first published Linux SDK onward.
-        ("Linux", "Known limits on Linux:", linux_limits if contents_required else ()),
+        ("Linux", "Known limits on Linux:", (*LINUX_RELEASE_LIMITS.get(tag, ()), *linux_limits) if contents_required else ()),
     )
     for platform, heading, items in platform_notes:
         if platform in sdk_platforms and items:

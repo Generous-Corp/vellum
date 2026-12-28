@@ -637,6 +637,7 @@ class ReleaseNotesTest(unittest.TestCase):
             with self.subTest(version=version):
                 notes = self.render_fixture(f"v{version}", {f"vellum-sdk-{version}-linux-arm64.tar.gz"})
                 self.assertEqual(notes.count("Known limits on Linux:"), 1)
+                self.assertEqual("you cannot type into its text fields" in notes, version == "0.2.15")
                 self.assertIn("display scale 1", notes)
                 self.assertIn("libdbus-1.so.3", notes)
                 self.assertIn("contains no color emoji font", notes)
