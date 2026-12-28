@@ -31,7 +31,7 @@ cmake --build build-x11 --target pulp-test-editor-formats-x11 OpenProbe_CLAP Ope
 bin=$(find build-x11 -name pulp-test-editor-formats-x11 -type f); test -x "$bin"; ldd "$bin" | grep -iE "vellum|stdc|not found"
 clap=$(find build-x11 -name 'OpenProbe*.clap' | head -1); [ -f "$clap" ] || clap=$(find "$clap" -type f -name 'OpenProbe*' | head -1)
 vst3=$(find build-x11 -path '*vst3*' -name 'OpenProbe.so' -type f | head -1); test -f "$clap"; test -f "$vst3"
-v3=$(find -L external/vst3sdk -maxdepth 0); g++ -std=c++20 -O1 -DRELEASE=1 -static-libstdc++ -static-libgcc "$here/open_plugin.cpp" "$v3/pluginterfaces/base/funknown.cpp" \
+v3=$(find -L external/vst3sdk -maxdepth 0); g++ -std=c++20 -O1 -DRELEASE=1 -static-libstdc++ -static-libgcc "$here/open_plugin.cpp" "$v3/pluginterfaces/base/funknown.cpp" "$v3/pluginterfaces/base/coreiids.cpp" \
   -I"$v3" -I"$(dirname "$(dirname "$(find build-x11 "${FETCHCONTENT_BASE_DIR:-build-x11}" "$HOME/.cache" -path '*clap/clap.h' 2>/dev/null | head -1)")")" -o "$RUNNER_TEMP/open-plugin" -lX11 -ldl
 if [ "$hand" = new ]; then t=$GITHUB_WORKSPACE/cmake/linux-cxx-runtime/tests; l=$(find "$RUNNER_TEMP/vsdk" -name libvellum-linux-cxx-runtime.a | head -1); test -f "$l"; nm "$l" | grep -E ' [TtWw] '
   g++ -std=c++20 -fPIC -shared "$t/throwing_library.cpp" "$l" -o "$RUNNER_TEMP/vsdk/libthrows.so"
