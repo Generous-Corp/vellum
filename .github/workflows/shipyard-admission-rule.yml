@@ -1,0 +1,58 @@
+# Runs Shipyard's own tests of `[auto_merge] must_not_be_red` at the exact
+# commit named below, when a pull request changes that setting or its test.
+# Vellum only sets the values; the code that acts on them is Shipyard's.
+#
+# Advisory: not a required check, and pull requests only.
+name: Shipyard admission rule
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.shipyard/config.toml'
+      - 'scripts/test_ci_runner_policy.py'
+      - '.github/workflows/shipyard-admission-rule.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shipyard-admission-rule-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Shipyard v0.552.0, the version the merge steward runs.
+  SHIPYARD_REVISION: 5dd6d6d401e58940077e96ba8cb2ac0c3aa2a0ca
+
+jobs:
+  shipyard-admission-rule:
+    name: shipyard-admission-rule
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out Shipyard at the exact revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: danielraffel/Shipyard
+          ref: ${{ env.SHIPYARD_REVISION }}
+          persist-credentials: false
+
+      - name: Run the tests of must_not_be_red
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SHIPYARD_REVISION"
+          cargo test --locked --lib must_not_be_red | tee "$RUNNER_TEMP/tests.log"
+          # A filter that matches nothing passes too, so name the tests that decide.
+          for name in \
+            a_red_named_check_goes_to_the_repair_lane_with_its_name_and_link \
+            a_check_that_turned_red_after_the_observation_is_caught_on_the_final_read \
+            an_absent_green_or_skipped_named_check_has_no_effect \
+            a_list_that_does_not_parse_admits_nothing \
+            a_base_config_the_pass_could_not_read_is_read_again_before_an_enqueue \
+            an_unfinished_named_check_waits_then_is_enqueued_and_named \
+            a_failure_stands_until_a_rerun_has_passed_however_long_that_is_pending; do
+            grep -q "must_not_be_red::$name \.\.\. ok$" "$RUNNER_TEMP/tests.log" ||
+              { echo "::error::$name did not run or did not pass"; exit 1; }
+          done
+          echo "Shipyard $SHIPYARD_REVISION: $(grep '^test result:' "$RUNNER_TEMP/tests.log")" >> "$GITHUB_STEP_SUMMARY"

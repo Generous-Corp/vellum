@@ -67,6 +67,7 @@ EXPECTED_RUNNERS = {
         '["macos-15"]',
     ),
     "review-verdict-trigger.yml": ("__hosted__", "ubuntu-24.04"),
+    "shipyard-admission-rule.yml": ("__hosted__", "ubuntu-24.04"),
     "release-cadence-check.yml": ("__hosted__", "ubuntu-latest"),
     "release-path-review.yml": ("__hosted__", "ubuntu-24.04"),
     "release-path-review-trigger.yml": ("__hosted__", "ubuntu-24.04"),
@@ -1905,6 +1906,153 @@ def python_reach(entries: list[str]) -> set[str]:
                     todo.append(candidate.relative_to(ROOT).as_posix())
                     break
     return found
+
+
+# The check names of [auto_merge] must_not_be_red, each with the workflow and job that report it.
+# A check whose failure may not block a macOS landing does not belong here.
+MUST_NOT_BE_RED = {
+    "web-view-library": ("web-view-linux.yml", "web-view-library"),
+    "ios-simulator": ("ios.yml", "ios-simulator"),
+}
+
+
+def trigger_names(on: object) -> set[str] | None:
+    """The exact event names of an `on` value: one name, a list of names or a
+    mapping by name. None for any other shape."""
+    names = [on] if isinstance(on, str) else on
+    if not isinstance(names, (list, dict)) or not names or not all(isinstance(name, str) for name in names):
+        return None
+    return set(names)
+
+
+def must_not_be_red_problems(files: dict[str, str], *, allow_pyyaml: bool = True) -> list[str]:
+    """Why a name in MUST_NOT_BE_RED is not the check of exactly its one pull request job."""
+    problems = []
+    found = set()
+    for file, text in sorted(files.items()):
+        try:
+            doc = load_workflow_strict(text, allow_pyyaml=allow_pyyaml)
+        except (ParserUnavailable, ValueError) as error:
+            problems.append(f"{file}: cannot verify the workflow ({error})")
+            continue
+        for key, job in doc["jobs"].items():
+            name = str(job.get("name", key))
+            # An expression in a name can become any text.
+            pattern = ".*".join(map(re.escape, re.split(r"\$\{\{.*?\}\}", name)))
+            for check, home in MUST_NOT_BE_RED.items():
+                if (file, key) != home:
+                    if re.fullmatch(pattern, check):
+                        problems.append(f"{file}: job {key} can also report {check}")
+                    continue
+                found.add(check)
+                if name != check:
+                    problems.append(f"{file}: job {key} reports {name}, not {check}")
+                # A matrix changes the name GitHub reports, and a called workflow adds its own.
+                problems += [f"{file}: job {key} has {field}" for field in ("strategy", "uses") if field in job]
+                events = trigger_names(doc.get("on", doc.get("true")))
+                if events is None:
+                    problems.append(f"{file}: triggers are unreadable")
+                elif "pull_request" not in events:
+                    problems.append(f"{file}: does not run on pull requests")
+    return problems + [f"no job reports {check}" for check in MUST_NOT_BE_RED if check not in found]
+
+
+def must_not_be_red_setting_problems(settings: dict) -> list[str]:
+    """Why `[auto_merge]` does not hold exactly these names with a short wait. Neither key is fine."""
+    listed, wait = settings.get("must_not_be_red"), settings.get("must_not_be_red_wait_minutes")
+    if "must_not_be_red" not in settings and "must_not_be_red_wait_minutes" not in settings:
+        return []
+    problems = [] if listed == list(MUST_NOT_BE_RED) else [f"must_not_be_red is {listed!r}"]
+    if type(wait) is not int or not 1 <= wait <= 30:
+        problems.append(f"must_not_be_red_wait_minutes is {wait!r}")
+    return problems
+
+
+class MustNotBeRedTests(unittest.TestCase):
+    """The names and the form of [auto_merge] must_not_be_red in .shipyard/config.toml."""
+
+    def test_the_setting_lists_these_names_and_a_short_wait(self) -> None:
+        import tomllib
+        with open(ROOT / ".shipyard/config.toml", "rb") as handle:
+            settings = tomllib.load(handle)["auto_merge"]
+        self.assertEqual(must_not_be_red_setting_problems(settings), [])
+
+    def test_a_setting_in_another_form_is_refused(self) -> None:
+        names = list(MUST_NOT_BE_RED)
+        for wait in (1, 20, 30):
+            self.assertEqual(must_not_be_red_setting_problems({"must_not_be_red": names, "must_not_be_red_wait_minutes": wait}), [])
+        for listed, wait in (
+            (names[0], 20), (names[:1], 20), ([*names, "web-linux"], 20), ([], 20), (None, 20),
+            (names, None), (names, 0), (names, 31), (names, "20"), (names, True), (names, 20.0),
+        ):
+            settings = {"must_not_be_red": listed, "must_not_be_red_wait_minutes": wait}
+            with self.subTest(settings):
+                self.assertEqual(len(must_not_be_red_setting_problems(
+                    {key: value for key, value in settings.items() if value is not None})), 1)
+
+    def test_shipyards_rule_is_tested_at_one_exact_commit(self) -> None:
+        workflow = load_workflow_strict((WORKFLOWS / "shipyard-admission-rule.yml").read_text(encoding="utf-8"))
+        self.assertRegex(workflow["env"]["SHIPYARD_REVISION"], r"\A[0-9a-f]{40}\Z")
+        self.assertIn(".shipyard/config.toml", workflow["on" if "on" in workflow else "true"]["pull_request"]["paths"])
+        job = workflow["jobs"]["shipyard-admission-rule"]
+        checkout = job["steps"][0]["with"]
+        self.assertEqual((checkout["repository"], checkout["ref"]),
+                         ("danielraffel/Shipyard", "${{ env.SHIPYARD_REVISION }}"))
+        # A failure must not be passed over.
+        self.assertFalse([step for step in [job, *job["steps"]] if "continue-on-error" in step or "if" in step])
+
+    def test_each_name_is_the_check_of_its_one_job(self) -> None:
+        self.assertEqual(must_not_be_red_problems(workflow_texts()), [])
+
+    @unittest.skipUnless(shutil.which("ruby"), "ruby is not installed")
+    def test_each_name_is_checked_without_pyyaml_too(self) -> None:
+        self.assertEqual(must_not_be_red_problems(workflow_texts(), allow_pyyaml=False), [])
+
+    def test_every_trigger_form_is_read_as_exact_event_names(self) -> None:
+        files = workflow_texts()
+        for on, problem in (
+            ("pull_request", None),
+            ("[push, pull_request]", None),
+            ("{pull_request: {branches: [main]}, push: null}", None),
+            ("pull_request_target", "does not run on pull requests"),
+            ("[pull_request_target, push]", "does not run on pull requests"),
+            ("{pull_request_target: null}", "does not run on pull requests"),
+            ("null", "triggers are unreadable"),
+            ("7", "triggers are unreadable"),
+            ("[]", "triggers are unreadable"),
+            ("[{pull_request: null}]", "triggers are unreadable"),
+        ):
+            job = f"on: {on}\njobs:\n  ios-simulator:\n    runs-on: macos-15\n"
+            for allow_pyyaml in (True, False) if shutil.which("ruby") else (True,):
+                with self.subTest(on, allow_pyyaml=allow_pyyaml):
+                    self.assertEqual(
+                        must_not_be_red_problems({"ios.yml": job, "web-view-linux.yml": files["web-view-linux.yml"]},
+                                                 allow_pyyaml=allow_pyyaml),
+                        [f"ios.yml: {problem}"] if problem else [])
+
+    def test_a_name_that_no_longer_means_its_job_is_refused(self) -> None:
+        files = workflow_texts()
+        ios = files["ios.yml"]
+        job = "    name: ios-simulator\n"
+        self.assertEqual(ios.count(job), 1)
+
+        def other(name: str) -> str:
+            return f"on: push\njobs:\n  other:\n    name: {name}\n    runs-on: ubuntu-24.04\n"
+
+        for label, change, problem in (
+            ("renamed", {"ios.yml": ios.replace(job, "    name: ios-sim\n")}, "ios.yml: job ios-simulator reports ios-sim, not"),
+            ("same name in a .yaml file", {"copy.yaml": other("ios-simulator")}, "copy.yaml: job other can also report ios-simulator"),
+            ("same name from an expression", {"copy.yml": other("ios-${{ matrix.kind }}")}, "copy.yml: job other can also report"),
+            ("matrix", {"ios.yml": ios.replace(job, job + "    strategy: {matrix: {os: [a, b]}}\n")}, "ios.yml: job ios-simulator has strategy"),
+            ("not on pull requests", {"ios.yml": ios.replace("  pull_request:\n", "  pull_request_target:\n")}, "ios.yml: does not run on"),
+            ("unreadable", {"copy.yml": other("&a x")}, "copy.yml: cannot verify the workflow"),
+        ):
+            with self.subTest(label):
+                problems = must_not_be_red_problems({**files, **change})
+                self.assertEqual(len(problems), 1, problems)
+                self.assertTrue(problems[0].startswith(problem), problems)
+        del files["ios.yml"]
+        self.assertEqual(must_not_be_red_problems(files), ["no job reports ios-simulator"])
 
 
 class ReviewGeneratedPathsTests(unittest.TestCase):
