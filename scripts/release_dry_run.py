@@ -28,7 +28,9 @@ is the one the next release of that version would carry. The release identity
             release-path file (RELEASE_PATHS), so the dry run tags a commit
             that contains the change; and never while a release tag's GPU
             proof or provenance run, or any SDK finalizer run, is waiting,
-            queued or in progress. A push whose commit release-tag.yml would
+            queued or in progress. A scheduled or manual one also stays away
+            while a push run of release-tag.yml is unfinished: that run may be
+            waiting for its own dry run, and both need the same Macs. A push whose commit release-tag.yml would
             tag starts one, because require_green holds that tag for it, unless
             a dry run of equivalent source is already green.
 
@@ -160,6 +162,7 @@ ACTIVE = ("queued", "in_progress", "waiting", "pending", "requested")
 # mean a real release may be in flight; a dry run then waits for next time.
 RELEASE_PIPELINE = ("Locked macOS GPU proof", "Provenance and forbidden dependencies")
 FINALIZER = "Finalize immutable SDK release"
+TAG_WORKFLOW = "Sign the release tag"
 ZERO = "0" * 40
 # The files the observatory health report is built from.
 OBSERVATORY_INPUTS = (
@@ -257,6 +260,13 @@ def busy(runs: object) -> list[str]:
     return found
 
 
+def tag_runs(runs: list) -> list[str]:
+    """Unfinished push runs of release-tag.yml, from the pages `busy` has checked."""
+    return [f"{TAG_WORKFLOW} (run {row.get('id')})" for page in runs if isinstance(page, dict)
+            for row in page.get("workflow_runs", []) if isinstance(row, dict)
+            and row.get("name") == TAG_WORKFLOW and row.get("event") == "push" and row.get("status") != "completed"]
+
+
 def waiting_release(root: Path, commit: str) -> str | None:
     """The tag release-tag.yml's select step would give `commit`, or None."""
     version = val.project_version(rr.git(root, "show", f"{commit}:{rr.CMAKELISTS}"))
@@ -280,6 +290,8 @@ def gate(root: Path, event: str, before: str, after: str, runs: object,
     if in_flight:
         return False, "a release run may be in flight: " + "; ".join(in_flight)
     if event in ("schedule", "workflow_dispatch"):
+        if waiting := tag_runs(runs):
+            return False, "a push run may be waiting for its own dry run: " + "; ".join(waiting)
         return True, f"{event} runs a dry run"
     if event != "push":
         return False, f"{event} never runs a dry run"
@@ -344,9 +356,9 @@ def gh_rows(path: str, key: str, timeout: float = READ_SECONDS) -> list[dict]:
     return [row for page in json.loads(done.stdout) for row in page[key]]
 
 
-def newest_dry_run(commits: list[str], version: str, required: dict[str, tuple[str, ...]],
-                   read: Callable[[str, str], list[dict]]) -> tuple[str, list[dict]]:
-    """The newest dry-run tag of `version` on any of `commits`, and its workflow runs."""
+def dry_runs(commits: list[str], version: str, required: dict[str, tuple[str, ...]],
+                   read: Callable[[str, str], list[dict]]) -> list[tuple[str, list[dict]]]:
+    """The dry-run tags of `version` on any of `commits`, newest first, each with its workflow runs."""
     found: dict[tuple[int, int], tuple[str, list[dict]]] = {}
     for commit in commits:
         for run in read(f"runs?head_sha={commit}&event=push&per_page=100", "workflow_runs"):
@@ -356,7 +368,13 @@ def newest_dry_run(commits: list[str], version: str, required: dict[str, tuple[s
                     and run["path"] in required):
                 number, attempt = tag.rsplit("/", 1)[1].split("-")
                 found.setdefault((int(number), int(attempt)), (tag, []))[1].append(run)
-    return found[max(found)] if found else ("", [])
+    return [found[number] for number in sorted(found, reverse=True)]
+
+
+def newest_dry_run(commits: list[str], version: str, required: dict[str, tuple[str, ...]],
+                   read: Callable[[str, str], list[dict]]) -> tuple[str, list[dict]]:
+    """The newest of `dry_runs`, or no tag and no runs."""
+    return next(iter(dry_runs(commits, version, required, read)), ("", []))
 
 
 def attempt_jobs(run: dict, read: Callable[[str, str], list[dict]]) -> list[dict]:
@@ -444,10 +462,10 @@ def stale_validations(desktop: dict | None, finalizer: dict, rows: list[dict], r
 
 def judge(tag: str, runs: list[dict], required: dict[str, tuple[str, ...]],
           read: Callable[[str, str], list[dict]]) -> tuple[str, str]:
-    """`passed`, `failed` or `pending` for one dry run, and the jobs that decided it.
+    """`passed`, `failed`, `pending` or `unclear` for one dry run, and what decided it.
 
     `required` is required_jobs of the tagged commit. Runs that do not all name
-    one commit and one signed tag object are pending: never green, and still
+    one commit and one signed tag object are unclear: never green, and still
     asked for until the deadline. The desktop producer checks no tag, so it is
     held to the tag's name and commit, as the finalizer holds it.
     """
@@ -488,7 +506,7 @@ def judge(tag: str, runs: list[dict], required: dict[str, tuple[str, ...]],
     if waiting:
         return "pending", f"{tag} has not finished " + ", ".join(waiting)
     if len({run["head_sha"] for run in runs}) != 1 or len(objects[0]) != 1 or any(row != objects[0] for row in objects):
-        return "pending", f"{tag}: its runs do not each name the same commit and signed tag object ({objects})"
+        return "unclear", f"{tag}: its runs do not each name the same commit and signed tag object ({objects})"
     return "passed", tag
 
 
@@ -564,7 +582,9 @@ def require_green(root: Path, commit: str, version: str, run_id: int, attempt: i
                   sleep: Callable[[float], None] = time.sleep) -> str:
     """The green dry run that lets `version` be tagged on `commit`; raises DryRunError without one.
 
-    The newest dry run of equivalent source decides. Until one is green, this
+    The newest dry run of equivalent source decides. While it is still running, a
+    green one that this run `run_id` itself started also counts, unless a dry run
+    between the two has failed. Until one is green, this
     waits for the one that attempt `attempt` of run `run_id` starts beside this job
     (dry-run-gate, SIGN_JOB), so that run then signs the commit it rehearsed
     and no later reconcile is needed. An answer that cannot be read is asked
@@ -591,15 +611,23 @@ def require_green(root: Path, commit: str, version: str, run_id: int, attempt: i
     own = {"id": run_id, "run_attempt": attempt, "head_sha": commit}
     while True:
         try:
-            tag, runs = newest_dry_run(commits, version, required[commit], rows)
+            found = dry_runs(commits, version, required[commit], rows)
+            tag, runs = found[0] if found else ("", [])
             state, reason = (judge(tag, runs, required[runs[0]["head_sha"]], rows) if runs
                              else ("missing", "no dry run of equivalent source exists"))
+            if state == "pending":
+                for older, own_runs in found[1:]:
+                    before = judge(older, own_runs, required[own_runs[0]["head_sha"]], rows)[0]
+                    if before == "passed" and older.rsplit("/", 1)[1].split("-")[0] == str(run_id):
+                        state, tag = before, older
+                    if before != "pending":
+                        break
             if state == "passed":
                 remaining()  # the last read can end after the deadline
                 return tag
             sign = next((row for row in attempt_jobs(own, rows) if row["name"] == SIGN_JOB),
                         {"status": "missing"})
-            if sign["status"] == "completed" and sign["conclusion"] != "success" and state != "pending":
+            if sign["status"] == "completed" and sign["conclusion"] != "success" and state not in ("pending", "unclear"):
                 raise DryRunError(f"{reason}; this run started no dry run ({SIGN_JOB}: {sign['conclusion']}): "
                                   f"https://github.com/{rr.REPOSITORY}/actions/runs/{run_id}")
             # A dry run older than this run's own signing job is one this run is replacing.

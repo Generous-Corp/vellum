@@ -1509,6 +1509,21 @@ class Gate(unittest.TestCase):
                 {"name": "Locked macOS GPU proof", "head_branch": "v0.1.11", "status": "completed", "id": 6}]
         self.assertEqual(dry.gate(ROOT, "schedule", "", "a" * 40, self.runs(*idle))[0], True)
 
+    def test_no_scheduled_or_manual_dry_run_beside_an_unfinished_push_run(self) -> None:
+        row = {"name": dry.TAG_WORKFLOW, "head_branch": "main", "event": "push", "status": "in_progress", "id": 7}
+        self.assertIn(f"name: {dry.TAG_WORKFLOW}\n", (WORKFLOWS / "release-tag.yml").read_text())
+        for event in ("schedule", "workflow_dispatch"):
+            for status in dry.ACTIVE:
+                with self.subTest(event=event, status=status):
+                    run, reason = dry.gate(ROOT, event, "", "a" * 40, self.runs({**row, "status": status}))
+                    self.assertFalse(run)
+                    self.assertIn("waiting for its own dry run: Sign the release tag (run 7)", reason)
+            # This run lists itself, and a finished push run waits for nothing.
+            for other in ({"event": event}, {"status": "completed"}):
+                self.assertTrue(dry.gate(ROOT, event, "", "a" * 40, self.runs({**row, **other}))[0])
+        # A push run lists itself too; it must still start the dry run its change needs.
+        self.assertTrue(self.push({"scripts/release_request.py": "x\n"}, self.runs(row))[0])
+
     def test_a_missing_or_zero_before_falls_back_to_the_first_parent(self) -> None:
         import test_release_request as trr  # noqa: PLC0415
         history = trr.History(self)
@@ -2227,6 +2242,45 @@ class GreenRehearsal(unittest.TestCase):
         message = self.refusal()
         self.assertIn("dry-run/v0.1.10/41-1: sterile-consumer", message)
         self.assertIn("re-run all jobs of this Sign the release tag run", message)
+
+    def test_the_runs_own_green_dry_run_counts_while_a_newer_one_runs(self) -> None:
+        newer = "dry-run/v0.1.10/77-1"
+        self.dry_run()
+        self.dry_run(newer, status="in_progress", sdk_intel_release=None)
+        self.assertEqual(self.require(), DRY_TAG)
+        self.assertEqual(self.slept, 0)
+        # Two newer ones still running change nothing.
+        self.dry_run("dry-run/v0.1.10/78-1", status="in_progress", sterile_consumer=None)
+        self.assertEqual(self.require(), DRY_TAG)
+
+    def test_a_newer_dry_run_that_failed_or_is_unclear_blocks_the_runs_own(self) -> None:
+        failed = {"sterile_consumer": "failure"}
+        running = {"status": "in_progress", "sdk_intel_release": None}
+        for newer in (({"tag": "dry-run/v0.1.10/77-1", **failed},),
+                      ({"tag": "dry-run/v0.1.10/77-1", **failed}, {"tag": "dry-run/v0.1.10/78-1", **running})):
+            with self.subTest(newer=len(newer)):
+                self.runs, self.finalizers, self.slept = [], [], 0
+                self.dry_run()
+                for row in newer:
+                    self.dry_run(**row)
+                self.refusal()
+        # All jobs of the newer one passed, but its runs name two tag objects.
+        self.runs, self.finalizers, self.slept = [], [], 0
+        self.dry_run()
+        count = len(self.runs)
+        self.dry_run("dry-run/v0.1.10/77-1")
+        self.name_tag(self.runs[count]["id"], ("e" * 40,))
+        self.assertIn("do not each name", self.refusal())
+
+    def test_only_the_runs_own_dry_run_counts_beside_a_newer_one(self) -> None:
+        self.dry_run("dry-run/v0.1.10/40-1")
+        self.dry_run("dry-run/v0.1.10/77-1", status="in_progress", sdk_intel_release=None)
+        self.assertIn("77-1 has not finished sdk-intel-release", self.refusal())
+        # Its own, but not green.
+        self.runs, self.finalizers, self.slept = [], [], 0
+        self.dry_run(status="in_progress", gpu_macos_arm64=None)
+        self.dry_run("dry-run/v0.1.10/77-1", status="in_progress", sdk_intel_release=None)
+        self.assertIn("no green dry run in 5 hours", self.refusal())
 
     def test_only_a_dry_run_tag_of_the_same_version_counts(self) -> None:
         self.sign("completed", "skipped")
