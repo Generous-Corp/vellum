@@ -2821,12 +2821,12 @@ jobs:
           test -s "$input/$sidecar"
           test -s "$second/$sidecar"
           python3 -I scripts/compare_sdk_archives.py "$input/$archive" "$second/$archive"
-          cmp "$input/SHA256SUMS" "$second/SHA256SUMS"
           if ! python3 -I scripts/compare_sdk_archives.py "$input/$sidecar" "$second/$sidecar" \
             > "$RUNNER_TEMP/provider-dsym-difference.txt" 2>&1; then
             cat "$RUNNER_TEMP/provider-dsym-difference.txt"
             exit 1
           fi
+          cmp "$input/SHA256SUMS" "$second/SHA256SUMS"
           (cd scripts && shasum -a 256 -c INSTALLER_SHA256SUMS)
           cp scripts/install.sh scripts/install_core.py "$input/"
           (

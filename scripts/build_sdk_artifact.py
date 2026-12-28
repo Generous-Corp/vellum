@@ -697,17 +697,23 @@ def emit_provider_dsym(install_tree: Path, output_dir: Path, version: str, targe
     partial = staging / f"{archive_name}.tmp"
     try:
         def generate(bundle: Path) -> None:
-            # Run twice from the same installed provider. This catches an
-            # unrepeatable dsymutil before the SDK's second full build starts.
-            output = run([dsymutil, "--num-threads=1", str(providers[0]), "-o", str(bundle)])
+            # dsymutil can emit debug sections in worker-completion order, so
+            # keep it single-threaded. The count must be its own argument:
+            # Apple's dsymutil ignores "--num-threads=1" with only a warning.
+            output = run([dsymutil, "--num-threads", "1", str(providers[0]), "-o", str(bundle)])
             if output and re.search(r"\bwarning\b", output, re.IGNORECASE):
                 raise ArtifactError(f"dsymutil emitted a warning; refusing provider dSYM:\n{output}")
             dwarf = bundle / "Contents" / "Resources" / "DWARF" / providers[0].name
             if not dwarf.is_file() or dwarf.stat().st_size == 0:
                 raise ArtifactError("dsymutil produced no usable DWARF for the provider")
+            # dsymutil also leaves its relocation map, which only dsymutil reads
+            # back. The release checks admit the DWARF and Info.plist alone.
             relocations = bundle / "Contents" / "Resources" / "Relocations"
             if relocations.is_dir():
                 shutil.rmtree(relocations)
+            # dsymutil needs the original debug-map paths while it resolves object
+            # files, but the resulting DWARF is part of the reproducible sidecar.
+            # Normalize them in every file before validation and archiving.
             for path in sorted(bundle.rglob("*")):
                 if path.is_file() and not path.is_symlink():
                     canonicalize_macho_temp_root(path)
@@ -717,6 +723,8 @@ def emit_provider_dsym(install_tree: Path, output_dir: Path, version: str, targe
             except ValueError as error:
                 raise ArtifactError(str(error)) from error
 
+        # Run twice from the same installed provider. This catches an
+        # unrepeatable dsymutil before the SDK's second full build starts.
         generate(first_bundle)
         generate(second_bundle)
         first_files = {path.relative_to(first_bundle).as_posix(): path

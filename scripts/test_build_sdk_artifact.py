@@ -318,6 +318,22 @@ class ProviderDsym(unittest.TestCase):
                 with self.assertRaisesRegex(builder.ArtifactError, "dsymutil emitted a warning"):
                     builder.emit_provider_dsym(install, root, "0.2.9", "darwin-arm64")
 
+    @unittest.skipUnless(sys.platform == "darwin" and all(
+        shutil.which(tool) for tool in ("clang", "dsymutil", "dwarfdump")), "needs Apple's debug tools")
+    def test_the_real_dsymutil_accepts_the_options(self):
+        # Apple's dsymutil ignores a spelling it does not know and still
+        # succeeds, so only the real tool can show that the options apply.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source, obj = root / "p.c", root / "p.o"
+            source.write_text("int provider(void) { return 1; }\n", encoding="utf-8")
+            provider = root / "install/lib/libvellum-skia-dawn-provider.dylib"
+            provider.parent.mkdir(parents=True)
+            subprocess.run(["clang", "-g", "-c", str(source), "-o", str(obj)], check=True)
+            subprocess.run(["clang", "-g", "-dynamiclib", str(obj), "-o", str(provider)], check=True)
+            archive = builder.emit_provider_dsym(root / "install", root, "0.2.9", "darwin-arm64")
+            self.assertTrue(archive.is_file())
+
     def test_dsymutil_is_serialized_for_reproducibility(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -328,11 +344,12 @@ class ProviderDsym(unittest.TestCase):
 
             def fake_dsymutil(arguments):
                 nonlocal invocation_count
-                self.assertIn("--num-threads=1", arguments)
+                serialized = arguments[1:3] == ["--num-threads", "1"]
+                self.assertTrue(serialized, arguments)
                 invocation_count += 1
                 dwarf = Path(arguments[-1]) / "Contents/Resources/DWARF" / provider.name
                 dwarf.parent.mkdir(parents=True, exist_ok=True)
-                if "--num-threads=1" in arguments:
+                if serialized:
                     dwarf.write_bytes(b"worker-order-1")
                 else:
                     dwarf.write_bytes(f"worker-order-{invocation_count}".encode())

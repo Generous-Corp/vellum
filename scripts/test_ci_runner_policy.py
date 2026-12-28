@@ -7551,6 +7551,11 @@ class ProviderDsymEvidenceWorkflowTests(unittest.TestCase):
                 self.assertIn("provider-dsym-difference.txt", body)
                 self.assertIn("actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a", body)
                 self.assertIn("*-provider.dSYM.zip", body)
+        # SHA256SUMS also covers the sidecar, so comparing it first would end
+        # the step before the comparison that names the difference.
+        intel = jobs["sdk-intel-release"]
+        self.assertLess(intel.index('"$input/$sidecar" "$second/$sidecar"'),
+                        intel.index('cmp "$input/SHA256SUMS" "$second/SHA256SUMS"'))
 
 
 if __name__ == "__main__":
