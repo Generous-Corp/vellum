@@ -473,6 +473,26 @@ class ReleaseNotesTest(unittest.TestCase):
         page = self.render_fixture("v0.2.14", self.release_assets("0.2.14"))
         self.assertEqual(hashlib.sha256(page.encode()).hexdigest(), published, page)
 
+    def test_the_page_passes_the_text_check(self) -> None:
+        import crisp_writing_check
+
+        # The dash is the page's sign for a package that does not exist yet: a whole cell, and the line that explains it.
+        def words(line):
+            if line == "— means not available yet.":
+                return "means not available yet."
+            return " | ".join("" if cell == "—" else cell for cell in line.split(" | ")) if line.startswith("| ") else line
+
+        def findings(page):
+            found = []
+            for number, line in enumerate(page.splitlines(), 1):
+                crisp_writing_check.scan_line("page.md", number, words(line.removesuffix(" |")), found)
+            return found
+
+        for version, desktop in (("0.2.14", ()), ("0.2.15", ("windows-x64", "windows-arm64"))):
+            page = self.render_fixture(f"v{version}", self.release_assets(version, desktop))
+            self.assertEqual(findings(page), [])
+            self.assertEqual(len(findings(page + "A part — and more.\n")), 1)
+
     def test_a_cell_holds_only_the_link_named_after_its_file(self) -> None:
         notes = self.render_fixture("v0.2.15", self.release_assets("0.2.15", ("windows-x64", "windows-arm64")))
         rows = [line.strip("|").strip().split(" | ") for line in notes.splitlines() if line.startswith("| ")][2:]
