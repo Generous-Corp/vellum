@@ -268,7 +268,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.release-platforms.outputs.matrix) }}
-    runs-on: ${{ fromJSON(startsWith(matrix.platform, 'android-') && '["ubuntu-24.04"]' || matrix.platform == 'darwin-x64' && '["macos-15-intel"]' || matrix.platform == 'linux-x64' && '["ubuntu-24.04"]' || matrix.platform == 'linux-arm64' && '["ubuntu-24.04-arm"]' || matrix.platform == 'windows-x64' && '["windows-2022"]' || matrix.platform == 'windows-arm64' && '["windows-11-arm"]' || vars.VELLUM_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
+    runs-on: ${{ fromJSON(startsWith(matrix.platform, 'android-') && '["ubuntu-24.04"]' || matrix.platform == 'darwin-x64' && '["macos-15-intel"]' || matrix.platform == 'linux-x64' && '["ubuntu-22.04"]' || matrix.platform == 'linux-arm64' && '["ubuntu-24.04-arm"]' || matrix.platform == 'windows-x64' && '["windows-2022"]' || matrix.platform == 'windows-arm64' && '["windows-11-arm"]' || vars.VELLUM_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
     timeout-minutes: 60
     env:
       RELEASE_PLATFORM: ${{ matrix.platform }}
@@ -294,7 +294,7 @@ jobs:
           persist-credentials: false
 
       - name: Select a Python with the release scripts' features
-        if: startsWith(matrix.platform, 'windows-')
+        if: startsWith(matrix.platform, 'windows-') || matrix.platform == 'linux-x64'
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           # hashlib.file_digest needs 3.11; the image's default may be older.

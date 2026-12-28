@@ -13,6 +13,8 @@ esac
 test "$(uname -m)" = "$machine"
 packages=()
 if [ "${2:-}" = --validate ]; then packages=(mesa-vulkan-drivers); fi
+# The linux-x64 SDK is built and checked on Ubuntu 22.04.
+if [ "$1" = linux-x64 ]; then bash "$(dirname "$0")/select_gcc13.sh"; fi
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends \
   build-essential cmake curl ninja-build pkg-config unzip \

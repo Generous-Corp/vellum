@@ -78,6 +78,7 @@ RELEASE_PATHS = (
     "scripts/collect_release_tag_rulesets.py",
     "scripts/desktop_sdk_producer.py",
     "scripts/install_linux_sdk_deps.sh",
+    "scripts/select_gcc13.sh",
     "scripts/pretag_checks.py",
     "scripts/release_dry_run.py",
     "scripts/release_request.py",

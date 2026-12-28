@@ -228,7 +228,7 @@ class Selection(unittest.TestCase):
                  "unknown platform"),
                 ("a repeated platform",
                  {"table": enabled.replace('"linux-arm64": {"enabled"', '"linux-x64": {"enabled"')}, "repeats a key"),
-                ("another runner", {"table": enabled.replace('"runner": "ubuntu-24.04"}', '"runner": "mine"}')}, "malformed"),
+                ("another runner", {"table": enabled.replace('"runner": "ubuntu-22.04"}', '"runner": "mine"}')}, "malformed"),
                 ("a word for enabled", {"table": enabled.replace('"enabled": True', '"enabled": "True"', 1)}, "malformed")):
             with self.subTest(name):
                 done = self.select(**changes)
@@ -1029,7 +1029,7 @@ class Workflows(unittest.TestCase):
     def test_linux_runs_natively_without_browser_setup_and_retains_validation(self) -> None:
         workflow = FINALIZER.read_text()
         job = workflow.split("\n  validate-sdk-artifacts:\n", 1)[1].split("\n  validate-universal-sdk:\n", 1)[0]
-        for platform, runner in (("linux-x64", "ubuntu-24.04"), ("linux-arm64", "ubuntu-24.04-arm")):
+        for platform, runner in (("linux-x64", "ubuntu-22.04"), ("linux-arm64", "ubuntu-24.04-arm")):
             with self.subTest(platform=platform):
                 self.assertIn(f"""matrix.platform == '{platform}' && '["{runner}"]'""", job)
                 self.assertTrue(release.DESKTOP_RELEASE_LEGS[platform]["enabled"])

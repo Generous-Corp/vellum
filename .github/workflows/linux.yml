@@ -45,7 +45,7 @@ jobs:
     # The image the linux-x64 platform record was exported on, whose system
     # headers it names. Not the shared Linux variable: the label must not move
     # without the record.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     timeout-minutes: 45
     steps:
       - name: Check out
@@ -57,6 +57,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(uname -m)" = x86_64
+          bash scripts/select_gcc13.sh
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             dbus-x11 libasound2-dev libdbus-1-dev libdrm-dev libegl1-mesa-dev libfontconfig1-dev \
