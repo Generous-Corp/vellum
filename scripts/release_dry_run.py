@@ -462,14 +462,15 @@ def stale_validations(desktop: dict | None, finalizer: dict, rows: list[dict], r
 
 def judge(tag: str, runs: list[dict], required: dict[str, tuple[str, ...]],
           read: Callable[[str, str], list[dict]]) -> tuple[str, str]:
-    """`passed`, `failed`, `pending` or `unclear` for one dry run, and what decided it.
+    """`passed`, `failed`, `unclear` or `pending` for one dry run, and what decided it.
 
-    `required` is required_jobs of the tagged commit. Runs that do not all name
-    one commit and one signed tag object are unclear, as are unfinished runs that
-    were started again: never green, and still asked for until the deadline. The desktop producer checks no tag, so it is
-    held to the tag's name and commit, as the finalizer holds it.
+    `required` is required_jobs of the tagged commit. A required job that failed
+    decides first, then any fact that does not fit; both also while other jobs
+    still run. Only a dry run with neither is pending. An unclear one is never
+    green and is asked for again until the deadline. The desktop producer checks
+    no tag, so it is held to the tag's name and commit, as the finalizer holds it.
     """
-    waiting, failed, objects, finalizer = [], [], [], None
+    waiting, failed, checked, finalizer, desktop = [], [], [], None, None
     for path, names in required.items():
         if path == FINALIZER_PATH:
             continue  # Judged with the GPU run that starts it.
@@ -478,9 +479,10 @@ def judge(tag: str, runs: list[dict], required: dict[str, tuple[str, ...]],
             waiting.append(path)
             continue
         jobs = attempt_jobs(run, read)
-        if path in REQUIRED_JOBS:
-            objects.append(tag_objects(jobs))
         found = unfinished(run, jobs, names)
+        checked.append((run, jobs, path in REQUIRED_JOBS, bool(found[0])))
+        if path not in REQUIRED_JOBS:
+            desktop = run
         if not any(found) and run["status"] != "completed":
             found = [f"{path} (run {run['id']})"], []
         elif not any(found) and run["conclusion"] != "success":
@@ -489,31 +491,52 @@ def judge(tag: str, runs: list[dict], required: dict[str, tuple[str, ...]],
             # Its finalizer starts when the whole GPU run succeeds, and only then.
             finalizer = finalizer_run(run, read)
             if finalizer:
-                objects.append(tag_objects(finalizer[1]))
-                found = unfinished(*finalizer, required[FINALIZER_PATH])
+                # The other jobs of the finalizer need SOURCE_JOB, so they are missing when it fails.
+                found = unfinished(*finalizer, (SOURCE_JOB, *required[FINALIZER_PATH]))
+                checked.append((*finalizer, True, bool(found[0])))
             else:
                 found = [f"the SDK finalizer (no run of it names GPU run {run['id']} attempt {run['run_attempt']})"], []
         waiting += found[0]
         failed += found[1]
-    if finalizer and not waiting and not failed:
-        # Every leg succeeded, so each has an attempt that built its SDK.
-        import sdk_release_matrix as sdk  # noqa: PLC0415
-        desktop = max((row for row in runs if row["path"] == sdk.DESKTOP_WORKFLOW
-                       and sdk.DESKTOP_WORKFLOW in required), key=lambda row: row["id"], default=None)
-        failed += stale_validations(desktop, *finalizer, required[FINALIZER_PATH], read)
+    if finalizer and not failed and (desktop is None or desktop["status"] == "completed"):
+        # A leg that succeeded has an attempt that built its SDK.
+        done = [row for row in finalizer[1] if row["status"] == "completed"]
+        failed += stale_validations(desktop, finalizer[0], done, required[FINALIZER_PATH], read)
     if failed:
         return "failed", f"{tag}: " + "; ".join(failed)
-    mixed = f"{tag}: its runs do not each name the same commit and signed tag object ({objects})"
-    # An unfinished run may not name its object yet, but what the runs name already must agree.
-    if len({run["head_sha"] for run in runs}) != 1 or len({name for row in objects for name in row}) > 1:
-        return "unclear", mixed
+    problems = misfits(runs, checked, bool(waiting))
+    if problems:
+        return "unclear", f"{tag}: " + "; ".join(problems)
     if waiting:
-        # A run is repeated because it did not pass, so a repeated one is not just unfinished.
-        first = all(run["run_attempt"] == 1 for run in (*runs, *(finalizer or ())[:1]))
-        return "pending" if first else "unclear", f"{tag} has not finished " + ", ".join(waiting)
-    if any(len(row) != 1 for row in objects):
-        return "unclear", mixed
+        return "pending", f"{tag} has not finished " + ", ".join(waiting)
     return "passed", tag
+
+
+def misfits(runs: list[dict], checked: list[tuple[dict, list[dict], bool, bool]], waiting: bool) -> list[str]:
+    """What does not fit in a dry run without a failed required job.
+
+    `checked` holds each judged run, its jobs, whether it names the signed tag
+    object, and whether one of its required jobs is still to finish.
+    """
+    found = []
+    objects = [(tag_objects(jobs), still_open) for _, jobs, names_tag, still_open in checked if names_tag]
+    # The step that names the object is in a required job, so only a run with one still open may name none yet.
+    if (len({run["head_sha"] for run in runs}) != 1 or len({name for row, _ in objects for name in row}) > 1
+            or any(len(row) != 1 and (row or not still_open) for row, still_open in objects)):
+        found.append(f"its runs do not each name the same commit and signed tag object ({[row for row, _ in objects]})")
+    if not waiting:
+        return found
+    # Nothing that has ended may speak against a dry run that is still running.
+    if len({run["id"] for run in runs}) != len({run["path"] for run in runs}):
+        found.append("a workflow ran twice for it")
+    for run, jobs, _, _ in checked:
+        if run["run_attempt"] != 1:
+            found.append(f"a run that did not pass was started again: {run['html_url']}")
+        if run["status"] == "completed" and run["conclusion"] != "success":
+            found.append(f"a run concluded {run['conclusion']}: {run['html_url']}")
+        found += [f"{row['name']} concluded {row['conclusion']}: {run['html_url']}" for row in jobs
+                  if row["status"] == "completed" and row["conclusion"] not in ("success", "skipped")]
+    return found
 
 
 def finalizer_selection(root: Path, commit: str, timeout: float) -> dict[str, str]:

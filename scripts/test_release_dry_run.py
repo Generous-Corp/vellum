@@ -2243,78 +2243,108 @@ class GreenRehearsal(unittest.TestCase):
         self.assertIn("dry-run/v0.1.10/41-1: sterile-consumer", message)
         self.assertIn("re-run all jobs of this Sign the release tag run", message)
 
-    def test_the_runs_own_green_dry_run_counts_while_a_newer_one_runs(self) -> None:
-        newer = "dry-run/v0.1.10/77-1"
-        self.dry_run()
-        self.dry_run(newer, status="in_progress", sdk_intel_release=None)
-        self.assertEqual(self.require(), DRY_TAG)
-        self.assertEqual(self.slept, 0)
-        # Two newer ones still running change nothing.
-        self.dry_run("dry-run/v0.1.10/78-1", status="in_progress", sterile_consumer=None)
-        self.assertEqual(self.require(), DRY_TAG)
-
-    def test_a_newer_dry_run_that_failed_or_is_unclear_blocks_the_runs_own(self) -> None:
-        failed = {"sterile_consumer": "failure"}
+    def test_what_a_newer_dry_run_lets_the_runs_own_green_one_do(self) -> None:
+        """Every state of a newer dry run: only one with nothing against it leaves the older one in force."""
         running = {"status": "in_progress", "sdk_intel_release": None}
-        for newer in (({"tag": "dry-run/v0.1.10/77-1", **failed},),
-                      ({"tag": "dry-run/v0.1.10/77-1", **failed}, {"tag": "dry-run/v0.1.10/78-1", **running})):
-            with self.subTest(newer=len(newer)):
-                self.runs, self.finalizers, self.slept = [], [], 0
-                self.dry_run()
-                for row in newer:
-                    self.dry_run(**row)
-                self.refusal()
-        # A required job of the newer one has failed while the rest of it still runs, in each of its runs.
-        for name in ("gpu_macos_arm64", "provenance_verify"):
-            with self.subTest(failed=name):
-                self.runs, self.finalizers, self.slept = [], [], 0
-                self.dry_run()
-                self.dry_run("dry-run/v0.1.10/77-1", **running, **{name: "failure"})
-                self.assertIn(f"77-1: {name.replace('_', '-')} concluded failure", self.refusal())
-                self.assertEqual(self.slept, 0)
-        self.runs, self.finalizers, self.slept = [], [], 0
-        self.dry_run()
-        count = len(self.runs)
-        self.dry_run("dry-run/v0.1.10/77-1")
-        self.finalizers.pop()
-        self.finalizer(self.runs[count]["id"], "in_progress", validate_universal_sdk="failure", finalize_sdk_release=None)
-        self.assertIn("77-1: validate-universal-sdk concluded failure", self.refusal())
-        self.assertEqual(self.slept, 0)
-        # A newer one that runs again has failed before, and its new attempt does not show that.
-        for repeated in ("gpu", "finalizer"):
-            with self.subTest(repeated=repeated):
-                self.runs, self.finalizers, self.slept = [], [], 0
-                self.dry_run()
-                count = len(self.runs)
-                if repeated == "gpu":
-                    self.dry_run("dry-run/v0.1.10/77-1", **running)
-                    self.runs[count]["run_attempt"] = 2
-                else:
-                    self.dry_run("dry-run/v0.1.10/77-1")
-                    self.finalizers.pop()
-                    self.finalizer(self.runs[count]["id"], "in_progress", finalize_sdk_release=None)
-                    self.finalizers[-1]["run_attempt"] = 2
-                self.assertIn("77-1 has not finished", self.refusal())
-        # What a newer one names already contradicts itself while a required job still runs.
-        for contradiction in ("two runs", "one run", "commit"):
-            with self.subTest(contradiction=contradiction):
-                self.runs, self.finalizers, self.slept = [], [], 0
-                later = self.history.land(self.history.reconcile(self.commit)) if contradiction == "commit" else self.commit
-                self.dry_run()
-                count = len(self.runs)
-                self.dry_run("dry-run/v0.1.10/77-1", **running)
-                if contradiction == "commit":
-                    self.runs[count]["head_sha"] = later
-                else:
-                    self.name_tag(self.runs[count]["id"], ("e" * 40,) if contradiction == "two runs" else (TAG_OBJECT, "e" * 40))
-                self.assertIn("77-1: its runs do not each name", self.refusal(later))
-        # All jobs of the newer one passed, but its runs name two tag objects.
-        self.runs, self.finalizers, self.slept = [], [], 0
-        self.dry_run()
-        count = len(self.runs)
-        self.dry_run("dry-run/v0.1.10/77-1")
-        self.name_tag(self.runs[count]["id"], ("e" * 40,))
-        self.assertIn("do not each name", self.refusal())
+        gpu, provenance, desktop, final = 0, 1, 2, 3
+        leg = f"{dry.VALIDATE_JOB}linux-x64)"
+
+        def newer(finalized: bool = False, **conclusions):
+            """Start the newer dry run: its GPU run still runs, or it is green and its finalizer still runs."""
+            first = len(self.runs)
+            self.dry_run("dry-run/v0.1.10/77-1", **(conclusions if finalized else {**running, **conclusions}))
+            rows = self.runs[first:]
+            if finalized:
+                self.finalizers.pop()
+                self.finalizer(rows[gpu]["id"], "in_progress", extra=(leg,), producer=(rows[desktop]["id"], 1),
+                               finalize_sdk_release=None)
+                rows = [*rows, self.finalizers[-1]]
+            else:
+                for row in rows[1:]:
+                    row.update(status="completed", conclusion="success")
+            return rows
+
+        def names(row, *objects):
+            self.name_tag(row["id"], objects)
+
+        def job(row, name, status="completed", conclusion="failure"):
+            self.jobs[row["id"]] = [old for old in self.jobs[row["id"]] if old["name"] != name] + [
+                {"name": name, "status": status, "conclusion": conclusion, "steps": []}]
+
+        def nothing(rows):
+            pass
+
+        def source_failed(rows):
+            self.jobs[rows[final]["id"]] = self.jobs[rows[final]["id"]][:1]
+            self.jobs[rows[final]["id"]][0]["conclusion"] = "failure"
+
+        def wrong_sdk(rows):
+            row = next(row for row in self.jobs[rows[final]["id"]] if row["name"] == leg)
+            row["steps"][-1]["name"] = dry.PRODUCER_STEP.format(1, 1)
+
+        other = "e" * 40
+        # state, whether the finalizer has started, what is changed, and what refuses (None: the older one counts)
+        table = (
+            ("just running", False, nothing, None),
+            ("finalizer running", True, nothing, None),
+            ("no tag named yet by a run with an open job", False, lambda rows: names(rows[gpu]), None),
+            ("no tag named yet by the finalizer", True, lambda rows: names(rows[final]), None),
+            ("another job still waits", False, lambda rows: job(rows[gpu], "decide", "queued", None), None),
+            ("another job was skipped", False, lambda rows: job(rows[gpu], "decide", conclusion="skipped"), None),
+            ("a run has not appeared", False, lambda rows: rows[provenance].update(head_branch="main"), None),
+            ("the finalizer has not appeared", True, lambda rows: self.finalizers.pop(), None),
+            ("required job failed", False, lambda rows: job(rows[gpu], "gpu-macos-arm64"), "gpu-macos-arm64 concluded failure"),
+            ("required job cancelled", False, lambda rows: job(rows[gpu], "gpu-macos-arm64", conclusion="cancelled"),
+             "gpu-macos-arm64 concluded cancelled"),
+            ("required job of another run failed", False, lambda rows: job(rows[provenance], "provenance-verify"),
+             "provenance-verify concluded failure"),
+            ("required finalizer job failed", True, lambda rows: job(rows[final], "validate-universal-sdk"),
+             "validate-universal-sdk concluded failure"),
+            ("the finalizer's first job failed", True, source_failed, "release-platforms concluded failure"),
+            ("a finalizer job checked another SDK", True, wrong_sdk, "did not check the SDK of desktop producer run"),
+            ("another job failed", False, lambda rows: job(rows[gpu], "decide"), "decide concluded failure"),
+            ("another finalizer job failed", True, lambda rows: job(rows[final], "extra"), "extra concluded failure"),
+            ("a run failed as a whole", False, lambda rows: rows[provenance].update(conclusion="failure"), "run concluded failure"),
+            ("a run started again", False, lambda rows: rows[gpu].update(run_attempt=2), "was started again"),
+            ("the finalizer started again", True, lambda rows: rows[final].update(run_attempt=2), "was started again"),
+            ("a workflow ran twice", False, lambda rows: self.runs.append({**rows[gpu], "id": rows[gpu]["id"] - 0.5}), "ran twice"),
+            ("a finished run names no tag", False, lambda rows: names(rows[provenance]), "do not each name"),
+            ("a run whose required jobs all ended names no tag", False,
+             lambda rows: (rows[provenance].update(status="in_progress", conclusion=None), names(rows[provenance])), "do not each name"),
+            ("a finished run names its tag twice", False, lambda rows: names(rows[provenance], TAG_OBJECT, TAG_OBJECT),
+             "do not each name"),
+            ("a running run names its tag twice", False, lambda rows: names(rows[gpu], TAG_OBJECT, TAG_OBJECT), "do not each name"),
+            ("two runs name two tags", False, lambda rows: names(rows[gpu], other), "do not each name"),
+            ("one run names two tags", False, lambda rows: names(rows[gpu], TAG_OBJECT, other), "do not each name"),
+            ("the finalizer names another tag", True, lambda rows: names(rows[final], other), "do not each name"),
+            ("two commits", False, lambda rows: rows[gpu].update(head_sha=self.later), "do not each name"),
+        )
+        self.enable_desktop_legs("linux-x64")
+        self.later = self.history.land(self.history.reconcile(self.commit))
+        # The source does not change between the cases, so each commit is read once.
+        read_jobs, commits = dry.required_jobs, dry.equivalent_commits(self.history.root, self.later)
+        jobs = {commit: read_jobs(self.history.root, commit) for commit in commits}
+        for name, answer in (("required_jobs", lambda _, commit, *rest: jobs[commit]), ("equivalent_commits", lambda *_: commits)):
+            patch = mock.patch.object(dry, name, answer)
+            patch.start()
+            self.addCleanup(patch.stop)
+        for state, finalized, change, refused in table:
+            for third in (False, True):  # A third dry run that only runs changes nothing about the second.
+                with self.subTest(state=state, third=third):
+                    self.runs, self.finalizers, self.slept = [], [], 0
+                    self.dry_run()
+                    change(newer(finalized))
+                    if third:
+                        self.dry_run("dry-run/v0.1.10/78-1", **running)
+                    if refused is None:
+                        self.assertEqual(self.require(self.later), DRY_TAG)
+                        self.assertEqual(self.slept, 0)
+                    else:
+                        self.assertIn("78-1 has not finished" if third else refused, self.refusal(self.later))
+                    # The newer one is never green itself.
+                    self.runs = self.runs[len(jobs[self.commit]) - 1:]
+                    self.slept = 0
+                    self.refusal(self.later)
 
     def test_only_the_runs_own_dry_run_counts_beside_a_newer_one(self) -> None:
         self.dry_run("dry-run/v0.1.10/40-1")
