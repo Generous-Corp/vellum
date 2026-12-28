@@ -197,6 +197,27 @@ class Selection(unittest.TestCase):
         with contextlib.chdir(ROOT):  # v0.2.13, which was cut from a release branch.
             self.assertEqual(release.desktop_legs("b3a316e926cab262e3c41890e8393b795f0bad4d"), [])
 
+    def test_only_a_source_proven_to_predate_the_web_table_may_lack_it(self) -> None:
+        linux = [(name, f"vellum-gpu-{name}-evidence") for name in ("linux-x64", "linux-arm64")]
+        with contextlib.chdir(ROOT), mock.patch.dict(release.WEB_RELEASE_LEGS["web-wasm32"], enabled=True):
+            for source in ("c9a05abaebc79a7f26c1f8990b7ec7b4faee3a8f", release.WEB_HISTORICAL_TIP):  # v0.2.14, v0.2.15
+                self.assertEqual([leg for leg in release.desktop_legs(source) if leg[0].startswith("linux")], linux)
+                self.assertNotIn("web-wasm32", dict(release.desktop_legs(source)))
+        table = re.sub(r"\nWEB_RELEASE_LEGS = \{.*?\n\}\n", "\n", self.enable("linux-x64"), flags=re.DOTALL)
+        self.assertNotIn("WEB_RELEASE_LEGS =", table)
+        self.select(table=table)
+        tip = self.git("rev-parse", "HEAD")
+        self.select(table=table)
+        newer = self.git("rev-parse", "HEAD")
+        with mock.patch.dict(release.WEB_RELEASE_LEGS["web-wasm32"], enabled=True):
+            with mock.patch.object(release, "WEB_HISTORICAL_TIP", tip):
+                self.assertEqual(release.desktop_legs(tip, self.root), linux[:1])
+                with self.assertRaisesRegex(ValueError, "web release table does not mention web-wasm32"):
+                    release.desktop_legs(newer, self.root)
+            with mock.patch.object(release, "WEB_HISTORICAL_TIP", "f" * 40), \
+                    self.assertRaisesRegex(ValueError, "web release table does not mention web-wasm32"):
+                release.desktop_legs(tip, self.root)
+
     def test_each_enabled_leg_joins_the_release_matrix(self) -> None:
         for platforms in (*((name,) for name in PRODUCED), PRODUCED):
             with self.subTest(platforms=platforms):
