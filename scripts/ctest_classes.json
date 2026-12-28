@@ -1000,6 +1000,11 @@
       "graphics/tests/image_gpu_test.cpp",
       "graphics/tests/support/scene_capture_harness.hpp"
     ],
+    "vellum.gpu.imported-text-anchor": [
+      "authoring/tests/run_text_anchor_browser.py",
+      "authoring/tests/text_anchor_render.cpp",
+      "authoring/tests/text_anchor_tree.mjs"
+    ],
     "vellum.gpu.isolated_overlap_matches_flat": [
       "graphics/tests/gpu_grouping_test.cpp"
     ],
