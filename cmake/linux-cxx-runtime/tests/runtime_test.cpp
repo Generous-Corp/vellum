@@ -1,0 +1,51 @@
+// The functions of the private C++ runtime archive, called the way GCC's
+// headers call them. The test itself links that archive.
+#include <format>
+#include <iostream>
+#include <string>
+
+namespace {
+// Printed before main(), which needs the streams that ios_init.cpp sets up.
+struct Early {
+    Early() { std::cout << "streams ready\n"; }
+} early;
+
+std::string letters(std::size_t length) {
+    std::string text;
+    for (std::size_t i = 0; i < length; ++i) text += static_cast<char>('a' + i % 26);
+    return text;
+}
+
+// Every way to replace a part of a string by another part of itself.
+bool replaces_within_itself(std::size_t length, std::size_t room) {
+    const std::string start = letters(length);
+    for (std::size_t at = 0; at <= length; ++at)
+        for (std::size_t old_length = 0; at + old_length <= length; ++old_length)
+            for (std::size_t from = 0; from <= length; ++from)
+                for (std::size_t count = 0; from + count <= length; ++count) {
+                    std::string text = start;
+                    text.reserve(room);
+                    text.replace(at, old_length, text.data() + from, count);
+                    const std::string want = start.substr(0, at) + start.substr(from, count) + start.substr(at + old_length);
+                    if (text != want) {
+                        std::cerr << "replace(" << at << ", " << old_length << ", +" << from << ", " << count << ") of " << start
+                                  << " gave " << text << ", not " << want << '\n';
+                        return false;
+                    }
+                }
+    return true;
+}
+}  // namespace
+
+int main() {
+    for (std::size_t length = 0; length <= 12; ++length)
+        if (!replaces_within_itself(length, 64)) return 1;
+    if (std::format("{:.3f} {}", 1.5, 0.1) != "1.500 0.1") return 2;
+#if defined(__SIZEOF_FLOAT128__)
+    char out[64];
+    const auto end = std::to_chars(out, out + sizeof out, static_cast<_Float128>(0.5)).ptr;
+    if (std::string(out, end) != "0.5") return 3;
+#endif
+    std::cout << "ok\n";
+    return std::cout.good() ? 0 : 4;
+}
