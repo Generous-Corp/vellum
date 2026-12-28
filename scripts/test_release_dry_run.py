@@ -2284,6 +2284,16 @@ class GreenRehearsal(unittest.TestCase):
             job(rows[provenance], "provenance-verify", "in_progress", None)
             rows[provenance].update(status="in_progress", conclusion=None)
 
+        def finalizers(rows, *older, newest):
+            """The finalizers of the newer dry run: `older` ones and the newest, each failed, green or running."""
+            self.finalizers.pop()
+            for result in (*older, newest):
+                self.finalizer(rows[gpu]["id"], "in_progress" if result is None else "completed", extra=(leg,),
+                               producer=(rows[desktop]["id"], 1), finalize_sdk_release=result)
+            if newest == "success":  # Something else must still run, or the newer one is green itself.
+                job(rows[provenance], "provenance-verify", "in_progress", None)
+                rows[provenance].update(status="in_progress", conclusion=None)
+
         def wrong_sdk(rows):
             row = next(row for row in self.jobs[rows[final]["id"]] if row["name"] == leg)
             row["steps"][-1]["name"] = dry.PRODUCER_STEP.format(1, 1)
@@ -2312,6 +2322,17 @@ class GreenRehearsal(unittest.TestCase):
             ("another finalizer job failed", True, lambda rows: job(rows[final], "extra"), "extra concluded failure"),
             ("a run failed as a whole", False, lambda rows: rows[provenance].update(conclusion="failure"), "run concluded failure"),
             ("the finalizer failed as a whole", True, failed_whole, "run concluded failure"),
+            ("one finalizer, running", True, lambda rows: finalizers(rows, newest=None), None),
+            ("one finalizer, green, and another job waits", True, lambda rows: finalizers(rows, newest="success"), None),
+            ("two finalizers, failed then running", True, lambda rows: finalizers(rows, "failure", newest=None), "was started again after"),
+            ("two finalizers, green then running", True, lambda rows: finalizers(rows, "success", newest=None), "was started again after"),
+            ("two finalizers, both running", True, lambda rows: finalizers(rows, None, newest=None), "was started again after"),
+            ("three finalizers, the first failed", True, lambda rows: finalizers(rows, "failure", "success", newest=None),
+             "was started again after"),
+            ("two finalizers, failed then green, and another job waits", True,
+             lambda rows: finalizers(rows, "failure", newest="success"), None),
+            ("two finalizers, running then failed", True, lambda rows: finalizers(rows, None, newest="failure"),
+             "finalize-sdk-release concluded failure"),
             ("a run started again", False, lambda rows: rows[gpu].update(run_attempt=2), "was started again"),
             ("the finalizer started again", True, lambda rows: rows[final].update(run_attempt=2), "was started again"),
             ("a workflow ran twice", False, lambda rows: self.runs.append({**rows[gpu], "id": rows[gpu]["id"] - 0.5}), "ran twice"),

@@ -54,7 +54,7 @@ import sys
 import tarfile
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -393,8 +393,11 @@ def tag_objects(rows: list[dict]) -> list[str]:
             if step.get("conclusion") == "success" and (match := TAG_STEP.fullmatch(step["name"]))]
 
 
-def finalizer_run(gpu: dict, read: Callable[[str, str], list[dict]]) -> tuple[dict, list[dict]] | None:
-    """The newest SDK finalizer run that this attempt of GPU run `gpu` started, and its jobs."""
+def finalizer_runs(gpu: dict, read: Callable[[str, str], list[dict]]) -> Iterator[tuple[dict, list[dict]]]:
+    """The SDK finalizer runs that this attempt of GPU run `gpu` started, newest first, each with its jobs.
+
+    The jobs of an older one are read only when it is asked for.
+    """
     name = SOURCE_STEP.format(gpu["id"], gpu["run_attempt"])
     rows = read(f"workflows/{Path(FINALIZER_PATH).name}/runs?event=workflow_run"
                 f"&created=%3E%3D{gpu['created_at']}&per_page=100", "workflow_runs")
@@ -403,8 +406,7 @@ def finalizer_run(gpu: dict, read: Callable[[str, str], list[dict]]) -> tuple[di
             jobs = attempt_jobs(run, read)
             if any(step["name"] == name for job in jobs if job["name"] == SOURCE_JOB
                    for step in job.get("steps") or []):
-                return run, jobs
-    return None
+                yield run, jobs
 
 
 def unfinished(run: dict, rows: list[dict], required: tuple[str, ...]) -> tuple[list[str], list[str]]:
@@ -471,6 +473,7 @@ def judge(tag: str, runs: list[dict], required: dict[str, tuple[str, ...]],
     no tag, so it is held to the tag's name and commit, as the finalizer holds it.
     """
     waiting, failed, checked, finalizer, desktop = [], [], [], None, None
+    started, open_finalizer = iter(()), False
     for path, names in required.items():
         if path == FINALIZER_PATH:
             continue  # Judged with the GPU run that starts it.
@@ -489,11 +492,13 @@ def judge(tag: str, runs: list[dict], required: dict[str, tuple[str, ...]],
             found = [], [f"the {path} run concluded {run['conclusion']}: {run['html_url']}"]
         elif not any(found) and path == GPU_PATH:
             # Its finalizer starts when the whole GPU run succeeds, and only then.
-            finalizer = finalizer_run(run, read)
+            started = finalizer_runs(run, read)
+            finalizer = next(started, None)
             if finalizer:
                 # The other jobs of the finalizer need SOURCE_JOB, so they are missing when it fails.
                 found = unfinished(*finalizer, (SOURCE_JOB, *required[FINALIZER_PATH]))
-                checked.append((*finalizer, True, bool(found[0])))
+                open_finalizer = bool(found[0])
+                checked.append((*finalizer, True, open_finalizer))
             else:
                 found = [f"the SDK finalizer (no run of it names GPU run {run['id']} attempt {run['run_attempt']})"], []
         waiting += found[0]
@@ -505,6 +510,9 @@ def judge(tag: str, runs: list[dict], required: dict[str, tuple[str, ...]],
     if failed:
         return "failed", f"{tag}: " + "; ".join(failed)
     problems = misfits(runs, checked, bool(waiting))
+    # A green newest finalizer replaces an older one, but one that still runs hides how the older one ended.
+    if open_finalizer and (older := next(started, None)):
+        problems.append(f"its finalizer was started again after {older[0]['html_url']}")
     unfinished_jobs = [f"{tag} has not finished " + ", ".join(waiting)] if waiting else []
     if problems:
         return "unclear", "; ".join([f"{tag}: {problems[0]}", *problems[1:], *unfinished_jobs])
