@@ -35,8 +35,8 @@ EXCLUDED_HEADERS = frozenset(f"vellum/{name}" for name in (
     # The Dawn device, and what includes it. The mirror's copies refuse to
     # compile for a consumer too.
     "render/bench/perf_counters.hpp", "render/gpu_compute.hpp", "render/gpu_diagnostics.hpp", "render/gpu_pass.hpp",
-    "render/gpu_proc_installer.hpp", "render/gpu_render_time.hpp", "render/gpu_startup_report.hpp",
-    "render/gpu_surface.hpp", "render/headless_surface.hpp", "render/skia_surface.hpp",
+    "render/gpu_proc_installer.hpp", "render/gpu_render_time.hpp", "render/gpu_start.hpp",
+    "render/gpu_startup_report.hpp", "render/gpu_surface.hpp", "render/headless_surface.hpp", "render/skia_surface.hpp",
     # Other platforms.
     "platform/android/motion_bridge.h", "view/platform/ios_au_editor_controller.h",
 ))
