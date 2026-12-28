@@ -358,6 +358,16 @@ The macOS application host draws the label and lets the pointer reach the
 shape underneath. After upgrading, reimport the HTML and rebuild the editor.
 Test a press and release over the printed label and over the bare shape.
 
+A browser import keeps a centered or right-aligned label aligned when its text
+changes. The label is placed again inside the box the browser gave it, and
+nothing else is laid out again. This covers `text-align` and flex centering,
+including a centered label in a button or pill. A label whose alignment cannot be
+told apart from its position, such as a centered icon and label sharing a row,
+stays left-aligned and is counted in the `browser-text-alignment-unclear`
+warning. Check those labels if your code changes them. Designs imported before
+this behaviour, and Figma imports, draw as they did; reimport a browser design to
+get it.
+
 For CSS `text-transform`, capture uses the browser's displayed text, including
 locale-specific case changes. The original text remains in the capture evidence.
 For a square painted leaf, a centered `radial-gradient(farthest-side, ...)`

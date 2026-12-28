@@ -1,6 +1,7 @@
 #include "rendered_tree_materializer.hpp"
 #include "token_slot_tree.hpp"
 
+#include <cstdlib>
 #include <vellum/graphics/paint_command.hpp>
 #include <vellum/graphics/plot.hpp>
 #include <vellum/graphics/scene_acceptance.hpp>
@@ -48,6 +49,34 @@ bool text_pointer_policy() {
         !rendered.pointer_transparent_nodes.contains("label")) return false;
     return materialize_rendered_tree(source(R"("auto")"), rendered, &error) &&
            rendered.pointer_transparent_nodes.empty() && rendered.diagnostics.empty();
+}
+
+// A label the importer anchored aligns within its box; every other label keeps
+// the unwrapped, left-aligned line it had.
+bool anchored_text() {
+    using namespace vellum::authoring;
+    const auto source = [](std::string_view extra) {
+        return wrap_tree(std::string(R"({"type":"text","id":"label","text":"Ready",
+            "style":{"width":96,"height":14)") + std::string(extra) + R"(},"children":[]})");
+    };
+    RenderedApplication rendered;
+    std::string error;
+    const auto layout = [&](std::string_view extra) {
+        if (!materialize_rendered_tree(source(extra), rendered, &error) ||
+            !rendered.diagnostics.empty()) {
+            std::cerr << "anchored text: " << error << '\n';
+            std::abort();
+        }
+        return rendered.scene.root.children.front().text_layout;
+    };
+    if (layout("")) return false;
+    const auto centred = layout(R"(,"textAnchor":"center")");
+    if (!centred || centred->align != vellum::graphics::TextAlign::center ||
+        centred->max_lines != 0U) return false;
+    const auto ended = layout(R"(,"textAnchor":"end")");
+    if (!ended || ended->align != vellum::graphics::TextAlign::end) return false;
+    return !materialize_rendered_tree(source(R"(,"textAnchor":"middle")"), rendered, &error) &&
+           error == "textAnchor must be center or end";
 }
 
 bool imported_form_state() {
@@ -2283,6 +2312,10 @@ bool structured_box_paint() {
 }
 
 int main() {
+    if (!anchored_text()) {
+        std::cerr << "anchored text was not aligned\n";
+        return 1;
+    }
     if (!vector_nodes()) return 1;
     if (!gradient_parity()) return 1;
     if (!vector_background_dropped()) return 1;

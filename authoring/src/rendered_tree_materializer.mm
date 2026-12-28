@@ -92,7 +92,7 @@ struct StyleUse final {
 bool style_key_consumed(std::string_view type, std::string_view key, const StyleUse& use) {
     const bool text = type == "text" || type == "text-run";
     if (key == "width" || key == "height") return true;
-    if (key == "pointerEvents") return type == "text";
+    if (key == "pointerEvents" || key == "textAnchor") return type == "text";
     if (key == "x" || key == "y") return !use.root;
     if (key == "opacity" || key == "transform" || key == "dropShadow") return true;
     if (key == "overflow" || key == "clipPath" || key == "isolation") return true;
@@ -2847,6 +2847,16 @@ bool materialize_node(
         output.underline = base_style.underline;
         output.strikethrough = base_style.strikethrough;
         output.italic = base_style.italic;
+        if (id anchor = style[@"textAnchor"]; anchor != nil) {
+            const bool centred = [anchor isEqual:@"center"];
+            if (!centred && ![anchor isEqual:@"end"]) {
+                set_error(error, "textAnchor must be center or end");
+                return false;
+            }
+            output.text_layout = vellum::graphics::TextLayout{
+                .align = centred ? vellum::graphics::TextAlign::center
+                                 : vellum::graphics::TextAlign::end};
+        }
         if ([type isEqualToString:@"text"]) {
             for (id child_value in array_or_empty(source[@"children"])) {
                 if (![child_value isKindOfClass:NSDictionary.class]) continue;

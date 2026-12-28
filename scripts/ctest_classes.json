@@ -433,6 +433,7 @@
       "vellum.gpu.group_opacity_layers",
       "vellum.gpu.grouping_version_refusal",
       "vellum.gpu.image-node",
+      "vellum.gpu.imported-text-anchor",
       "vellum.gpu.isolated_overlap_matches_flat",
       "vellum.gpu.layer-cache",
       "vellum.gpu.masked_blend_refusal",
