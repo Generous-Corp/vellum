@@ -24,8 +24,15 @@ jobs:
         run: apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: {persist-credentials: false}
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
-        with: {python-version: '3.14'}
+      - name: A Python 3.14 that runs on glibc 2.35 (the hosted one needs 2.38)
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -LsSf https://github.com/astral-sh/uv/releases/download/0.9.18/uv-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C /usr/local/bin --strip-components=1
+          uv python install 3.14
+          uv venv --seed --python 3.14 /opt/py
+          echo /opt/py/bin >> "$GITHUB_PATH"
+          /opt/py/bin/python3 --version
       - name: Toolchain and the release's own dependency script
         shell: bash
         run: |
