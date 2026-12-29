@@ -6,7 +6,6 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <utility>
 
 namespace vellum::platform {
@@ -33,7 +32,11 @@ constexpr unsigned kNativeDelete = 32u;
 using SharedRecorder = std::shared_ptr<const FileDragRecorder>;
 
 // Main thread only, as every system drag is.
-std::optional<std::chrono::steady_clock::time_point> g_system_drag_started;
+struct SystemDrag {
+    std::uint64_t claim = 0; // 0: none
+    std::chrono::steady_clock::time_point moved;
+} g_system_drag;
+std::uint64_t g_last_claim = 0;
 
 std::mutex g_recorder_mutex;
 SharedRecorder g_recorder;
@@ -42,15 +45,21 @@ SharedRecorder g_recorder;
 
 namespace detail {
 
-bool claim_system_drag(std::chrono::steady_clock::time_point now) {
-    if (g_system_drag_started && now - *g_system_drag_started < system_drag_expiry)
-        return false;
-    g_system_drag_started = now;
-    return true;
+std::uint64_t claim_system_drag(std::chrono::steady_clock::time_point now) {
+    if (g_system_drag.claim != 0 && now - g_system_drag.moved < system_drag_expiry)
+        return 0;
+    g_system_drag = {++g_last_claim, now};
+    return g_system_drag.claim;
 }
 
-void release_system_drag() {
-    g_system_drag_started.reset();
+void refresh_system_drag(std::uint64_t claim, std::chrono::steady_clock::time_point now) {
+    if (claim != 0 && claim == g_system_drag.claim)
+        g_system_drag.moved = now;
+}
+
+void release_system_drag(std::uint64_t claim) {
+    if (claim != 0 && claim == g_system_drag.claim)
+        g_system_drag.claim = 0;
 }
 
 } // namespace detail

@@ -115,17 +115,30 @@ FRAMEWORK_TEST(native_operation_mapping) {
 
 FRAMEWORK_TEST(one_system_drag_at_a_time_until_it_ends_or_expires) {
     using detail::claim_system_drag;
+    using detail::refresh_system_drag;
     using detail::release_system_drag;
+    constexpr auto expiry = detail::system_drag_expiry;
     const auto start = std::chrono::steady_clock::time_point{} + std::chrono::hours(1);
-    release_system_drag();
-    CHECK(claim_system_drag(start));
-    CHECK(!claim_system_drag(start + 100ms)); // still ending
-    release_system_drag();
-    CHECK(claim_system_drag(start + 200ms));
+    const auto first = claim_system_drag(start);
+    CHECK(first != 0);
+    CHECK(claim_system_drag(start + 100ms) == 0); // still ending
+    release_system_drag(first);
+    const auto second = claim_system_drag(start + 200ms);
+    CHECK(second != 0);
+    // A drag held far past the expiry still blocks while it keeps moving.
+    refresh_system_drag(second, start + 60s);
+    CHECK(claim_system_drag(start + 60s + expiry - 1ms) == 0);
     // A lost end report must not disable dragging for good.
-    CHECK(!claim_system_drag(start + 200ms + detail::system_drag_expiry - 1ms));
-    CHECK(claim_system_drag(start + 200ms + detail::system_drag_expiry));
-    release_system_drag();
+    const auto third = claim_system_drag(start + 60s + expiry);
+    CHECK(third != 0);
+    // The expired drag's late reports say nothing about the newer one.
+    release_system_drag(second);
+    refresh_system_drag(second, start + 1000s);
+    CHECK(claim_system_drag(start + 60s + expiry + 1ms) == 0);
+    release_system_drag(third);
+    const auto last = claim_system_drag(start + 2000s);
+    CHECK(last != 0);
+    release_system_drag(last);
 }
 
 FRAMEWORK_TEST(request_validation_refuses_before_any_drag_starts) {

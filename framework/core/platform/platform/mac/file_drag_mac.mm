@@ -26,6 +26,7 @@ struct SourceState {
     unsigned allowed = drag_copy;
     std::function<void(FileDragEnd)> on_end;
     bool ended = false;
+    std::uint64_t claim = 0;
 };
 
 SourceState* state_of(id source) {
@@ -44,7 +45,7 @@ void session_ended(id self, SEL, NSDraggingSession*, NSPoint screen_point,
     if (state == nullptr || state->ended)
         return;
     state->ended = true;
-    release_system_drag();
+    release_system_drag(state->claim);
     if (state->on_end) {
         const float top = static_cast<float>(NSMaxY(NSScreen.screens.firstObject.frame));
         auto on_end = std::move(state->on_end);
@@ -59,6 +60,11 @@ void session_ended(id self, SEL, NSDraggingSession*, NSPoint screen_point,
 }
 
 void* source_class();
+
+void session_moved(id self, SEL, NSDraggingSession*, NSPoint) {
+    if (SourceState* state = state_of(self))
+        refresh_system_drag(state->claim, std::chrono::steady_clock::now());
+}
 
 void source_dealloc(id self, SEL cmd) {
     delete state_of(self);
@@ -76,6 +82,8 @@ void add_source_methods(void* cls, void*) {
     class_addProtocol(c, @protocol(NSDraggingSource));
     class_addMethod(c, @selector(draggingSession:sourceOperationMaskForDraggingContext:),
                     reinterpret_cast<IMP>(&source_mask), "Q@:@q");
+    class_addMethod(c, @selector(draggingSession:movedToPoint:),
+                    reinterpret_cast<IMP>(&session_moved), "v@:@{CGPoint=dd}");
     class_addMethod(c, @selector(draggingSession:endedAtPoint:operation:),
                     reinterpret_cast<IMP>(&session_ended), "v@:@{CGPoint=dd}Q");
     class_addMethod(c, sel_registerName("dealloc"), reinterpret_cast<IMP>(&source_dealloc), "v@:");
@@ -97,6 +105,21 @@ bool is_drag_event(NSEvent* event) {
         return true;
     default:
         return false;
+    }
+}
+
+// The event's own button, as pressedMouseButtons counts them. The type names
+// the left and right ones; an event made by hand may not carry their number.
+NSUInteger button_bit(NSEvent* event) {
+    switch (event.type) {
+    case NSEventTypeLeftMouseDown:
+    case NSEventTypeLeftMouseDragged:
+        return 1u << 0;
+    case NSEventTypeRightMouseDown:
+    case NSEventTypeRightMouseDragged:
+        return 1u << 1;
+    default:
+        return 1u << event.buttonNumber;
     }
 }
 
@@ -203,16 +226,22 @@ FileDragError begin_native_file_drag(MainThreadScope::Handle handle, NativeViewH
         // A drag started with the button already up drops at once, wherever
         // the pointer is; one started while another is still ending has two
         // ends in flight.
-        if (NSEvent.pressedMouseButtons == 0)
+        if ((NSEvent.pressedMouseButtons & button_bit(event)) == 0)
             return FileDragError::not_in_drag_event;
         id source = (__bridge id)make_file_drag_source(request.allowed, std::move(report));
         if (source == nil)
             return FileDragError::unavailable;
-        if (!claim_system_drag(std::chrono::steady_clock::now())) {
+        SourceState* state = state_of(source);
+        state->claim = claim_system_drag(std::chrono::steady_clock::now());
+        if (state->claim == 0) {
             [source release];
             return FileDragError::unavailable;
         }
-        [view beginDraggingSessionWithItems:items event:event source:source];
+        if ([view beginDraggingSessionWithItems:items event:event source:source] == nil) {
+            release_system_drag(state->claim);
+            [source release];
+            return FileDragError::unavailable;
+        }
         return FileDragError::none;
     }
 }

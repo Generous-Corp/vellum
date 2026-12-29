@@ -147,6 +147,7 @@ static std::unordered_map<void*, vellum::view::DropTarget*> g_drop_targets;
 // with no leak and without having to make every host NSView a dragging source.
 @interface VellumMirrorFileDragSource : NSObject <NSDraggingSource>
 @property (nonatomic, strong) VellumMirrorFileDragSource* keepAlive;
+@property (nonatomic) unsigned long long claim;
 @end
 
 @implementation VellumMirrorFileDragSource
@@ -158,13 +159,18 @@ static std::unordered_map<void*, vellum::view::DropTarget*> g_drop_targets;
     // the source file (a temp export) stays put.
     return NSDragOperationCopy;
 }
+- (void)draggingSession:(NSDraggingSession*)session movedToPoint:(NSPoint)screenPoint {
+    (void)session;
+    (void)screenPoint;
+    vellum::platform::detail::refresh_system_drag(self.claim, std::chrono::steady_clock::now());
+}
 - (void)draggingSession:(NSDraggingSession*)session
            endedAtPoint:(NSPoint)screenPoint
               operation:(NSDragOperation)operation {
     (void)session;
     (void)screenPoint;
     (void)operation;
-    vellum::platform::detail::release_system_drag();
+    vellum::platform::detail::release_system_drag(self.claim);
     self.keepAlive = nil;  // release the session-scoped self-reference
 }
 @end
@@ -219,13 +225,23 @@ bool begin_file_drag(void* native_view, const FileDragRequest& request) {
 
         // As vellum::platform::begin_file_drag refuses: a button already up,
         // or an earlier system drag still ending.
-        if (NSEvent.pressedMouseButtons == 0) return false;
-        if (!vellum::platform::detail::claim_system_drag(std::chrono::steady_clock::now()))
-            return false;
+        if ((NSEvent.pressedMouseButtons & (event.type == NSEventTypeLeftMouseDown ||
+                                             event.type == NSEventTypeLeftMouseDragged ? 1u
+             : event.type == NSEventTypeRightMouseDown ||
+                     event.type == NSEventTypeRightMouseDragged ? 2u
+             : 1u << event.buttonNumber)) == 0) return false;
+        const auto claim =
+            vellum::platform::detail::claim_system_drag(std::chrono::steady_clock::now());
+        if (claim == 0) return false;
 
         VellumMirrorFileDragSource* source = [VellumMirrorFileDragSource new];
+        source.claim = claim;
         source.keepAlive = source;  // retained until the session ends
-        [view beginDraggingSessionWithItems:items event:event source:source];
+        if ([view beginDraggingSessionWithItems:items event:event source:source] == nil) {
+            vellum::platform::detail::release_system_drag(claim);
+            source.keepAlive = nil;
+            return false;
+        }
         return true;
     }
 }

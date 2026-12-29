@@ -6,11 +6,13 @@
 ///
 /// Call begin_file_drag() while handling a pointer-down or pointer-drag
 /// event; the operating system anchors the drag to that event and takes over
-/// from there. On macOS none is started once the mouse button is up again,
-/// nor while this binary's earlier drag has not reported its end; an end that
-/// never arrives stops blocking after detail::system_drag_expiry. The files must already exist (this is a file-URL drag, not a
+/// from there. The files must already exist (this is a file-URL drag, not a
 /// file promise). When the drag ends, `on_end` reports what the destination
 /// did, once, on the main thread, unless the MainThreadScope is gone by then.
+///
+/// On macOS no drag is started once the event's mouse button is up again, nor
+/// while this binary's earlier drag has not reported its end. An end that never
+/// arrives stops blocking detail::system_drag_expiry after the drag last moved.
 ///
 /// A recorder installed with set_file_drag_recorder() replaces the operating
 /// system's drag, so tests and automation can start a drag without a real
@@ -114,14 +116,17 @@ unsigned native_drag_mask(unsigned allowed) noexcept;
 DragOperation drag_operation_from_native(unsigned native_operation) noexcept;
 
 namespace detail {
-/// How long a system drag that never reports its end blocks the next one.
+/// How long after its last movement a system drag that never reports its end
+/// blocks the next one.
 inline constexpr std::chrono::seconds system_drag_expiry{10};
-/// Claims this binary's one system drag; false while an earlier one has not
-/// reported its end. The system may still be ending a drag (sliding the image
-/// back) when the user starts the next.
-bool claim_system_drag(std::chrono::steady_clock::time_point now);
-/// The claimed system drag has ended.
-void release_system_drag();
+/// Claims this binary's one system drag and returns its number, or 0 while an
+/// earlier one has not reported its end. The system may still be ending a drag
+/// (sliding the image back) when the user starts the next.
+std::uint64_t claim_system_drag(std::chrono::steady_clock::time_point now);
+/// Drag `claim` moved. Ignored unless it still holds the claim.
+void refresh_system_drag(std::uint64_t claim, std::chrono::steady_clock::time_point now);
+/// Drag `claim` ended. Ignored unless it still holds the claim.
+void release_system_drag(std::uint64_t claim);
 /// macOS: whether `event` (an NSEvent*) can anchor a drag from `view`: a
 /// mouse-down or mouse-drag in the view's window.
 bool drag_event_anchors(NativeViewHandle view, void* event);

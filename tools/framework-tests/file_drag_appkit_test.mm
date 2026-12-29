@@ -43,15 +43,17 @@ static NSEvent* g_event = nil;
 @interface RecordingView : NSView
 @property(nonatomic) int sessions;
 @property(nonatomic, strong) id source;
+@property(nonatomic) BOOL refuses;
 @end
 
 @implementation RecordingView
 - (NSDraggingSession*)beginDraggingSessionWithItems:(NSArray<NSDraggingItem*>*)items
                                               event:(NSEvent*)event
                                              source:(id<NSDraggingSource>)source {
+    if (self.refuses) return nil;
     self.sessions += 1;
     self.source = source;
-    return nil;
+    return (NSDraggingSession*)@"a session";
 }
 @end
 
@@ -113,7 +115,11 @@ struct Stage {
         request.file_paths = {file};
         return vellum::view::begin_file_drag((__bridge void*)view, request);
     }
-    // What AppKit tells the source when its session is over.
+    // What AppKit tells the source while its session moves, and when it is over.
+    void move(id source) {
+        [(id<NSDraggingSource>)source draggingSession:(NSDraggingSession* _Nonnull)nil
+                                         movedToPoint:NSZeroPoint];
+    }
     void end(NSDragOperation operation) {
         [(id<NSDraggingSource>)view.source draggingSession:(NSDraggingSession* _Nonnull)nil
                                              endedAtPoint:NSZeroPoint
@@ -130,12 +136,9 @@ Stage& stage() {
 void both_paths(void (*check)(Stage&, bool (Stage::*)())) {
     @autoreleasepool {
         g_buttons = 1;
-        vp::detail::release_system_drag();
         stage().press(NSEventTypeLeftMouseDragged);
         check(stage(), &Stage::drag_platform);
-        vp::detail::release_system_drag();
         check(stage(), &Stage::drag_view);
-        vp::detail::release_system_drag();
     }
 }
 
@@ -187,20 +190,51 @@ FRAMEWORK_TEST(no_second_drag_on_either_path_while_one_is_ending) {
     });
 }
 
-// macOS never reports the end: dragging comes back by itself.
+FRAMEWORK_TEST(the_button_that_must_be_held_is_the_events_own) {
+    both_paths([](Stage& s, bool (Stage::*drag)()) {
+        g_buttons = 1u << 1; // only the right button, for a left drag
+        CHECK(!(s.*drag)());
+        s.press(NSEventTypeRightMouseDragged);
+        CHECK((s.*drag)());
+        s.end(NSDragOperationCopy);
+        s.press(NSEventTypeLeftMouseDragged);
+        g_buttons = 1;
+    });
+}
+
+FRAMEWORK_TEST(a_session_appkit_does_not_start_blocks_nothing) {
+    both_paths([](Stage& s, bool (Stage::*drag)()) {
+        s.view.refuses = YES;
+        CHECK(!(s.*drag)());
+        s.view.refuses = NO;
+        CHECK((s.*drag)());
+        s.end(NSDragOperationCopy);
+    });
+}
+
+// A drag held for longer than the expiry keeps blocking while it moves; one
+// whose end never arrives stops blocking, and its late end frees nothing.
 FRAMEWORK_TEST(a_drag_whose_end_never_arrives_blocks_only_for_a_while) {
     @autoreleasepool {
         g_buttons = 1;
-        vp::detail::release_system_drag();
-        stage().press(NSEventTypeLeftMouseDragged);
-        CHECK(stage().drag_platform());
-        CHECK(!stage().drag_platform());
-        std::this_thread::sleep_for(vp::detail::system_drag_expiry + 100ms);
-        CHECK(stage().drag_platform());
-        CHECK(!stage().drag_view());
-        std::this_thread::sleep_for(vp::detail::system_drag_expiry + 100ms);
-        CHECK(stage().drag_view());
-        vp::detail::release_system_drag();
+        Stage& s = stage();
+        s.press(NSEventTypeLeftMouseDragged);
+        CHECK(s.drag_platform());
+        id first = s.view.source;
+        std::this_thread::sleep_for(vp::detail::system_drag_expiry - 4s);
+        s.move(first);
+        std::this_thread::sleep_for(5s); // past the expiry, counted from the start
+        CHECK(!s.drag_view());
+        std::this_thread::sleep_for(vp::detail::system_drag_expiry - 5s + 100ms);
+        CHECK(s.drag_view());
+        id second = s.view.source;
+        s.view.source = first;
+        s.end(NSDragOperationNone); // the first one's end, late
+        CHECK(!s.drag_platform());
+        s.view.source = second;
+        s.end(NSDragOperationCopy);
+        CHECK(s.drag_platform());
+        s.end(NSDragOperationCopy);
     }
 }
 
