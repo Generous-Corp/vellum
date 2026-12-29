@@ -136,6 +136,7 @@ FRAMEWORK_TEST(a_draw_paints_hover_settled_against_its_own_layout) {
     CHECK(content != nil);
     if (!content) return;
     CHECK(!content.window.visible);
+    CHECK(content.window.acceptsMouseMovedEvents);
 
     root.set_bounds({0, 0, 200, 100});
     root.layout_children();
