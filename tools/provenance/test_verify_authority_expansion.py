@@ -1303,6 +1303,22 @@ class Tests(unittest.TestCase):
             [e for e in errors if "parity completion record exists" not in e], [], errors
         )
 
+    def test_a_parity_record_whose_content_is_missing_still_counts(self) -> None:
+        fixture = self.mirror_promotion_fixture()
+        root = fixture["root"]
+        completion = root / verifier.PARITY_COMPLETION_PATH
+        completion.write_text('{"completion_id": "unreadable"}\n')
+        subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(root), "commit", "-qm", "parity"], check=True)
+        commit, blob = subprocess.check_output(
+            ["git", "-C", str(root), "rev-parse", "HEAD", f"HEAD:{verifier.PARITY_COMPLETION_PATH.as_posix()}"],
+            text=True).split()
+        (root / ".git/objects" / blob[:2] / blob[2:]).unlink()
+        errors = verifier.validate_mirror_promotion_release(
+            root, dict(fixture["data"], release_source_commit=commit), commit, "v0.2.15")
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("parity completion record exists at the release commit", errors[0])
+
     def test_mirror_promotion_is_only_for_the_listed_tags(self) -> None:
         # v0.1.10 is the Phase 4 promotion and v0.1.11 rides the same parity
         # waiver; v0.1.9 is retired, and anything later must prove parity.
