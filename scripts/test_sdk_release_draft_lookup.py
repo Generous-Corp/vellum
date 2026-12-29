@@ -884,20 +884,42 @@ class ReleaseNotesTest(unittest.TestCase):
         self.assertTrue(any(line.startswith("- **arm64**: The SDK has no app host") for line in lines), lines)
         self.assertFalse(any(line.startswith(("- **x64**: The SDK has no app host", "- The SDK has no app host")) for line in lines), lines)
 
+    def test_windows_instructions_stand_apart_from_the_limits_from_v0_2_16(self) -> None:
+        names = {f"vellum-sdk-0.2.16-windows-{arch}.tar.gz" for arch in ("x64", "arm64")}
+        page = self.render_fixture("v0.2.16", names)
+        using = page.split("\nUsing the Windows SDK:\n\n")[1].split("\n\n")[0]
+        limits = page.split("\nKnown limits on Windows:\n\n")[1].split("\n\n")[0]
+        for text in ("python install_core.py unpack --archive", "`MSVC_RUNTIME_LIBRARY` property to `MultiThreaded`",
+                     "`vellum_copy_windows_runtime` copies them"):
+            with self.subTest(text=text):
+                self.assertIn(text, using)
+                self.assertNotIn(text, limits)
+                self.assertEqual(page.count(text), 1, page)
+        # What a program meets with this SDK: a white editor without the GPU option, and a window host that does open windows.
+        self.assertIn("set `Options::use_gpu`, or it stays white", limits)
+        self.assertIn("`SdlWindowHost` opens windows. `WindowHost::create()` returns null", limits)
+        self.assertNotIn("Using the Windows SDK", self.render_fixture("v0.2.16", {"vellum-sdk-0.2.16-linux-x64.tar.gz"}))
+        self.assertNotIn("Using the Windows SDK", self.render_fixture("v0.2.15", {n.replace("16", "15") for n in names}))
+
     def test_the_missing_parts_stand_once_on_the_page_from_v0_2_16(self) -> None:
         parts = ("app host, JavaScript app runtime", "import HTML or Claude Design files", "C interface to the app host",
-                 "packaged Node runtime", "design debug runner", "service discovery library", "timeline editor library",
+                 "packaged Node runtime", "design debug runner", "timeline editor library",
                  "Draco-compressed meshes", "no design import tools")
         for desktop in (("linux-x64",), ("windows-x64",), ("linux-x64", "linux-arm64", "windows-x64", "windows-arm64")):
             page = self.render_fixture("v0.2.16", {f"vellum-sdk-0.2.16-{target}.tar.gz" for target in desktop})
             for part in parts:
                 with self.subTest(desktop=desktop, part=part):
                     self.assertEqual(page.count(part), 1, page)
+            # Both SDKs have the discovery classes. What they need on the user's computer is the limit.
+            self.assertNotIn("service discovery library", page)
+            for system, needs in (("linux", "works only while `avahi-daemon` runs"),
+                                  ("windows", "works only where Apple's Bonjour for Windows is installed")):
+                self.assertEqual(page.count(needs), int(any(t.startswith(system) for t in desktop)), needs)
         # A platform that has more parts than the other one keeps its own line.
         linux, windows = "vellum-sdk-0.2.16-linux-x64.tar.gz", "vellum-sdk-0.2.16-windows-x64.tar.gz"
         page = self.render_fixture("v0.2.16", {linux, windows}, {linux: self.UNIVERSAL_SDK})
         self.assertIn("The Vellum SDK for Windows has no app host", page)
-        self.assertIn("- The SDK has no service discovery library or timeline editor library, and it cannot decode", page)
+        self.assertIn("- The SDK has no timeline editor library, and it cannot decode", page)
 
     def test_linux_limits_require_the_sdk_not_just_a_companion(self) -> None:
         name = "vellum-gpu-runtime-0.2.15-linux-x64.tar.gz"

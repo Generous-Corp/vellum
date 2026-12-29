@@ -169,6 +169,29 @@ WINDOWS_LIMITS = {
     "arm64": (*_WINDOWS_LIMITS, "The GPU and plug-in editor tests did not run on ARM64. Only the check of the finished package draws there: it "
               "builds and runs small programs with the installed SDK."),
 }
+# From v0.2.16 on: one list, with each architecture's own line. Every sentence was checked with the published SDK or a test.
+_WINDOWS_LIMITS_SHARED = (
+    "A plug-in editor made with `PluginViewHost` draws only on the GPU: set `Options::use_gpu`, or it stays white.",
+    "A plug-in editor takes no dropped files and cannot hold a native child window, such as a "
+    "web view. Text from an input method appears once it is committed, without a preview. Frames come from a timer, "
+    "not from the display's refresh.",
+    "`SdlWindowHost` opens windows. `WindowHost::create()` returns null until your program supplies a host with "
+    "`WindowHost::set_factory()`, and `PopupWindow::open()` always returns null.",
+    "There are no libraries for the dynamic runtime (`/MD`) or for the debug runtime (`/MTd`).",
+    "Service discovery (`ServiceBrowser`, `ServicePublisher`) works only where Apple's Bonjour for Windows is installed. "
+    "It was tried on x64, on one computer.",
+    "Drawing was tested with Microsoft's software graphics adapter, not on graphics hardware. Plug-in editors were not "
+    "tested in a DAW.",
+)
+WINDOWS_LIMITS_ONCE = {
+    "x64": (*_WINDOWS_LIMITS_SHARED, "The tests ran on Windows Server 2022, not on Windows 10 or 11."),
+    "arm64": (*_WINDOWS_LIMITS_SHARED, "The GPU and plug-in editor tests did not run on ARM64. Small programs with the published v0.2.15 "
+              "SDK did, on a Windows 11 virtual machine: they opened a window and an editor, drew and closed them."),
+}
+LINUX_DISCOVERY_LIMIT = (
+    "Service discovery (`ServiceBrowser`, `ServicePublisher`) works only while `avahi-daemon` runs. "
+    "It was tried on ARM64, on one computer."
+)
 PACKAGES = (
     ("vellum-sdk", "Vellum SDK", "the `vellum` CLI and libraries for apps and plug-ins, with Skia and [Dawn](https://dawn.googlesource.com/dawn) for GPU rendering and your own GPU work."),
     ("vellum-gpu-runtime", "GPU runtime", "Dawn with a simple surface and compute API, safe to share across plug-ins in one host. For GPU work without Vellum, such as an audio plug-in that processes on the GPU and has no UI."),
@@ -335,7 +358,7 @@ def windows_limits(limits: dict[str, tuple[str, ...]]) -> list[tuple[str, list[s
                                   for line in lines if line not in shared])]
 
 
-def component_limits(parts: frozenset[str]) -> list[str]:
+def component_limits(parts: frozenset[str], discovery: bool = False) -> list[str]:
     """Describe only components absent from this platform's SDK inventory."""
     first = []
     if "application host" not in parts:
@@ -357,7 +380,7 @@ def component_limits(parts: frozenset[str]) -> list[str]:
         second.append("packaged Node runtime")
     if DESIGN_TOOLS not in parts:
         second.append("design debug runner")
-    second.extend(("service discovery library", "timeline editor library"))
+    second.extend(("timeline editor library",) if discovery else ("service discovery library", "timeline editor library"))
     text = ", ".join(second[:-1]) + (" or " if len(second) > 1 else "") + second[-1]
     lines.append(f"The SDK {'also ' if first else ''}has no " + text + ", and it cannot decode Draco-compressed meshes.")
     return lines
@@ -382,7 +405,8 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
     version = tuple(map(int, tag[1:].split(".")))
     contents_required = version >= (0, 2, 14)
     stated_once = version >= STATED_ONCE_SINCE
-    linux_limits = LINUX_LIMITS if version < LINUX_MINIMUM_SINCE else (LINUX_MINIMUM_LIMIT, *LINUX_LIMITS[1:])
+    linux_limits = LINUX_LIMITS if version < LINUX_MINIMUM_SINCE else (
+        LINUX_MINIMUM_LIMIT, *LINUX_LIMITS[1:], LINUX_DISCOVERY_LIMIT)
 
     def link(name: str, label: str) -> str:
         return f"[{label}](https://github.com/{repository}/releases/download/{tag}/{name})"
@@ -484,8 +508,8 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
             f"The Vellum SDK for {smaller} has no app host, JavaScript app runtime, `@vellum/ui` or RmlUi, "
             "so the CLI cannot build, run, test, capture or package apps there, "
             "or import HTML or Claude Design files into a project. "
-            "It also has no C interface to the app host, packaged Node runtime, design debug runner, service discovery "
-            "library or timeline editor library, and it cannot decode Draco-compressed meshes."
+            "It also has no C interface to the app host, packaged Node runtime, design debug runner or timeline editor "
+            "library, and it cannot decode Draco-compressed meshes."
         )
     elif smaller:
         sections.append(
@@ -527,7 +551,7 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
         if not stated_once:
             return sdk_limits(limits, parts)
         return (*(limit for limit in limits if not limit.startswith(MISSING_PARTS)),
-                *(() if family in smaller else component_limits(parts)))
+                *(() if family in smaller else component_limits(parts, discovery=True)))
 
     platform_notes = (
         ("macOS", "Fixed on macOS:", MACOS_CHANGES.get(tag, ())),
@@ -541,7 +565,8 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
             sections.append(heading + "\n\n" + "\n".join(f"- {item}" for item in items))
 
     if contents_required:
-        shipped = {architecture: limits_of("Windows", limits, architecture) for architecture, limits in WINDOWS_LIMITS.items()
+        shipped = {architecture: limits_of("Windows", limits, architecture) for architecture, limits in
+                   (WINDOWS_LIMITS_ONCE if stated_once else WINDOWS_LIMITS).items()
                    if any(f"vellum-sdk-{tag[1:]}-windows-{architecture}.{ext}" in assets for ext in ARCHIVE_EXTENSIONS)}
         for sdk, lines in (windows_limits(shipped) if stated_once else
                            [(f"Windows {architecture}", lines) for architecture, lines in shipped.items()]):
@@ -558,7 +583,16 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
             "If nobody catches it, the process ends.\n"
             "- A C++ stream set to throw on errors, with `exceptions()`, can end the process instead."
         )
-    if "Windows" in sdk_platforms:
+    if "Windows" in sdk_platforms and stated_once:
+        sections.append(
+            "Using the Windows SDK:\n\n"
+            "- To install it, download it with `SHA256SUMS` and `install_core.py`, then run "
+            "`python install_core.py unpack --archive ARCHIVE --checksums SHA256SUMS --directory FOLDER`.\n"
+            "- Build your program with the static release runtime, `/MT`, also in a debug configuration. In CMake, set the "
+            "target's `MSVC_RUNTIME_LIBRARY` property to `MultiThreaded`.\n"
+            "- Your program needs the SDK's DLLs, its ICU data file and fonts beside it. `vellum_copy_windows_runtime` copies them."
+        )
+    elif "Windows" in sdk_platforms:
         sections.append(
             "To install the SDK on Windows, download it with `SHA256SUMS` and `install_core.py`, then run "
             "`python install_core.py unpack --archive ARCHIVE --checksums SHA256SUMS --directory FOLDER`."
