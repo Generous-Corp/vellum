@@ -26,8 +26,8 @@ class DawnOmissionControl final : public Rml::RenderInterface {
         return r.GenerateTexture({white.data(), white.size()}, size);
     }
     void ReleaseTexture(Rml::TextureHandle image) override { r.ReleaseTexture(image); }
-    void EnableScissorRegion(bool enable) override { r.EnableScissorRegion(omitted != "scissor" && enable); }
-    void SetScissorRegion(Rml::Rectanglei region) override { r.SetScissorRegion(region); }
+    void EnableScissorRegion(bool enable) override { r.EnableScissorRegion(enable); }
+    void SetScissorRegion(Rml::Rectanglei region) override { r.SetScissorRegion(omitted == "scissor" ? Rml::Rectanglei::FromSize({512, 512}) : region); }
     void SetTransform(const Rml::Matrix4f* matrix) override { r.SetTransform(omitted == "transforms" ? nullptr : matrix); }
     void EnableClipMask(bool enable) override { r.EnableClipMask(omitted != "clip" && enable); }
     void RenderToClipMask(Rml::ClipMaskOperation op, Rml::CompiledGeometryHandle g, Rml::Vector2f t) override {
