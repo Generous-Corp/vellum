@@ -1,5 +1,6 @@
 #include <vellum/rmlui/dawn_headless.hpp>
 #include <webgpu/webgpu_cpp.h>
+#include "dawn_device_status.hpp"
 #include <chrono>
 #include <cstring>
 #include <stdexcept>
@@ -41,7 +42,7 @@ bool DawnHeadless::null_backend() const { return state_->runtime->adapter_info()
 void DawnHeadless::begin_frame(float scale) {
     auto& s = *state_;
     if (s.encoder) throw std::logic_error("Dawn offscreen frame is already open");
-    if (!s.runtime->begin_frame()) {
+    if (dawn_detail::device_lost(*s.runtime) || !s.runtime->begin_frame()) {
         s.initialize();
         if (!s.runtime->begin_frame()) throw std::runtime_error("Dawn device recovery failed");
     }
