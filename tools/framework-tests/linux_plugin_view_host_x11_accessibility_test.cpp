@@ -42,10 +42,11 @@ constexpr const char* kAccessible = "org.a11y.atspi.Accessible";
 constexpr const char* kProperties = "org.freedesktop.DBus.Properties";
 
 // The accessibility bus and its registry, on a thread of their own because the
-// editor blocks on them.
+// editor waits for them. Each may take its time over its first answer.
 class Desktop {
 public:
-    explicit Desktop(std::chrono::milliseconds slow = {}) : slow_(slow) {
+    explicit Desktop(std::chrono::milliseconds slow = {}, std::chrono::milliseconds slow_embed = {})
+        : slow_(slow), slow_embed_(slow_embed) {
         ready_ =
             step("connect to the session bus", bus_.connect_session()) && own("org.a11y.Bus") &&
             own("org.a11y.atspi.Registry") &&
@@ -102,6 +103,7 @@ private:
         std::string name;
         if (call.member() != "Embed" || !call.args().recurse(plug) || !plug.read_string(name))
             return false;
+        std::this_thread::sleep_for(slow_embed_);
         {
             const std::lock_guard lock(mutex_);
             editor_ = name;
@@ -117,6 +119,7 @@ private:
 
     DBus bus_;
     const std::chrono::milliseconds slow_;
+    const std::chrono::milliseconds slow_embed_;
     bool ready_ = false;
     std::atomic<bool> stop_{false};
     std::atomic<int> connections_{0};
@@ -345,6 +348,59 @@ FRAMEWORK_TEST(x11_a_slow_desktop_does_not_hold_up_the_editor) {
     }
     CHECK(!desktop.editor().empty());
     CHECK(longest < std::chrono::milliseconds(1000));
+}
+
+// The registry has the editor's call and does not answer it. Then it does, and
+// the editor is there to be read.
+FRAMEWORK_TEST(x11_a_registry_that_hangs_does_not_hold_up_the_editor) {
+    using Clock = std::chrono::steady_clock;
+    Desktop desktop({}, std::chrono::milliseconds(2000));
+    CHECK(desktop.ready());
+    Editor editor(Keyboard::owned);
+    editor.host->pump_x_events();  // the first frame may take its time
+    Clock::duration longest{};
+    for (int i = 0; i < 2000 && desktop.editor().empty(); ++i) {
+        const auto start = Clock::now();
+        editor.tick();
+        longest = std::max(longest, Clock::now() - start);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    const std::string name = desktop.editor();
+    CHECK(!name.empty());
+    CHECK(longest < std::chrono::milliseconds(1000));
+    if (!name.empty()) CHECK(children(editor, name).size() == 1);
+}
+
+// The connection that is being made then goes away with it, so that no screen
+// reader waits for an editor that is not there.
+FRAMEWORK_TEST(x11_an_editor_may_close_while_the_registry_hangs) {
+    Desktop desktop({}, std::chrono::milliseconds(1000));
+    CHECK(desktop.ready());
+    Editor editor(Keyboard::owned);
+    for (int i = 0; i < 20; ++i) {
+        editor.tick();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    const auto start = std::chrono::steady_clock::now();
+    editor.host->detach();
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(500));
+    CHECK(desktop.editor().empty());  // it closed first
+    for (int i = 0; i < 1000 && desktop.editor().empty(); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const std::string name = desktop.editor();
+    CHECK(!name.empty());
+    if (name.empty()) return;
+    DBus client;
+    CHECK(client.connect_session());
+    bool there = true;
+    for (int i = 0; i < 400 && there; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        client.call_method(
+            "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner",
+            [&](DBus::Writer& writer) { writer.append_string(name); },
+            [&](DBus::Reader& reader) { reader.read_bool(there); });
+    }
+    CHECK(!there);
 }
 
 FRAMEWORK_TEST(x11_a_screen_readers_change_may_close_the_editor) {
