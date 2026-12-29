@@ -146,7 +146,7 @@ std::string connect(Editor& editor, const Desktop& desktop) {
 // The paths of the views directly under the root.
 std::vector<std::string> children(Editor& editor, const std::string& name) {
     std::vector<std::string> paths;
-    editor.ask([&](DBus& client) {
+    CHECK(editor.ask([&](DBus& client) {
         return client.call_method(
             name, kRoot, kAccessible, "GetChildren", nullptr,
             [&](DBus::Reader& reply) {
@@ -161,8 +161,25 @@ std::vector<std::string> children(Editor& editor, const std::string& name) {
                 }
             },
             kAnswerMs);
-    });
+    }));
     return paths;
+}
+
+// Whether the bus says, within `ms`, that no connection has this name. A bus
+// that does not answer has not said so.
+bool leaves_the_bus(const std::string& name, int ms = kAnswerMs) {
+    DBus client;
+    if (!client.connect_session()) return false;
+    for (int waited = 0; waited < ms; waited += 5) {
+        bool there = true;
+        const bool answered = client.call_method(
+            "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner",
+            [&](DBus::Writer& writer) { writer.append_string(name); },
+            [&](DBus::Reader& reader) { reader.read_bool(there); });
+        if (answered && !there) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return false;
 }
 
 struct Extents {
@@ -204,6 +221,13 @@ bool set_value(DBus& client, const std::string& name, const std::string& path, d
 
 using Keyboard = PluginViewHost::Options::Keyboard;
 
+// Control: a connection that is kept but answers nothing has not left.
+FRAMEWORK_TEST(x11_a_silent_connection_is_still_on_the_bus) {
+    DBus kept;
+    CHECK(kept.connect_session());
+    CHECK(!leaves_the_bus(kept.unique_name(), 200));
+}
+
 FRAMEWORK_TEST(x11_a_screen_reader_reads_and_moves_an_applications_editor) {
     Desktop desktop;
     CHECK(desktop.ready());
@@ -237,7 +261,7 @@ FRAMEWORK_TEST(x11_a_screen_reader_reads_and_moves_an_applications_editor) {
            Extents{130 + 60 + 100 + 10, 220 + 40 + 30, 60, 20}));
 
     editor.host->detach();
-    CHECK(children(editor, name).empty());
+    CHECK(leaves_the_bus(name));
 }
 
 FRAMEWORK_TEST(x11_a_plugin_editor_does_not_wait_for_the_accessibility_bus) {
@@ -309,17 +333,7 @@ FRAMEWORK_TEST(x11_an_editor_may_close_while_the_registry_hangs) {
     const std::string name = desktop.editor();
     CHECK(!name.empty());
     if (name.empty()) return;
-    DBus client;
-    CHECK(client.connect_session());
-    bool there = true;
-    for (int i = 0; i < 400 && there; ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        client.call_method(
-            "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner",
-            [&](DBus::Writer& writer) { writer.append_string(name); },
-            [&](DBus::Reader& reader) { reader.read_bool(there); });
-    }
-    CHECK(!there);
+    CHECK(leaves_the_bus(name));
 }
 
 FRAMEWORK_TEST(x11_a_screen_readers_change_may_close_the_editor) {
@@ -364,7 +378,7 @@ FRAMEWORK_TEST(x11_a_screen_readers_change_may_run_the_editors_timer) {
 
     // A closed editor connects again when it is opened again.
     editor.host->detach();
-    CHECK(children(editor, name).empty());
+    CHECK(leaves_the_bus(name));
     editor.attach();
     for (int i = 0; i < 2000 && desktop.editor() == name; ++i) {
         editor.tick();

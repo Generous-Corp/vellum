@@ -461,6 +461,8 @@ private:
         // A timer or script may have moved the focus or closed an overlay.
         sync_keyboard_from_tick();
         if (hover_changed) needs_repaint_ = true;
+        // A resize or a new design size puts another view under a still pointer.
+        if (hover_cursor_.has_pointer()) hover_cursor_.set_pointer(root_point(hover_x_, hover_y_));
         if (window_)
             if (const auto style = hover_cursor_.poll(root_)) cursor_.show(display_, window_, *style);
         return true;
@@ -536,13 +538,13 @@ private:
                                                       ? May::always : May::when_active);
                 break;
             case MotionNotify:
-                hover_cursor_.set_pointer(root_point(event.xmotion.x, event.xmotion.y));
+                pointer_at(event.xmotion.x, event.xmotion.y);
                 pointer_.motion(root_point(event.xmotion.x, event.xmotion.y),
                                 modifiers_from(event.xmotion.state),
                                 held_buttons_from(event.xmotion.state));
                 break;
             case EnterNotify:
-                hover_cursor_.set_pointer(root_point(event.xcrossing.x, event.xcrossing.y));
+                pointer_at(event.xcrossing.x, event.xcrossing.y);
                 pointer_.motion(root_point(event.xcrossing.x, event.xcrossing.y),
                                 modifiers_from(event.xcrossing.state),
                                 held_buttons_from(event.xcrossing.state));
@@ -586,6 +588,12 @@ private:
     bool inside(int x, int y) const {
         return x >= 0 && y >= 0 && x < static_cast<int>(size_.width) &&
                y < static_cast<int>(size_.height);
+    }
+
+    void pointer_at(int x, int y) {
+        hover_x_ = x;
+        hover_y_ = y;
+        hover_cursor_.set_pointer(root_point(x, y));
     }
 
     void pointer_left() {
@@ -1191,6 +1199,7 @@ private:
     Window window_ = 0;
     HostPointerSession pointer_{root_};
     HoverCursorTracker hover_cursor_;
+    int hover_x_ = 0, hover_y_ = 0;  // the pointer in the window
     X11Cursor cursor_;
     X11ScreenReader screen_reader_;
     ClickCounter clicks_;

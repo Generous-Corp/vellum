@@ -1170,6 +1170,30 @@ FRAMEWORK_TEST(x11_the_cursor_follows_a_change_under_a_still_pointer) {
     CHECK(shown_cursor(display) == beam);
 }
 
+FRAMEWORK_TEST(x11_the_cursor_follows_a_new_design_size_under_a_still_pointer) {
+    using Style = vellum::view::View::CursorStyle;
+    Display* display = open_cursor_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* view = editor.add<Probe>({50, 30, 50, 40});
+    view->set_position(vellum::view::View::Position::absolute);
+    view->set_left(50);
+    view->set_top(30);
+    view->flex().preferred_width = 50;
+    view->flex().preferred_height = 40;
+    view->set_cursor(Style::text);
+    const auto beam = font_cursor(editor, XC_xterm);
+    const auto arrow = font_cursor(editor, XC_left_ptr);
+    editor.move(150, 100);
+    CHECK(shown_cursor(display) == arrow);
+    editor.host->set_design_viewport(200, 150);  // now (75, 50), on the view
+    editor.settle();
+    CHECK(shown_cursor(display) == beam);
+    editor.host->set_design_viewport(0, 0);
+    editor.settle();
+    CHECK(shown_cursor(display) == arrow);
+}
+
 FRAMEWORK_TEST(x11_the_cursor_outside_the_editor_is_the_daws) {
     using Style = vellum::view::View::CursorStyle;
     Display* display = open_cursor_display();
