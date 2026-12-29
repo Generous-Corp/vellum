@@ -25,6 +25,8 @@ PLATFORM_MINIMUMS = {
 # From the first release whose x64 SDK is built on Ubuntu 22.04. A retry of an
 # older release must render its published page without a change.
 LINUX_MINIMUM_SINCE = (0, 2, 16)
+# From here on the page says once what holds for several SDKs. Published pages before it must render again without a change.
+STATED_ONCE_SINCE = (0, 2, 16)
 LINUX_MINIMUMS = {
     "x64": "Ubuntu 22.04+",
     "arm64": "Ubuntu 24.04+",
@@ -323,6 +325,16 @@ def sdk_limits(limits: tuple[str, ...], parts: frozenset[str]) -> tuple[str, ...
     return (*(limit for limit in limits if not limit.startswith(MISSING_PARTS)), *component_limits(parts))
 
 
+def windows_limits(limits: dict[str, tuple[str, ...]]) -> list[tuple[str, list[str]]]:
+    """One list for all Windows SDKs: the limits they share, then each one's own, named by its architecture."""
+    if len(limits) < 2:
+        return [(f"Windows {architecture}", list(lines)) for architecture, lines in limits.items()]
+    first = next(iter(limits.values()))
+    shared = [line for line in first if all(line in lines for lines in limits.values())]
+    return [("Windows", shared + [f"**{architecture}**: {line}" for architecture, lines in limits.items()
+                                  for line in lines if line not in shared])]
+
+
 def component_limits(parts: frozenset[str]) -> list[str]:
     """Describe only components absent from this platform's SDK inventory."""
     first = []
@@ -369,6 +381,7 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
 
     version = tuple(map(int, tag[1:].split(".")))
     contents_required = version >= (0, 2, 14)
+    stated_once = version >= STATED_ONCE_SINCE
     linux_limits = LINUX_LIMITS if version < LINUX_MINIMUM_SINCE else (LINUX_MINIMUM_LIMIT, *LINUX_LIMITS[1:])
 
     def link(name: str, label: str) -> str:
@@ -465,7 +478,16 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
 
         smaller = " and ".join(family for family in ("Linux", "Windows")
                                if family in sdk_platforms and every_sdk(family, lambda parts: parts == SMALL_SDK))
-    if smaller:
+    if smaller and stated_once:
+        # The parts these SDKs have stand below the table, and the limits of each platform do not repeat this.
+        sections.append(
+            f"The Vellum SDK for {smaller} has no app host, JavaScript app runtime, `@vellum/ui` or RmlUi, "
+            "so the CLI cannot build, run, test, capture or package apps there, "
+            "or import HTML or Claude Design files into a project. "
+            "It also has no C interface to the app host, packaged Node runtime, design debug runner, service discovery "
+            "library or timeline editor library, and it cannot decode Draco-compressed meshes."
+        )
+    elif smaller:
         sections.append(
             f"The Vellum SDK for {smaller} contains the GPU renderer, the framework libraries that Pulp uses "
             "and the `vellum` CLI. It has no app host, JavaScript app runtime, `@vellum/ui` or RmlUi, "
@@ -500,22 +522,30 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
             "The CLI packages static web output separately for hosting and use in a browser."
         )
 
+    def limits_of(family: str, limits: tuple[str, ...], architecture: str | None = None) -> tuple[str, ...]:
+        parts = platform_parts(contents, family, architecture)
+        if not stated_once:
+            return sdk_limits(limits, parts)
+        return (*(limit for limit in limits if not limit.startswith(MISSING_PARTS)),
+                *(() if family in smaller else component_limits(parts)))
+
     platform_notes = (
         ("macOS", "Fixed on macOS:", MACOS_CHANGES.get(tag, ())),
         ("macOS", "Known limits on macOS:", MACOS_LIMITS.get(tag, ())),
         # These limits apply from the first published Linux SDK onward.
         ("Linux", "Known limits on Linux:",
-         (*LINUX_RELEASE_LIMITS.get(tag, ()), *sdk_limits(linux_limits, platform_parts(contents, "Linux"))) if contents_required else ()),
+         (*LINUX_RELEASE_LIMITS.get(tag, ()), *limits_of("Linux", linux_limits)) if contents_required else ()),
     )
     for platform, heading, items in platform_notes:
         if platform in sdk_platforms and items:
             sections.append(heading + "\n\n" + "\n".join(f"- {item}" for item in items))
 
     if contents_required:
-        for architecture, limits in WINDOWS_LIMITS.items():
-            if any(f"vellum-sdk-{tag[1:]}-windows-{architecture}.{ext}" in assets for ext in ARCHIVE_EXTENSIONS):
-                windows_limits = sdk_limits(limits, platform_parts(contents, "Windows", architecture))
-                sections.append(f"Known limits on Windows {architecture}:\n\n" + "\n".join(f"- {limit}" for limit in windows_limits))
+        shipped = {architecture: limits_of("Windows", limits, architecture) for architecture, limits in WINDOWS_LIMITS.items()
+                   if any(f"vellum-sdk-{tag[1:]}-windows-{architecture}.{ext}" in assets for ext in ARCHIVE_EXTENSIONS)}
+        for sdk, lines in (windows_limits(shipped) if stated_once else
+                           [(f"Windows {architecture}", lines) for architecture, lines in shipped.items()]):
+            sections.append(f"Known limits on {sdk}:\n\n" + "\n".join(f"- {line}" for line in lines))
 
     # gpu-runtime/src/windows_std_exceptions.cpp has the details. Remove this once
     # the Windows Skia and Dawn archives are built with exceptions.
