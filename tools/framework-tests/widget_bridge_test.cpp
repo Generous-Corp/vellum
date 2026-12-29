@@ -1636,6 +1636,27 @@ FRAMEWORK_TEST(codegen_registers_a_font_beside_the_script_by_its_sealed_name) {
     CHECK(woff_js.find("registerFont") == std::string::npos);
 }
 
+FRAMEWORK_TEST(top_level_read_apis_survive_script_reload) {
+    const auto dir = fresh_temp_dir("reload-reads");
+    write_file(dir / "asset.txt", "reload asset");
+    write_file(dir / "ui.js",
+               "globalThis.assetText = __loadAssetSync__('asset.txt').text;"
+               "globalThis.savedText = storageGetItem('answer');"
+               "globalThis.fontPresent = loadFont('asset.txt');");
+
+    view::View root;
+    vellum::state::StateStore store;
+    view::ScriptedUiOptions options;
+    options.script_path = dir / "ui.js";
+    options.granted_capabilities = view::CapabilitySet::all();
+    options.enable_hot_reload = options.enable_theme_reload = false;
+    view::ScriptedUiSession session(root, store, options);
+    std::string error;
+    CHECK(session.load(&error));
+    CHECK(session.reload(&error));
+    std::filesystem::remove_all(dir);
+}
+
 FRAMEWORK_TEST(native_click_reaches_the_script_toggle_handler) {
     Harness h;
     h.bridge.load_script("globalThis.flips = [];"

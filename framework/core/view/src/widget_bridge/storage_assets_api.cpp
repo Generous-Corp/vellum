@@ -519,8 +519,10 @@ void BridgeRegistrars::register_storage_key_value_api(WidgetBridge& self) {
         return dir / detail::storage_key_file_name(key);
     };
 
-    register_bridge_function(
-        api, "storageGetItem", [entry_path](choc::javascript::ArgumentList args) {
+    // Reads are safe during staged reload validation. Register this one
+    // without the capability guard, which is reserved for writes below.
+    self.engine_.register_function(
+        "storageGetItem", [entry_path](choc::javascript::ArgumentList args) {
             auto key = args.get<std::string>(0, "");
             if (key.empty())
                 return choc::value::createString("");
@@ -559,7 +561,10 @@ void BridgeRegistrars::register_storage_key_value_api(WidgetBridge& self) {
 void BridgeRegistrars::register_asset_loading_api(WidgetBridge& self) {
     BridgeApiContext api{self.engine_};
 
-    register_bridge_function(api, "__loadAssetSync__", [&self](choc::javascript::ArgumentList args) {
+    // A staged reload must be able to resolve the same reviewed bytes as the
+    // live realm. Only path-opening writes are effectful, so this read bypasses
+    // the reload capability guard while retaining the normal path checks.
+    self.engine_.register_function("__loadAssetSync__", [&self](choc::javascript::ArgumentList args) {
         auto url = args.get<std::string>(0, "");
         // Generated runtime packages place reviewed sidecars beside the entry
         // script. Treat that directory as the first bounded asset root, which
@@ -605,7 +610,7 @@ void BridgeRegistrars::register_font_assets_api(WidgetBridge& self) {
     // Font loading: loadFont(path) -> success boolean.
     // This is an existence probe for web-compat callers; actual renderer font
     // registration is handled by registerFont(family, path) below.
-    register_bridge_function(api, "loadFont", [&self](choc::javascript::ArgumentList args) {
+    self.engine_.register_function("loadFont", [&self](choc::javascript::ArgumentList args) {
         const auto requested = args.get<std::string>(0, "");
         if (self.embedded_asset(requested) != nullptr)
             return choc::value::createBool(true);
