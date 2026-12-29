@@ -30,18 +30,21 @@ String letters(std::size_t length) {
     return text;
 }
 
-// Every way to replace a part of a string by another part of itself.
+// Every way to replace a part of a string by another part of itself, which may
+// include its terminating zero.
 template <typename String>
 bool replaces_within_itself(std::size_t length, std::size_t room) {
     const auto start = letters<String>(length);
+    String with_zero = start;
+    with_zero += typename String::value_type();
     for (std::size_t at = 0; at <= length; ++at)
         for (std::size_t old_length = 0; at + old_length <= length; ++old_length)
             for (std::size_t from = 0; from <= length; ++from)
-                for (std::size_t count = 0; from + count <= length; ++count) {
+                for (std::size_t count = 0; from + count <= length + 1; ++count) {
                     String text = start;
                     text.reserve(room);
                     text.replace(at, old_length, text.data() + from, count);
-                    const String want = start.substr(0, at) + start.substr(from, count) + start.substr(at + old_length);
+                    const String want = start.substr(0, at) + with_zero.substr(from, count) + start.substr(at + old_length);
                     if (text != want) {
                         std::cerr << "replace(" << at << ", " << old_length << ", +" << from << ", " << count << ") of " << length
                                   << " characters is wrong\n";

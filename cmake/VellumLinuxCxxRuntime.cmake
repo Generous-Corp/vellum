@@ -52,6 +52,11 @@ function(vellum_test_linux_cxx_runtime)
         return()
     endif()
     set(_source "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/..")
+    # Built on a newer system, the libraries need that system's glibc.
+    set(_any_glibc)
+    if(NOT _vellum_distribution STREQUAL "ubuntu 22.04")
+        set(_any_glibc --any-glibc)
+    endif()
     set(_files)
     _vellum_shared_libraries(_libraries "${PROJECT_SOURCE_DIR}")
     foreach(_library IN LISTS _libraries)
@@ -60,7 +65,7 @@ function(vellum_test_linux_cxx_runtime)
         endif()
     endforeach()
     add_test(NAME vellum.linux-cxx-floor
-        COMMAND "${Python3_EXECUTABLE}" -I "${_source}/tools/mirror/check_elf_cxx_floor.py" ${_files})
+        COMMAND "${Python3_EXECUTABLE}" -I "${_source}/tools/mirror/check_elf_cxx_floor.py" ${_any_glibc} ${_files})
     add_executable(vellum-linux-cxx-runtime-test "${_source}/cmake/linux-cxx-runtime/tests/runtime_test.cpp")
     target_compile_features(vellum-linux-cxx-runtime-test PRIVATE cxx_std_20)
     add_library(vellum-linux-cxx-runtime-throws SHARED
@@ -68,7 +73,7 @@ function(vellum_test_linux_cxx_runtime)
     target_link_libraries(vellum-linux-cxx-runtime-test PRIVATE vellum-linux-cxx-runtime-throws)
     add_test(NAME vellum.linux-cxx-runtime COMMAND vellum-linux-cxx-runtime-test)
     add_test(NAME vellum.linux-cxx-runtime-floor
-        COMMAND "${Python3_EXECUTABLE}" -I "${_source}/tools/mirror/check_elf_cxx_floor.py"
+        COMMAND "${Python3_EXECUTABLE}" -I "${_source}/tools/mirror/check_elf_cxx_floor.py" ${_any_glibc}
             "$<TARGET_FILE:vellum-linux-cxx-runtime-test>" "$<TARGET_FILE:vellum-linux-cxx-runtime-throws>")
     set(_compiler_check "${CMAKE_COMMAND}" "-DDISTRIBUTION=ubuntu 22.04")
     set(_compiler_script -P "${_source}/cmake/VellumLinuxCxxRuntimeCompiler.cmake")

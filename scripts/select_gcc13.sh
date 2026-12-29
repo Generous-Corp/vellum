@@ -1,25 +1,45 @@
 #!/usr/bin/env bash
-# Make GCC 13 the default compiler on an Ubuntu 22.04 runner.
+# Make GCC 13 the default compiler on Ubuntu 22.04.
 #
 # The linux-x64 SDK is built on 22.04 so that it needs glibc 2.35 and no newer.
-# That image's own GCC 11 has no <format>. The compiler does not change which
+# That release's own GCC 11 has no <format>. The compiler does not change which
 # glibc the objects link. The few C++ library functions that its headers use and
 # 22.04's library lacks are in cmake/linux-cxx-runtime, which the SDK links in.
+#
+# linux_x64_gcc13.sha256 names every package file by its address and SHA-256:
+# GCC 13 from the Ubuntu toolchain archive, and the runtime libraries it needs
+# there. Only those files are installed, after their hashes match, and that
+# archive is not added to apt. The hashes were taken from the archive's signed
+# index. An address holds its file also after the archive has a newer version.
+#
+# These packages replace the system's C++ library, so whether something runs on
+# an untouched Ubuntu 22.04 is checked by check_linux_x64_sdk.sh, not here.
 set -euo pipefail
 . /etc/os-release
 test "$ID $VERSION_ID" = "ubuntu 22.04" || { echo "GCC 13 is selected on Ubuntu 22.04 only, not $ID $VERSION_ID" >&2; exit 2; }
-for attempt in 1 2 3; do
-  if sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test && sudo apt-get update &&
-      sudo apt-get install -y --no-install-recommends gcc-13 g++-13; then break; fi
-  test "$attempt" -lt 3 || { echo "could not install GCC 13" >&2; exit 1; }
-  sleep $((attempt * 10))
-done
+lock="$(cd "$(dirname "$0")" && pwd)/linux_x64_gcc13.sha256"
+as_root=()
+if [ "$(id -u)" != 0 ]; then as_root=(sudo); fi
+# What the packages need from Ubuntu itself.
+"${as_root[@]}" apt-get update
+"${as_root[@]}" apt-get install -y --no-install-recommends ca-certificates curl binutils libc6-dev libgmp10 libisl23 libmpc3 libmpfr6 libzstd1 zlib1g
+packages="$(mktemp -d)"
+files=()
+while read -r sha256 address; do
+  file="$packages/${address##*/}"
+  # A download may be tried again; a file with another hash never is.
+  curl -fsSL --proto '=https' --proto-redir '=https' --retry 5 --retry-all-errors --retry-delay 5 -o "$file" "$address"
+  printf '%s  %s\n' "$sha256" "$file" | sha256sum --check --quiet --strict
+  files+=("$file")
+done < "$lock"
+test "${#files[@]}" -gt 0
+# In one call, because the packages need each other. dpkg fetches nothing.
+"${as_root[@]}" dpkg --install "${files[@]}"
 for pair in gcc:gcc g++:g++ cc:gcc c++:g++; do
-  sudo update-alternatives --install "/usr/bin/${pair%:*}" "${pair%:*}" "/usr/bin/${pair#*:}-13" 200
-  sudo update-alternatives --set "${pair%:*}" "/usr/bin/${pair#*:}-13"
+  "${as_root[@]}" update-alternatives --install "/usr/bin/${pair%:*}" "${pair%:*}" "/usr/bin/${pair#*:}-13" 200
+  "${as_root[@]}" update-alternatives --set "${pair%:*}" "/usr/bin/${pair#*:}-13"
 done
-# The archive drops superseded versions, so none is pinned; the log names the one used.
 dpkg-query -W -f '${Package} ${Version}\n' g++-13 libstdc++-13-dev libstdc++6
 for compiler in cc c++; do
-  test "$("$compiler" -dumpversion)" = 13 || { echo "$compiler is not GCC 13" >&2; exit 1; }
+  test "$("$compiler" -dumpfullversion)" = 13.4.0 || { echo "$compiler is not GCC 13.4.0" >&2; exit 1; }
 done

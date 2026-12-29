@@ -10,5 +10,5 @@ foreach(_control IN ITEMS floor export)
     add_library(vellum-cxx-${_control}-control SHARED ${_file})
     add_test(NAME vellum.linux-cxx-${_control}-control
         COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/mirror/check_elf_cxx_floor.py"
-            --expect-refusal "$<TARGET_FILE:vellum-cxx-${_control}-control>")
+            ${_any_glibc} --expect-refusal "$<TARGET_FILE:vellum-cxx-${_control}-control>")
 endforeach()

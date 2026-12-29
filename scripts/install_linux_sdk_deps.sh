@@ -13,10 +13,16 @@ esac
 test "$(uname -m)" = "$machine"
 packages=()
 if [ "${2:-}" = --validate ]; then packages=(mesa-vulkan-drivers); fi
-# The linux-x64 SDK is built and checked on Ubuntu 22.04.
-if [ "$1" = linux-x64 ]; then bash "$(dirname "$0")/select_gcc13.sh"; fi
-sudo apt-get update
-sudo apt-get install -y --no-install-recommends \
+as_root=()
+if [ "$(id -u)" != 0 ]; then as_root=(sudo); fi
+# The linux-x64 SDK is built on Ubuntu 22.04, whose own compiler is too old. A
+# later release has GCC 13, and the check of a finished SDK installs no compiler
+# from outside Ubuntu on this machine (check_linux_x64_sdk.sh).
+if [ "$1" = linux-x64 ] && [ "${2:-}" != --validate ] && grep -qx 'VERSION_ID="22.04"' /etc/os-release; then
+  bash "$(dirname "$0")/select_gcc13.sh"
+fi
+"${as_root[@]}" apt-get update
+"${as_root[@]}" apt-get install -y --no-install-recommends \
   build-essential cmake curl ninja-build pkg-config unzip \
   libasound2-dev libdbus-1-dev libdrm-dev libegl1-mesa-dev libfontconfig1-dev \
   libfreetype-dev libpng-dev libgbm-dev libgl1-mesa-dev libglib2.0-dev \
