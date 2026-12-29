@@ -1,68 +1,39 @@
-// Windows popup window: an owned, non-activating Win32 popup positioned in
-// the editor's monitor work area. The content is a child HWND so hosts can
-// attach their native view or surface without a second top-level owner.
-
+// Owned Win32 popups keep screen positions in pixels and sizes in points.
 #include <vellum/platform/popup_window.hpp>
 #include <vellum/platform/win32_sane.hpp>
 
-#include <windowsx.h>
-
+#include <commctrl.h>
 #include <algorithm>
 #include <cmath>
-#include <memory>
+#include <cwchar>
 #include <optional>
 #include <utility>
+#include <vector>
 
 namespace vellum::platform {
-
-struct PopupWindow::Impl;
-
 namespace {
+LRESULT CALLBACK popup_proc(HWND, UINT, WPARAM, LPARAM);
+LRESULT CALLBACK owner_proc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
+LRESULT CALLBACK mouse_hook(int, WPARAM, LPARAM);
+LRESULT CALLBACK keyboard_hook(int, WPARAM, LPARAM);
 
-constexpr wchar_t kClassName[] = L"VellumPopupWindow";
-constexpr UINT kDpiBase = 96;
+thread_local std::vector<std::weak_ptr<PopupWindow::Impl>> popups;
+thread_local HHOOK mouse_monitor = nullptr;
+thread_local HHOOK keyboard_monitor = nullptr;
 
 float scale_for(HWND window) noexcept {
     const UINT dpi = GetDpiForWindow(window);
-    return static_cast<float>(dpi == 0 ? kDpiBase : dpi) / static_cast<float>(kDpiBase);
+    return static_cast<float>(dpi ? dpi : 96) / 96.0f;
 }
 
-POINT screen_point(HWND window, float x, float y, float scale) noexcept {
-    POINT point{static_cast<LONG>(std::lround(x * scale)),
-                static_cast<LONG>(std::lround(y * scale))};
-    ClientToScreen(window, &point);
-    return point;
+struct PixelCoordinates {
+    DPI_AWARENESS_CONTEXT previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    ~PixelCoordinates() { if (previous) SetThreadDpiAwarenessContext(previous); }
+};
+
+bool contains(HWND root, HWND child) {
+    return root && child && (root == child || IsChild(root, child));
 }
-
-PopupRect monitor_work_area(HWND parent, const PopupRect& anchor, float scale) noexcept {
-    const POINT top_left = screen_point(parent, anchor.x, anchor.y, scale);
-    const POINT bottom_right = screen_point(parent, anchor.x + anchor.width,
-                                            anchor.y + anchor.height, scale);
-    RECT probe{top_left.x, top_left.y, bottom_right.x, bottom_right.y};
-    HMONITOR monitor = MonitorFromRect(&probe, MONITOR_DEFAULTTONEAREST);
-    MONITORINFO info{sizeof(info)};
-    if (monitor == nullptr || !GetMonitorInfoW(monitor, &info))
-        return {};
-    return {static_cast<float>(info.rcWork.left) / scale,
-            static_cast<float>(info.rcWork.top) / scale,
-            static_cast<float>(info.rcWork.right - info.rcWork.left) / scale,
-            static_cast<float>(info.rcWork.bottom - info.rcWork.top) / scale};
-}
-
-LRESULT CALLBACK popup_proc(HWND, UINT, WPARAM, LPARAM);
-
-ATOM register_popup_class() noexcept {
-    static ATOM atom = [] {
-        WNDCLASSEXW cls{sizeof(cls)};
-        cls.hInstance = GetModuleHandleW(nullptr);
-        cls.lpfnWndProc = popup_proc;
-        cls.lpszClassName = kClassName;
-        cls.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
-        return RegisterClassExW(&cls);
-    }();
-    return atom;
-}
-
 } // namespace
 
 struct PopupWindow::Impl : std::enable_shared_from_this<PopupWindow::Impl> {
@@ -71,198 +42,274 @@ struct PopupWindow::Impl : std::enable_shared_from_this<PopupWindow::Impl> {
     MainThreadScope* scope = nullptr;
     MainThreadScope::Handle handle;
     std::uint64_t teardown_id = 0;
-    HWND parent = nullptr;
-    HWND window = nullptr;
-    HWND content = nullptr;
-    float scale = 1.0f;
-    bool open = false;
-    bool destroying = false;
+    HWND parent = nullptr, owner = nullptr, window = nullptr, content = nullptr;
+    HMODULE module = nullptr;
+    wchar_t class_name[96]{};
+    ATOM window_class = 0;
+    float scale = 1;
+    int key_reclaims = 0;
+    bool open = false, destroying = false, placing = false, owner_watched = false;
+    bool resign_pending = false;
 
-    ~Impl() {
-        dismiss(std::nullopt);
+    ~Impl() { dismiss(std::nullopt); }
+
+    bool register_class() {
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                reinterpret_cast<LPCWSTR>(&popup_proc), &module))
+            return false;
+        // Each live instance owns its class; no other DLL can reuse its procedure.
+        std::swprintf(class_name, 96, L"VellumPopup_%p_%p", static_cast<void*>(module),
+                      static_cast<void*>(this));
+        WNDCLASSEXW cls{sizeof(cls)};
+        cls.hInstance = module;
+        cls.lpfnWndProc = popup_proc;
+        cls.lpszClassName = class_name;
+        cls.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+        window_class = RegisterClassExW(&cls);
+        return window_class != 0;
     }
 
-    PopupRect anchor_on_screen() const noexcept {
-        const POINT top_left = screen_point(parent, options.anchor.x, options.anchor.y, scale);
-        const POINT bottom_right = screen_point(parent, options.anchor.x + options.anchor.width,
-                                                options.anchor.y + options.anchor.height, scale);
-        return {static_cast<float>(top_left.x) / scale,
-                static_cast<float>(top_left.y) / scale,
-                static_cast<float>(bottom_right.x - top_left.x) / scale,
-                static_cast<float>(bottom_right.y - top_left.y) / scale};
+    PopupRect anchor_on_screen() const {
+        const float parent_scale = scale_for(parent);
+        POINT point{static_cast<LONG>(std::lround(options.anchor.x * parent_scale)),
+                    static_cast<LONG>(std::lround(options.anchor.y * parent_scale))};
+        ClientToScreen(parent, &point);
+        return {static_cast<float>(point.x), static_cast<float>(point.y),
+                options.anchor.width * parent_scale, options.anchor.height * parent_scale};
     }
 
     void place() {
-        if (window == nullptr || parent == nullptr)
-            return;
-        const PopupRect frame = place_popup(anchor_on_screen(), options.width, options.height,
-                                            monitor_work_area(parent, options.anchor, scale),
-                                            options.placement);
-        const int x = static_cast<int>(std::lround(frame.x * scale));
-        const int y = static_cast<int>(std::lround(frame.y * scale));
-        const int width = static_cast<int>(std::lround(frame.width * scale));
-        const int height = static_cast<int>(std::lround(frame.height * scale));
-        SetWindowPos(window, HWND_TOP, x, y, width, height,
-                     SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        if (!window || !IsWindow(parent) || placing) return;
+        placing = true;
+        PixelCoordinates pixels;
+        const auto anchor = anchor_on_screen();
+        RECT probe{static_cast<LONG>(anchor.x), static_cast<LONG>(anchor.y),
+                   static_cast<LONG>(anchor.x + anchor.width),
+                   static_cast<LONG>(anchor.y + anchor.height)};
+        MONITORINFO info{sizeof(info)};
+        if (GetMonitorInfoW(MonitorFromRect(&probe, MONITOR_DEFAULTTONEAREST), &info)) {
+            // Move hidden first so GetDpiForWindow measures the destination monitor.
+            SetWindowPos(window, nullptr, probe.left, probe.top, 0, 0,
+                         SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER);
+            scale = scale_for(window);
+            const PopupRect work{static_cast<float>(info.rcWork.left),
+                                 static_cast<float>(info.rcWork.top),
+                                 static_cast<float>(info.rcWork.right - info.rcWork.left),
+                                 static_cast<float>(info.rcWork.bottom - info.rcWork.top)};
+            const auto frame = place_popup(anchor, options.width * scale,
+                                           options.height * scale, work, options.placement);
+            const int width = static_cast<int>(std::lround(frame.width));
+            const int height = static_cast<int>(std::lround(frame.height));
+            SetWindowPos(window, HWND_TOP, static_cast<int>(std::lround(frame.x)),
+                         static_cast<int>(std::lround(frame.y)), width, height, SWP_NOACTIVATE);
+            SetWindowPos(content, nullptr, 0, 0, width, height, SWP_NOACTIVATE | SWP_NOZORDER);
+        }
+        placing = false;
     }
 
     void dismiss(std::optional<PopupDismissReason> reason) {
-        if (!open && window == nullptr)
-            return;
-        const bool was_open = open;
-        open = false;
-        if (window != nullptr && !destroying) {
-            destroying = true;
-            ReleaseCapture();
-            DestroyWindow(window);
-            window = nullptr;
-            content = nullptr;
-            destroying = false;
+        const bool was_open = std::exchange(open, false);
+        if (destroying) return;
+        destroying = true;
+        if (owner_watched) {
+            RemoveWindowSubclass(owner, owner_proc, reinterpret_cast<UINT_PTR>(this));
+            owner_watched = false;
         }
-        if (teardown_id != 0 && handle.alive())
-            scope->remove_teardown(teardown_id);
+        if (window) {
+            // Clear the raw pointer before the last shared owner can be destroyed.
+            SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+            DestroyWindow(window);
+            window = content = nullptr;
+        }
+        if (window_class) {
+            UnregisterClassW(class_name, module);
+            window_class = 0;
+        }
+        std::erase_if(popups, [this](const auto& weak) {
+            const auto p = weak.lock();
+            return !p || p.get() == this;
+        });
+        if (popups.empty()) {
+            if (mouse_monitor) UnhookWindowsHookEx(std::exchange(mouse_monitor, nullptr));
+            if (keyboard_monitor) UnhookWindowsHookEx(std::exchange(keyboard_monitor, nullptr));
+        }
+        if (teardown_id && handle.alive()) scope->remove_teardown(teardown_id);
         teardown_id = 0;
+        destroying = false;
         if (was_open && reason && on_dismiss) {
             auto report = std::move(on_dismiss);
-            on_dismiss = nullptr;
-            report(*reason);
+            handle.post([report = std::move(report), why = *reason] { report(why); });
         }
     }
 
-    void install_capture() {
-        SetCapture(window);
+    void after_resign_key() {
+        if (!open || resign_pending) return;
+        resign_pending = true;
+        std::weak_ptr<Impl> weak = weak_from_this();
+        if (!handle.post([weak] {
+            auto self = weak.lock();
+            if (!self || !self->open) return;
+            self->resign_pending = false;
+            HWND focus = GetFocus();
+            const bool in_popup = contains(self->window, focus);
+            const bool in_parent = contains(self->owner, focus);
+            if (!self->options.takes_key_focus && in_parent) return;
+            switch (popup_resign_action(in_popup, in_parent, self->key_reclaims)) {
+            case PopupResignAction::stay_open: return;
+            case PopupResignAction::take_key_back:
+                ++self->key_reclaims;
+                self->take_key();
+                return;
+            case PopupResignAction::close_focus_lost:
+                self->dismiss(PopupDismissReason::focus_lost);
+                return;
+            }
+        })) dismiss(PopupDismissReason::focus_lost);
+    }
+
+    void take_key() {
+        SetFocus(window);
+        // Keep the editor's title bar drawn active while its owned popup has keys.
+        SendMessageW(owner, WM_NCACTIVATE, TRUE, 0);
     }
 };
 
 namespace {
-
-LRESULT CALLBACK popup_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
-    auto* impl = reinterpret_cast<PopupWindow::Impl*>(GetWindowLongPtrW(window, GWLP_USERDATA));
-    if (message == WM_NCCREATE) {
-        auto* create = reinterpret_cast<CREATESTRUCTW*>(lparam);
-        impl = static_cast<PopupWindow::Impl*>(create->lpCreateParams);
-        SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(impl));
-        impl->window = window;
-    }
-    if (impl == nullptr)
-        return DefWindowProcW(window, message, wparam, lparam);
-
-    switch (message) {
-    case WM_MOUSEACTIVATE:
-        return MA_NOACTIVATE;
-    case WM_LBUTTONDOWN:
-    case WM_RBUTTONDOWN:
-    case WM_MBUTTONDOWN: {
-        POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-        RECT client{};
-        GetClientRect(window, &client);
-        if (!PtInRect(&client, point)) {
-            impl->dismiss(PopupDismissReason::outside_click);
-            return 0;
-        }
-        break;
-    }
-    case WM_KEYDOWN:
-        if (wparam == VK_ESCAPE) {
-            impl->dismiss(PopupDismissReason::escape);
-            return 0;
-        }
-        break;
-    case WM_ACTIVATEAPP:
-        if (wparam == FALSE && impl->open) {
-            impl->dismiss(PopupDismissReason::focus_lost);
-            return 0;
-        }
-        break;
-    case WM_DPICHANGED:
-        impl->scale = static_cast<float>(HIWORD(wparam)) / static_cast<float>(kDpiBase);
-        impl->place();
-        return 0;
-    case WM_DESTROY:
-        if (impl->open && !impl->destroying)
-            impl->dismiss(IsWindow(impl->parent) ? PopupDismissReason::client
-                                                 : PopupDismissReason::parent_closed);
-        break;
-    case WM_NCDESTROY:
-        SetWindowLongPtrW(window, GWLP_USERDATA, 0);
-        break;
-    default:
-        break;
-    }
-    return DefWindowProcW(window, message, wparam, lparam);
+std::shared_ptr<PopupWindow::Impl> top_popup() {
+    for (auto it = popups.rbegin(); it != popups.rend(); ++it)
+        if (auto p = it->lock(); p && p->open) return p;
+    return {};
 }
 
+LRESULT CALLBACK mouse_hook(int code, WPARAM message, LPARAM data) {
+    if (code == HC_ACTION && (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN ||
+                             message == WM_MBUTTONDOWN || message == WM_XBUTTONDOWN ||
+                             message == WM_NCLBUTTONDOWN || message == WM_NCRBUTTONDOWN)) {
+        if (auto self = top_popup()) {
+            const auto* mouse = reinterpret_cast<MOUSEHOOKSTRUCT*>(data);
+            // The target respects a child's capture. No popup capture steals child input.
+            RECT bounds{};
+            GetWindowRect(self->window, &bounds);
+            if (!contains(self->window, mouse->hwnd) || !PtInRect(&bounds, mouse->pt)) {
+                self->dismiss(PopupDismissReason::outside_click);
+                return 1;
+            }
+        }
+    }
+    return CallNextHookEx(nullptr, code, message, data);
+}
+
+LRESULT CALLBACK keyboard_hook(int code, WPARAM key, LPARAM data) {
+    if (code == HC_ACTION && key == VK_ESCAPE && !(data & (1LL << 31))) {
+        if (auto self = top_popup()) {
+            self->dismiss(PopupDismissReason::escape);
+            return 1;
+        }
+    }
+    return CallNextHookEx(nullptr, code, key, data);
+}
+
+LRESULT CALLBACK owner_proc(HWND window, UINT message, WPARAM wp, LPARAM lp,
+                            UINT_PTR, DWORD_PTR data) {
+    auto self = reinterpret_cast<PopupWindow::Impl*>(data)->shared_from_this();
+    if (message == WM_DESTROY) self->dismiss(PopupDismissReason::parent_closed);
+    else if (message == WM_WINDOWPOSCHANGED) self->place();
+    else if (message == WM_ACTIVATEAPP && !wp) self->dismiss(PopupDismissReason::focus_lost);
+    else if (message == WM_ACTIVATE && LOWORD(wp) == WA_INACTIVE) self->after_resign_key();
+    return DefSubclassProc(window, message, wp, lp);
+}
+
+LRESULT CALLBACK popup_proc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
+    auto* raw = reinterpret_cast<PopupWindow::Impl*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+    if (message == WM_NCCREATE) {
+        raw = static_cast<PopupWindow::Impl*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);
+        SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(raw));
+        raw->window = window;
+    }
+    // Destruction clears USERDATA before releasing the instance's last owner.
+    auto self = raw ? raw->shared_from_this() : nullptr;
+    if (!self) return DefWindowProcW(window, message, wp, lp);
+    switch (message) {
+    case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+    case WM_KEYDOWN:
+        if (wp == VK_ESCAPE) { self->dismiss(PopupDismissReason::escape); return 0; }
+        break;
+    case WM_KILLFOCUS: self->after_resign_key(); break;
+    case WM_ACTIVATEAPP:
+        if (!wp) self->dismiss(PopupDismissReason::focus_lost);
+        break;
+    case WM_DPICHANGED: self->place(); return 0;
+    case WM_NCDESTROY:
+        SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+        self->window = self->content = nullptr;
+        // The class cannot be unregistered until this native destruction returns.
+        self->handle.post([self] {
+            self->dismiss(IsWindow(self->owner) ? PopupDismissReason::client
+                                                : PopupDismissReason::parent_closed);
+        });
+        break;
+    default: break;
+    }
+    return DefWindowProcW(window, message, wp, lp);
+}
 } // namespace
 
 PopupWindow::PopupWindow(std::shared_ptr<Impl> impl) : impl_(std::move(impl)) {}
-PopupWindow::~PopupWindow() = default;
+PopupWindow::~PopupWindow() { impl_->dismiss(std::nullopt); }
 
 std::unique_ptr<PopupWindow> PopupWindow::open(MainThreadScope& scope,
-                                               const PopupWindowOptions& options,
-                                               std::function<void(PopupDismissReason)> on_dismiss) {
+    const PopupWindowOptions& options, std::function<void(PopupDismissReason)> on_dismiss) {
+    PixelCoordinates pixels;
     HWND parent = static_cast<HWND>(options.view);
-    if (parent == nullptr || !IsWindow(parent) || !scope.handle().alive() ||
-        register_popup_class() == 0)
-        return nullptr;
-
+    if (!IsWindow(parent) || !scope.handle().alive() ||
+        GetWindowThreadProcessId(parent, nullptr) != GetCurrentThreadId()) return nullptr;
     auto impl = std::make_shared<Impl>();
     impl->options = options;
     impl->on_dismiss = std::move(on_dismiss);
     impl->scope = &scope;
     impl->handle = scope.handle();
     impl->parent = parent;
-    impl->scale = scale_for(parent);
-    const DWORD ex_style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-    impl->window = CreateWindowExW(ex_style, kClassName, L"", WS_POPUP,
-                                   0, 0, 0, 0, parent, nullptr, GetModuleHandleW(nullptr),
-                                   impl.get());
-    if (impl->window == nullptr)
-        return nullptr;
-
+    impl->owner = GetAncestor(parent, GA_ROOT);
+    if (!impl->register_class()) return nullptr;
+    impl->window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, impl->class_name,
+        L"Popup", WS_POPUP, 0, 0, 0, 0, impl->owner, nullptr, impl->module, impl.get());
+    if (!impl->window) return nullptr;
     impl->content = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE,
-                                    0, 0, 0, 0, impl->window, nullptr,
-                                    GetModuleHandleW(nullptr), nullptr);
-    if (impl->content == nullptr) {
-        impl->dismiss(std::nullopt);
-        return nullptr;
-    }
-    impl->place();
-    impl->open = true;
-    impl->install_capture();
-    if (options.takes_key_focus)
-        SetFocus(impl->window);
-
+        0, 0, 0, 0, impl->window, nullptr, impl->module, nullptr);
+    if (!impl->content) return nullptr;
+    impl->owner_watched = SetWindowSubclass(impl->owner, owner_proc,
+        reinterpret_cast<UINT_PTR>(impl.get()), reinterpret_cast<DWORD_PTR>(impl.get())) != FALSE;
+    if (!impl->owner_watched) return nullptr;
+    if (!mouse_monitor) mouse_monitor = SetWindowsHookExW(WH_MOUSE, mouse_hook, nullptr, GetCurrentThreadId());
+    if (!keyboard_monitor) keyboard_monitor = SetWindowsHookExW(WH_KEYBOARD, keyboard_hook, nullptr, GetCurrentThreadId());
+    if (!mouse_monitor || !keyboard_monitor) return nullptr;
+    popups.push_back(impl);
     std::weak_ptr<Impl> weak = impl;
     impl->teardown_id = scope.add_teardown([weak] {
-        if (auto self = weak.lock())
-            self->dismiss(std::nullopt);
+        if (auto self = weak.lock()) self->dismiss(std::nullopt);
     });
+    impl->place();
+    impl->open = true;
+    ShowWindow(impl->window, SW_SHOWNOACTIVATE);
+    if (options.takes_key_focus) impl->take_key();
     return std::unique_ptr<PopupWindow>(new PopupWindow(std::move(impl)));
 }
 
 NativeViewHandle PopupWindow::content_view() const { return impl_->content; }
 NativeWindowHandle PopupWindow::native_window() const { return impl_->window; }
-
 void PopupWindow::set_size(float width, float height) {
     impl_->options.width = width;
     impl_->options.height = height;
-    if (impl_->open)
-        impl_->place();
+    if (impl_->open) impl_->place();
 }
-
 void PopupWindow::close() { impl_->dismiss(PopupDismissReason::client); }
 bool PopupWindow::is_open() const { return impl_->open; }
-
 PopupRect PopupWindow::screen_frame() const {
     RECT rect{};
-    if (impl_->window == nullptr || !GetWindowRect(impl_->window, &rect))
-        return {};
-    return {static_cast<float>(rect.left) / impl_->scale,
-            static_cast<float>(rect.top) / impl_->scale,
-            static_cast<float>(rect.right - rect.left) / impl_->scale,
-            static_cast<float>(rect.bottom - rect.top) / impl_->scale};
+    if (!impl_->window || !GetWindowRect(impl_->window, &rect)) return {};
+    return {rect.left / impl_->scale, rect.top / impl_->scale,
+            (rect.right - rect.left) / impl_->scale, (rect.bottom - rect.top) / impl_->scale};
 }
-
 float PopupWindow::backing_scale() const { return impl_->scale; }
-
 } // namespace vellum::platform

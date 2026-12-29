@@ -506,6 +506,10 @@ if(TARGET pulp-view-core AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(pulp-view-core PRIVATE X11::X11)
 endif()
 
+if(TARGET pulp-platform AND WIN32)
+    target_link_libraries(pulp-platform PRIVATE comctl32)
+endif()
+
 # Windows owns the HWND child editor host. Its Dawn surface is created after
 # attachment, when the child has its final parent and DPI context.
 if(TARGET pulp-view-core AND WIN32)

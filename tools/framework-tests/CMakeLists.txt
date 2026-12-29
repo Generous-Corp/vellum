@@ -1508,6 +1508,12 @@ if(WIN32)
         UNITS Vellum::MirrorView_core)
     set_tests_properties(vellum.framework.windows-editor-keyboard
         PROPERTIES RESOURCE_LOCK windows-desktop)
+    vellum_add_framework_test(windows-popup-window
+        SOURCES windows_popup_window_test.cpp
+        UNITS Vellum::MirrorFoundation)
+    target_link_libraries(vellum-framework-windows-popup-window-test PRIVATE comctl32)
+    set_tests_properties(vellum.framework.windows-popup-window
+        PROPERTIES RESOURCE_LOCK windows-desktop TIMEOUT 60)
     vellum_add_framework_test(windows-editor-frames
         SOURCES windows_editor_frames_test.cpp
         UNITS Vellum::MirrorView_core)
@@ -1516,7 +1522,7 @@ if(WIN32)
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         windows_accessibility_test.cpp windows_editor_pointer_test.cpp
-        windows_editor_keyboard_test.cpp windows_editor_frames_test.cpp)
+        windows_editor_keyboard_test.cpp windows_editor_frames_test.cpp windows_popup_window_test.cpp)
 endif()
 
 # The Windows editor's pointer, keyboard and surface-lifecycle logic carries no

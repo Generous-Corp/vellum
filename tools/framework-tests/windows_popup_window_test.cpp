@@ -1,0 +1,264 @@
+#include "framework_test.hpp"
+#include <vellum/platform/popup_window.hpp>
+#include <vellum/platform/win32_sane.hpp>
+#include <commctrl.h>
+#include <chrono>
+#include <cmath>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <vector>
+
+using namespace vellum::platform;
+namespace {
+bool pump(const std::function<bool()>& done, int milliseconds = 1000) {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds);
+    do {
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (done()) return true;
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 5, QS_ALLINPUT);
+    } while (std::chrono::steady_clock::now() < end);
+    return done();
+}
+void settle() { pump([] { return false; }, 60); }
+LRESULT CALLBACK count_clicks(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR data) {
+    if (msg == WM_LBUTTONDOWN) ++*reinterpret_cast<int*>(data);
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+void click(HWND hwnd, int x = 8, int y = 8) {
+    POINT point{x, y};
+    ClientToScreen(hwnd, &point);
+    CHECK(SetCursorPos(point.x, point.y));
+    INPUT input[2]{};
+    input[0].type = input[1].type = INPUT_MOUSE;
+    input[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+    input[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
+    CHECK(SendInput(2, input, sizeof(INPUT)) == 2);
+    settle();
+}
+struct Editor {
+    MainThreadScope scope;
+    HWND owner = CreateWindowExW(0, L"STATIC", L"Popup test owner",
+        WS_OVERLAPPEDWINDOW | WS_VISIBLE, 80, 80, 640, 480, nullptr, nullptr,
+        GetModuleHandleW(nullptr), nullptr);
+    HWND view = CreateWindowExW(0, L"STATIC", L"Editor", WS_CHILD | WS_VISIBLE,
+        20, 30, 500, 350, owner, nullptr, GetModuleHandleW(nullptr), nullptr);
+    int clicks = 0, reports = 0;
+    std::optional<PopupDismissReason> reason;
+    std::unique_ptr<PopupWindow> popup;
+    Editor() {
+        CHECK(owner && view);
+        SetWindowSubclass(owner, count_clicks, 1, reinterpret_cast<DWORD_PTR>(&clicks));
+        SetForegroundWindow(owner);
+        SetActiveWindow(owner);
+        SetFocus(view);
+        settle();
+    }
+    void open(bool keys = false) {
+        PopupWindowOptions options;
+        options.view = view;
+        options.anchor = {40, 40, 80, 20};
+        options.width = 160;
+        options.height = 100;
+        options.takes_key_focus = keys;
+        popup = PopupWindow::open(scope, options, [&](auto why) { ++reports; reason = why; });
+        CHECK(popup != nullptr);
+    }
+    ~Editor() { popup.reset(); if (IsWindow(owner)) DestroyWindow(owner); }
+};
+void check_content(PopupWindow& popup) {
+    RECT outer{}, child{};
+    CHECK(GetClientRect(static_cast<HWND>(popup.native_window()), &outer));
+    CHECK(GetClientRect(static_cast<HWND>(popup.content_view()), &child));
+    CHECK(child.right == outer.right && child.bottom == outer.bottom);
+    CHECK(child.right > 0 && child.bottom > 0);
+}
+FRAMEWORK_TEST(opens_at_anchor_sizes_content_and_tracks_owner) {
+    Editor e;
+    e.open();
+    if (!e.popup) return;
+    const HWND hwnd = static_cast<HWND>(e.popup->native_window());
+    CHECK(GetWindow(hwnd, GW_OWNER) == e.owner);
+    CHECK(GetActiveWindow() == e.owner);
+    CHECK(GetFocus() == e.view);
+    check_content(*e.popup);
+    RECT rect{};
+    GetWindowRect(hwnd, &rect);
+    const float scale = static_cast<float>(GetDpiForWindow(e.view)) / 96;
+    POINT anchor{static_cast<LONG>(40 * scale), static_cast<LONG>(60 * scale)};
+    ClientToScreen(e.view, &anchor);
+    CHECK(rect.left == anchor.x && rect.top == anchor.y);
+    MONITORINFO info{sizeof(info)};
+    GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &info);
+    CHECK(rect.left >= info.rcWork.left && rect.right <= info.rcWork.right);
+    CHECK(rect.top >= info.rcWork.top && rect.bottom <= info.rcWork.bottom);
+    e.popup->set_size(220, 140);
+    check_content(*e.popup);
+    RECT enlarged{};
+    GetWindowRect(hwnd, &enlarged);
+    CHECK(enlarged.right - enlarged.left == std::lround(220 * e.popup->backing_scale()));
+    SetWindowPos(e.owner, nullptr, 160, 160, 700, 500, SWP_NOZORDER | SWP_NOACTIVATE);
+    RECT moved{};
+    GetWindowRect(hwnd, &moved);
+    CHECK(moved.left != enlarged.left && moved.top != enlarged.top);
+}
+FRAMEWORK_TEST(outside_click_is_consumed_and_child_capture_keeps_child_clicks) {
+    Editor e;
+    e.open();
+    if (!e.popup) return;
+    int child_clicks = 0;
+    HWND child = CreateWindowExW(0, L"STATIC", L"Child", WS_CHILD | WS_VISIBLE,
+        0, 0, 60, 40, static_cast<HWND>(e.popup->content_view()), nullptr,
+        GetModuleHandleW(nullptr), nullptr);
+    SetWindowSubclass(child, count_clicks, 1, reinterpret_cast<DWORD_PTR>(&child_clicks));
+    SetCapture(child);
+    click(child);
+    CHECK(child_clicks == 1);
+    CHECK(e.popup->is_open() && e.reports == 0);
+    ReleaseCapture();
+    click(e.owner, 4, 4);
+    CHECK(pump([&] { return e.reports == 1; }));
+    CHECK(e.reason == PopupDismissReason::outside_click);
+    CHECK(e.clicks == 0);
+    CHECK(!e.popup->is_open());
+}
+LRESULT CALLBACK track_title(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR data) {
+    if (msg == WM_NCACTIVATE) *reinterpret_cast<bool*>(data) = wp != FALSE;
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+FRAMEWORK_TEST(escape_uses_the_keyboard_queue) {
+    Editor e;
+    bool title_active = false;
+    SetWindowSubclass(e.owner, track_title, 2, reinterpret_cast<DWORD_PTR>(&title_active));
+    e.open(true);
+    if (!e.popup) return;
+    CHECK(GetFocus() == e.popup->native_window());
+    CHECK(title_active);
+    RemoveWindowSubclass(e.owner, track_title, 2);
+    INPUT input[2]{};
+    input[0].type = input[1].type = INPUT_KEYBOARD;
+    input[0].ki.wVk = input[1].ki.wVk = VK_ESCAPE;
+    input[1].ki.dwFlags = KEYEVENTF_KEYUP;
+    CHECK(SendInput(2, input, sizeof(INPUT)) == 2);
+    CHECK(pump([&] { return e.reports == 1; }));
+    CHECK(e.reason == PopupDismissReason::escape);
+}
+FRAMEWORK_TEST(parent_destroyed_reports_parent_closed) {
+    Editor e;
+    e.open();
+    if (!e.popup) return;
+    DestroyWindow(e.owner);
+    CHECK(pump([&] { return e.reports == 1; }));
+    CHECK(e.reason == PopupDismissReason::parent_closed);
+    CHECK(!e.popup->is_open());
+}
+FRAMEWORK_TEST(focus_to_another_window_closes_the_popup) {
+    Editor e;
+    e.open(true);
+    if (!e.popup) return;
+    HWND other = CreateWindowExW(0, L"STATIC", L"Other", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+        800, 80, 300, 300, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    SetActiveWindow(other);
+    SetFocus(other);
+    CHECK(pump([&] { return e.reports == 1; }));
+    CHECK(e.reason == PopupDismissReason::focus_lost);
+    DestroyWindow(other);
+}
+FRAMEWORK_TEST(parent_focus_is_reclaimed_a_bounded_number_of_times) {
+    Editor e;
+    e.open(true);
+    if (!e.popup) return;
+    for (int i = 0; i < 3; ++i) {
+        SetFocus(e.view);
+        CHECK(pump([&] { return GetFocus() == e.popup->native_window(); }));
+        CHECK(e.popup->is_open());
+    }
+    SetFocus(e.view);
+    CHECK(pump([&] { return e.reports == 1; }));
+    CHECK(e.reason == PopupDismissReason::focus_lost);
+}
+FRAMEWORK_TEST(dismissal_is_posted_and_may_close_or_destroy_the_popup) {
+    Editor e;
+    for (bool destroy : {false, true}) {
+        int reports = 0;
+        PopupWindowOptions options;
+        options.view = e.view;
+        options.width = 100; options.height = 60; options.takes_key_focus = false;
+        e.popup = PopupWindow::open(e.scope, options, [&](auto why) {
+            CHECK(why == PopupDismissReason::escape);
+            ++reports;
+            if (destroy) e.popup.reset(); else e.popup->close();
+        });
+        CHECK(e.popup != nullptr);
+        if (!e.popup) return;
+        SendMessageW(static_cast<HWND>(e.popup->native_window()), WM_KEYDOWN, VK_ESCAPE, 0);
+        CHECK(reports == 0);
+        CHECK(pump([&] { return reports == 1; }));
+        settle();
+        CHECK(reports == 1);
+    }
+}
+FRAMEWORK_TEST(scope_destruction_closes_without_a_callback) {
+    Editor e;
+    auto scope = std::make_unique<MainThreadScope>();
+    PopupWindowOptions options;
+    options.view = e.view; options.width = 100; options.height = 60;
+    e.popup = PopupWindow::open(*scope, options, [&](auto) { ++e.reports; });
+    CHECK(e.popup != nullptr);
+    if (!e.popup) return;
+    const HWND hwnd = static_cast<HWND>(e.popup->native_window());
+    scope.reset();
+    CHECK(!IsWindow(hwnd));
+    CHECK(!e.popup->is_open());
+    settle();
+    CHECK(e.reports == 0);
+}
+FRAMEWORK_TEST(placement_uses_each_available_monitor_work_area) {
+    std::vector<RECT> monitors;
+    EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR monitor, HDC, LPRECT, LPARAM data) -> BOOL {
+        MONITORINFO info{sizeof(info)};
+        if (GetMonitorInfoW(monitor, &info))
+            reinterpret_cast<std::vector<RECT>*>(data)->push_back(info.rcWork);
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&monitors));
+    CHECK(!monitors.empty());
+    for (const auto& work : monitors) {
+        Editor e;
+        SetWindowPos(e.owner, nullptr, work.right - 180, work.bottom - 180, 640, 480,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+        e.open();
+        if (!e.popup) return;
+        RECT rect{};
+        GetWindowRect(static_cast<HWND>(e.popup->native_window()), &rect);
+        CHECK(rect.left >= work.left && rect.right <= work.right);
+        CHECK(rect.top >= work.top && rect.bottom <= work.bottom);
+        check_content(*e.popup);
+        std::printf("monitor (%ld,%ld), scale %.2f\n", work.left, work.top, e.popup->backing_scale());
+    }
+    if (monitors.size() < 2)
+        std::printf("Mixed-DPI hardware coverage unavailable: one monitor.\n");
+}
+FRAMEWORK_TEST(window_classes_are_released_after_the_last_close) {
+    Editor e;
+    for (int i = 0; i < 3; ++i) {
+        e.open();
+        if (!e.popup) return;
+        wchar_t name[96]{};
+        HWND hwnd = static_cast<HWND>(e.popup->native_window());
+        GetClassNameW(hwnd, name, 96);
+        auto module = reinterpret_cast<HINSTANCE>(GetWindowLongPtrW(hwnd, GWLP_HINSTANCE));
+        WNDCLASSEXW cls{sizeof(cls)};
+        CHECK(GetClassInfoExW(module, name, &cls));
+        e.popup.reset();
+        CHECK(!GetClassInfoExW(module, name, &cls));
+    }
+}
+} // namespace
+int main() {
+    SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    return framework_test::run_all();
+}

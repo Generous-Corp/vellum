@@ -244,6 +244,23 @@ endif()
 
 if(VELLUM_BUILD_TESTS)
     enable_testing()
+    # The non-mirror Windows profile still exercises the native popup backend.
+    if(WIN32 AND NOT VELLUM_PACKAGE_HAS_MIRROR)
+        add_executable(vellum-framework-windows-popup-window-test
+            tools/framework-tests/windows_popup_window_test.cpp
+            framework/core/platform/platform/win/popup_window_win.cpp
+            framework/core/platform/src/popup_window.cpp
+            framework/core/platform/src/main_thread_host.cpp
+            framework/core/platform/src/main_thread_win32.cpp)
+        target_include_directories(vellum-framework-windows-popup-window-test PRIVATE
+            framework/core/platform/include tools/framework-tests)
+        target_compile_features(vellum-framework-windows-popup-window-test PRIVATE cxx_std_20)
+        target_link_libraries(vellum-framework-windows-popup-window-test PRIVATE comctl32)
+        add_test(NAME vellum.framework.windows-popup-window
+            COMMAND vellum-framework-windows-popup-window-test)
+        set_tests_properties(vellum.framework.windows-popup-window PROPERTIES
+            LABELS framework RESOURCE_LOCK windows-desktop TIMEOUT 60)
+    endif()
     find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
 
     add_subdirectory(tools/gpu-diagnostics)
