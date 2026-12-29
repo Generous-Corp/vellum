@@ -22,6 +22,13 @@ PLATFORM_MINIMUMS = {
     "Android": "API 26+",
     "Web/Wasm": "WebAssembly-capable browser",
 }
+# From the first release whose x64 SDK is built on Ubuntu 22.04. A retry of an
+# older release must render its published page without a change.
+LINUX_MINIMUM_SINCE = (0, 2, 16)
+LINUX_MINIMUMS = {
+    "x64": "Ubuntu 22.04+",
+    "arm64": "Ubuntu 24.04+",
+}
 PLATFORMS = (
     ("macOS", "arm64 (Apple silicon)", ("darwin-arm64",)),
     ("macOS", "x86_64 (Intel)", ("darwin-x64", "darwin-x86_64")),
@@ -103,6 +110,12 @@ MACOS_LIMITS = {
     ),
 }
 MACOS_LIMITS["v0.2.15"] = MACOS_LIMITS["v0.2.14"]
+LINUX_MINIMUM_LIMIT = (
+    "The x64 SDK needs glibc 2.35 and runs with the C++ library of an untouched Ubuntu 22.04. A plug-in built with GCC 13 "
+    "against it does too, unless it uses a part of GCC 13's C++ library that 22.04 lacks, such as the time zone database. "
+    "To build one on Ubuntu 22.04, install GCC 13 from the `ppa:ubuntu-toolchain-r/test` archive. Plug-in editors were "
+    "tested on Ubuntu 22.04 and 24.04 in containers with software graphics. The ARM64 SDK is built and checked on Ubuntu 24.04."
+)
 LINUX_LIMITS = (
     "The Linux SDK does not declare a toolchain floor beyond the tested Ubuntu runner. Check the producer's "
     "glibc and libstdc++ requirements before distributing it to another Linux distribution.",
@@ -230,7 +243,9 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
     if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", repository):
         raise ValueError("invalid GitHub repository")
 
-    contents_required = tuple(map(int, tag[1:].split("."))) >= (0, 2, 14)
+    version = tuple(map(int, tag[1:].split(".")))
+    contents_required = version >= (0, 2, 14)
+    linux_limits = LINUX_LIMITS if version < LINUX_MINIMUM_SINCE else (LINUX_MINIMUM_LIMIT, *LINUX_LIMITS[1:])
 
     def link(name: str, label: str) -> str:
         return f"[{label}](https://github.com/{repository}/releases/download/{tag}/{name})"
@@ -276,6 +291,8 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
             minimum = PLATFORM_MINIMUMS[platform]
             if contents_required and platform == "macOS":
                 minimum = f"{MACOS_SDK_MINIMUM}+ for libraries; {MACOS_CLI_MINIMUM}+ for packaged CLI or apps"
+            if platform == "Linux" and version >= LINUX_MINIMUM_SINCE:
+                minimum = LINUX_MINIMUMS[architecture]
             rows.append("| " + " | ".join([platform, architecture, minimum, *cells]) + " |")
 
     platform_suffix = "|".join(target for _, _, targets in PLATFORMS for target in targets)
@@ -343,7 +360,7 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
         ("macOS", "Fixed on macOS:", MACOS_CHANGES.get(tag, ())),
         ("macOS", "Known limits on macOS:", MACOS_LIMITS.get(tag, ())),
         # These limits apply from the first published Linux SDK onward.
-        ("Linux", "Known limits on Linux:", (*LINUX_RELEASE_LIMITS.get(tag, ()), *LINUX_LIMITS) if contents_required else ()),
+        ("Linux", "Known limits on Linux:", (*LINUX_RELEASE_LIMITS.get(tag, ()), *linux_limits) if contents_required else ()),
     )
     for platform, heading, items in platform_notes:
         if platform in sdk_platforms and items:
