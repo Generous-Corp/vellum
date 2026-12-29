@@ -1931,6 +1931,18 @@ public:
         return gpu_surface_ && skia_surface_ && skia_surface_->is_available();
     }
 
+    GpuCacheUsage gpu_cache_usage() const override {
+        if (!skia_surface_)
+            return {};
+        const auto bytes = skia_surface_->gpu_cache_bytes();
+        return {bytes.budgeted, bytes.purgeable};
+    }
+
+    void release_gpu_caches() override {
+        if (skia_surface_)
+            skia_surface_->trim_gpu_resources(render::SkiaSurface::TrimLevel::everything());
+    }
+
     ~MacGpuWindowHost() override {
         if (key_monitor_) { [NSEvent removeMonitor:key_monitor_]; key_monitor_ = nil; }
         app_key_handler_ = nullptr;
@@ -2030,7 +2042,10 @@ public:
         // makeFirstResponder is idempotent, so re-showing is harmless.
         [window_ makeFirstResponder:metal_view_];
     }
-    void hide() override { [window_ orderOut:nil]; }
+    void hide() override {
+        release_gpu_caches();
+        [window_ orderOut:nil];
+    }
     bool is_visible() const override { return [window_ isVisible]; }
 
     void position_beside(WindowHost* other) override {

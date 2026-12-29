@@ -386,6 +386,25 @@ FRAMEWORK_TEST(a_frame_without_a_canvas_is_retried_after_the_delay) {
     host.reset();
 }
 
+FRAMEWORK_TEST(a_hidden_editor_releases_purgeable_gpu_memory) {
+    [NSApplication sharedApplication];
+    Animator root;
+    auto host = make_hidden_host(root);
+    CHECK(host != nullptr && host->is_gpu_backed());
+    if (!host || !host->is_gpu_backed()) return;
+    root.set_bounds({0, 0, 200, 100});
+    host->repaint();
+    CHECK(paints_during(0.5, *host, root) >= 1);
+
+    const auto before = host->gpu_cache_usage();
+    CHECK(before.budgeted > 0);
+    host->hide();
+    const auto after = host->gpu_cache_usage();
+    CHECK(after.budgeted < before.budgeted);
+    CHECK(after.purgeable == 0);
+    host.reset();
+}
+
 // Every submission runs out of GPU memory while `outages_left` lasts, so each of
 // those frames ends in `recreate`, as it does while a lost device is not back.
 WindowHost* outage_host = nullptr;

@@ -3,6 +3,7 @@
 #include <vellum/view/pending_damage.hpp>
 #include <vellum/view/view.hpp>
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <set>
 #include <string>
@@ -602,6 +603,18 @@ public:
     // extension surface (set_factory accepts downstream subclasses), so
     // inserting a virtual among existing methods would shift every later slot.
     virtual bool is_gpu_backed() const { return gpu_surface() != nullptr; }
+
+    /// Bytes held by this host's GPU resource caches. `purgeable` is the part
+    /// that a hidden editor can return without destroying its window.
+    struct GpuCacheUsage {
+        std::size_t budgeted = 0;
+        std::size_t purgeable = 0;
+    };
+    virtual GpuCacheUsage gpu_cache_usage() const { return {}; }
+
+    /// Return purgeable GPU resources while keeping the editor and its native
+    /// window alive. The call is made between frames on the render thread.
+    virtual void release_gpu_caches() {}
 
     /// True only when request_close_deferred() schedules close handling for a
     /// later native event-loop turn. External standalone hosts must override
