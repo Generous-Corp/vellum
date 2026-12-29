@@ -18,7 +18,9 @@ namespace vellum::view::detail {
 ///
 /// The desktop starts the accessibility bus and its registry when they are
 /// first asked for, and may take seconds. A thread asks first, and the editor
-/// connects once both have answered, so its own calls do not wait for that.
+/// connects once both have answered, so its own calls do not wait for that. A
+/// registry that answers and then hangs can still hold up the call that
+/// registers the editor, once, until that times out after five seconds.
 class X11ScreenReader {
 public:
     /// The desktop's part, on the thread. Returns whether there is a bus.

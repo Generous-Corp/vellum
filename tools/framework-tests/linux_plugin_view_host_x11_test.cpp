@@ -7,6 +7,7 @@
 #include <vellum/view/ui_components.hpp>
 #include <vellum/view/view.hpp>
 
+#include <X11/XKBlib.h>
 #include <X11/Xlib.h>
 #include <X11/cursorfont.h>
 #include <X11/extensions/Xfixes.h>
@@ -182,6 +183,41 @@ public:
 private:
     Display* display_;
     bool was_on_ = false;
+};
+
+// Makes one key repeat soon and often, whatever the X server is set to, and puts
+// its settings back. It is for use inside a NoKeyRepeat, so repeat ends off.
+class FastKeyRepeat {
+public:
+    FastKeyRepeat(Display* display, KeyCode code) : display_(display), code_(code) {
+        XKeyboardState state{};
+        XGetKeyboardControl(display, &state);
+        repeated_ = state.auto_repeats[code / 8] >> (code % 8) & 1;
+        XkbGetAutoRepeatRate(display, XkbUseCoreKbd, &delay_, &interval_);
+        set_key(AutoRepeatModeOn);
+        XkbSetAutoRepeatRate(display, XkbUseCoreKbd, 200, 40);
+        XAutoRepeatOn(display);
+    }
+    ~FastKeyRepeat() {
+        XAutoRepeatOff(display_);
+        XkbSetAutoRepeatRate(display_, XkbUseCoreKbd, delay_, interval_);
+        set_key(repeated_ ? AutoRepeatModeOn : AutoRepeatModeOff);
+        XSync(display_, False);
+    }
+    FastKeyRepeat(const FastKeyRepeat&) = delete;
+    FastKeyRepeat& operator=(const FastKeyRepeat&) = delete;
+
+private:
+    void set_key(int mode) {
+        XKeyboardControl control{};
+        control.key = code_;
+        control.auto_repeat_mode = mode;
+        XChangeKeyboardControl(display_, KBKey | KBAutoRepeatMode, &control);
+    }
+    Display* display_;
+    KeyCode code_;
+    bool repeated_ = false;
+    unsigned delay_ = 0, interval_ = 0;
 };
 
 // A 640x480 DAW window holding a 400x300 editor at (60, 40).
@@ -598,12 +634,10 @@ FRAMEWORK_TEST(x11_a_held_key_repeats_in_the_field_or_in_the_daw) {
     editor.daw_keys();
 
     const auto hold = [&](KeySym symbol) {
-        XAutoRepeatOn(display);
+        const FastKeyRepeat repeat(display, XKeysymToKeycode(display, symbol));
         editor.key(symbol, true);
         for (int i = 0; i < 40; ++i) editor.settle();  // about a second
         editor.key(symbol, false);
-        XAutoRepeatOff(display);
-        editor.settle();
     };
     hold(XK_b);
     CHECK(field->text().size() > 3);
