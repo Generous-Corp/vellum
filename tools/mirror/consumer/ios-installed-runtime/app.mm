@@ -14,12 +14,24 @@
 //   lost, lost-editor  the window or editor, which loses its GPU at every tap on the button and
 //                 gets a mark in another colour for each new one
 //   losing, losing-editor  the same, but every GPU is lost after a few frames
+//   clock-editor  the editor without an idle callback; the page moves with the frame clock
+//   deferred-editor  an editor that may not present until a tap, on a background of its own
+//   fit-editor, stuck-editor  only UIKit resizes the editor's view, or nothing does
+//   freed, freed-editor  a tap closes the window or editor; a mark tells whether UIKit freed it
+//   kept, kept-editor  the same, but the app itself keeps the view
+//   clock-closed, clock-closed-editor  a frame clock callback closes the window or editor
+//   layout-closed, layout-closed-editor  a view's layout closes the window or editor
+//   held-closed   a gesture recognizer closes the window during a held touch
 //   scene         a graphics scene on SkiaDawnSurface, without the window host
 //   uikit         plain UIViews, to show that the test reads a screenshot correctly
 // A second argument, "cpu", draws a window or editor without the GPU.
 // APP_KEEPS_GPU in the environment disconnects the taps from the GPU, which the test must notice.
+// APP_GPU_STARTS_FAIL=N in the environment makes the first N GPU starts fail.
+#import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
+#include <objc/runtime.h>
+#include <malloc/malloc.h>
 #include <sys/mman.h>
 
 #include <vellum/graphics/dawn_native_bootstrap.hpp>
@@ -36,13 +48,27 @@
 // library must not offer a way to lose the GPU.
 #include "../../../../framework/core/render/include/vellum/render/gpu_surface.hpp"
 
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <new>
 #include <string>
+#include <utility>
+
+// From the close of a host on, deleted objects are overwritten and never reused, so a host
+// that goes on after its own close is likely to crash. MallocScribble does not do this for
+// small blocks.
+static std::atomic<bool> keep_deleted{false};
+void operator delete(void* memory) noexcept {
+    if (memory && keep_deleted)
+        std::memset(memory, 0x55, malloc_size(memory));
+    else
+        std::free(memory);
+}
 
 namespace {
 
@@ -106,6 +132,7 @@ struct Page {
     int ticks = 0;
     std::function<void()> on_press;
     std::function<void()> on_tick;
+    std::function<void()> on_hold;
 
     explicit Page(const std::string& mode) {
         const std::uint32_t colours[] = {mode == "wrong-colour" ? 0x00FFFFU : 0xFF0000U, 0x00FF00U,
@@ -152,7 +179,10 @@ struct Page {
         add(*card, std::move(child), 0x808080);
         slider->set_bounds({20, 160, 200, 40});
         slider->add_gesture_recognizer(std::make_unique<vv::LongPressRecognizer>())
-            .on_began = [this](vv::GestureRecognizer&) { slider->held = true; };
+            .on_began = [this](vv::GestureRecognizer&) {
+                slider->held = true;
+                if (on_hold) on_hold();
+            };
         strip = add(*card, std::make_unique<vv::View>(), 0x000000);
         strip->set_bounds({20, 210, 200, 20});
         if (popover) popover->claim_overlay();
@@ -191,6 +221,28 @@ struct Page {
         if (on_tick) on_tick();
     }
 };
+
+unsigned long gpu_starts_to_fail() {
+    const char* count = std::getenv("APP_GPU_STARTS_FAIL");
+    return count ? std::strtoul(count, nullptr, 10) : 0;
+}
+
+// Dawn cannot start without a Metal command queue, so the first ones are refused here. The
+// SDK itself has no setting for this.
+void fail_gpu_starts(unsigned long starts) {
+    if (starts == 0) return;
+    id<MTLDevice> device = [MTLCreateSystemDefaultDevice() autorelease];
+    Method method = class_getInstanceMethod([device class], @selector(newCommandQueue));
+    using NewQueue = id (*)(id, SEL);
+    static NewQueue original = nullptr;
+    original = reinterpret_cast<NewQueue>(method_getImplementation(method));
+    method_setImplementation(method, imp_implementationWithBlock(^id(id receiver) {
+        static unsigned long refused = 0;
+        if (refused >= starts) return original(receiver, @selector(newCommandQueue));
+        std::fprintf(stderr, "%.2f refused Metal queue %lu\n", CACurrentMediaTime(), ++refused);
+        return nil;
+    }));
+}
 
 // As when iOS takes the GPU away. Returns whether there was one to lose.
 template <class Host> bool lose_gpu(Host& host) {
@@ -232,6 +284,65 @@ template <class Host> void lose_gpu_at_each_press(Page& page, Host& host) {
         }
         device = now;
     };
+}
+
+// What a closed host must free. Weak references, so they do not keep it.
+id watched_window = nil, watched_view = nil;
+
+void watch(UIWindow* window, UIView* view) {
+    objc_storeWeak(&watched_window, window);
+    objc_storeWeak(&watched_view, view);
+    keep_deleted = true;
+    if ([argument(1) hasPrefix:@"kept"]) [view retain];
+}
+
+// Marks the button's place cyan once both are gone, or orange when that takes too long.
+void report_freed(UIWindow* shown) {
+    __block int checks = 0;
+    [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer* timer) {
+        @autoreleasepool {
+            const bool window = objc_loadWeak(&watched_window), view = objc_loadWeak(&watched_view);
+            if ((window || view) && ++checks < 10) return;
+            std::fprintf(stderr, "%.2f closed: window %s, view %s\n", CACurrentMediaTime(),
+                         window ? "kept" : "freed", view ? "kept" : "freed");
+            add_mark(shown, 5, window || view ? UIColor.orangeColor : UIColor.cyanColor);
+            [timer invalidate];
+        }
+    }];
+}
+
+// Calls `close` from the page's 30th frame clock callback. That destroys the page and its clock.
+void close_from_frame_clock(Page& page, std::function<void()> close) {
+    auto* clock = page.root.frame_clock();
+    if (!clock) {
+        std::fprintf(stderr, "error: no frame clock\n");
+        return;
+    }
+    clock->subscribe([close = std::move(close), frames = std::make_shared<int>(0)](float) {
+        if (++*frames == 30) close();
+        return true;
+    });
+}
+
+// Calls `close` from the page's layout, a second after the start.
+void close_from_layout(Page& page, std::function<void()> close) {
+    auto due = std::make_shared<bool>(false);
+    page.root.place = [due, place = page.root.place, close = std::move(close)] {
+        place();
+        if (std::exchange(*due, false)) close();
+    };
+    [NSTimer scheduledTimerWithTimeInterval:1 repeats:NO block:^(NSTimer*) {
+        *due = true;
+        page.root.request_repaint();
+    }];
+}
+
+// The framework does not allow a view to be destroyed by its own layout or recognizer, so
+// there the page goes after the host.
+template <class Pointer> void destroy(Pointer page) {
+    if (![argument(1) hasPrefix:@"layout"] && ![argument(1) hasPrefix:@"held"]) return;
+    auto* later = page.release();
+    dispatch_async(dispatch_get_main_queue(), ^{ Pointer{later}; });
 }
 
 // Loses every GPU after five ticks, too soon for the host to trust it, until the host stops
@@ -328,6 +439,12 @@ struct GuardedPage {
         vv::PluginViewHost::Options options;
         options.size = {width, height};
         options.use_gpu = uses_gpu();
+        NSString* mode = argument(1);
+        if ([mode isEqualToString:@"deferred-editor"]) {
+            options.defer_presentation = true;
+            options.background_rgb = 0x00FFFF;
+            [self addGestureRecognizer:[[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(present)] autorelease]];
+        }
         _host = vv::PluginViewHost::create(_page->root, options);
         auto* page = _page.get();
         if ([argument(1) isEqualToString:@"still-editor"])
@@ -335,14 +452,45 @@ struct GuardedPage {
                 page->slider->set_background_color(colour(0x00FFFF));
                 [NSNotificationCenter.defaultCenter postNotificationName:NSExtensionHostDidBecomeActiveNotification object:nil];
             }];
-        else
+        else if ([mode isEqualToString:@"clock-closed-editor"])
+            close_from_frame_clock(*page, [self] { [self closeEditor]; });
+        else if (![mode isEqualToString:@"clock-editor"])
             _host->set_idle_callback([page] { page->tick(); });
+        else if (auto* clock = page->root.frame_clock())
+            clock->subscribe([page](float) { page->tick(); return true; });
+        else
+            std::fprintf(stderr, "error: the editor has no frame clock\n");
+        // The slider tells whether the host knows the size UIKit gave its view.
+        if ([mode isEqualToString:@"fit-editor"])
+            _page->on_tick = [self, page, host = _host.get()] {
+                const auto size = host->get_size();
+                const bool same = size.width == static_cast<std::uint32_t>(self.bounds.size.width) &&
+                                  size.height == static_cast<std::uint32_t>(self.bounds.size.height);
+                if (page->ticks % 30 == 0) recolour(*page->slider, same ? 0x00FFFF : 0xFF8000);
+            };
+        if ([mode hasPrefix:@"freed"] || [mode hasPrefix:@"kept"])
+            _page->on_press = [self] { dispatch_async(dispatch_get_main_queue(), ^{ [self closeEditor]; }); };
+        if ([mode isEqualToString:@"layout-closed-editor"])
+            close_from_layout(*page, [self] { [self closeEditor]; });
         if ([argument(1) isEqualToString:@"lost-editor"]) lose_gpu_at_each_press(*_page, *_host);
         if ([argument(1) isEqualToString:@"losing-editor"]) keep_losing_gpu(*_page, *_host);
         _host->attach_to_parent(self);
-    } else {
+        if ([mode isEqualToString:@"stuck-editor"]) ((UIView*)_host->native_handle()).autoresizingMask = 0;
+    } else if (![argument(1) isEqualToString:@"fit-editor"] && ![argument(1) isEqualToString:@"stuck-editor"]) {
         _host->set_size(width, height);
     }
+}
+- (void)present {
+    if (_host) _host->resume_presentation();
+}
+- (void)closeEditor {
+    if (!_host) return;
+    @autoreleasepool {
+        watch(nil, (UIView*)_host->native_handle());
+        _host.reset();
+        destroy(std::move(_page));
+    }
+    report_freed(self.window);
 }
 @end
 
@@ -383,6 +531,18 @@ struct GuardedPage {
     self.window.rootViewController = controller;
     [self.window makeKeyAndVisible];
 }
+- (void)closeWindowIn:(UIWindowScene*)scene {
+    if (!_host) return;
+    @autoreleasepool {
+        UIWindow* window = scene.windows.firstObject;
+        UIView* view = window.rootViewController.view;
+        watch(window, uses_gpu() ? view : view.subviews.firstObject);
+        _host.reset();
+        destroy(std::move(_page));
+        [self show:[UIKitCornersView class] in:scene];
+    }
+    report_freed(self.window);
+}
 // Nothing asks for a frame, so only the host's own repaint can show the new colour.
 - (void)sceneDidEnterBackground:(UIScene*)scene {
     if (_page && [argument(1) isEqualToString:@"still"]) _page->slider->set_background_color(colour(0x00FFFF));
@@ -394,10 +554,9 @@ struct GuardedPage {
     if (![mode hasSuffix:@"editor"] && !vellum::app_host::register_native_dawn_bootstrap(&error))
         std::fprintf(stderr, "error bootstrap: %s\n", error.c_str());
     NSDictionary<NSString*, Class>* views =
-        @{@"uikit" : [UIKitCornersView class], @"scene" : [SceneSurfaceView class], @"editor" : [EditorView class],
-          @"still-editor" : [EditorView class], @"lost-editor" : [EditorView class],
-          @"losing-editor" : [EditorView class]};
-    if (Class view = views[mode]) {
+        @{@"uikit" : [UIKitCornersView class], @"scene" : [SceneSurfaceView class]};
+    Class view = [mode hasSuffix:@"editor"] ? [EditorView class] : views[mode];
+    if (view) {
         [self show:view in:(UIWindowScene*)scene];
         return;
     }
@@ -405,20 +564,35 @@ struct GuardedPage {
     vv::WindowOptions window;
     window.use_gpu = uses_gpu();
     _host = vv::WindowHost::create(_page->root, window);
+    if (gpu_starts_to_fail() > 0 && _host->gpu_surface()) {
+        std::fprintf(stderr, "error: the first GPU start did not fail\n");
+        std::abort();
+    }
     if ([mode isEqualToString:@"viewport"]) _host->set_design_viewport(kDesign, kDesign);
     auto* page = _page.get();
-    if (![mode isEqualToString:@"still"]) _host->set_idle_callback([page] { page->tick(); });
+    if ([mode isEqualToString:@"clock-closed"])
+        close_from_frame_clock(*page, [self, scene] { [self closeWindowIn:(UIWindowScene*)scene]; });
+    else if (![mode isEqualToString:@"still"]) _host->set_idle_callback([page] { page->tick(); });
+    if ([mode isEqualToString:@"layout-closed"])
+        close_from_layout(*page, [self, scene] { [self closeWindowIn:(UIWindowScene*)scene]; });
+    if ([mode isEqualToString:@"held-closed"])
+        page->on_hold = [self, scene] { [self closeWindowIn:(UIWindowScene*)scene]; };
     if ([mode isEqualToString:@"lost"]) lose_gpu_at_each_press(*_page, *_host);
     if ([mode isEqualToString:@"losing"]) keep_losing_gpu(*_page, *_host);
     _host->run_event_loop();
     if ([mode isEqualToString:@"close"]) {
         // The root hears a drag last, after the slider and the card.
         page->root.on_drag = [self, scene](vv::Point) {
+            keep_deleted = true;
             _host.reset();
             _page.reset();
             [self show:[UIKitCornersView class] in:(UIWindowScene*)scene];
         };
     }
+    if ([mode isEqualToString:@"freed"] || [mode isEqualToString:@"kept"])
+        page->on_press = [self, scene] {
+            dispatch_async(dispatch_get_main_queue(), ^{ [self closeWindowIn:(UIWindowScene*)scene]; });
+        };
     if ([mode isEqualToString:@"cancel"]) {
         auto* hold = [[[UILongPressGestureRecognizer alloc] init] autorelease];
         hold.minimumPressDuration = 1;
@@ -456,6 +630,7 @@ int main(int argc, char* argv[]) {
         std::freopen(log.c_str(), "a", stderr);
         std::setvbuf(stderr, nullptr, _IOLBF, 0);
         std::fprintf(stderr, "== %s\n", argc > 1 ? argv[1] : "window");
+        fail_gpu_starts(gpu_starts_to_fail());
         return UIApplicationMain(argc, argv, NSStringFromClass([RuntimeApplication class]),
                                  NSStringFromClass([RuntimeAppDelegate class]));
     }
