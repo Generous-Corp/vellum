@@ -248,10 +248,10 @@ class BuildChecks(unittest.TestCase):
             root = Path(temporary)
             mirror = root / "mirror"
             (mirror / "tools/cmake").mkdir(parents=True)
-            (mirror / "core/canvas/include/vellum/canvas").mkdir(parents=True)
+            (mirror / "core/canvas/include/pulp/canvas").mkdir(parents=True)
             (mirror / "tools/cmake/PulpEmbedData.cmake").write_text("", encoding="utf-8")
-            (mirror / "core/canvas/include/vellum/canvas/canvas.hpp").write_text(
-                "namespace vellum::canvas { struct Color { static Color from_hsv(float, float, float); }; }\n",
+            (mirror / "core/canvas/include/pulp/canvas/canvas.hpp").write_text(
+                "namespace pulp::canvas { struct Color { static Color from_hsv(float, float, float); }; }\n",
                 encoding="utf-8")
 
             (root / "draco").mkdir()
@@ -267,8 +267,8 @@ class BuildChecks(unittest.TestCase):
                 "extern \"C\" int mirror_render_decode() { return draco::decode(); }\n",
                 encoding="utf-8")
             (root / "canvas.cpp").write_text(
-                "#include \"" + str(mirror / "core/canvas/include/vellum/canvas/canvas.hpp") + "\"\n"
-                "vellum::canvas::Color vellum::canvas::Color::from_hsv(float, float, float) { return {}; }\n",
+                "#include \"" + str(mirror / "core/canvas/include/pulp/canvas/canvas.hpp") + "\"\n"
+                "pulp::canvas::Color pulp::canvas::Color::from_hsv(float, float, float) { return {}; }\n",
                 encoding="utf-8")
             for name in ("foundation", "state_core"):
                 (root / f"{name}.cpp").write_text(
@@ -304,7 +304,7 @@ class BuildChecks(unittest.TestCase):
             plan = generated / "plan.cmake"
             plan.write_text(
                 "set(VELLUM_MIRROR_SOURCE_DIR \"" + str(mirror) + "\")\n"
-                "set(VELLUM_MIRROR_ROOT_NAMESPACE vellum)\n"
+                "set(VELLUM_MIRROR_ROOT_NAMESPACE pulp)\n"
                 "set(VELLUM_MIRROR_RECEIPT provenance/mirror/receipts/20261025-46cee5e4e6e2.json)\n"
                 "set(VELLUM_MIRROR_CLOSURES)\n"
                 "set(VELLUM_MIRROR_BUILD_INFO_DIR framework)\n"

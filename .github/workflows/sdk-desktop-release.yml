@@ -79,7 +79,7 @@ jobs:
       fail-fast: false
       matrix:
         platform: ${{ fromJSON(needs.select.outputs.platforms) }}
-    runs-on: ${{ fromJSON(matrix.platform == 'linux-x64' && '["ubuntu-24.04"]' || matrix.platform == 'linux-arm64' && '["ubuntu-24.04-arm"]' || matrix.platform == 'windows-x64' && '["windows-2022"]' || '["windows-11-arm"]') }}
+    runs-on: ${{ fromJSON(matrix.platform == 'linux-x64' && '["ubuntu-22.04"]' || matrix.platform == 'linux-arm64' && '["ubuntu-24.04-arm"]' || matrix.platform == 'windows-x64' && '["windows-2022"]' || '["windows-11-arm"]') }}
     timeout-minutes: 180
     env:
       SDK_PLATFORM: ${{ matrix.platform }}
@@ -100,7 +100,7 @@ jobs:
           persist-credentials: false
 
       - name: Select a Python with the release scripts' features
-        if: startsWith(matrix.platform, 'windows-')
+        if: startsWith(matrix.platform, 'windows-') || matrix.platform == 'linux-x64'
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           # hashlib.file_digest needs 3.11; the image's default may be older.
@@ -193,6 +193,20 @@ jobs:
           python3 -I scripts/desktop_sdk_producer.py validate-installed --platform "$SDK_PLATFORM" \
             --directory "$RUNNER_TEMP/sdk" --view-audio-receipt "$RUNNER_TEMP/pulp-view-audio-archive.json" \
             --consumer "$RUNNER_TEMP/sdk-consumer"
+
+      # The release checks the published archive the same way.
+      - name: Check the SDK on an untouched Ubuntu 22.04
+        if: matrix.platform == 'linux-x64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/sterile"
+          tar -xzf "$RUNNER_TEMP/sdk/vellum-sterile-acceptance.tar.gz" -C "$RUNNER_TEMP/sterile"
+          archives=("$RUNNER_TEMP/sdk"/vellum-sdk-*-linux-x64.tar.gz)
+          test "${#archives[@]}" = 1
+          view_audio="$(python3 -I scripts/sdk_release_matrix.py view-audio-archive)"
+          bash scripts/check_linux_x64_sdk.sh "${archives[0]}" "$RUNNER_TEMP/sdk/SHA256SUMS" "$view_audio" \
+            "$RUNNER_TEMP/sterile/vellum-sterile-acceptance" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/linux-x64-sdk-check.json"
 
       - name: Retain the SDK and its release evidence
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
