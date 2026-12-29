@@ -586,6 +586,7 @@ public:
         // frame on the main run loop (see queue_paint()).
         view_.repaintBlock = ^{ this->queue_paint(); };
         view_.backingChangedBlock = ^{ this->handle_backing_change(); };
+        view_.frameChangedBlock = ^{ this->handle_external_view_resize(); };
         // The step that failed when no GPU comes up, for the log line below.
         const char* failed_step = "test_fault";
         if (wants_gpu && gpu_init_failure_for_testing() != GpuInitFailure::create) {
@@ -664,6 +665,7 @@ public:
         remove_frame_clock();
         view_.repaintBlock = nil;
         view_.backingChangedBlock = nil;
+        view_.frameChangedBlock = nil;
         view_.pointTransform = nil;
         [view_ prepareForTeardown];
         view_.rootView = nullptr;
@@ -794,6 +796,18 @@ public:
         paint();
     }
     Size get_size() const override { return size_; }
+    void handle_external_view_resize() {
+        if (view_ == nil) return;
+        const auto width = static_cast<uint32_t>(std::max<CGFloat>(0, view_.bounds.size.width));
+        const auto height = static_cast<uint32_t>(std::max<CGFloat>(0, view_.bounds.size.height));
+        if (width == size_.width && height == size_.height) return;
+        size_ = {width, height};
+        root_.set_bounds({0, 0, static_cast<float>(width), static_cast<float>(height)});
+        root_.layout_children_if_needed();
+        resize_surfaces();
+        if (const auto resized = resize_callback_) resized(width, height);
+        queue_paint();
+    }
     void set_fixed_aspect_ratio(float ratio) override {
         // The plug-in format negotiates the editor size with the DAW.
         fixed_aspect_ratio_ = ratio > 0.0f ? ratio : 0.0f;
@@ -1867,6 +1881,13 @@ Class make_host_class(const char* name, bool shares_keyboard) {
     add_typed_method(x, @selector(setNeedsDisplay:), std::string("v@:") + @encode(BOOL),
                      ^(VellumMirrorMetalView* view, BOOL needs) {
                          if (needs && view.repaintBlock) view.repaintBlock();
+                     });
+    add_typed_method(x, @selector(setFrameSize:), "v@:{CGSize=dd}",
+                     ^(VellumMirrorMetalView* view, NSSize size) {
+                         objc_super sup{view, [VellumMirrorMetalView class]};
+                         reinterpret_cast<void (*)(objc_super*, SEL, NSSize)>(objc_msgSendSuper)(
+                             &sup, @selector(setFrameSize:), size);
+                         if (view.frameChangedBlock) view.frameChangedBlock();
                      });
     if (shares_keyboard) install_key_ownership(x);
     objc_registerClassPair(x);

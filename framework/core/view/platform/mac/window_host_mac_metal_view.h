@@ -13,6 +13,7 @@
 @property(nonatomic, readonly) CAMetalLayer* metalLayer;
 @property(nonatomic, copy) dispatch_block_t repaintBlock;
 @property(nonatomic, copy) dispatch_block_t backingChangedBlock;
+@property(nonatomic, copy) dispatch_block_t frameChangedBlock;
 @property(nonatomic) BOOL pulpLiveResizeActive;
 @property(nonatomic) NSUInteger resizeCoverGeneration;
 - (void)releaseResizeCoverAfterPresent;

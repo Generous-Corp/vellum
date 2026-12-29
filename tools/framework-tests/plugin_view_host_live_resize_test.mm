@@ -44,6 +44,13 @@ std::unique_ptr<PluginViewHost> make_host(View& root, uint32_t width, uint32_t h
     return PluginViewHost::create(root, options);
 }
 
+std::unique_ptr<PluginViewHost> make_cpu_host(View& root) {
+    PluginViewHost::Options options;
+    options.size = {160, 100};
+    options.use_gpu = false;
+    return PluginViewHost::create(root, options);
+}
+
 NSWindow* hidden_window(CGFloat width, CGFloat height) {
     // Never ordered in: nothing reaches the screen.
     NSWindow* window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, width, height)
@@ -241,6 +248,24 @@ FRAMEWORK_TEST(a_resize_outside_a_live_resize_paints_once) {
     host->detach();
     host.reset();
     [window close];
+}
+
+FRAMEWORK_TEST(a_host_view_resize_updates_size_and_calls_the_callback) {
+    Counter root;
+    auto host = make_cpu_host(root);
+    CHECK(host != nullptr);
+    if (!host) return;
+    int callbacks = 0;
+    PluginViewHost::Size reported{};
+    host->set_resize_callback([&](uint32_t width, uint32_t height) {
+        ++callbacks;
+        reported = {width, height};
+    });
+    NSView* view = (__bridge NSView*)host->native_handle();
+    [view setFrameSize:NSMakeSize(211, 133)];
+    CHECK(host->get_size().width == 211 && host->get_size().height == 133);
+    CHECK(callbacks == 1);
+    CHECK(reported.width == 211 && reported.height == 133);
 }
 
 bool reject_recording(bool) { return false; }
