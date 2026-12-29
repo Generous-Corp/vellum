@@ -261,14 +261,11 @@ public:
         if (std::exchange(closing_, true))
             return;
         const auto alive = alive_;
-        struct Closing {
-            BrowserWindowHost& host;
-            const std::shared_ptr<bool> alive;
-            ~Closing() {
-                if (*alive)
-                    host.closing_ = false;
-            }
-        } const closing{*this, alive};
+        // Runs on every way out.
+        const std::shared_ptr<void> closing(nullptr, [this, alive](void*) {
+            if (*alive)
+                closing_ = false;
+        });
         router_.blur();
         if (!*alive)
             return;
@@ -356,9 +353,12 @@ private:
 
     void resized(CanvasBox box) {
         const bool was_displayed = std::exchange(displayed_, box.width > 0 && box.height > 0);
-        // Nothing to lay out for while the canvas is not displayed.
-        if (!displayed_)
+        // Nothing to lay out for while the canvas is not displayed, or to type into.
+        if (!displayed_) {
+            if (was_displayed)
+                input_->leave();
             return;
+        }
         const bool same_size = box.width == box_.width && box.height == box_.height;
         if (same_size && box.device_pixel_ratio == box_.device_pixel_ratio) {
             if (!was_displayed)

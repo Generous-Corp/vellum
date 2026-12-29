@@ -60,11 +60,8 @@ target_link_options(vellum-web-window-host-test PRIVATE "-sASSERTIONS=1")
 set_target_properties(vellum-web-window-host-test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/window-host/editor")
 # The same editor served from a second folder, as another one would be.
-foreach(_file IN ITEMS js wasm data)
-    add_custom_command(TARGET vellum-web-window-host-test POST_BUILD COMMAND "${CMAKE_COMMAND}" -E copy
-        "${CMAKE_CURRENT_BINARY_DIR}/window-host/editor/vellum-web-window-host-test.${_file}"
-        "${CMAKE_CURRENT_BINARY_DIR}/window-host/other/vellum-web-window-host-test.${_file}")
-endforeach()
+add_custom_command(TARGET vellum-web-window-host-test POST_BUILD COMMAND "${CMAKE_COMMAND}" -E copy_directory
+    "${CMAKE_CURRENT_BINARY_DIR}/window-host/editor" "${CMAKE_CURRENT_BINARY_DIR}/window-host/other")
 configure_file(window_host_test.html "${CMAKE_CURRENT_BINARY_DIR}/window-host/index.html" COPYONLY)
 add_test(NAME vellum.web.window-host
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/window_host_test.py"
