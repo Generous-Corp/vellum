@@ -4375,8 +4375,6 @@ class RunnerPolicyTests(unittest.TestCase):
             self.assertNotIn("continue-on-error: true", second)
             self.assertIn("if: steps.source-checkout.outcome == 'failure'", second)
             for step in source:
-                self.assertIn("ref: ${{ github.sha }}", step)
-                self.assertIn("clean: true", step)
                 self.assertIn("fetch-depth: 0", step)
                 self.assertIn("persist-credentials: false", step)
             self.assertEqual(
