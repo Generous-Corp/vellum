@@ -231,10 +231,12 @@ add_library(vellum-web-view STATIC
     src/input_web.cpp
     src/render_loop_web.cpp
     src/skia_surface_web.cpp
+    src/window_host_web.cpp
 )
 foreach(_unit IN ITEMS platform runtime events simd state dataplane canvas render view)
     target_include_directories(vellum-web-view PUBLIC "${_vellum_web_framework}/core/${_unit}/include")
 endforeach()
+target_include_directories(vellum-web-view PUBLIC include)
 target_include_directories(vellum-web-view PRIVATE
     "${_vellum_web_framework}/core/render/src"
     "${_vellum_web_framework}/external/nanosvg")
@@ -259,6 +261,10 @@ target_link_options(vellum-web-view INTERFACE
 target_compile_options(vellum-web-view PUBLIC $<$<COMPILE_LANGUAGE:CXX>:-fexceptions>)
 target_link_options(vellum-web-view INTERFACE "-fexceptions")
 set_target_properties(vellum-web-view PROPERTIES OUTPUT_NAME vellum_web_view)
+
+# As an SDK's consumer has them.
+add_library(Vellum::WebView ALIAS vellum-web-view)
+include(cmake/VellumWebViewEditor.cmake)
 
 if(VELLUM_BUILD_TESTS)
     add_subdirectory(tests)

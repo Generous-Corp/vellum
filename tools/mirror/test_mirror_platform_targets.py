@@ -423,7 +423,7 @@ PROBE_SYSTEMS = ("Windows", "Linux", "Darwin")
 # V8, the GPU targets, the design importer target and Draco.
 PROBE_SWITCHES = ("tracing", "v8", "gpu", "design", "draco")
 PROBE_CONFIGURATIONS = list(itertools.product((False, True), repeat=len(PROBE_SWITCHES)))
-PROBE_COMMANDS = ("add_executable add_test set_tests_properties set_target_properties "
+PROBE_COMMANDS = ("add_executable add_test set_target_properties "
                   "target_link_libraries target_include_directories target_compile_definitions "
                   "target_compile_options target_sources find_package find_program")
 PROBE_TOP = """cmake_minimum_required(VERSION 3.24)
@@ -435,6 +435,21 @@ project(framework_tests_probe NONE)
 foreach(_command @COMMANDS@)
     cmake_language(EVAL CODE "function(${_command})\\nendfunction()")
 endforeach()
+# CMake writes down each test it gives a skip code, in the order it does so.
+function(set_tests_properties)
+    list(FIND ARGV PROPERTIES _at)
+    list(SUBLIST ARGV 0 ${_at} _names)
+    math(EXPR _at "${_at} + 1")
+    list(SUBLIST ARGV ${_at} -1 _properties)
+    while(_properties)
+        list(POP_FRONT _properties _property _value)
+        if(_property STREQUAL "SKIP_RETURN_CODE")
+            foreach(_name IN LISTS _names)
+                file(APPEND "${CMAKE_BINARY_DIR}/skip-codes" "${_name} ${_value}\n")
+            endforeach()
+        endif()
+    endwhile()
+endfunction()
 set(CMAKE_NM nm)
 foreach(_target Vellum::MirrorFoundation Vellum::MirrorView_core Vellum::MirrorView_script
         Vellum::MirrorCanvas Vellum::MirrorRender_2d Vellum::MirrorGpu_device_api Vellum::Value
@@ -457,11 +472,13 @@ add_subdirectory(tests)
 UNREGISTERED = re.compile(r"no vellum_add_framework_test\(\) registers\s+(.*?)(?:\n\s*\n|\Z)", re.S)
 
 
-def configure_framework_tests(text: str, present: list[str], system: str, configuration: tuple[bool, ...]) -> list[str]:
+def configure_framework_tests(text: str, present: list[str], system: str, configuration: tuple[bool, ...],
+                              skip_codes: dict[str, str] | None = None) -> list[str]:
     """Configure `text` as tools/framework-tests/CMakeLists.txt would be on one platform and configuration.
 
     Returns the test sources CMake itself reports as unregistered, [] when its
     registration check passes. Any other configure failure is an error here.
+    `skip_codes` receives the SKIP_RETURN_CODE CMake gave each test.
     """
     tracing, v8, gpu, design, draco = (int(flag) for flag in configuration)
     with tempfile.TemporaryDirectory() as tmp:
@@ -478,6 +495,9 @@ def configure_framework_tests(text: str, present: list[str], system: str, config
              f"-DVELLUM_ENABLE_V8={v8}", f"-DPROBE_GPU={gpu}", f"-DPROBE_DESIGN={design}",
              f"-DVELLUM_ENABLE_DRACO={draco}"],
             capture_output=True, text=True)
+        if skip_codes is not None and (root / "build/skip-codes").exists():
+            skip_codes.update(line.split() for line in
+                              (root / "build/skip-codes").read_text(encoding="utf-8").splitlines())
     if result.returncode == 0:
         return []
     found = UNREGISTERED.search(result.stderr)
@@ -600,6 +620,14 @@ def display_missing_cases(source: str) -> list[str]:
     return bad
 
 
+def tests_without_skip_code(cmake: str, names: list[str]) -> list[str]:
+    """Tests on Linux whose exit 77 ctest would report as a failure, not as a skip, by CMake's own account."""
+    present = [path.name for pattern in ("*_test.cpp", "*_test.mm") for path in FRAMEWORK_TESTS.glob(pattern)]
+    codes: dict[str, str] = {}
+    configure_framework_tests(cmake, present, "Linux", tuple(name == "gpu" for name in PROBE_SWITCHES), codes)
+    return [name for name in names if codes.get(f"vellum.framework.{name}") != "77"]
+
+
 class GpuRuntimeTestsBuildWhereTheTypesAreOneTest(unittest.TestCase):
     """Tests that use a gpu_runtime type need PULP_GPU_RUNTIME, which only macOS has."""
 
@@ -623,6 +651,7 @@ class GpuRuntimeTestsBuildWhereTheTypesAreOneTest(unittest.TestCase):
                 unguarded.append(name)
         self.assertEqual(unguarded, [])
 
+    @unittest.skipUnless(shutil.which("cmake"), "no cmake")
     def test_the_x11_host_test_skips_when_no_display_opens(self) -> None:
         tests = HERE.parent / "framework-tests"
         source = (tests / "linux_plugin_view_host_x11_test.cpp").read_text(encoding="utf-8")
@@ -630,9 +659,30 @@ class GpuRuntimeTestsBuildWhereTheTypesAreOneTest(unittest.TestCase):
         self.assertIn("FRAMEWORK_TEST(x11_stale_resize_echo_is_not_reported)", source)
         # ctest reports exit 77 as a skip only for a test that says so.
         cmake = (tests / "CMakeLists.txt").read_text(encoding="utf-8")
-        self.assertRegex(cmake, r"ITEMS linux-atspi-tree[\s\S]*?linux-plugin-view-host-x11\)\s*"
-                                r"set_tests_properties\(vellum\.framework\.\$\{_linux_host_test\} PROPERTIES\s*"
-                                r"SKIP_RETURN_CODE 77")
+        names = [path.name.removesuffix("_test.cpp").replace("_", "-")
+                 for path in sorted(tests.glob("linux_*_x11*_test.cpp"))
+                 if re.search(r"x11_display\.hpp|XOpenDisplay", path.read_text(encoding="utf-8"))]
+        self.assertIn("linux-plugin-view-host-x11", names)
+        self.assertEqual(tests_without_skip_code(cmake, names), [])
+        self.assertEqual(tests_without_skip_code(cmake, [*names, "linux-new-x11"]), ["linux-new-x11"])
+
+    @unittest.skipUnless(shutil.which("cmake"), "no cmake")
+    def test_controls_a_skip_code_cmake_does_not_set_does_not_count(self) -> None:
+        cmake = (FRAMEWORK_TESTS / "CMakeLists.txt").read_text(encoding="utf-8")
+        name = "linux-plugin-view-host-x11"
+        loop = ("        set_tests_properties(vellum.framework.${_linux_host_test} PROPERTIES\n"
+                "            SKIP_RETURN_CODE 77 LABELS \"framework;linux-host\" TIMEOUT 90)\n")
+        probe = "        set_tests_properties(vellum.framework.${name} PROPERTIES SKIP_RETURN_CODE 77)\n"
+        for call, test in ((loop, name), (probe, f"{name}-pixels")):
+            self.assertEqual(cmake.count(call), 1, f"the control's anchor changed: {call!r}")
+            commented = "".join(f"# {line}\n" for line in call.splitlines())
+            for control, text in {
+                "removed": "", "commented": commented, "bracket comment": f"#[[\n{call}]]\n",
+                "inactive branch": f"if(FALSE)\n{call}endif()\n", "other code": call.replace("77", "0"),
+                "taken back": call + call.replace("77", "0"),
+            }.items():
+                with self.subTest(test=test, control=control):
+                    self.assertEqual(tests_without_skip_code(cmake.replace(call, text), [test]), [test])
 
     def test_the_skip_check_refuses_a_case_that_fails_without_a_display(self) -> None:
         # Control: the form the hold named, CHECK on a null display, is flagged.

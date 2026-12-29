@@ -28,6 +28,13 @@ A Vellum release tag is signed by CI, never by a person or an agent's host key.
    other change. While `main` declares a version that is not tagged yet, the workflow
    proposes nothing: that release covers what lands meanwhile.
 
+   The plan job asks the exact `Generous-Corp/vellum` release endpoint whether the newest tag is published. Before
+   returning a bump, it reads the remote tags again and refuses the bump if they changed. The publication check
+   applies when planning a proposal. An open bump follows the normal merge queue checks. The next landing after
+   publication, the six-hourly run, or a manual run can propose the bump. When a release is given up, retire its tag
+   in `provenance/retired-release-tags.json`. A retired newest tag skips the lookup. To hold back an open bump,
+   put `shipyard:hold` on its pull request before it is queued.
+
    Only that pull request can release. A version changed any other way is never tagged (see step 3); to release a
    higher level, put a `Version-Bump: vellum=<level>` trailer on a landed change and let version-at-land propose it.
 2. The commit that lands the version is **not** tagged. A tag's `provenance.yml` run checks the Pulp observatory with
@@ -253,10 +260,11 @@ accepts exactly one of two closed shapes:
   `v0.2.13` by the same delegation (2026-12-24; owner `@vellum-lead`; same terms, for this version only, and the
   release notes must say that it claims no parity and name the known limits per platform),
   `v0.2.14` by the same delegation (2026-12-25; owner `@vellum-lead`; the terms of `v0.2.13`, for this version
-  only, because it carries the first Linux SDK and the parity record is not finished), and `v0.2.15` by the same
+  only, because it carries the first Linux SDK and the parity record is not finished), `v0.2.15` by the same
   delegation (2026-12-27; owner `@vellum-lead`; the terms of `v0.2.14`, for this version only, because it carries
-  the first Windows SDKs and the parity record is not finished). The list is exact tag names; every later release
-  needs `parity-completion-1.json`.
+  the first Windows SDKs and the parity record is not finished), and `v0.2.16` by the same delegation
+  (2026-12-29; owner `@vellum-lead`; the terms of `v0.2.15`, for this version only, because the parity record is
+  not finished). The list is exact tag names; every later release needs `parity-completion-1.json`.
   It binds:
   - the promoted commit and tree;
   - the exact-boundary acknowledgement;
@@ -297,7 +305,7 @@ and paths whether or not it is landable.
 
 The parity re-freeze to the mirror is the next milestone. Every release after `v0.2.0` must carry the authority
 promotion attestation and prove full-matrix parity, except the exact tags in `MIRROR_PROMOTION_RELEASE_TAGS`, the
-last of which is `v0.2.15`. Those carry the mirror-promotion attestation instead and claim no parity.
+last of which is `v0.2.16`. Those carry the mirror-promotion attestation instead and claim no parity.
 
 ## Who can do what
 

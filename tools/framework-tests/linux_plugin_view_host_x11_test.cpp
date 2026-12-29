@@ -7,7 +7,10 @@
 #include <vellum/view/ui_components.hpp>
 #include <vellum/view/view.hpp>
 
+#include <X11/XKBlib.h>
 #include <X11/Xlib.h>
+#include <X11/cursorfont.h>
+#include <X11/extensions/Xfixes.h>
 #include <X11/extensions/XTest.h>
 #include <X11/keysym.h>
 #include <unistd.h>
@@ -180,6 +183,41 @@ public:
 private:
     Display* display_;
     bool was_on_ = false;
+};
+
+// Makes one key repeat soon and often, whatever the X server is set to, and puts
+// its settings back. It is for use inside a NoKeyRepeat, so repeat ends off.
+class FastKeyRepeat {
+public:
+    FastKeyRepeat(Display* display, KeyCode code) : display_(display), code_(code) {
+        XKeyboardState state{};
+        XGetKeyboardControl(display, &state);
+        repeated_ = state.auto_repeats[code / 8] >> (code % 8) & 1;
+        XkbGetAutoRepeatRate(display, XkbUseCoreKbd, &delay_, &interval_);
+        set_key(AutoRepeatModeOn);
+        XkbSetAutoRepeatRate(display, XkbUseCoreKbd, 200, 40);
+        XAutoRepeatOn(display);
+    }
+    ~FastKeyRepeat() {
+        XAutoRepeatOff(display_);
+        XkbSetAutoRepeatRate(display_, XkbUseCoreKbd, delay_, interval_);
+        set_key(repeated_ ? AutoRepeatModeOn : AutoRepeatModeOff);
+        XSync(display_, False);
+    }
+    FastKeyRepeat(const FastKeyRepeat&) = delete;
+    FastKeyRepeat& operator=(const FastKeyRepeat&) = delete;
+
+private:
+    void set_key(int mode) {
+        XKeyboardControl control{};
+        control.key = code_;
+        control.auto_repeat_mode = mode;
+        XChangeKeyboardControl(display_, KBKey | KBAutoRepeatMode, &control);
+    }
+    Display* display_;
+    KeyCode code_;
+    bool repeated_ = false;
+    unsigned delay_ = 0, interval_ = 0;
 };
 
 // A 640x480 DAW window holding a 400x300 editor at (60, 40).
@@ -579,6 +617,45 @@ FRAMEWORK_TEST(x11_typing_reaches_a_focused_text_field_and_only_that) {
     field->release_input_focus();
     editor.settle();
     CHECK(editor.focus() == editor.daw);
+}
+
+// The one case with the X server's key repeat on, as a user has it.
+FRAMEWORK_TEST(x11_a_held_key_repeats_in_the_field_or_in_the_daw) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* field = editor.add<TextEditor>({20, 20, 200, 30});
+    XSetInputFocus(display, editor.daw, RevertToParent, CurrentTime);
+    editor.click(100, 35);
+    // The first text is drawn before a key is held: it can take seconds.
+    editor.tap(XK_a);
+    editor.host->present_first_frame();
+    CHECK(field->text() == "a");
+    editor.daw_keys();
+
+    const auto hold = [&](KeySym symbol) {
+        const FastKeyRepeat repeat(display, XKeysymToKeycode(display, symbol));
+        editor.key(symbol, true);
+        for (int i = 0; i < 40; ++i) editor.settle();  // about a second
+        editor.key(symbol, false);
+    };
+    hold(XK_b);
+    CHECK(field->text().size() > 3);
+    CHECK(field->text() == "a" + std::string(field->text().size() - 1, 'b'));
+    CHECK(editor.daw_keys().empty());
+
+    // The field has no use for F5: the DAW gets each press and one release.
+    const std::string typed = field->text();
+    hold(XK_F5);
+    CHECK(field->text() == typed);
+    const auto keys = editor.daw_keys();
+    CHECK(keys.size() > 3);
+    for (std::size_t i = 0; i < keys.size(); ++i)
+        CHECK((keys[i] == Editor::Key{XK_F5, i + 1 < keys.size(), true}));
+
+    // The next press is a new one.
+    editor.tap(XK_c);
+    CHECK(field->text() == typed + "c");
 }
 
 FRAMEWORK_TEST(x11_other_layouts_and_dead_keys_type_their_letters) {
@@ -996,6 +1073,149 @@ FRAMEWORK_TEST(x11_clicks_land_under_a_design_viewport) {
     const auto presses = probe->of(MousePhase::press);
     CHECK(presses.size() == 1);
     for (const auto& press : presses) CHECK(press.position.x == 50 && press.position.y == 25);
+}
+
+// The picture the X server shows at the pointer.
+struct CursorPicture {
+    int width = 0, height = 0, hot_x = 0, hot_y = 0;
+    std::vector<unsigned long> pixels;
+    bool operator==(const CursorPicture&) const = default;
+
+    bool blank() const {
+        for (const unsigned long pixel : pixels)
+            if ((pixel >> 24 & 0xff) != 0) return false;
+        return !pixels.empty();
+    }
+};
+
+CursorPicture shown_cursor(Display* display) {
+    CursorPicture picture;
+    if (XFixesCursorImage* image = XFixesGetCursorImage(display)) {
+        picture = {image->width, image->height, image->xhot, image->yhot,
+                   {image->pixels, image->pixels + image->width * image->height}};
+        XFree(image);
+    }
+    return picture;
+}
+
+// What `shape` looks like: the DAW shows it beside the editor.
+CursorPicture font_cursor(Editor& editor, unsigned shape) {
+    const Cursor cursor = XCreateFontCursor(editor.display(), shape);
+    XDefineCursor(editor.display(), editor.daw, cursor);
+    editor.move(-20, -20);
+    const auto picture = shown_cursor(editor.display());
+    XUndefineCursor(editor.display(), editor.daw);
+    XFreeCursor(editor.display(), cursor);
+    return picture;
+}
+
+// Null after marking the case skipped.
+Display* open_cursor_display() {
+    Display* display = open_input_display();
+    int event = 0, error = 0, major = 2, minor = 0;
+    if (!display || (XFixesQueryExtension(display, &event, &error) &&
+                     XFixesQueryVersion(display, &major, &minor)))
+        return display;
+    framework_test::skip_case("the X server has no XFixes extension");
+    XCloseDisplay(display);
+    return nullptr;
+}
+
+FRAMEWORK_TEST(x11_each_view_shows_its_own_cursor) {
+    using Style = vellum::view::View::CursorStyle;
+    Display* display = open_cursor_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* view = editor.add<Probe>({100, 100, 100, 100});
+    const std::pair<Style, unsigned> shapes[] = {
+        {Style::pointer, XC_hand2},
+        {Style::crosshair, XC_crosshair},
+        {Style::text, XC_xterm},
+        {Style::grab, XC_fleur},
+        {Style::not_allowed, XC_X_cursor},
+        {Style::horizontal_resize, XC_sb_h_double_arrow},
+        {Style::vertical_resize, XC_sb_v_double_arrow},
+        {Style::top_left_resize, XC_bottom_right_corner},
+        {Style::top_right_resize, XC_bottom_left_corner},
+    };
+    const auto arrow = font_cursor(editor, XC_left_ptr);
+    CHECK(!arrow.pixels.empty() && !arrow.blank());
+    for (const auto& [style, shape] : shapes) {
+        const auto expected = font_cursor(editor, shape);
+        CHECK(expected != arrow);
+        view->set_cursor(style);
+        editor.move(150, 150);
+        CHECK(shown_cursor(display) == expected);
+        editor.move(50, 50);  // the editor beside the view
+        CHECK(shown_cursor(display) == arrow);
+    }
+    view->set_cursor(Style::invisible);
+    editor.move(150, 150);
+    CHECK(shown_cursor(display).blank());
+}
+
+FRAMEWORK_TEST(x11_the_cursor_follows_a_change_under_a_still_pointer) {
+    using Style = vellum::view::View::CursorStyle;
+    Display* display = open_cursor_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* view = editor.add<Probe>({100, 100, 100, 100});
+    const auto hand = font_cursor(editor, XC_hand2);
+    const auto beam = font_cursor(editor, XC_xterm);
+    view->set_cursor(Style::pointer);
+    editor.move(150, 150);
+    CHECK(shown_cursor(display) == hand);
+    view->set_cursor(Style::text);
+    editor.settle();
+    CHECK(shown_cursor(display) == beam);
+}
+
+FRAMEWORK_TEST(x11_the_cursor_follows_a_new_design_size_under_a_still_pointer) {
+    using Style = vellum::view::View::CursorStyle;
+    Display* display = open_cursor_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* view = editor.add<Probe>({50, 30, 50, 40});
+    view->set_position(vellum::view::View::Position::absolute);
+    view->set_left(50);
+    view->set_top(30);
+    view->flex().preferred_width = 50;
+    view->flex().preferred_height = 40;
+    view->set_cursor(Style::text);
+    const auto beam = font_cursor(editor, XC_xterm);
+    const auto arrow = font_cursor(editor, XC_left_ptr);
+    editor.move(150, 100);
+    CHECK(shown_cursor(display) == arrow);
+    editor.host->set_design_viewport(200, 150);  // now (75, 50), on the view
+    editor.settle();
+    CHECK(shown_cursor(display) == beam);
+    editor.host->set_design_viewport(0, 0);
+    editor.settle();
+    CHECK(shown_cursor(display) == arrow);
+}
+
+FRAMEWORK_TEST(x11_the_cursor_outside_the_editor_is_the_daws) {
+    using Style = vellum::view::View::CursorStyle;
+    Display* display = open_cursor_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* view = editor.add<Probe>({0, 0, 400, 300});
+    view->set_cursor(Style::text);
+    const auto beam = font_cursor(editor, XC_xterm);
+    const auto cross = font_cursor(editor, XC_crosshair);
+    const auto arrow = font_cursor(editor, XC_left_ptr);
+    const Cursor daw_cursor = XCreateFontCursor(display, XC_crosshair);
+    XDefineCursor(display, editor.daw, daw_cursor);
+
+    editor.move(380, 150);
+    editor.button(1, true);
+    editor.move(450, 150);
+    CHECK(shown_cursor(display) == arrow);  // the drag is still the editor's
+    editor.button(1, false);
+    CHECK(shown_cursor(display) == cross);
+    editor.move(380, 150);
+    CHECK(shown_cursor(display) == beam);
+    XFreeCursor(display, daw_cursor);
 }
 
 // Counts what the editor asks of the frame loop. Paints are only seen with a GPU.

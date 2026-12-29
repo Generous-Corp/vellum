@@ -1024,14 +1024,27 @@ class VerifyExtractionTests(unittest.TestCase):
 
             self.assertEqual(sorted({f["path"] for f in findings}), sorted(refused))
 
+    def test_android_installed_consumer_exempts_only_named_files(self) -> None:
+        consumer = Path("tools/mirror/consumer/android-installed")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / consumer).mkdir(parents=True)
+            for name in ("app.cpp", "window_host.cpp", "other.cpp"):
+                (root / consumer / name).write_text("#include <vellum/view/design_import.hpp>\n")
+            findings = verify_extraction.scan_renamed_mirror(root)
+        self.assertEqual({finding["path"] for finding in findings}, {(consumer / "other.cpp").as_posix()})
+
     def test_renamed_mirror_exemptions_are_pinned(self) -> None:
         # Any change to what the rule skips must show up as an edit here.
         self.assertEqual(verify_extraction.RENAMED_MIRROR_EXEMPT_PREFIXES, ("authoring/design_pipeline/", "rmlui/plugin_view/", "web/host/"))
         self.assertEqual(verify_extraction.FRAMEWORK_TEST_ROOT, "tools/framework-tests/")
         self.assertEqual(verify_extraction.RENAMED_MIRROR_EXEMPT_PATHS, {
+            "tools/mirror/consumer/android-installed/app.cpp",
+            "tools/mirror/consumer/android-installed/window_host.cpp",
             "tools/mirror/consumer/cross_image_main.cpp",
             "tools/mirror/consumer/direct_gpu_main.cpp",
             "tools/mirror/consumer/direct_main.cpp",
+            "tools/mirror/consumer/ios-installed-runtime/app.mm",
             "tools/mirror/consumer/main.cpp",
             "tools/mirror/consumer/plugin_view_host_headless_main.cpp",
             "tools/mirror/consumer/plugin_view_host_main.mm",
@@ -3428,6 +3441,74 @@ class VerifyExtractionTests(unittest.TestCase):
                 len(verify_extraction.verify_origins_against_pulp(pulp, [forged, wrong_path])),
                 2,
             )
+
+    def test_batched_origin_proof_reports_what_single_reads_report(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            pulp = Path(temporary)
+            run = lambda *args: subprocess.check_output(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=pulp, text=True).strip()
+            names = ["a.cpp", "b c.cpp", "gone.cpp", "line\nend.cpp", "ends missing"]
+            run("init", "-q", "-b", "main")
+            for name in [*names, "a.cpp..HEAD", "a.cpp^!"]:
+                (pulp / name).write_text(f"// {name}\n")
+            run("add", "."); run("commit", "-q", "-m", "main")
+            main = run("rev-parse", "HEAD"); run("update-ref", "refs/remotes/origin/main", main)
+            run("commit", "-q", "--allow-empty", "-m", "side"); side = run("rev-parse", "HEAD")
+            row = lambda name, commit=main, **more: dict({"mirror_path": f"mirror/{name}", "pulp_path": name, "pulp_commit": commit,
+                                                          "git_blob_sha": run("rev-parse", f"{main}:{name}")}, **more)
+            good = [row(name) for name in names]
+            wrong = [row("a.cpp", git_blob_sha="0" * 40), row("a.cpp", pulp_path="none.cpp"), row("a.cpp", side),
+                     row("a.cpp", "1" * 40), row("a.cpp", pulp_path="b c.cpp")]
+            # Paths that batch mode reads differently: it drops the carriage return and takes a range for a file.
+            odd = [row("a.cpp", pulp_path="a.cpp\r"),
+                   row("a.cpp", pulp_path="a.cpp..HEAD", git_blob_sha=verify_extraction.git_blob_sha(b"// a.cpp..HEAD\n")),
+                   row("a.cpp", pulp_path="a.cpp^!", git_blob_sha=verify_extraction.git_blob_sha(b"// a.cpp^!\n"))]
+            lost = run("rev-parse", f"{main}:gone.cpp")
+            (pulp / ".git/objects" / lost[:2] / lost[2:]).unlink()  # its name still resolves
+            identity = verify_extraction.load_rename_identity_verifier()
+            for records, count in ((good, 0), (wrong, 5), (odd, 3), ([good[0], wrong[0], good[1], wrong[2], good[3]], 2)):
+                batched = verify_extraction.verify_origins_against_pulp(pulp, records)
+                self.assertEqual(len(batched), count, batched)
+                with mock.patch.object(identity, "objects_named", return_value={}), mock.patch.object(
+                        verify_extraction, "load_rename_identity_verifier", return_value=identity):
+                    self.assertEqual(verify_extraction.verify_origins_against_pulp(pulp, records), batched)
+            off_main = verify_extraction.verify_origins_against_pulp(pulp, [row("a.cpp", side, pulp_path="a.cpp\ud800")])
+            self.assertIn("is not on the checked-out Pulp main", off_main[0])
+            specs = [f"{main}:{name}" for name in names]
+            unasked = ["main:a.cpp", *(f"{main}:a.cpp{end}" for end in ("\r", "\0junk", "\ud800", "..HEAD", "^!"))]
+            self.assertEqual(identity.objects_named(pulp, [*specs, *unasked]),
+                             {spec: run("rev-parse", spec) for spec in specs[:2] + specs[4:]})
+            stopped = subprocess.CompletedProcess([], 128, f"{lost} blob 1\n".encode(), b"")
+            short = subprocess.CompletedProcess([], 0, f"{lost} blob 1\n".encode(), b"")
+            for answer in (stopped, short):
+                with mock.patch.object(identity, "cat_file", return_value=answer):
+                    self.assertEqual(identity.objects_named(pulp, specs[:1] if answer is stopped else specs[:2]), {})
+            # One ancestry question per commit, however many records cite it.
+            with mock.patch.object(verify_extraction.subprocess, "run", side_effect=subprocess.run) as asked:
+                verify_extraction.verify_origins_against_pulp(pulp, [good[0], good[1], good[0]])
+            self.assertEqual(sum("merge-base" in call.args[0] for call in asked.call_args_list), 1)
+
+    def test_row_files_at_the_base_are_read_alike_in_one_batch(self) -> None:
+        ports = verify_extraction.load_framework_ports()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            run = lambda *args: subprocess.check_output(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=root, text=True).strip()
+            run("init", "-q", "-b", "main")
+            (root / ports.ROW_DIR).mkdir(parents=True)
+            for name in ("a.json", "b.json"):
+                (root / ports.ROW_DIR / name).write_bytes(name.encode() + b"\r\n")
+            run("add", "."); run("commit", "-q", "-m", "rows")
+            base = run("rev-parse", "HEAD")
+            want = ({name: name.encode() + b"\r\n" for name in ("a.json", "b.json")}, [])
+            self.assertEqual(verify_extraction.framework_row_files_at_base(root, base, ports), want)
+            identity = verify_extraction.load_rename_identity_verifier()
+            with mock.patch.object(identity, "read_blobs", return_value={}), mock.patch.object(
+                    verify_extraction, "load_rename_identity_verifier", return_value=identity):
+                self.assertEqual(verify_extraction.framework_row_files_at_base(root, base, ports), want)
+            lost = run("rev-parse", f"{base}:{ports.ROW_DIR}/b.json")
+            (root / ".git/objects" / lost[:2] / lost[2:]).unlink()
+            files, errors = verify_extraction.framework_row_files_at_base(root, base, ports)
+            self.assertEqual(files, {})
+            self.assertIn("b.json: cannot read it at the history base", errors[0])
 
     def test_origin_proof_requires_origin_main_ref(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
