@@ -304,6 +304,9 @@ public:
                                float intensity, float threshold,
                                float radius) override;
 
+    // Shader draws are kept as intent, so callers must still issue them.
+    bool accepts_shader_draws() const override { return true; }
+
     // Record a custom SkSL draw as intent and return true — the recorder
     // accepted and captured the draw (the success path). This lets a headless
     // test assert that an effect / widget routed a shader draw through the

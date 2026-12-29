@@ -233,9 +233,12 @@ FRAMEWORK_TEST_QUALIFIED_DEFINITION = re.compile(
 RENAMED_MIRROR_EXEMPT_PATHS = {
     # The consumer built against the installed mirror, file by file: a new
     # file under tools/mirror/consumer/ is scanned like any other.
+    "tools/mirror/consumer/android-installed/app.cpp",
+    "tools/mirror/consumer/android-installed/window_host.cpp",
     "tools/mirror/consumer/cross_image_main.cpp",
     "tools/mirror/consumer/direct_gpu_main.cpp",
     "tools/mirror/consumer/direct_main.cpp",
+    "tools/mirror/consumer/ios-installed-runtime/app.mm",
     "tools/mirror/consumer/main.cpp",
     "tools/mirror/consumer/plugin_view_host_headless_main.cpp",
     "tools/mirror/consumer/plugin_view_host_main.mm",

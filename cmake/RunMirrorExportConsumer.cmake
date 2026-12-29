@@ -34,7 +34,8 @@ if(NOT _install_result EQUAL 0)
         "${_install_stdout}\n${_install_stderr}")
 endif()
 
-set(_package_dir "${_prefix}/${VELLUM_INSTALL_LIBDIR}/cmake/Vellum")
+# An absolute library directory is used as it is.
+cmake_path(APPEND _prefix "${VELLUM_INSTALL_LIBDIR}" cmake/Vellum OUTPUT_VARIABLE _package_dir)
 if(NOT EXISTS "${_package_dir}/VellumConfig.cmake" OR
    NOT EXISTS "${_prefix}/mirror/lib/cmake/VellumMirror/VellumMirrorTargets.cmake")
     message(FATAL_ERROR "the installed SDK has no Vellum mirror package")
@@ -79,10 +80,20 @@ endif()
 if(TARGET Vellum::MirrorUndeclared)
     message(FATAL_ERROR "the package exported an undeclared mirror target")
 endif()
+# The archive that lets a program run with Ubuntu 22.04's C++ library reaches
+# also a program that uses only the smallest library.
+if(VELLUM_LINUX_CXX_RUNTIME)
+    get_target_property(_value_links Vellum::Value INTERFACE_LINK_LIBRARIES)
+    list(FILTER _value_links INCLUDE REGEX "/libvellum-linux-cxx-runtime\\.a$")
+    if(NOT _value_links OR NOT EXISTS "${_value_links}")
+        message(FATAL_ERROR "the installed Vellum::Value does not link an installed C++ runtime archive: ${_value_links}")
+    endif()
+endif()
 ]=])
 execute_process(
     COMMAND "${CMAKE_COMMAND}" -S "${_work}/positive" -B "${_work}/positive-build"
         "-DVellum_DIR=${_package_dir}" -DCMAKE_BUILD_TYPE=Release
+        "-DVELLUM_LINUX_CXX_RUNTIME=${VELLUM_LINUX_CXX_RUNTIME}"
         -DCMAKE_FIND_USE_PACKAGE_REGISTRY=FALSE -DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=FALSE
     RESULT_VARIABLE _positive_result OUTPUT_VARIABLE _positive_stdout ERROR_VARIABLE _positive_stderr)
 if(NOT _positive_result EQUAL 0)
