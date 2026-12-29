@@ -2,6 +2,8 @@
 #import <vellum/rmlui/metal_render_interface.hpp>
 #include <vellum/rmlui/native.hpp>
 #include "visual_common.hpp"
+#include "dawn_omission_control.hpp"
+#include <map>
 #import <Foundation/Foundation.h>
 #import <ImageIO/ImageIO.h>
 #include <RmlUi/Core.h>
@@ -155,6 +157,9 @@ int main(int argc, char** argv) {
             documents.push_back("fixtures/layers_filters.rml");
             documents.push_back("fixtures/filters_shaders.rml");
             Watchdog watchdog;
+            std::map<std::string, bool> detected;
+            for (const char* feature : {"geometry", "textures", "scissor", "clip", "transforms", "layers", "filters", "gradients"})
+                detected[feature] = false;
             for (const char* document : documents) {
                 std::vector<Rml::byte> frames[2];
                 for (int which = 0; which < 2; ++which) {
@@ -185,13 +190,24 @@ int main(int argc, char** argv) {
                 auto diff = compare_rgba(frames[1], frames[0]);
                 std::printf("%s mean=%.3f within=%.4f\n", document, diff.mean, diff.within);
                 if (!within_renderer_tolerance(diff)) throw std::runtime_error("Dawn and Metal pixels differ");
-                // Missing rendering must fail the same comparison, even if the output is nonempty.
-                auto missing = frames[1];
-                for (std::size_t i = 0; i < missing.size(); i += 4) {
-                    missing[i] = 255; missing[i+1] = 0; missing[i+2] = 255; missing[i+3] = 255;
+                for (auto& [feature, tripped] : detected) {
+                    if (tripped) continue;
+                    DawnOmissionControl control(dawn.renderer(), feature);
+                    NativeContext native(assets, control);
+                    if (native.open(kWidth, kHeight) != Status::ok || native.load_document(document) != Status::ok)
+                        throw std::runtime_error("control document loading failed");
+                    for (int pass = 0; pass < 2; ++pass) {
+                        dawn.begin_frame();
+                        native.update(); native.render();
+                        dawn.end_frame();
+                    }
+                    tripped = !within_renderer_tolerance(compare_rgba(dawn.readback(), frames[0]));
+                    native.close();
                 }
-                if (within_renderer_tolerance(compare_rgba(missing, frames[0])))
-                    throw std::runtime_error("pixel comparison failed its negative control");
+            }
+            for (auto& [feature, tripped] : detected) {
+                if (!tripped) throw std::runtime_error("comparison missed omitted " + feature);
+                std::printf("omitted %s detected\n", feature.c_str());
             }
             return 0;
         } catch (const std::exception& error) {
