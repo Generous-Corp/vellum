@@ -17,8 +17,8 @@ PLATFORM_MINIMUMS = {
     "macOS": f"{MACOS_SDK_MINIMUM}+ for SDK libraries, {MACOS_CLI_MINIMUM}+ for CLI and native app bundles",
     "Windows": "Windows 10+",
     "Linux": "Linux toolchain floor not declared",
-    "iOS device": "iOS 16+",
-    "iOS simulator": "iOS 16+",
+    "iOS device": "iOS 16.3+",
+    "iOS simulator": "iOS 16.3+",
     "Android": "API 26+",
     "Web/Wasm": "WebAssembly-capable browser",
 }
@@ -417,6 +417,7 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
     stated_once = version >= STATED_ONCE_SINCE
     linux_limits = LINUX_LIMITS if version < LINUX_MINIMUM_SINCE else (
         LINUX_MINIMUM_LIMIT, *LINUX_LIMITS[1:], LINUX_DISCOVERY_LIMIT)
+    historical_ios_notes = tag in {"v0.2.14", "v0.2.15"}
 
     def link(name: str, label: str) -> str:
         return f"[{label}](https://github.com/{repository}/releases/download/{tag}/{name})"
@@ -471,6 +472,8 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
             cells.append(cell or "—")
         if contents_required or shipping:
             minimum = PLATFORM_MINIMUMS[platform]
+            if historical_ios_notes and platform.startswith("iOS "):
+                minimum = "iOS 16+"
             if contents_required and platform == "macOS":
                 minimum = f"{MACOS_SDK_MINIMUM}+ for libraries; {MACOS_CLI_MINIMUM}+ for packaged CLI or apps"
             if platform == "Linux" and version >= LINUX_MINIMUM_SINCE:
@@ -612,6 +615,13 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
         sections.append(
             "This release does not claim that Vellum matches Pulp's own UI in every respect: "
             "the comparison of the two is not finished."
+        )
+
+    if any(f"vellum-sdk-{tag[1:]}-ios-{kind}-arm64.{ext}" in assets
+           for kind in ("device", "simulator") for ext in ARCHIVE_EXTENSIONS):
+        sections.append(
+            "Known limits of editors on iOS: text fields cannot be typed into yet, "
+            "and VoiceOver does not work yet."
         )
 
     installer = []

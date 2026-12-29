@@ -54,7 +54,8 @@ static BOOL appIsBroken(void) { return NSProcessInfo.processInfo.environment[@"R
     self.app = [[XCUIApplication alloc] initWithBundleIdentifier:@"org.vellum.installed-ios-runtime"];
     const BOOL wrongColour = appIsBroken() && [mode isEqualToString:@"window"];
     self.app.launchArguments = [(wrongColour ? @"wrong-colour" : mode) componentsSeparatedByString:@" "];
-    NSMutableDictionary *environment = [@{@"VELLUM_TEST_GPU_STARTS_FAIL" : count} mutableCopy];
+    // MallocScribble overwrites large freed blocks. The app itself overwrites what a closed host deletes.
+    NSMutableDictionary *environment = [@{@"APP_GPU_STARTS_FAIL" : count, @"MallocScribble" : @"1"} mutableCopy];
     if (appIsBroken()) environment[@"APP_KEEPS_GPU"] = @"1";
     self.app.launchEnvironment = environment;
     [self.app launch];
@@ -247,7 +248,7 @@ static CGRect whole(Shot *shot) { return CGRectMake(0, 0, shot.width, shot.heigh
     [self waitFor:kCyan at:kButton zoom:1 name:@"held-press-ended"];
 }
 
-// VELLUM_TEST_GPU_STARTS_FAIL makes a window's first GPU starts fail. One failure must not
+// The app makes its first GPU starts fail, see app.mm. One failure must not
 // leave it blank. With more failures than tries it stays blank, so the setting does work.
 - (void)testWindowDrawsAfterAFailedGpuStart {
     [self launch:@"window" failedGpuStarts:@"99"];
@@ -407,6 +408,97 @@ static CGRect whole(Shot *shot) { return CGRectMake(0, 0, shot.width, shot.heigh
     [self waitFor:kCyan at:kSlider zoom:1 name:@"editor-dragged"];
     XCUIDevice.sharedDevice.orientation = UIDeviceOrientationLandscapeLeft;
     [self waitForCorners:@"editor-landscape"];
+}
+
+// The page of "clock-editor" changes only through the frame clock.
+- (void)testEditorAnimatesWithoutAnIdleCallback { [self checkClock:@""]; }
+- (void)testCpuEditorAnimatesWithoutAnIdleCallback { [self checkClock:@" cpu"]; }
+- (void)checkClock:(NSString *)drawing {
+    [self launch:[@"clock-editor" stringByAppendingString:drawing]];
+    [self waitForCorners:@"clock-corners"];
+    [self requireMovingStrip:@"clock-strip"];
+    // Control: without a subscriber the strip keeps its first colour.
+    [self launch:[@"still-editor" stringByAppendingString:drawing]];
+    [self waitForCorners:@"clock-control"];
+    for (int i = 0; i < 8; ++i, [NSThread sleepForTimeInterval:0.3])
+        XCTAssertTrue(matches([self pixel:kStrip in:[self shot:@"clock-control"] zoom:1], kBlack), @"the strip moved by itself");
+}
+
+// Until the app allows it, only the editor's own background shows. A tap allows it.
+- (void)testEditorDefersItsPresentation { [self checkDeferred:@"deferred-editor"]; }
+- (void)testCpuEditorDefersItsPresentation { [self checkDeferred:@"deferred-editor cpu"]; }
+- (void)checkDeferred:(NSString *)mode {
+    [self launch:mode];
+    [self waitFor:kCyan at:kButton zoom:1 name:@"deferred-before"];
+    for (int i = 0; i < 5; ++i, [NSThread sleepForTimeInterval:0.5]) {
+        Shot *shot = [self shot:@"deferred-before"];
+        XCTAssertTrue(matches([self pixel:kButton in:shot zoom:1], kCyan), @"the editor was presented too early");
+        XCTAssertTrue(matches([shot atX:shot.width * 0.1 y:shot.height * 0.9], kCyan), @"the background does not fill the editor");
+    }
+    [[self coordinate:kButton zoom:1] tap];
+    [self waitForCorners:@"deferred-after"];
+    [self requireMovingStrip:@"deferred-strip"];
+}
+
+// The app never tells the host about the new size; UIKit resizes the view.
+- (void)testEditorFollowsAResizeFromOutside { [self checkOutsideResize:@""]; }
+- (void)testCpuEditorFollowsAResizeFromOutside { [self checkOutsideResize:@" cpu"]; }
+- (void)checkOutsideResize:(NSString *)drawing {
+    [self launch:[@"fit-editor" stringByAppendingString:drawing]];
+    [self waitForCorners:@"fit-portrait"];
+    XCUIDevice.sharedDevice.orientation = UIDeviceOrientationLandscapeLeft;
+    [self waitForCorners:@"fit-landscape"];
+    [self waitFor:kCyan at:kSlider zoom:1 name:@"fit-size"];
+    [[self coordinate:kButton zoom:1] tap];
+    [self waitFor:kMagenta at:kButton zoom:1 name:@"fit-tapped"];
+    // Control: a view that is not resized has its corners in the wrong places.
+    XCUIDevice.sharedDevice.orientation = UIDeviceOrientationPortrait;
+    [self launch:[@"stuck-editor" stringByAppendingString:drawing]];
+    [self waitForCorners:@"stuck-portrait"];
+    XCUIDevice.sharedDevice.orientation = UIDeviceOrientationLandscapeLeft;
+    [NSThread sleepForTimeInterval:3];
+    Shot *stuck = [self shot:@"stuck-landscape"];
+    XCTAssertGreaterThan(stuck.width, stuck.height);
+    XCTAssertNotNil(cornersFault(stuck, whole(stuck)), @"the control was resized");
+}
+
+// Control: a view the app keeps must be reported as kept.
+- (void)testClosingFreesTheWindow { [self checkFreed:@"freed" kept:@"kept"]; }
+- (void)testClosingFreesTheCpuWindow { [self checkFreed:@"freed cpu" kept:@"kept cpu"]; }
+- (void)testClosingFreesTheEditor { [self checkFreed:@"freed-editor" kept:@"kept-editor"]; }
+- (void)testClosingFreesTheCpuEditor { [self checkFreed:@"freed-editor cpu" kept:@"kept-editor cpu"]; }
+- (void)checkFreed:(NSString *)freed kept:(NSString *)kept {
+    for (NSString *mode in @[ kept, freed ]) {
+        [self launch:mode];
+        [self waitFor:kGrey at:kButton zoom:1 name:@"freed-before"];
+        [[self coordinate:kButton zoom:1] tap];
+        [self waitFor:mode == kept ? kOrange : kCyan at:kButton zoom:1 name:@"freed-after"];
+    }
+}
+
+// The app closes the window or editor on the 30th frame, without a touch. The mark shows that
+// the app went on afterwards.
+- (void)testFrameCallbackClosesTheWindow { [self checkClosedByItself:@"clock-closed"]; }
+- (void)testFrameCallbackClosesTheEditor { [self checkClosedByItself:@"clock-closed-editor"]; }
+- (void)testFrameCallbackClosesTheCpuEditor { [self checkClosedByItself:@"clock-closed-editor cpu"]; }
+- (void)checkClosedByItself:(NSString *)mode {
+    [self launch:mode];
+    [self waitFor:kCyan at:kButton zoom:1 name:@"closed-by-itself"];
+    XCTAssertEqual(self.app.state, XCUIApplicationStateRunningForeground);
+}
+
+// The same from a view's layout, which the hosts run while they draw.
+- (void)testLayoutClosesTheWindow { [self checkClosedByItself:@"layout-closed"]; }
+- (void)testLayoutClosesTheCpuWindow { [self checkClosedByItself:@"layout-closed cpu"]; }
+- (void)testLayoutClosesTheEditor { [self checkClosedByItself:@"layout-closed-editor"]; }
+- (void)testLayoutClosesTheCpuEditor { [self checkClosedByItself:@"layout-closed-editor cpu"]; }
+
+- (void)testHeldTouchClosesTheCpuWindow {
+    [self launch:@"held-closed cpu"];
+    [self waitFor:kGrey at:kSlider zoom:1 name:@"held-before"];
+    [[self coordinate:kSlider zoom:1] pressForDuration:1.5];
+    [self waitFor:kCyan at:kButton zoom:1 name:@"held-closed"];
+    XCTAssertEqual(self.app.state, XCUIApplicationStateRunningForeground);
 }
 
 - (void)testSceneSurface {
