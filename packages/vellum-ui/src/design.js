@@ -251,6 +251,9 @@ function retainedStyle(context, node, viewport, root) {
         ? properties.text : {};
     const style = Object.create(null);
     if (properties.dropShadow !== undefined) style.dropShadow = properties.dropShadow;
+    if (node.kind === 'text' && properties.computedStyles?.['pointer-events'] === 'none') {
+        style.pointerEvents = 'none';
+    }
     for (const property of [
         'x', 'y', 'width', 'height', 'padding', 'gap', 'columnGap', 'rowGap', 'flexGrow',
     ]) {
@@ -339,6 +342,27 @@ function retainedStyle(context, node, viewport, root) {
     if (typeof typography.fontFamily === 'string') style.fontFamily = typography.fontFamily;
     for (const property of ['fontStyle', 'textAlign', 'verticalAlign']) {
         if (typeof typography[property] === 'string') style[property] = typography[property];
+    }
+    // An imported centred or right-aligned label keeps its captured box until
+    // its text changes, then aligns within the box it was aligned in. That box
+    // moves with a label the application moves. A box the application resizes
+    // is its own, and the label aligns within it.
+    const anchor = node.kind === 'text' ? typography.anchor : undefined;
+    if (anchor && typeof node.text === 'string' &&
+        (anchor.align === 'center' || anchor.align === 'end') &&
+        [anchor.x, anchor.width, anchor.boxX, anchor.boxWidth].every(Number.isFinite) &&
+        anchor.width > 0) {
+        const resized = Math.abs((style.width ?? 0) - anchor.boxWidth) > 0.5;
+        if (resized) {
+            style.textAnchor = anchor.align;
+        } else if (node.text !== anchor.text) {
+            style.textAnchor = anchor.align;
+            // textPaintBox.x is relative to the label's own box.
+            style.textPaintBox = {
+                x: anchor.x - anchor.boxX,
+                width: anchor.width,
+            };
+        }
     }
     for (const property of VECTOR_PAINT_KEYS) {
         if (typeof paint[property] === 'string') style[property] = paint[property];

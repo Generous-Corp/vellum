@@ -350,3 +350,31 @@ capture records the initial document. The snapshot retains the original HTML
 bytes, producer fingerprint and dependency receipts. Both routes stay
 unavailable for Vellum publication in the support manifest until a real browser
 and native Skia/Dawn output are verified in the same run.
+
+When an inline SVG places a label over a control, use
+`<text style="pointer-events:none" ...>` for a label that should let clicks
+reach the control. The importer preserves this setting on extracted text.
+The macOS application host draws the label and lets the pointer reach the
+shape underneath. After upgrading, reimport the HTML and rebuild the editor.
+Test a press and release over the printed label and over the bare shape.
+
+A browser import keeps a centered or right-aligned label aligned when its text
+changes. The label is placed again inside the box the browser gave it, and
+nothing else is laid out again. This covers `text-align` and flex centering,
+including a centered label in a button or pill. A label whose alignment cannot be
+told apart from its position, such as a centered icon and label sharing a row
+or the rightmost label in a `space-between` row,
+stays left-aligned and is counted in the `browser-text-alignment-unclear`
+warning. Check those labels if your code changes them. Designs imported before
+this behaviour, and Figma imports, draw as they did; reimport a browser design to
+get it.
+
+For CSS `text-transform`, capture uses the browser's displayed text, including
+locale-specific case changes. The original text remains in the capture evidence.
+For a square painted leaf, a centered `radial-gradient(farthest-side, ...)`
+mask can cut a circular hole in the native fill. Both stops must specify the
+same radius, with a transparent first color and an opaque second color.
+Use pixels, a percentage or `calc(100% - 6px)` with the desired inset.
+Soft masks, transformed boxes and masks on groups report
+`browser-mask-unmaterialized` when visible. Check the browser and native
+images before accepting the import.

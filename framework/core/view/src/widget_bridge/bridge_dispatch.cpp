@@ -2,6 +2,7 @@
 
 #include "js_trace_scopes.hpp"
 
+#include <vellum/view/view_lifecycle.hpp>
 #include <vellum/runtime/trace.hpp>
 
 #include <choc/text/choc_JSON.h>
@@ -119,7 +120,7 @@ function __pulpDispatchCallbackOnlyUnbatched__(id, eventName) {
         // kill requestAnimationFrame's self-rescheduling chain. Surface the
         // error via __dispatchError__ if defined so handlers can throw without
         // halting the frame loop.
-        try { level = __pulpPropagationLevel__(cb.apply(null, args)); }
+        try { level = __pulpPropagationLevel__(cb(...args)); }
         catch (e) {
             __pulpReportDispatchError__(id, eventName, e);
         }
@@ -129,7 +130,7 @@ function __pulpDispatchCallbackOnlyUnbatched__(id, eventName) {
 }
 function __pulpDispatchUnbatched__(id, eventName) {
     var args = Array.prototype.slice.call(arguments, 2);
-    var callbackPropagation = __pulpDispatchCallbackOnlyUnbatched__.apply(null, arguments);
+    var callbackPropagation = __pulpDispatchCallbackOnlyUnbatched__(...arguments);
     if (id === '__global__' && typeof window !== 'undefined' && window._listeners) {
         var list = window._listeners[eventName];
         if (list && list.length) {
@@ -311,9 +312,9 @@ function __pulpRunDispatchBatch__(body, args) {
     ++__pulpDispatchDepth__;
     try {
         if (outermost && typeof __pulpRunHostCallback__ === 'function')
-            __pulpRunHostCallback__(function() { result = body.apply(null, args); });
+            __pulpRunHostCallback__(function() { result = body(...args); });
         else
-            result = body.apply(null, args);
+            result = body(...args);
     } catch (e) {
         // The batch commits as the hook returns, outside the handlers' own
         // try/catch, so an error raised while committing surfaces here.
@@ -354,11 +355,16 @@ function __pulpDispatchTooDeep__(id, eventName) {
 // that clicks, a click that focuses) then costs one frame instead of three,
 // which matters under QuickJS's stack limit. Depth and error containment are
 // the same as the batched path.
+//
+// The dispatch spreads its arguments, f(...args), and never uses f.apply():
+// QuickJS runs apply() as a native call with an interpreter frame of its own.
+// An MSVC build uses about 4KB for each of those, so 32 nested dispatches took
+// 957KB of a Windows thread's 1MB.
 function __dispatchCallbackOnly__(id, eventName) {
     if (__pulpDispatchDepth__ > 0) {
         if (__pulpDispatchTooDeep__(id, eventName)) return 0;
         ++__pulpDispatchDepth__;
-        try { return __pulpDispatchCallbackOnlyUnbatched__.apply(null, arguments) || 0; }
+        try { return __pulpDispatchCallbackOnlyUnbatched__(...arguments) || 0; }
         catch (e) { __pulpReportDispatchError__(id, eventName, e); return 0; }
         finally { --__pulpDispatchDepth__; }
     }
@@ -368,7 +374,7 @@ function __dispatch__(id, eventName) {
     if (__pulpDispatchDepth__ > 0) {
         if (__pulpDispatchTooDeep__(id, eventName)) return undefined;
         ++__pulpDispatchDepth__;
-        try { return __pulpDispatchUnbatched__.apply(null, arguments); }
+        try { return __pulpDispatchUnbatched__(...arguments); }
         catch (e) { __pulpReportDispatchError__(id, eventName, e); return undefined; }
         finally { --__pulpDispatchDepth__; }
     }
@@ -410,8 +416,14 @@ void safe_dispatch_eval(const std::shared_ptr<BridgeCallbackState>& alive,
                         const char* context) {
     PULP_TRACE_SCOPE_NAMED("js", "dom_event_dispatch");
     if (!alive || engine == nullptr) return;
-    std::lock_guard<std::recursive_mutex> lock(alive->dispatch_mutex());
-    if (!alive->load(std::memory_order_acquire) || !alive->engine_alive()) return;
+    // The handler may close the editor. That frees the views, and with them the
+    // closure `alive` belongs to, so hold a copy; and the engine, so keep it
+    // until the script has returned even if the caller opened no scope.
+    const auto state = alive;
+    EditorCallScope call;
+    std::lock_guard<std::recursive_mutex> lock(state->dispatch_mutex());
+    if (!state->load(std::memory_order_acquire) || !state->engine_alive())
+        return;
     try {
         if (!static_cast<bool>(*engine)) return;
         {

@@ -373,6 +373,15 @@ SkpCaptureResult maybe_capture_skp_from_env(
     int width, int height,
     const std::function<void(canvas::Canvas&)>& paint,
     skgpu::graphite::Context* graphite_context) {
+#if !VELLUM_DEV_HOOKS
+    (void)width;
+    (void)height;
+    (void)paint;
+    (void)graphite_context;
+    SkpCaptureResult off;
+    off.reason = "this build leaves out development hooks";
+    return off;
+#else
     const char* dir = std::getenv("PULP_SKP_CAPTURE_DIR");
     if (dir == nullptr || dir[0] == '\0') {
         SkpCaptureResult r;
@@ -413,6 +422,7 @@ SkpCaptureResult maybe_capture_skp_from_env(
                            result.reason);
     }
     return result;
+#endif // VELLUM_DEV_HOOKS
 }
 
 } // namespace vellum::render

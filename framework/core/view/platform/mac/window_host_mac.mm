@@ -13,6 +13,7 @@
 #include <vellum/runtime/trace.hpp>
 #include <vellum/view/widgets.hpp>
 #include <vellum/view/ui_components.hpp>
+#include <vellum/view/view_lifecycle.hpp>
 #include <vellum/view/continuous_frames.hpp>
 #include <vellum/view/text_editor.hpp>
 #include <vellum/view/modal.hpp>
@@ -32,7 +33,7 @@
 // Keeps an Objective-C receiver alive until the end of the enclosing scope. An
 // input method calls into plug-in code, which may close the editor and so
 // release the view's last owner; the method then returns through a view that
-// must still exist.
+// must still exist. The script and the views are kept as long (`EditorCallScope`).
 namespace {
 struct ScopedKeepAlive {
 #if __has_feature(objc_arc)
@@ -43,6 +44,7 @@ struct ScopedKeepAlive {
     ~ScopedKeepAlive() { [object_ release]; }
     id object_;
 #endif
+    vellum::view::EditorCallScope call_;
     ScopedKeepAlive(const ScopedKeepAlive&) = delete;
     ScopedKeepAlive& operator=(const ScopedKeepAlive&) = delete;
 };
@@ -67,6 +69,7 @@ struct ScopedKeepAlive {
 
 #ifdef PULP_HAS_SKIA
 #include <vellum/render/dirty_tracker.hpp>
+#include <vellum/render/gpu_start.hpp>
 #include <vellum/render/gpu_startup_report.hpp>
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/render/skia_surface.hpp>
@@ -167,6 +170,9 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 // guaranteed no-ops and the AppKit animation timer can no longer tick the host's
 // FrameClock after it is freed.
 - (void)prepareForTeardown {
+    // While the tree is still alive: a hovered drop receiver is left now, not
+    // when a torn-down view later leaves its window.
+    [self pulpEndDragSession];
     [self.animationTimer invalidate];
     self.animationTimer = nil;
     self.frameClock = nullptr;
@@ -1392,6 +1398,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
     self.animationTimer = [NSTimer scheduledTimerWithTimeInterval:1.0/60.0
         repeats:YES block:^(NSTimer* timer) {
             (void)timer;
+            const ScopedKeepAlive keep_alive(self);
             if (!self.frameClock && ![self animationTimerHasWork]) {
                 [self.animationTimer invalidate];
                 self.animationTimer = nil;
@@ -1403,7 +1410,9 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
                 // animating, and every tick repaints below.
                 auto tick = vellum::view::begin_host_frame(
                     self.rootView, *self.frameClock, *self.framePump, now, /*needs_repaint=*/true);
-                vellum::view::advance_host_frame(self.rootView, *self.frameClock, tick.dt);
+                if (tick.closed ||
+                    !vellum::view::advance_host_frame(self.rootView, *self.frameClock, tick.dt))
+                    return;
             } else if (self.rootView) {
                 self.rootView->advance_gesture_recognizers();
             }
@@ -1488,6 +1497,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 }
 
 - (void)setFrameSize:(NSSize)newSize {
+    const ScopedKeepAlive keep_alive(self);
     [super setFrameSize:newSize];
     // AppKit resizes us during a window resize. Push the new
     // bounds into the root View immediately and relayout so hit testing,
@@ -1506,6 +1516,9 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
     // Belt-and-suspenders: even if a host teardown path forgot
     // to call -prepareForTeardown, cancel any still-queued deferred-click
     // blocks here so a dangling block can never outlive this view.
+    // Nothing says the tree is still alive this late, so no drop receiver is
+    // called from here: the drag session is only forgotten.
+    self.rootView = nullptr;
     [self prepareForTeardown];
 #if !__has_feature(objc_arc)
     // This file is compiled without ARC, so the retained and copied
@@ -1611,8 +1624,8 @@ public:
                 root_.set_bounds({0, 0, w, h});
                 root_.layout_children();
                 [view_ setNeedsDisplay:YES];
-                if (resize_callback_) {
-                    resize_callback_(
+                if (const auto resized = resize_callback_) {
+                    resized(
                         static_cast<uint32_t>(std::max(0.0f, w)),
                         static_cast<uint32_t>(std::max(0.0f, h)));
                 }
@@ -1760,7 +1773,9 @@ public:
             // loop.)
             idle_timer_ = [NSTimer timerWithTimeInterval:1.0/30.0
                 repeats:YES block:^(NSTimer*) {
-                    if (idle_callback_) idle_callback_();
+                    const vellum::view::EditorCallScope call;
+                    // A copy: the callback may close the window and this host.
+                    if (const auto idle = idle_callback_) idle();
                 }];
             [[NSRunLoop currentRunLoop] addTimer:idle_timer_
                                          forMode:NSRunLoopCommonModes];
@@ -1837,10 +1852,12 @@ public:
         @autoreleasepool {
             root_.set_frame_clock(&frame_clock_);
 
-            // arm the dirty tracker for the first frame and
-            // optionally enable debug-printing of the per-frame union rect.
+            // arm the dirty tracker for the first frame and, in a build with
+            // development hooks, optionally enable debug-printing of the
+            // per-frame union rect.
             tracker_.invalidate_all();
             tracker_.set_viewport(options.width, options.height);
+#if VELLUM_DEV_HOOKS
             if (const char* env = std::getenv("PULP_PARTIAL_RENDERING_DEBUG")) {
                 partial_rendering_debug_ = (env[0] == '1');
             }
@@ -1853,6 +1870,7 @@ public:
             }
             test_pointer_drag_ = mac_test_drag::parse_test_pointer_drag(
                 std::getenv("PULP_TEST_POINTER_DRAG"));
+#endif // VELLUM_DEV_HOOKS
             NSRect frame = NSMakeRect(100, 100, options.width, options.height);
 
             // Shared NSWindow construction (style, released-when-closed,
@@ -1903,10 +1921,9 @@ public:
             if (!options.secondary_window)
                 render::install_skia_log_bridge_if_enabled();
             const NSSize content = metal_view_.bounds.size;
-            init_gpu(content.width > 0.0 ? static_cast<float>(content.width)
-                                         : options.width,
-                     content.height > 0.0 ? static_cast<float>(content.height)
-                                          : options.height);
+            width_ = content.width > 0.0 ? static_cast<float>(content.width) : options.width;
+            height_ = content.height > 0.0 ? static_cast<float>(content.height) : options.height;
+            try_gpu_start();
         }
     }
 
@@ -1964,6 +1981,7 @@ public:
 
     void show() override {
         if (close_state_.reopen()) render_dispatch_queued_.store(false, std::memory_order_release);
+        allow_gpu_start();
         // A standalone shows its window before entering the event loop, so the
         // application object may not exist yet. Establish the foreground role
         // first so this is the only time the window becomes visible.
@@ -1980,11 +1998,15 @@ public:
         // no-ops (logged) and we just order front as before — no worse than the
         // old behavior. Skip for an initially-hidden window (nothing to show).
         if (!options_initially_hidden_ && gpu_surface_ && skia_surface_) {
+            reset_retry();
             needs_repaint_.store(true, std::memory_order_relaxed);
             tracker_.invalidate_all();
             render_frame();
         }
         [window_ makeKeyAndOrderFront:nil];
+        reset_retry();
+        needs_repaint_.store(true, std::memory_order_relaxed);
+        tracker_.invalidate_all();
         // A SECONDARY GPU window is created via WindowHost::create and never
         // enters run_event_loop() (only the primary window does), so it would
         // otherwise have NO CVDisplayLink. Without one, needs_repaint_ set by
@@ -2290,7 +2312,8 @@ public:
             // frame callback from the common run loop in that mode so idle
             // work, Inspector publication, and frame-delayed capture remain
             // deterministic. Visible windows stay paced by real vsync.
-            close_state_.reopen(); // a window closed earlier drives frames again
+            // A window closed earlier drives frames again, and starts its GPU if need be.
+            if (close_state_.reopen()) allow_gpu_start();
             if (options_initially_hidden_)
                 start_hidden_frame_timer();
             else
@@ -2441,6 +2464,12 @@ private:
     vellum::view::mac_frame_timing::MacDisplayLinkDriver display_link_;
     NSTimer* hidden_frame_timer_ = nil;
     std::atomic<bool> needs_repaint_{true};
+    render::FrameRetry retry_;      // main thread, as is retry_scheduled_
+    bool retry_scheduled_ = false;
+    bool frame_failed_ = false;     // the last frame did not reach the drawable
+    render::FrameRetry::Clock::time_point next_try_{};
+    render::GpuStart gpu_start_;    // main thread, as is gpu_start_scheduled_
+    bool gpu_start_scheduled_ = false;
     // Whether the last frame rendered by render_frame() reached its intended
     // output. Written on the main thread by render_frame() and read by the
     // inspector's frame-evidence producer, also on the main thread; atomic so
@@ -2604,19 +2633,54 @@ private:
     // shared vellum::view::needs_continuous_frames() / advance_host_frame() —
     // driven from the display-link tick above via begin_host_frame().
 
-    void init_gpu(float width, float height) {
-        width_ = width;
-        height_ = height;
+    // Starts the GPU, and tries again later when that fails. The window has no CPU
+    // painting to fall back to, so without a GPU it stays blank.
+    void try_gpu_start() {
+        if (gpu_start_.attempt(render::GpuStart::Clock::now(), [this] { return start_gpu(); })) {
+            tracker_.invalidate_all();
+            needs_repaint_.store(true, std::memory_order_relaxed);
+        } else {
+            runtime::log_error("GPU window: the GPU did not start{}",
+                               gpu_start_.pending() ? ", trying again" : ", so the window stays blank");
+            schedule_gpu_start();
+        }
+    }
+
+    // The window opens, or opens again: a GPU that has not started gets its tries back.
+    void allow_gpu_start() {
+        if (skia_surface_) return;
+        gpu_start_.allow_retries(render::GpuStart::Clock::now());
+        schedule_gpu_start();
+    }
+
+    void schedule_gpu_start() {
+        if (!gpu_start_.pending() || gpu_start_scheduled_) return;
+        gpu_start_scheduled_ = true;
+        const auto alive = render_dispatch_alive_;
+        const auto delay = std::chrono::nanoseconds(render::FrameRetry::delay).count();
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay), dispatch_get_main_queue(), ^{
+            if (!alive->load(std::memory_order_acquire)) return;
+            gpu_start_scheduled_ = false;
+            if (close_state_.closed()) return;  // reopening the window schedules it again
+            if (gpu_start_.take_due(render::GpuStart::Clock::now()))
+                try_gpu_start();
+            else
+                schedule_gpu_start();  // tries were allowed again since, and are not due yet
+        });
+    }
+
+    // Creates the surfaces at the window's present size. False leaves neither.
+    bool start_gpu() {
         gpu_bringup_start_ = vellum::view::HostClock::now();
 
         gpu_surface_ = render::GpuSurface::create_dawn();
-        if (!gpu_surface_) return;
+        if (!gpu_surface_) return false;
 
         // Configure GpuSurface at PHYSICAL pixel dimensions to match
         // the CAMetalLayer's drawableSize (which is logical * scale)
         CGFloat scale = metal_view_.metalLayer.contentsScale;
-        uint32_t phys_w = static_cast<uint32_t>(width * scale);
-        uint32_t phys_h = static_cast<uint32_t>(height * scale);
+        uint32_t phys_w = static_cast<uint32_t>(width_ * scale);
+        uint32_t phys_h = static_cast<uint32_t>(height_ * scale);
 
         render::GpuSurface::Config gpu_config{};
         gpu_config.width = phys_w;
@@ -2629,30 +2693,36 @@ private:
 
         if (!gpu_surface_->initialize(gpu_config)) {
             gpu_surface_.reset();
-            return;
+            return false;
         }
 
         // SkiaSurface uses logical dimensions + scale factor.
         // The scale transform maps logical coordinates (800x550) to
         // physical pixels (1600x1100) in the GPU texture.
         render::SkiaSurface::Config skia_config{};
-        skia_config.width = static_cast<uint32_t>(width);
-        skia_config.height = static_cast<uint32_t>(height);
+        skia_config.width = static_cast<uint32_t>(width_);
+        skia_config.height = static_cast<uint32_t>(height_);
         skia_config.scale_factor = static_cast<float>(scale);
 
         const auto graphite_start = vellum::view::HostClock::now();
         skia_surface_ = render::SkiaSurface::create(*gpu_surface_, skia_config);
         startup_report_.graphite_ms = vellum::view::host_elapsed_ms(graphite_start);
+        if (!skia_surface_ || !skia_surface_->is_available()) {
+            skia_surface_.reset();
+            gpu_surface_.reset();
+            return false;
+        }
         configured_scale_ = static_cast<float>(scale);
 
         // Put the surface in persistent-scene mode when partial repaint is
         // enabled, so a clipped repaint is correct on the non-preserving Dawn
         // swapchain. If the backend can't retain a scene, disable partial
         // repaint entirely — we must never clip a non-preserving surface.
-        if (skia_surface_ && partial_repaint_enabled_ &&
+        if (partial_repaint_enabled_ &&
             !skia_surface_->set_persistent_scene(true)) {
             partial_repaint_enabled_ = false;
         }
+        return true;
     }
 
     void handle_resize(float width, float height) {
@@ -2686,14 +2756,15 @@ private:
             root_.set_bounds(desired_root_bounds);
             root_.layout_children();
         }
-        if (resize_callback_) {
+        if (const auto resized = resize_callback_) {
             auto alive_token = render_dispatch_alive_;
-            resize_callback_(
+            resized(
                 static_cast<uint32_t>(std::max(0.0f, width)),
                 static_cast<uint32_t>(std::max(0.0f, height)));
             if (!alive_token || !alive_token->load(std::memory_order_acquire))
                 return;
         }
+        reset_retry();  // a new size gets its own retries
         needs_repaint_ = true;
         tracker_.set_viewport(width, height);
         tracker_.invalidate_all();
@@ -2734,6 +2805,7 @@ private:
         configured_scale_ = scale;
         tracker_.set_viewport(width_, height_);
         tracker_.invalidate_all();          // first frame after the DPI change is full
+        reset_retry();
         needs_repaint_.store(true, std::memory_order_relaxed);  // next vsync renders it
     }
 
@@ -2881,8 +2953,8 @@ private:
         }
         if (!canvas) {
             fprintf(stderr, "[gpu-host] skia begin_frame returned null\n");
-            skia_surface_->present_frame(*gpu_surface_, skia_surface_->last_frame_outcome());
-            needs_repaint_.store(true, std::memory_order_relaxed);
+            needs_repaint_.store(false, std::memory_order_relaxed);
+            settle_retry(skia_surface_->present_frame(*gpu_surface_, skia_surface_->last_frame_outcome()));
             return false;
         }
 
@@ -2987,10 +3059,61 @@ private:
             tracker_.clear();  // next frame starts clean
             if (partial_repaint_enabled_) clear_pending_dirty();  // partial: no paint_root here
         } else {
-            needs_repaint_.store(true, std::memory_order_relaxed);
-            if (partial_repaint_enabled_) mark_dirty();
+            tracker_.invalidate_all();  // whichever frame comes next draws everything
         }
-        return captured;  // the READBACK result; the present outcome is handled above
+        settle_retry(outcome);
+        // The pixels of a rejected frame are blank or an earlier frame's. A frame that
+        // only missed the drawable was still drawn, so its readback stands.
+        return captured && outcome != render::FrameOutcome::failed;
+    }
+
+    // A frame that did not reach the drawable is drawn again after a delay. One
+    // that always fails is tried a few times and then waits for the next real
+    // repaint, instead of painting at every vsync for ever. A lost device or a
+    // lack of memory (`recreate`) can last longer, and nothing else would ask for
+    // a frame once it is over, so those are tried without a limit.
+    void settle_retry(render::FrameOutcome outcome) {
+        const auto now = render::FrameRetry::Clock::now();
+        if (outcome == render::FrameOutcome::recreate) retry_.cancel();
+        retry_.finish(outcome, now);
+        frame_failed_ = !render::frame_reached_output(outcome);
+        if (frame_failed_) {
+            next_try_ = now + render::FrameRetry::delay;
+            // An animation asked for the next frame while this one was painted.
+            // The retry stands for it.
+            needs_repaint_.store(false, std::memory_order_relaxed);
+        }
+        schedule_retry();
+    }
+
+    // The window was shown or changed: the next frame may draw at once, and gets
+    // a full number of retries.
+    void reset_retry() {
+        retry_.cancel();
+        frame_failed_ = false;
+    }
+
+    // Whether this tick draws a frame. After a failed one, an animation alone
+    // draws nothing, and a view that asks at every tick is answered once per delay.
+    bool draws_frame(const vellum::view::HostFrameTick& tick) const {
+        const bool requested = needs_repaint_.load(std::memory_order_relaxed);
+        if (frame_failed_) return requested && render::FrameRetry::Clock::now() >= next_try_;
+        return vellum::view::host_frame_composites(tick, requested);
+    }
+
+    void schedule_retry() {
+        if (!retry_.pending() || retry_scheduled_) return;
+        retry_scheduled_ = true;
+        const auto alive = render_dispatch_alive_;
+        const auto delay = std::chrono::nanoseconds(render::FrameRetry::delay).count();
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay), dispatch_get_main_queue(), ^{
+            if (!alive->load(std::memory_order_acquire)) return;
+            retry_scheduled_ = false;
+            if (retry_.take_due(render::FrameRetry::Clock::now()))
+                needs_repaint_.store(true, std::memory_order_relaxed);
+            else
+                schedule_retry();  // a later frame failed, and its retry is not due yet
+        });
     }
 
     // CVDisplayLink callback — fires on the display's vsync
@@ -3052,6 +3175,7 @@ private:
 #endif
                     const std::shared_ptr<vellum::view::FrameClock> clock =
                         self->frame_clock_holder_;
+                    const vellum::view::EditorCallScope call;
                     const auto host_alive = [&alive_token] {
                         return alive_token && alive_token->load(std::memory_order_acquire);
                     };
@@ -3100,8 +3224,8 @@ private:
                     // Pump idle FIRST so JS rAF callbacks fire (and any
                     // request_repaint they trigger arms needs_repaint_)
                     // before we evaluate whether to render this frame.
-                    if (self->idle_callback_) {
-                        self->idle_callback_();
+                    if (const auto idle = self->idle_callback_) {
+                        idle();
                         if (!alive_token || !alive_token->load(std::memory_order_acquire) || self->close_state_.closed())
                             return;
                     }
@@ -3146,15 +3270,14 @@ private:
                     // AppKit re-asks which cursor to show on pointer motion
                     // only.
                     [view refreshHoverCursor];
-                    if (tick.animating) {
+                    if (tick.animating && !self->frame_failed_) {
                         self->needs_repaint_.store(true, std::memory_order_relaxed);
                         // Widget/CSS animations change paint state without
                         // request_repaint(): a full-surface dirty for the tracker.
                         self->tracker_.invalidate_all();
                         ++self->pump_dirty_frames_;
                     }
-                    if (!vellum::view::host_frame_composites( // subscriber-only, undirtied
-                            tick, self->needs_repaint_.load(std::memory_order_relaxed))) {
+                    if (!self->draws_frame(tick)) { // subscriber-only and undirtied, or a retry is not due
                         self->continuous_frames_.store(tick.continuous, std::memory_order_relaxed);
                         self->render_dispatch_queued_.store(false, std::memory_order_release);
                         self->frame_times_.record(vellum::view::host_elapsed_ms(frame_start));

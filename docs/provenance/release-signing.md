@@ -28,6 +28,13 @@ A Vellum release tag is signed by CI, never by a person or an agent's host key.
    other change. While `main` declares a version that is not tagged yet, the workflow
    proposes nothing: that release covers what lands meanwhile.
 
+   The plan job asks the exact `Generous-Corp/vellum` release endpoint whether the newest tag is published. Before
+   returning a bump, it reads the remote tags again and refuses the bump if they changed. The publication check
+   applies when planning a proposal. An open bump follows the normal merge queue checks. The next landing after
+   publication, the six-hourly run, or a manual run can propose the bump. When a release is given up, retire its tag
+   in `provenance/retired-release-tags.json`. A retired newest tag skips the lookup. To hold back an open bump,
+   put `shipyard:hold` on its pull request before it is queued.
+
    Only that pull request can release. A version changed any other way is never tagged (see step 3); to release a
    higher level, put a `Version-Bump: vellum=<level>` trailer on a landed change and let version-at-land propose it.
 2. The commit that lands the version is **not** tagged. A tag's `provenance.yml` run checks the Pulp observatory with
@@ -156,7 +163,8 @@ is compared tree to tree, so a release file changed and changed back within it d
 
 `release-tag.yml` makes a release tag only when a dry run of equivalent source passed every job a pushed tag's own GPU
 and provenance runs need (`release_dry_run.REQUIRED_JOBS`), and the SDK finalizer run it started passed every job in
-`FINALIZER_JOBS`: each platform's installed SDK, the universal SDK and the draft release. Two commits are equivalent when their trees differ only by
+`FINALIZER_JOBS`: each platform's installed SDK, the universal SDK and the draft release. Each Linux and Windows leg that
+commit enables in `DESKTOP_RELEASE_LEGS` adds its build and its finalizer check (`release_dry_run.required_jobs`). Two commits are equivalent when their trees differ only by
 what an observatory reconcile may change: the cursor, the two reports and new event files.
 
 A push whose commit would be tagged starts a dry run of that commit, unless the newest dry run of equivalent source is
@@ -171,16 +179,20 @@ needed. When a leg fails, no tag is made, and the error names each failed leg, i
 
 A dry run can only tag a reconciled commit on `main`: the release key signs nothing else, and a tag runs the workflows
 of the commit it names, so signing a branch would run unreviewed code under a release-key signature. To rehearse a
-change before it lands, run `gpu-macos.yml` by hand on its branch with `release_legs` on. It builds the same legs with no
+change before it lands, run `gpu-macos.yml` by hand on its branch with `release_legs` on. It builds the Intel leg too, with no
 tag, key or draft. It does not count as the green dry run; the push that would sign the release starts that itself.
-Every release leg also builds nightly on `main`.
+The Intel leg also builds nightly on `main`. The Linux and Windows legs do not: start `sdk-desktop-release.yml` by hand
+for one, on a commit already on `main`.
 
 A commit at or before `sdk-release.yml`'s `legacy_boundary`, or one for which that workflow's own platform selection
 step does not pick the Intel SDK, is refused before any run is read. A new release must ship the Intel and universal SDKs; the finalizer's legacy-only path only serves
 tags that already exist, and finalizing one of those does not come through here.
 
 The finalizer run is matched by the GPU run id and attempt in the first step name of its `release-platforms` job, so
-an earlier attempt's finalizer never counts. The GPU run, the provenance run and the finalizer each check the tag's
+an earlier attempt's finalizer never counts. A Linux or Windows validation counts
+only when exactly one step of its job names a producer run, and it is the judged run and the attempt that built that
+SDK. After a rerun of that leg, start a new dry run: re-run all jobs of the Sign the release tag run, because the old
+dry run's tag may already be deleted. The GPU run, the provenance run and the finalizer each check the tag's
 signature and then run a step named `Signed tag object <sha>`, which stays readable after the tag is deleted. All
 three must name the same object, on the same commit. Evidence that is missing or does not match counts as unfinished,
 so the tag is refused at the deadline. `clean-dry-run` is not required: it
@@ -205,8 +217,9 @@ What a dry run cannot show: the immutable-release attestation GitHub writes afte
 Two workflows make a missing release loud instead of silent:
 
 - `release-watchdog.yml` opens one issue per workflow (`Release pipeline failed: <name>`) when `version-at-land.yml`
-  or `release-tag.yml` fails on `main`, or when the GPU proof, provenance or SDK finalizer fails for a release tag,
-  and closes it on the next successful run. A failed dry run has its own issue (`Release rehearsal failed: <name>`),
+  or `release-tag.yml` fails on `main`, or when the GPU proof, provenance, desktop SDK producer or SDK finalizer
+  fails for a release tag, and closes it on the next successful run of the same kind: a green dry run never closes a
+  real release's issue. A failed dry run has its own issue (`Release rehearsal failed: <name>`),
   and so has the nightly GPU proof when a release leg or the reproducibility check fails
   (`Nightly release legs failed`). The issue names each failed job, its step, its first error and an owner (the
   `VELLUM_PIPELINE_OWNER` repository variable), and every further failure adds a comment.
@@ -243,10 +256,15 @@ accepts exactly one of two closed shapes:
   lead recommended waiving `v0.2.7`, and the owner replied "go with recommendation"). `v0.2.8` ships the same way
   by a Vellum lead ruling (2026-12-19) under the owner's delegation of release rulings to the drain lead, `v0.2.9`
   by the same delegation (2026-12-20), `v0.2.11` by the same delegation (2026-12-21; `v0.2.10` is retired),
-  `v0.2.12` by the same delegation (2026-12-23; the parity ports are not finished, so it claims no parity), and
+  `v0.2.12` by the same delegation (2026-12-23; the parity ports are not finished, so it claims no parity),
   `v0.2.13` by the same delegation (2026-12-24; owner `@vellum-lead`; same terms, for this version only, and the
-  release notes must say that it claims no parity and name the known limits per platform). The list is exact tag
-  names; every later release needs `parity-completion-1.json`.
+  release notes must say that it claims no parity and name the known limits per platform),
+  `v0.2.14` by the same delegation (2026-12-25; owner `@vellum-lead`; the terms of `v0.2.13`, for this version
+  only, because it carries the first Linux SDK and the parity record is not finished), `v0.2.15` by the same
+  delegation (2026-12-27; owner `@vellum-lead`; the terms of `v0.2.14`, for this version only, because it carries
+  the first Windows SDKs and the parity record is not finished), and `v0.2.16` by the same delegation
+  (2026-12-29; owner `@vellum-lead`; the terms of `v0.2.15`, for this version only, because the parity record is
+  not finished). The list is exact tag names; every later release needs `parity-completion-1.json`.
   It binds:
   - the promoted commit and tree;
   - the exact-boundary acknowledgement;
@@ -255,10 +273,13 @@ accepts exactly one of two closed shapes:
   It states `"parity": "not-proven-deferred-to-matrix-refreeze"`. Parity completion, parity check runs and proof
   receipts are not required. Every other release-readiness check still applies.
 
-  The verifier refuses this shape in three cases:
+  The verifier refuses this shape whenever a binding above or another release-readiness check fails, for example:
   - for any other tag;
   - when a parity completion record exists at the release commit;
-  - when the receipt is not the newest one in the index.
+  - when Git cannot tell whether that record exists;
+  - when the receipt is not the newest one in the index;
+  - when the exact-boundary acknowledgement ID or SHA-256 digest does not match its checked-in artifact;
+  - when `attested_by` is neither the release pipeline identity nor an individual GitHub handle.
 
 ## The open pull request audit
 
@@ -283,7 +304,8 @@ the audit by commenting on it. A pull request the acceptance lists is still chec
 and paths whether or not it is landable.
 
 The parity re-freeze to the mirror is the next milestone. Every release after `v0.2.0` must carry the authority
-promotion attestation and prove full-matrix parity.
+promotion attestation and prove full-matrix parity, except the exact tags in `MIRROR_PROMOTION_RELEASE_TAGS`, the
+last of which is `v0.2.16`. Those carry the mirror-promotion attestation instead and claim no parity.
 
 ## Who can do what
 

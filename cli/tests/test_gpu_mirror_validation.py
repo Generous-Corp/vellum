@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -29,6 +30,11 @@ MIRROR_FILES = {
     "sdk/mirror/share/provenance/export.json": RECEIPT,
     "sdk/mirror/lib/cmake/VellumMirror/VellumMirrorTargets.cmake": b"# Vellum::MirrorView_core\n",
 }
+PROBE_FILE = {"sdk/bin/vellum-gpu-adapter-probe": b"probe\n",
+              "sdk/bin/vellum-gpu-adapter-probe.exe": b"probe\n"}
+MIRROR_FILES |= PROBE_FILE
+# The SDKs that carry the GPU adapter probe. An iOS SDK has no command-line tools.
+PROBED = tuple(target for target in LAYOUTS if target.startswith(("linux-", "windows-")))
 
 
 class FakeToolchain:
@@ -41,6 +47,7 @@ class FakeToolchain:
 
     def __init__(self, package_dir: str | None = None, conflict: str = CONFLICT) -> None:
         self.conflict = conflict
+        self.has_adapter = True
         self.commands: list[list[str]] = []
         self.environments: dict[str, dict[str, str] | None] = {}
         # Where configure "resolves" Vellum: the SDK on the prefix path unless named.
@@ -66,9 +73,25 @@ class FakeToolchain:
             return SimpleNamespace(stdout="mirror consumer: ok\n")
         return SimpleNamespace(stdout="")
 
-    def subprocess_run(self, arguments, **_):
+    def subprocess_run(self, arguments, *, env=None, cwd=None, **_):
         arguments = [str(item) for item in arguments]
         self.commands.append(arguments)
+        if "diagnose-gpu" in arguments:
+            self.environments["probe"] = env
+            self.probe_directory_was_empty = cwd is not None and not any(Path(cwd).iterdir())
+            control = "--simulate-empty-adapter" in arguments
+            suffix = ".exe" if arguments[0].endswith(".cmd") else ""
+            # The CLI finds the probe beside its launcher.
+            probe = str(Path(arguments[0]).with_name("vellum-gpu-adapter-probe" + suffix))
+            if not self.has_adapter:
+                return subprocess.CompletedProcess(arguments, 4, json.dumps({
+                    "ok": False, "status": "capability_unavailable",
+                    "data": {"probe": probe,
+                             "verdict": "unavailable"}}), "")
+            return subprocess.CompletedProcess(arguments, 5 if control else 0, json.dumps({
+                "ok": not control, "status": "gpu_probe_failed" if control else "ok",
+                "data": {"probe": probe,
+                         "reason": "empty-adapter" if control else "ok"}}), "")
         if "--output" in arguments:
             Path(arguments[arguments.index("--output") + 1]).write_text('{"inert": true}', encoding="utf-8")
             return subprocess.CompletedProcess(arguments, 0, "", "")
@@ -103,15 +126,122 @@ class GpuMirrorValidation(unittest.TestCase):
                 evidence = consumer["validate_gpu_mirror_sdk"](verification_of(archive), archive, root / "work")
                 self.assertTrue(all(evidence["checks"].values()), evidence["checks"])
                 self.assertEqual((evidence["target"], evidence["mirror"]["origin_commit"]), (target, ORIGIN))
+                self.assertEqual(toolchain.mentions("diagnose-gpu"), target in PROBED)
+                self.assertEqual("installed_diagnose_gpu" in evidence["checks"], target in PROBED)
+                if target in PROBED:
+                    # It must not find a library through the caller's search path or directory.
+                    self.assertTrue(toolchain.probe_directory_was_empty)
+                    self.assertNotIn("LD_LIBRARY_PATH", toolchain.environments["probe"])
+                    # The launcher in an archive sets no root, so the check must not lend it one.
+                    self.assertIsNone(toolchain.environments["probe"].get("VELLUM_SDK_ROOT"))
+                    self.assertEqual(toolchain.environments["probe"]["PATH"],
+                                     str(Path(sys.executable).parent) if target.startswith("windows-")
+                                     else os.environ["PATH"])
                 # No shell installer, no activation, no macOS image or probe.
                 self.assertFalse(toolchain.mentions("install.sh"))
                 self.assertFalse(toolchain.mentions(".dylib"))
-                self.assertFalse(toolchain.mentions("test_dawn_provider_topology.py"))
+                self.assertEqual(toolchain.mentions("test_dawn_provider_topology.py"), target.startswith("linux-"))
                 proof = next(command for command in toolchain.commands if "--consumer-build" in command)
                 self.assertEqual(proof[proof.index("--target") + 1], target)
                 # The consumer finds the runtime images where the manifest puts them.
                 provider_dir = str(root / "work/extracted/sdk" / Path(LAYOUTS[target][0]).parent)
                 self.assertIn(provider_dir, toolchain.environments["consumer"]["PATH"].split(os.pathsep))
+
+    def test_an_sdk_without_the_gpu_adapter_probe_is_refused(self):
+        for target in PROBED:
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                (root / "archive").mkdir()
+                archive = gpu_archive(root / "archive", target, files={
+                    name: data for name, data in MIRROR_FILES.items() if name not in PROBE_FILE})
+                consumer = runpy.run_path(str(CONSUMER))
+                FakeToolchain().install(consumer["validate_installed_mirror"].__globals__)
+                (root / "work").mkdir()
+                probe = "vellum-gpu-adapter-probe" + (r"\.exe" if target.startswith("windows-") else "$")
+                with self.assertRaisesRegex(consumer["ValidationError"], "no sdk/bin/" + probe):
+                    consumer["validate_gpu_mirror_sdk"](verification_of(archive), archive, root / "work")
+
+    def test_an_sdk_whose_probe_finds_no_adapter_is_refused(self):
+        for target in PROBED:
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                (root / "archive").mkdir()
+                archive = gpu_archive(root / "archive", target, files=MIRROR_FILES)
+                consumer = runpy.run_path(str(CONSUMER))
+                toolchain = FakeToolchain()
+                toolchain.has_adapter = False
+                toolchain.install(consumer["validate_installed_mirror"].__globals__)
+                (root / "work").mkdir()
+                with self.assertRaisesRegex(consumer["ValidationError"], "found no GPU adapter"):
+                    consumer["validate_gpu_mirror_sdk"](verification_of(archive), archive, root / "work")
+
+    def test_a_result_that_its_exit_code_contradicts_is_refused(self):
+        consumer = runpy.run_path(str(CONSUMER))
+        validate = consumer["validate_diagnose_gpu"]
+        with tempfile.TemporaryDirectory() as temporary:
+            probe = Path(temporary) / "vellum-gpu-adapter-probe"
+            probe.write_bytes(b"probe\n")
+            good = (0, True, "ok", probe), (5, False, "gpu_probe_failed", probe)
+            other = probe.with_name("other-probe")
+            cases = {
+                "control: both agree": (good, None),
+                "a pass with a failing exit": (((1, True, "ok", probe), good[1]), "contradicts"),
+                "a pass that is not ok": (((0, False, "ok", probe), good[1]), "contradicts"),
+                "a control that exits zero": ((good[0], (0, False, "gpu_probe_failed", probe)), "contradicts"),
+                "a control of another probe": ((good[0], (5, False, "gpu_probe_failed", other)),
+                                               "did not run the installed probe"),
+            }
+            for name, (runs, refusal) in cases.items():
+                with self.subTest(case=name):
+                    answers = iter(runs)
+
+                    def answer(arguments, **_):
+                        code, ok, status, ran = next(answers)
+                        return subprocess.CompletedProcess(arguments, code, json.dumps({
+                            "ok": ok, "status": status,
+                            "data": {"probe": str(ran), "reason": "ok" if ok else "empty-adapter"}}), "")
+
+                    validate.__globals__["subprocess"] = SimpleNamespace(run=answer)
+                    if refusal is None:
+                        self.assertTrue(validate(Path("vellum"), probe, {}))
+                        continue
+                    with self.assertRaisesRegex(consumer["ValidationError"], refusal):
+                        validate(Path("vellum"), probe, {})
+
+    @unittest.skipUnless(os.name == "posix", "runs the shell launcher")
+    def test_the_installed_probe_must_run_and_answer(self):
+        evidence = dict(available=True, native_surface=False, fallback=False, renderer="Skia Graphite",
+                        backend="Vulkan", adapter="llvmpipe", texture_format="bgra8unorm")
+
+        def report(verdict: str, reason: str, **changes) -> str:
+            return "echo '" + json.dumps({
+                "schema": "pulp.gpu-adapter-probe.v1", "verdict": verdict, "reason": reason,
+                "evidence": {**evidence, **changes}, "swatches_checked": 3, "swatches_mismatched": 0}) + "'\n"
+
+        control = '[ $# -eq 0 ] || { ' + report("fail", "empty-adapter", adapter="") + "exit 1; }\n"
+        cases = {
+            "pass": (control + report("pass", "ok"), None),
+            "no adapter": (report("unavailable", "gpu-unavailable", available=False) + "exit 2\n", None),
+            "cannot load": ("echo 'error while loading shared libraries' >&2\nexit 127\n", "failed on the installed probe"),
+            "wrong picture": (report("fail", "oracle-mismatch") + "exit 1\n", "failed on the installed probe"),
+            "control passes": (report("pass", "ok"), "negative control did not fail"),
+        }
+        validate = runpy.run_path(str(CONSUMER))["validate_diagnose_gpu"]
+        for name, (body, refusal) in cases.items():
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as temporary:
+                probe = Path(temporary) / "sdk/bin/vellum-gpu-adapter-probe"
+                probe.parent.mkdir(parents=True)
+                probe.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+                probe.chmod(0o755)
+                arguments = (REPO / "cli/vellum", probe, {"PATH": os.environ["PATH"], "VELLUM_SDK_ROOT": temporary})
+                if refusal is None:
+                    self.assertTrue(validate(*arguments))
+                    if name == "no adapter":
+                        with self.assertRaisesRegex(RuntimeError, "found no GPU adapter"):
+                            validate(*arguments, require_adapter=True)
+                    continue
+                with self.assertRaisesRegex(RuntimeError, refusal):
+                    validate(*arguments)
 
     def test_a_gpu_mirror_sdk_needs_no_app_host_authoring_ui_or_rmlui(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -203,23 +333,31 @@ class GpuMirrorValidation(unittest.TestCase):
         with self.assertRaisesRegex(consumer["ValidationError"], "targets.macos.commands.build"):
             consumer["validate_gpu_mirror_sdk"]({"claims": claims}, Path("unused"), Path("unused"))
 
-    def test_the_darwin_topology_probe_keeps_its_gpu_dylib(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            sdk = root / "sdk"
-            for relative, data in MIRROR_FILES.items():
-                path = sdk / relative.removeprefix("sdk/")
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(data)
-            consumer = runpy.run_path(str(CONSUMER))
-            toolchain = FakeToolchain()
-            toolchain.install(consumer["validate_installed_mirror"].__globals__)
-            consumer["validate_installed_mirror"](sdk, root, "darwin-arm64")
-            probe = next(command for command in toolchain.commands
-                         if any(item.endswith("test_dawn_provider_topology.py") for item in command))
-            self.assertEqual(probe[3:], [str(sdk / "lib/libvellum-gpu.dylib"),
-                                         str(sdk / "lib/libvellum-skia-dawn-provider.dylib"),
-                                         str(sdk / "mirror/lib/libvellum-mirror-canvas.dylib")])
+    def test_the_topology_probe_reads_the_images_of_its_system(self):
+        for target, images in {
+            "darwin-arm64": ("lib/libvellum-gpu.dylib", "lib/libvellum-skia-dawn-provider.dylib",
+                             "mirror/lib/libvellum-mirror-canvas.dylib"),
+            "linux-x64": ("lib/libvellum-gpu.so", LAYOUTS["linux-x64"][0],
+                          LAYOUTS["linux-x64"][1].format("canvas")),
+        }.items():
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                (root / "archive").mkdir()
+                if target == "linux-x64":
+                    with tarfile.open(gpu_archive(root / "archive", target, files=MIRROR_FILES)) as archive:
+                        archive.extractall(root, filter="data")
+                sdk = root / "sdk"
+                for relative, data in MIRROR_FILES.items():
+                    path = sdk / relative.removeprefix("sdk/")
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(data)
+                consumer = runpy.run_path(str(CONSUMER))
+                toolchain = FakeToolchain()
+                toolchain.install(consumer["validate_installed_mirror"].__globals__)
+                consumer["validate_installed_mirror"](sdk, root, target)
+                probe = next(command for command in toolchain.commands
+                             if any(item.endswith("test_dawn_provider_topology.py") for item in command))
+                self.assertEqual(probe[3:], [str(sdk / image) for image in images])
 
 
 @unittest.skipUnless(sys.platform == "darwin" and all(shutil.which(tool) for tool in ("clang", "lipo", "dyld_info")),
@@ -262,6 +400,155 @@ class DarwinTopologyProbe(unittest.TestCase):
                 result = self.probe(arch)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(f"gpu.dylib ({arch}) has incorrect dawn::native::GetProcs ownership", result.stderr)
+
+
+class ElfTopologyProbe(unittest.TestCase):
+    """The probe's ELF rules, on made-up symbol tables."""
+
+    def setUp(self):
+        path = REPO / "graphics/tests/test_dawn_provider_topology.py"
+        spec = importlib.util.spec_from_file_location("dawn_provider_topology", path)
+        self.probe = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.probe)
+
+    def duplicates(self, *slots: tuple[str, str]) -> list[str]:
+        rows = "\n".join(f"{number:016x}  0000000100000401 {kind} 0000000000000000 {name} + 0"
+                         for number, (kind, name) in enumerate(slots))
+        with (
+            mock.patch.object(self.probe, "run_text", return_value="Relocation section '.rela.dyn'\n" + rows),
+            mock.patch.object(self.probe, "elf_imports", return_value=["cos", "puts"]),
+        ):
+            return self.probe.elf_duplicate_got_binds(Path("provider.so"))
+
+    def test_an_import_that_is_called_and_has_its_address_taken_is_no_duplicate(self):
+        # The real ARM64 provider binds cos@GLIBC_2.17 and 33 other imports this way.
+        for arch in ("R_AARCH64_", "R_X86_64_"):
+            self.assertEqual(self.duplicates((arch + "GLOB_DAT", "cos@GLIBC_2.17"),
+                                             (arch + "JUMP_SLOT", "cos@GLIBC_2.17"),
+                                             (arch + "RELATIVE", "0")), [])
+
+    def test_two_slots_of_one_kind_are_a_duplicate(self):
+        for kind in ("R_AARCH64_GLOB_DAT", "R_AARCH64_JUMP_SLOT", "R_X86_64_GLOB_DAT", "R_X86_64_JUMP_SLO"):
+            self.assertEqual(self.duplicates((kind, "cos@V1"), (kind, "puts"), (kind, "cos@V1")), [f"{kind} cos"])
+
+    def test_stripped_non_provider_is_rejected_before_ownership_checks(self):
+        host, gpu, provider = map(Path, ("host.so", "gpu.so", "provider.so"))
+        with mock.patch.object(
+            self.probe,
+            "has_symbol_table",
+            side_effect=lambda path: path != host,
+        ):
+            with self.assertRaisesRegex(SystemExit, "host.so has no full symbol table"):
+                self.probe.elf_main(host, gpu, provider, [])
+
+    def test_stripped_provider_still_rejects_exact_symbols_in_other_images(self):
+        host, gpu, provider = map(Path, ("host.so", "gpu.so", "provider.so"))
+        definitions = {
+            host: {"dawnProcSetProcs"},
+            gpu: set(),
+            provider: set(),
+        }
+        with (
+            mock.patch.object(self.probe, "has_symbol_table", side_effect=lambda path: path != provider),
+            mock.patch.object(self.probe, "elf_defined_symbols", side_effect=lambda path, **_: definitions[path]),
+            mock.patch.object(self.probe, "elf_imports", return_value=["imported_symbol"]),
+            mock.patch.object(self.probe, "elf_duplicate_got_binds", return_value=[]),
+        ):
+            with self.assertRaisesRegex(SystemExit, "host.so defines a second dawnProcSetProcs"):
+                self.probe.elf_main(host, gpu, provider, [])
+
+    def check_stripped_provider(self, exports: set[str], host_symbols: frozenset[str] = frozenset()) -> int:
+        """Run the probe on a stripped provider whose ownership, import and GOT checks all pass."""
+        host, gpu, provider = map(Path, ("host.so", "gpu.so", "provider.so"))
+        definitions = {host: {"main", *host_symbols}, gpu: {"gpu_entry"}, provider: {"public_entry", *exports}}
+        with (
+            mock.patch.object(self.probe, "has_symbol_table", side_effect=lambda path: path != provider),
+            mock.patch.object(self.probe, "elf_defined_symbols", side_effect=lambda path, **_: definitions[path]),
+            mock.patch.object(self.probe, "elf_imports", return_value=["cos"]),
+            mock.patch.object(self.probe, "elf_duplicate_got_binds", return_value=[]),
+        ):
+            return self.probe.elf_main(host, gpu, provider, [])
+
+    def test_a_stripped_provider_is_the_one_that_exports_the_bootstrap(self):
+        bootstrap = self.probe.ELF_DAWN_BOOTSTRAP
+        self.assertEqual(self.check_stripped_provider({bootstrap}), 0)
+        similar = bootstrap.replace("23register_dawn_bootstrap", "34register_dawn_bootstrap_for_bundle")
+        self.assertNotEqual(similar, bootstrap)
+        for exports in (set(), {"register_dawn_bootstrap"}, {similar}):
+            with self.subTest(exports=exports), self.assertRaisesRegex(
+                    SystemExit, "provider.so has incorrect Dawn bootstrap coordinator ownership"):
+                self.check_stripped_provider(exports)
+        # A similar name does not make another image an owner. The real one does.
+        self.assertEqual(self.check_stripped_provider({bootstrap}, frozenset({similar})), 0)
+        with self.assertRaisesRegex(SystemExit, "host.so has incorrect Dawn bootstrap coordinator ownership"):
+            self.check_stripped_provider({bootstrap}, frozenset({bootstrap}))
+
+    def test_one_file_in_two_roles_is_refused(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            names = ("host.so", "gpu.so", "provider.so", "canvas.so")
+            host, gpu, provider, canvas = images = [root / name for name in names]
+            for image in images:
+                image.write_bytes(b"same bytes")
+            symlink, hard_link = root / "symlink.so", root / "hard-link.so"
+            symlink.symlink_to(provider)
+            os.link(gpu, hard_link)
+
+            def check(*arguments: Path) -> list[Path]:
+                judged: list[Path] = []
+                with (
+                    mock.patch.object(sys, "argv", ["probe", *map(str, arguments)]),
+                    mock.patch.object(sys, "platform", "linux"),
+                    mock.patch.object(self.probe, "elf_main", side_effect=lambda *roles: judged.extend(roles[:3]) or 0),
+                ):
+                    self.assertEqual(self.probe.main(), 0)
+                return judged
+
+            self.assertEqual(check(*images), [host, gpu, provider])
+            for arguments in ((provider, gpu, provider), (host, provider, provider), (host, gpu, provider, gpu),
+                              (host, symlink, provider), (hard_link, gpu, provider, canvas)):
+                with self.subTest(arguments=[path.name for path in arguments]), self.assertRaisesRegex(
+                        SystemExit, "one image is given in several roles"):
+                    check(*arguments)
+
+    def test_an_import_of_two_versions_is_refused(self):
+        host, gpu, provider = map(Path, ("host.so", "gpu.so", "provider.so"))
+        definitions = {host: set(), gpu: set(), provider: {self.probe.ELF_DAWN_BOOTSTRAP}}
+
+        def check(imports: str) -> int:
+            with (
+                mock.patch.object(self.probe, "has_symbol_table", side_effect=lambda path: path != provider),
+                mock.patch.object(self.probe, "elf_defined_symbols", side_effect=lambda path, **_: definitions[path]),
+                mock.patch.object(self.probe, "run_text", return_value=imports),
+                mock.patch.object(self.probe, "elf_duplicate_got_binds", return_value=[]),
+            ):
+                return self.probe.elf_main(host, gpu, provider, [])
+
+        self.assertEqual(check("                 U cos@GLIBC_2.17\n                 U puts@GLIBC_2.17\n"), 0)
+        with self.assertRaisesRegex(SystemExit, "provider.so imports two versions of: cos"):
+            check("                 U cos@GLIBC_2.17\n                 U cos@GLIBC_2.38\n")
+
+    def test_unrelated_get_procs_symbol_does_not_prove_dawn_ownership(self):
+        host, gpu, provider = map(Path, ("host.so", "gpu.so", "provider.so"))
+        definitions = {
+            host: set(),
+            gpu: set(),
+            provider: {
+                "dawnProcSetProcs",
+                "dawnProcGetVersion",
+                "_ZN6SkFont7setSizeEf",
+                "SomeOtherGetProcs",
+                self.probe.ELF_DAWN_BOOTSTRAP,
+            },
+        }
+        with (
+            mock.patch.object(self.probe, "has_symbol_table", return_value=True),
+            mock.patch.object(self.probe, "elf_defined_symbols", side_effect=lambda path, **_: definitions[path]),
+            mock.patch.object(self.probe, "elf_imports", return_value=["imported_symbol"]),
+            mock.patch.object(self.probe, "elf_duplicate_got_binds", return_value=[]),
+        ):
+            with self.assertRaisesRegex(SystemExit, "provider.so has incorrect dawn::native::GetProcs ownership"):
+                self.probe.elf_main(host, gpu, provider, [])
 
 
 class GpuMirrorReleaseReceipt(unittest.TestCase):
@@ -357,15 +644,21 @@ class GpuMirrorReleaseReceipt(unittest.TestCase):
         for platform in legs:
             with self.subTest(platform=platform):
                 self.assertFalse(profile["PROFILES"][platform].application)
-                self.assertEqual(matrix["publication_contract"](platform), {"companions": False, "web_payload": False})
+                for version in ("0.2.13", "0.2.14"):
+                    with self.subTest(version=version):
+                        self.assertEqual(matrix["publication_contract"](version, platform),
+                                         {"companions": False, "web_payload": False})
 
     def test_the_release_verifier_refuses_a_receipt_outside_the_gpu_mirror_contract(self):
         with tempfile.TemporaryDirectory() as temporary:
             for receipt, verify, _ in self.produce(Path(temporary), "linux-x64"):
                 checks = dict(receipt["checks"])
                 checks.pop("installed_mirror_consumer")
+                unprobed = dict(receipt["checks"])
+                unprobed.pop("installed_diagnose_gpu")
                 for record, platform, message in (
                         ({**receipt, "checks": checks}, "linux-x64", "incomplete installed checks"),
+                        ({**receipt, "checks": unprobed}, "linux-x64", "incomplete installed checks"),
                         ({**receipt, "rmlui": {"consumer_ran": True}}, "linux-x64", "fields differ"),
                         ({**receipt, "schema": "vellum.installed-sdk-validation.v1"}, "linux-x64", "differs"),
                         # The native application SDK's verifier never takes the GPU + mirror receipt.

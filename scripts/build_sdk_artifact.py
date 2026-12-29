@@ -29,7 +29,7 @@ import sys
 import tarfile
 import tempfile
 import zipfile
-from typing import Iterable
+from typing import Iterable, Iterator
 
 if os.name == "nt":
     import msvcrt
@@ -41,25 +41,32 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import build_web_payload  # noqa: E402
+import check_release_hooks  # noqa: E402
+import ios_static_provider  # noqa: E402
 import pinned_cmake  # noqa: E402
 import provider_exports  # noqa: E402
 from install_core import (  # noqa: E402
-    InstallError, NATIVE_HOST_FILES, NATIVE_HOST_IMAGES, RUNTIME_IMAGES_MANIFEST,
-    declared_runtime_images, runtime_images,
+    InstallError, NATIVE_HOST_FILES, NATIVE_HOST_IMAGES, RUNTIME_IMAGES_MANIFEST, WEB_VIEW_INVENTORY,
+    WEB_VIEW_REQUIRED, declared_runtime_images, runtime_images, web_view_problem,
 )
 from sdk_target_profile import (  # noqa: E402,F401  (re-exported for the tests)
     WEBASSEMBLY_RENDERERS, ArtifactError, SdkProfile, require_sdk_archive_target, sdk_profile, signed_vendor_binaries,
     universal_leg_profile,
 )
+from sdk_android_binaries import (  # noqa: E402
+    check_android_libraries, check_no_builder_paths, split_debug_info, symbols_archive_name,
+    write_symbols_archive,
+)
 from sdk_native_binaries import (  # noqa: E402,F401  (re-exported for the tests)
     MACHO_TEMP_ROOT, canonicalize_macho_temp_root, clear_macho_signature_padding, native_identity, normalize_elf_binary,
     normalize_native_binaries, normalize_pe_binary, pe_checksum, target_architecture,
-    check_web_payload_file,
+    check_builder_roots, check_web_payload_file, rewrite_builder_roots,
 )
 
 
 REPO = SCRIPT_DIR.parent
-FRAMEWORK_VERSION = "0.2.12"
+FRAMEWORK_VERSION = "0.2.15"
 CLI_VERSION = FRAMEWORK_VERSION
 CLI_API = 1
 METADATA_SCHEMA = "vellum.sdk-artifact.v1"
@@ -96,7 +103,7 @@ MIRROR_REQUIRED_TARGETS = ("MirrorView_core",)
 UI_PAYLOAD_ENTRIES = (
     "LICENSE.md", "README.md", "package.json", "package-lock.json", "scripts", "src", "test",
 )
-def run(arguments: list[str], *, cwd: Path | None = None) -> None:
+def run(arguments: list[str], *, cwd: Path | None = None) -> str:
     completed = subprocess.run(
         arguments,
         cwd=cwd,
@@ -110,6 +117,7 @@ def run(arguments: list[str], *, cwd: Path | None = None) -> None:
             f"command failed ({completed.returncode}): {' '.join(arguments)}\n"
             f"{completed.stdout}"
         )
+    return completed.stdout
 
 
 def run_output(arguments: list[str], *, cwd: Path | None = None) -> str:
@@ -426,6 +434,7 @@ def check_profile_install(install_tree: Path, profile: SdkProfile, target: str) 
     Every profile installs the GPU renderer and the landed mirror's units and
     carries none of RmlUi's own files; the native application profile also
     installs the authoring runtime, the app host and the VellumRmlUi package.
+    No native file may carry a development hook.
     """
 
     images = installed_runtime_images(install_tree, target)
@@ -433,6 +442,10 @@ def check_profile_install(install_tree: Path, profile: SdkProfile, target: str) 
         install_tree, (images["provider"],)
     ):
         raise ArtifactError("--skia-archive build did not install the GPU renderer")
+    if target.startswith(("linux-", "windows-")):
+        probe = "bin/vellum-gpu-adapter-probe" + (".exe" if target.startswith("windows-") else "")
+        if missing_package_files(install_tree, (probe,)):
+            raise ArtifactError(f"--skia-archive build did not install {probe}")
     if profile.application and not (
         installed_cmake_target(install_tree, "Authoring") and
         not missing_package_files(install_tree, NATIVE_HOST_FILES)
@@ -454,6 +467,8 @@ def check_profile_install(install_tree: Path, profile: SdkProfile, target: str) 
         raise ArtifactError(
             "--skia-archive build did not install the VellumRmlUi package: " + ", ".join(missing)
         )
+    if problems := check_release_hooks.problems([install_tree]):
+        raise ArtifactError("SDK is not fit for release: " + "; ".join(problems))
 
 
 def copy_web_payload(source: Path, destination: Path, commit: str) -> None:
@@ -467,20 +482,39 @@ def copy_web_payload(source: Path, destination: Path, commit: str) -> None:
         manifest.get("source_commit") != commit or not isinstance(manifest.get("files"), dict)
     ):
         raise ArtifactError("web payload does not match the SDK source commit")
-    expected = manifest["files"]
-    if nested := sorted(path.name for path in source.iterdir() if path.is_symlink() or not path.is_file()):
+    view = manifest.get("view", {})
+    if not isinstance(view, dict) or any(not name.startswith("view/") for name in view):
+        raise ArtifactError("invalid web payload manifest: view must list files under view/")
+    if nested := sorted(path.name for path in source.iterdir() if path.is_symlink() or not (
+            path.is_file() or (path.name == "view" and path.is_dir()))):
         raise ArtifactError("web payload carries more than regular files: " + ", ".join(nested))
-    actual_names = {path.name for path in source.iterdir() if path.name != "manifest.json"}
-    if actual_names != set(expected):
+    view_paths = list((source / "view").rglob("*"))
+    if irregular := sorted(path.relative_to(source).as_posix() for path in view_paths
+                           if path.is_symlink() or not (path.is_file() or path.is_dir())):
+        raise ArtifactError("web payload carries more than regular files: " + ", ".join(irregular))
+    actual_names = {path.name for path in source.iterdir() if path.is_file() and path.name != "manifest.json"}
+    view_names = {path.relative_to(source).as_posix() for path in view_paths if path.is_file()}
+    if actual_names != set(manifest["files"]) or view_names != set(view) or (
+            (source / "view").exists() and not view_names):
         raise ArtifactError("web payload files do not match its manifest")
-    for name, record in expected.items():
+    inventory = source / WEB_VIEW_INVENTORY
+    if problem := web_view_problem(view_names, inventory.read_bytes() if inventory.is_file() else b""):
+        raise ArtifactError(f"web payload View library: {problem}")
+    if view and (problem := build_web_payload.header_problem(REPO, source / "view/include")):
+        raise ArtifactError(f"web payload View library: {problem}")
+    lock = json.loads((REPO / "gpu-runtime/renderer-lock.json").read_text(encoding="utf-8"))
+    skia = lock["platforms"]["wasm32"]["archives"] if view else {}
+    for name, digest in skia.items():
+        if sha256(source / "view/lib" / name) != digest:
+            raise ArtifactError(f"web payload Skia archive differs from the renderer lock: {name}")
+    for name, record in {**manifest["files"], **view}.items():
         path = source / name
         if (
             not isinstance(record, dict) or record.get("sha256") != sha256(path) or
             record.get("size") != path.stat().st_size
         ):
             raise ArtifactError(f"web payload hash or size mismatch: {name}")
-        check_web_payload_file(path)
+        check_web_payload_file(path, archive=name in WEB_VIEW_REQUIRED and path.suffix == ".a")
     shutil.copytree(source, destination)
 
 
@@ -658,6 +692,48 @@ def normalize_macho_dylibs(
         run([codesign, "--verify", "--strict", str(path)])
 
 
+def provider_dsym_members(bundle: Path) -> dict[str, tuple[Path, bool]]:
+    """Validate the whole tree without following links, including empty directories."""
+    members = {}
+
+    def visit(path: Path) -> None:
+        mode = path.lstat().st_mode
+        if stat.S_ISLNK(mode):
+            raise ArtifactError(f"provider dSYM contains a symlink: {path}")
+        directory = stat.S_ISDIR(mode)
+        if not directory and not stat.S_ISREG(mode):
+            raise ArtifactError(f"provider dSYM contains unsupported entry: {path}")
+        if path == bundle and not directory:
+            raise ArtifactError("provider dSYM root must be a directory")
+        members[path.relative_to(bundle).as_posix()] = (path, directory)
+        if directory:
+            for child in sorted(path.iterdir()):
+                visit(child)
+
+    visit(bundle)
+    return members
+
+
+def check_linux_cxx_floor(payload: Path, target: str) -> None:
+    """Refuse a linux-x64 SDK that Ubuntu 22.04's C++ library cannot load."""
+
+    if target != "linux-x64":
+        return
+    if not any(payload.rglob("libvellum-linux-cxx-runtime.a")):
+        raise ArtifactError("the SDK lacks its C++ runtime archive, libvellum-linux-cxx-runtime.a")
+    # Shared libraries and programs: ELF files of type EXEC (2) or DYN (3).
+    images = []
+    for path in sorted(payload.rglob("*")):
+        if path.is_file() and not path.is_symlink():
+            with path.open("rb") as stream:
+                header = stream.read(18)
+            if header[:4] == b"\x7fELF" and header[16:18] in (b"\x02\0", b"\x03\0"):
+                images.append(str(path))
+    if not images:
+        raise ArtifactError("the SDK has no ELF image to check")
+    run([sys.executable, "-I", str(REPO / "tools" / "mirror" / "check_elf_cxx_floor.py"), *images])
+
+
 def emit_provider_dsym(install_tree: Path, output_dir: Path, version: str, target: str) -> Path:
     """Emit the provider's debug symbols as a release asset outside the SDK payload."""
 
@@ -677,31 +753,61 @@ def emit_provider_dsym(install_tree: Path, output_dir: Path, version: str, targe
         raise ArtifactError(f"expected one installed provider for dSYM, found {len(providers)}")
     archive_name = f"vellum-sdk-{version}-{target}-provider.dSYM.zip"
     staging = Path(tempfile.mkdtemp(prefix=f".{archive_name}.", dir=output_dir))
-    temporary = staging / archive_name.removesuffix(".zip")
+    first_bundle = staging / "first" / archive_name.removesuffix(".zip")
+    second_bundle = staging / "second" / archive_name.removesuffix(".zip")
     archive = staging / archive_name
     partial = staging / f"{archive_name}.tmp"
     try:
-        run([dsymutil, str(providers[0]), "-o", str(temporary)])
-        dwarf = temporary / "Contents" / "Resources" / "DWARF" / providers[0].name
-        if not dwarf.is_file() or dwarf.stat().st_size == 0:
-            raise ArtifactError("dsymutil produced no usable DWARF for the provider")
-        # dsymutil also leaves its relocation map, which only dsymutil reads
-        # back. The release checks admit the DWARF and Info.plist alone.
-        relocations = temporary / "Contents" / "Resources" / "Relocations"
-        if relocations.is_dir():
-            shutil.rmtree(relocations)
-        # dsymutil needs the original debug-map paths while it resolves object
-        # files, but the resulting DWARF is part of the reproducible sidecar.
-        # Normalize them in every file before validation and archiving.
-        for path in sorted(temporary.rglob("*")):
-            if path.is_file() and not path.is_symlink():
-                canonicalize_macho_temp_root(path)
+        def generate(bundle: Path) -> None:
+            # dsymutil can emit debug sections in worker-completion order, so
+            # keep it single-threaded. The count must be its own argument:
+            # Apple's dsymutil ignores "--num-threads=1" with only a warning.
+            output = run([dsymutil, "--num-threads", "1", str(providers[0]), "-o", str(bundle)])
+            if output and re.search(r"\bwarning\b", output, re.IGNORECASE):
+                raise ArtifactError(f"dsymutil emitted a warning; refusing provider dSYM:\n{output}")
+            provider_dsym_members(bundle)
+            dwarf = bundle / "Contents" / "Resources" / "DWARF" / providers[0].name
+            if not dwarf.is_file() or dwarf.stat().st_size == 0:
+                raise ArtifactError("dsymutil produced no usable DWARF for the provider")
+            # dsymutil also leaves its relocation map, which only dsymutil reads
+            # back. The release checks admit the DWARF and Info.plist alone.
+            relocations = bundle / "Contents" / "Resources" / "Relocations"
+            if relocations.is_dir():
+                shutil.rmtree(relocations)
+            # dsymutil needs the original debug-map paths while it resolves object
+            # files, but the resulting DWARF is part of the reproducible sidecar.
+            # Normalize them in every file before validation and archiving.
+            for path in sorted(bundle.rglob("*")):
+                if path.is_file() and not path.is_symlink():
+                    canonicalize_macho_temp_root(path)
+            from sdk_release_matrix import validate_provider_dwarf
+            try:
+                validate_provider_dwarf(providers[0], dwarf, output=run_output)
+            except ValueError as error:
+                raise ArtifactError(str(error)) from error
 
-        from sdk_release_matrix import validate_provider_dwarf
-        try:
-            validate_provider_dwarf(providers[0], dwarf, output=run_output)
-        except ValueError as error:
-            raise ArtifactError(str(error)) from error
+        # Run twice from the same installed provider. This catches an
+        # unrepeatable dsymutil before the SDK's second full build starts.
+        generate(first_bundle)
+        generate(second_bundle)
+        first_members = provider_dsym_members(first_bundle)
+        second_members = provider_dsym_members(second_bundle)
+        first_types = {name: directory for name, (_, directory) in first_members.items()}
+        second_types = {name: directory for name, (_, directory) in second_members.items()}
+        if first_types != second_types:
+            changed = sorted(name for name in first_types.keys() | second_types.keys()
+                             if first_types.get(name) != second_types.get(name))
+            raise ArtifactError(
+                f"dsymutil produced non-repeatable provider dSYM: member sets or types differ ({changed})"
+            )
+        for name, (path, directory) in sorted(first_members.items()):
+            if not directory and path.read_bytes() != second_members[name][0].read_bytes():
+                raise ArtifactError(
+                    "dsymutil produced non-repeatable provider dSYM: "
+                    f"canonical member differs: {name}"
+                )
+        temporary = staging / archive_name.removesuffix(".zip")
+        first_bundle.rename(temporary)
 
         with zipfile.ZipFile(partial, "w") as bundle:
             for path in sorted((temporary, *temporary.rglob("*")), key=lambda item: item.as_posix()):
@@ -903,12 +1009,57 @@ def static_archives(install_tree: Path, target: str) -> list[Path]:
                    if not path.is_symlink()})
 
 
-def deterministic_build_flags(target: str, temporary: Path,
-                              canonical_root: str) -> dict[str, str]:
+# MSVC records full object and source paths, and /Brepro hashes them into the
+# object stamps, so a Windows build needs the same directory every time.
+# No longer than the random name it replaces, so no build path grows.
+WINDOWS_BUILD_ROOT = "vellum-sdk-artifact-winbuild"
+
+
+@contextlib.contextmanager
+def build_root(target: str) -> Iterator[Path]:
+    """The scratch directory a target builds in, removed afterwards."""
+
+    if not target.startswith("windows-"):
+        with tempfile.TemporaryDirectory(prefix="vellum-sdk-artifact-") as name:
+            yield Path(name)
+        return
+    root = Path(tempfile.gettempdir()) / WINDOWS_BUILD_ROOT
+    try:
+        root.mkdir()
+    except FileExistsError:
+        raise ArtifactError(f"the Windows build directory already exists (another build, or a "
+                            f"killed one to remove): {root}") from None
+    try:
+        yield root
+    finally:
+        remove_tree(root)
+
+
+def remove_tree(root: Path) -> None:
+    """Delete a build tree, including the read-only files Git writes on Windows."""
+
+    def writable_then_retry(function, path, _info):
+        os.chmod(path, stat.S_IWRITE)
+        function(path)
+
+    shutil.rmtree(root, onerror=writable_then_retry)
+
+
+def windows_builder_roots(temporary: Path, repo: Path) -> list[str]:
+    """The directories a Windows build may write into what it compiles."""
+    roots = [temporary, temporary.resolve(), repo]
+    if os.environ.get("VELLUM_MIRROR_DEPS_DIR"):
+        roots.append(Path(os.environ["VELLUM_MIRROR_DEPS_DIR"]).resolve())
+    return [str(root) for root in roots]
+
+
+def deterministic_build_flags(target: str, temporary: Path, canonical_root: str,
+                              ndk: Path | None = None) -> dict[str, str]:
     """Compiler and linker flags that keep a target's build reproducible.
 
     GCC and Clang remap the per-build temporary root in source, macro and
-    debug paths. On Linux the linker always writes a GNU build-id, which
+    debug paths, and an Android build its NDK, whose headers debug
+    information names. On Linux the linker always writes a GNU build-id, which
     normalization requires. MSVC has no prefix map: /Brepro replaces its
     object, library and image timestamps with content hashes, and the
     temporary root is canonicalized in the installed binaries afterwards. It
@@ -921,13 +1072,15 @@ def deterministic_build_flags(target: str, temporary: Path,
         return {f"CMAKE_{name}_FLAGS_INIT": "/Brepro" for name in (
             "C", "CXX", "EXE_LINKER", "SHARED_LINKER", "STATIC_LINKER",
         )}
-    # macOS temporary directories sit under /var, a link to /private/var, and
-    # CMake gives fetched sources the resolved spelling. Map both.
+    # macOS temporary directories sit under /var, a link to /private/var. CMake
+    # gives fetched sources the resolved spelling, and the compiler records its
+    # working directory by it. Map both.
+    prefixes = [(root, canonical_root) for root in dict.fromkeys((temporary, temporary.resolve()))]
+    if ndk is not None:
+        prefixes.append((ndk.resolve(), "/android-ndk"))
     path_map_flags = " ".join(
-        f"-f{kind}-prefix-map={root}={canonical_root}"
-        for root in dict.fromkeys((temporary, temporary.resolve()))
-        for kind in ("file", "macro", "debug")
-    )
+        f"-f{kind}-prefix-map={source}={mapped}"
+        for source, mapped in prefixes for kind in ("file", "macro", "debug"))
     flags = {f"CMAKE_{language}_FLAGS": path_map_flags
              for language in ("C", "CXX", "OBJC", "OBJCXX")}
     if target.startswith("linux-"):
@@ -953,13 +1106,20 @@ def android_toolchain_options(target: str, ndk: Path | None) -> list[str]:
             "-DANDROID_PLATFORM=android-26"]
 
 
+def check_ios_archives(install_tree: Path) -> None:
+    """Refuse an iOS install tree whose archives an app could not link together."""
+    if errors := ios_static_provider.check(install_tree):
+        raise ArtifactError("the iOS SDK's archives do not form one SDK:\n  " + "\n  ".join(errors))
+
+
 def generator_options(target: str) -> list[str]:
     """Ninja where it is on PATH, except on Windows, which uses the Visual Studio generator."""
 
     if target.startswith("windows-"):
         return ["-A", {"x64": "x64", "arm64": "ARM64"}[target_architecture(target)]]
     if target.startswith("ios-"):
-        return ["-G", "Xcode"]
+        # The SDK ships unsigned (the consumer signs its app), and a build host has no development team.
+        return ["-G", "Xcode", "-DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO"]
     return ["-G", "Ninja"] if shutil.which("ninja") else []
 
 
@@ -1234,12 +1394,13 @@ def build(args: argparse.Namespace) -> dict[str, object]:
     sidecar_archive: Path | None = None
 
     try:
-        with tempfile.TemporaryDirectory(prefix="vellum-sdk-artifact-") as temporary_text:
-            temporary = Path(temporary_text)
+        with build_root(target) as temporary:
             build_dir = temporary / "build"
             install_tree = temporary / "install"
             payload = temporary / "payload"
             payload.mkdir()
+            builder_roots = windows_builder_roots(temporary, repo) if target.startswith("windows-") else []
+            check_builder_roots(builder_roots)
             # The artifact is built twice in the reproducibility gate. Remap the
             # per-build temporary root in source, macro, and DWARF paths so the
             # installed binaries do not retain a random TemporaryDirectory name.
@@ -1258,7 +1419,9 @@ def build(args: argparse.Namespace) -> dict[str, object]:
                     "-DCMAKE_OSX_SYSROOT=" + ("iphoneos" if target == "ios-device-arm64" else "iphonesimulator"),
                     "-DCMAKE_OSX_ARCHITECTURES=arm64",
                 ])
-            for name, value in deterministic_build_flags(target, temporary, canonical_root).items():
+            for name, value in deterministic_build_flags(
+                target, temporary, canonical_root, args.android_ndk if android_options else None,
+            ).items():
                 configure.append(f"-D{name}={value}")
             if profile:
                 configure.extend(profile.configure_options(skia_archive))
@@ -1285,10 +1448,26 @@ def build(args: argparse.Namespace) -> dict[str, object]:
                 remove_install_component(
                     build_dir, install_tree, RMLUI_UPSTREAM_COMPONENT, temporary / "upstream-install", cmake
                 )
-            for archive in static_archives(install_tree, target):
+            if target.startswith("windows-"):
+                # Before normalization, which stamps identities over the bytes.
+                rewrite_builder_roots(install_tree, builder_roots, signed_vendor_binaries(target))
+            symbols_tree = temporary / "symbols"
+            if android_options:
+                split_debug_info(install_tree, symbols_tree, static_archives(install_tree, target),
+                                 args.android_ndk, run)
+            for archive in (*static_archives(install_tree, target), *static_archives(symbols_tree, target)):
                 normalize_static_archive(archive)
-            if target.startswith(("linux-", "windows-")):
+            if target.startswith(("linux-", "windows-", "android-")):
                 normalize_native_binaries(install_tree, commit, target, signed_vendor_binaries(target))
+            if android_options:
+                # The same install path, commit and target give each debug
+                # file the build-id its library just received.
+                normalize_native_binaries(symbols_tree, commit, target, {})
+                check_android_libraries(install_tree, target)
+                check_no_builder_paths(install_tree, (args.android_ndk, temporary, repo))
+                sidecar_archive = write_symbols_archive(
+                    install_tree, symbols_tree, publication_dir / symbols_archive_name(
+                        f"vellum-sdk-{FRAMEWORK_VERSION}-{target}.tar.gz"), target)
             if profile and target.startswith("darwin-"):
                 # Keep the original debug-map paths resolvable for dsymutil,
                 # while assigning the deterministic UUID that the final
@@ -1307,6 +1486,8 @@ def build(args: argparse.Namespace) -> dict[str, object]:
                 normalize_darwin_binaries(install_tree, commit, target, profile)
                 if problems := provider_exports.release_problems(provider_binary):
                     raise ArtifactError("SDK is not fit for release: " + "; ".join(problems))
+            if profile and target.startswith("ios-"):
+                check_ios_archives(install_tree)
             if profile:
                 check_profile_install(install_tree, profile, target)
             metadata = copy_payload(
@@ -1326,6 +1507,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
                 raise ArtifactError(
                     f"--skia-archive payload did not derive the {profile.name} capabilities"
                 )
+            check_linux_cxx_floor(payload, target)
             if web_payload and not all(
                 metadata["capabilities"]["targets"]["web"]["commands"][name]
                 for name in WEB_COMMANDS

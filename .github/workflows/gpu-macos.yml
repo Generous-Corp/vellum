@@ -79,6 +79,45 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Whether this pull request may leave its Mac proof to the merge queue, which
+  # runs the full proof on the merged tree before main moves: that run is the
+  # gate that protects main. Nothing in the tree is read, only GitHub's event,
+  # the repository variable VELLUM_PR_MAC_SKIP (exactly `all`), main's rules
+  # and the labels. This job only ever says yes: when it fails, is skipped or
+  # cannot read something, the pull request keeps its Mac.
+  defer:
+    name: defer
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'main' && vars.VELLUM_PR_MAC_SKIP == 'all'
+    runs-on: ${{ fromJSON(vars.VELLUM_DECIDE_RUNS_ON_JSON || '["ubuntu-24.04"]') }}
+    permissions:
+      issues: read
+      pull-requests: read
+    timeout-minutes: 5
+    continue-on-error: true
+    outputs:
+      deferred: ${{ steps.ask.outputs.deferred }}
+    steps:
+      - name: Ask whether the merge queue will prove this pull request
+        id: ask
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ vars.VELLUM_PR_MAC_SKIP }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          # An Actions `==` ignores case; the documented value does not.
+          [ "$MODE" = all ] || exit 0
+          rules="$(gh api --paginate "repos/$GITHUB_REPOSITORY/rules/branches/main" --jq '.[].type')"
+          labels="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels" --jq '.[].name')"
+          if ! grep -qx merge_queue <<< "$rules"; then
+            echo "::warning::main has no merge queue, so this pull request runs its Mac proof"
+          elif grep -qx mac-proof <<< "$labels"; then
+            echo "::notice::the mac-proof label asks for the Mac proof"
+          else
+            echo "deferred=true" >> "$GITHUB_OUTPUT"
+          fi
+
   decide:
     name: decide
     # Off unless the repository variable VELLUM_GPU_PREDECIDE is exactly
@@ -119,6 +158,12 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
+          # Set only by gpu-macos-arm64 in a pull request that `defer` leaves to the queue.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "${VELLUM_PR_DEFERRED:-}" = true ]; then
+            echo "::notice::No Mac test ran here; the merge queue runs the full proof before this change lands"
+            echo "unaffected=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           # A queue entry is judged against main's tip. Its first parent, like the
           # base the merge_group event names, can be an unlanded entry's group.
           # Unless main's tip is strictly below this commit, the base stays empty
@@ -231,7 +276,7 @@ jobs:
 
   gpu-macos-arm64:
     name: gpu-macos-arm64
-    needs: decide
+    needs: [decide, defer]
     # The workflow's read scopes, plus the issue and pull-request reads the
     # flake judgement needs (scripts/flake_exoneration.py).
     permissions:
@@ -257,7 +302,9 @@ jobs:
     # exactly what it did before. The class counts only while the local selector
     # names the fleet: when that is cleared or set back to a hosted runner, no
     # merge group may wait for the Macs that were just found unhealthy.
-    runs-on: ${{ fromJSON((vars.VELLUM_GPU_PREDECIDE == 'on' && needs.decide.result == 'success' && (needs.decide.outputs.unaffected == 'true' || needs.decide.outputs.reused_run != '') && (vars.VELLUM_DECIDE_RUNS_ON_JSON || '["ubuntu-24.04"]')) || (github.event_name == 'merge_group' && contains(vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON, 'vellum-build-macos') && vars.VELLUM_LOCAL_MACOS_MERGE_GROUP_RUNS_ON_JSON) || vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
+    # A pull request that `defer` leaves to the queue only reports, like an
+    # uncovered change, and takes the same Linux runner.
+    runs-on: ${{ fromJSON((needs.defer.outputs.deferred == 'true' && (vars.VELLUM_DECIDE_RUNS_ON_JSON || '["ubuntu-24.04"]')) || (vars.VELLUM_GPU_PREDECIDE == 'on' && needs.decide.result == 'success' && (needs.decide.outputs.unaffected == 'true' || needs.decide.outputs.reused_run != '') && (vars.VELLUM_DECIDE_RUNS_ON_JSON || '["ubuntu-24.04"]')) || (github.event_name == 'merge_group' && contains(vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON, 'vellum-build-macos') && vars.VELLUM_LOCAL_MACOS_MERGE_GROUP_RUNS_ON_JSON) || vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
     # Bounds a hung job to 2.5 h instead of the 6 h default. The slowest green
     # proof in the last 300 successful runs took 92 min.
     timeout-minutes: 150
@@ -265,11 +312,15 @@ jobs:
     # release identity through these outputs.
     outputs:
       release_archive: ${{ steps.release-identity.outputs.archive }}
+      # A rerun of sterile-consumer alone keeps this job's outputs, so it reads
+      # the artifact of the attempt that built it, not of its own.
+      evidence_artifact: vellum-gpu-macos-arm64-evidence-attempt-${{ github.run_attempt }}
       # Set only in a merge-queue run that reports an identical-tree
       # pull-request proof instead of rebuilding it.
       reused_run: ${{ steps.reuse.outputs.run_id }}
       # Set only in a pull-request or queue run whose change the base's
-      # classifier proves cannot affect the proof.
+      # classifier proves cannot affect the proof, or in a pull-request run
+      # whose proof is left to the queue.
       unaffected: ${{ steps.classify.outputs.unaffected }}
       # Set only in a pull-request run that proves the cheap lane in place of
       # the full GPU proof, which the merge group then runs on the merged tree.
@@ -431,6 +482,10 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "archive=vellum-sdk-$version-darwin-arm64.tar.gz" >> "$GITHUB_OUTPUT"
 
+      - name: Leave this pull request's proof to the merge queue
+        if: needs.defer.outputs.deferred == 'true'
+        run: echo "VELLUM_PR_DEFERRED=true" >> "$GITHUB_ENV"
+
       # A change that touches only observatory evidence the proof never reads
       # (the coalesced evidence pull requests) needs no proof. The classifier
       # and its allowlist come from the merged tree's first parent, the base,
@@ -446,6 +501,12 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
+          # Set only by gpu-macos-arm64 in a pull request that `defer` leaves to the queue.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "${VELLUM_PR_DEFERRED:-}" = true ]; then
+            echo "::notice::No Mac test ran here; the merge queue runs the full proof before this change lands"
+            echo "unaffected=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           # A queue entry is judged against main's tip. Its first parent, like the
           # base the merge_group event names, can be an unlanded entry's group.
           # Unless main's tip is strictly below this commit, the base stays empty
@@ -633,7 +694,7 @@ jobs:
       # between can turn a build into a reuse on the usual Mac, or select a
       # newer proof of the same tree, and both are valid reports.
       - name: Agree with the early decision
-        if: needs.decide.result == 'success'
+        if: needs.decide.result == 'success' && needs.defer.outputs.deferred != 'true'
         shell: bash
         env:
           DECIDED_UNAFFECTED: ${{ needs.decide.outputs.unaffected }}
@@ -678,12 +739,19 @@ jobs:
       # own test from it. See scripts/timing_tests.py. The check reads only
       # the change and the manifests, so it runs in the cheap lane too and
       # every pull request meets it.
+      # A queue run compares with main's tip: the queue may land every entry of
+      # a group on the last entry's proof, so that proof covers all their changes.
       - name: Check changed tests that read a clock
-        if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == '' && github.event_name == 'pull_request'
+        if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == '' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
         timeout-minutes: 5
         run: |
           set -uo pipefail
           base="$GITHUB_SHA^1"
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            base="$(git merge-base refs/remotes/origin/main "$GITHUB_SHA")" || exit 1
+            # A re-run after the group landed.
+            if [ "$base" = "$(git rev-parse "$GITHUB_SHA^{commit}")" ]; then base="$GITHUB_SHA^1"; fi
+          fi
           git diff --name-only --diff-filter=d -z --no-renames "$base" "$GITHUB_SHA" > "$RUNNER_TEMP/timing-paths" || exit 1
           git show "$base:scripts/ctest_classes.json" > "$RUNNER_TEMP/base-timing-classes.json" 2>/dev/null ||
             : > "$RUNNER_TEMP/base-timing-classes.json"
@@ -1137,10 +1205,10 @@ jobs:
           git init "$emsdk"
           git -C "$emsdk" remote add origin https://github.com/emscripten-core/emsdk.git
           git -C "$emsdk" fetch --depth=1 origin \
-            7f06d88dc04b71a08d0c275df9cb68337e7128fd
+            1693ce7359fc9694f198694f902a2cc061239b86
           git -C "$emsdk" checkout --detach FETCH_HEAD
-          "$emsdk/emsdk" install 6.0.2
-          "$emsdk/emsdk" activate 6.0.2
+          "$emsdk/emsdk" install 7.0.0
+          "$emsdk/emsdk" activate 7.0.0
           printf 'VELLUM_EMSDK=%s\n' "$emsdk" >> "$GITHUB_ENV"
 
       - name: Install the pinned Chrome browser
@@ -1185,8 +1253,11 @@ jobs:
           set -euo pipefail
           export EMSDK_QUIET=1
           source "$VELLUM_EMSDK/emsdk_env.sh"
+          web_skia="$(python3 scripts/fetch_pinned_renderer.py --platform wasm32)"
           python3 scripts/build_web_payload.py \
             --source-commit "$GITHUB_SHA" \
+            --skia-archive "$web_skia" \
+            --build-dir "$RUNNER_TEMP/web-build" \
             --output "$RUNNER_TEMP/web-payload" \
             --json > "$RUNNER_TEMP/web-payload.json"
           python3 web/tests/run_text_semantics_browser.py \
@@ -1194,6 +1265,24 @@ jobs:
             --source-root "$GITHUB_WORKSPACE" \
             --fixture phase3 \
             > "$RUNNER_TEMP/phase3-browser-evidence.json"
+
+      - name: Test the browser View library
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          set -euo pipefail
+          export EMSDK_QUIET=1
+          source "$VELLUM_EMSDK/emsdk_env.sh"
+          cmake -S . -B "$RUNNER_TEMP/web-build" -DVELLUM_BUILD_TESTS=ON
+          cmake --build "$RUNNER_TEMP/web-build" --parallel "$VELLUM_BUILD_JOBS" --target vellum-web-view-tests
+          ctest --test-dir "$RUNNER_TEMP/web-build/web/host" --output-on-failure --no-tests=error \
+            | tee "$RUNNER_TEMP/web-view-tests.txt"
+          # ctest passes a skipped test, such as a page test without a browser.
+          if grep -F '***Skipped' "$RUNNER_TEMP/web-view-tests.txt"; then
+            echo "::error::a browser View library test was skipped"
+            exit 1
+          fi
 
       - name: Verify the exact release source contract
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
@@ -1283,13 +1372,22 @@ jobs:
             sidecar_present=true
           fi
           if [ "$single_build" != true ]; then
-            python3 scripts/compare_sdk_archives.py "$first/$archive" "$second/$archive"
+            comparison_failed=0
+            python3 scripts/compare_sdk_archives.py "$first/$archive" "$second/$archive" || comparison_failed=1
+            if [ "$sidecar_present" = true ]; then
+              test -f "$second/$sidecar"
+              if ! python3 -I scripts/compare_sdk_archives.py "$first/$sidecar" "$second/$sidecar" \
+                > "$RUNNER_TEMP/provider-dsym-difference.txt" 2>&1; then
+                cat "$RUNNER_TEMP/provider-dsym-difference.txt"
+                comparison_failed=1
+              fi
+            fi
+            test "$comparison_failed" = 0
             first_sdk_sum="$(awk -v name="$archive" '$2 == name {print}' "$first/SHA256SUMS")"
             second_sdk_sum="$(awk -v name="$archive" '$2 == name {print}' "$second/SHA256SUMS")"
             test -n "$first_sdk_sum"
             test "$first_sdk_sum" = "$second_sdk_sum"
             if [ "$sidecar_present" = true ]; then
-              test -f "$second/$sidecar"
               first_sidecar_sum="$(shasum -a 256 "$first/$sidecar" | awk '{print $1}')"
               second_sidecar_sum="$(shasum -a 256 "$second/$sidecar" | awk '{print $1}')"
               test "$first_sidecar_sum" = "$second_sidecar_sum"
@@ -1323,12 +1421,13 @@ jobs:
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && failure() && steps.sdk-reproducible.outcome == 'failure'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: vellum-sdk-reproducibility-mismatch
+          name: vellum-sdk-reproducibility-mismatch-attempt-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/sdk-first/*.tar.gz
             ${{ runner.temp }}/sdk-first/*-provider.dSYM.zip
             ${{ runner.temp }}/sdk-second/*.tar.gz
             ${{ runner.temp }}/sdk-second/*-provider.dSYM.zip
+            ${{ runner.temp }}/provider-dsym-difference.txt
           if-no-files-found: ignore
           retention-days: 7
 
@@ -1486,6 +1585,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-gpu-input-key-${{ steps.input-key.outputs.key }}
+          overwrite: true  # A retry replaces the earlier attempt's.
           path: ${{ runner.temp }}/gpu-input-key/key.json
           if-no-files-found: ignore
           retention-days: 14
@@ -1687,7 +1787,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: vellum-flake-input
+          name: vellum-flake-input-attempt-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/flake/meta.json
             ${{ runner.temp }}/flake/ctest/
@@ -1789,7 +1889,7 @@ jobs:
       # merge, and any failure, or running past the step's budget, fails the
       # proof.
       - name: Stress the changed timing tests
-        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && github.event_name == 'pull_request'
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && contains(fromJSON('["pull_request","merge_group"]'), github.event_name)
         # At most max_tests budgets of 600 s each, plus 5 minutes; checked
         # against both in scripts/test_timing_tests.py.
         timeout-minutes: 45
@@ -1804,7 +1904,10 @@ jobs:
             exit 0
           fi
           count="$(printf '%s\n' "$selection" | wc -l | tr -d ' ')"
-          if [ "$count" -gt "$max_tests" ]; then
+          if [ "$count" -gt "$max_tests" ] && [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            # Several entries together may pass the limit each one keeps: share its time.
+            TIMING_STRESS_BUDGET_SECONDS=$((max_tests * 600 / count))
+          elif [ "$count" -gt "$max_tests" ]; then
             echo "::error::$count timing tests changed; a pull request may change at most $max_tests, so its stress runs fit the step's time limit. Split the pull request."
             exit 1
           fi
@@ -1847,6 +1950,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-parity-proof-execution
+          overwrite: true  # A retry replaces the earlier attempt's.
           path: ${{ runner.temp }}/vellum-parity-proof-execution.json
           if-no-files-found: error
           retention-days: 14
@@ -2053,6 +2157,33 @@ jobs:
                     f"p99={p99:.3f}s max={values[-1]:.3f}s")
           PY
 
+      # Every other full build has V8 on. A pull request that leaves its Mac proof
+      # to the merge queue skips the cheap lane, the only lane that builds the
+      # tree on a Mac without V8, so the nightly run builds it, after
+      # every other proof step. A failure still keeps sterile-consumer from running.
+      - name: Build the tree without V8
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && github.event_name == 'schedule'
+        timeout-minutes: 30
+        run: |
+          cmake -S . -B build-no-v8 \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_C_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_CXX_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_OBJC_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_OBJCXX_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DVELLUM_BUILD_TESTS=ON \
+            -DVELLUM_REQUIRE_GPU=ON \
+            -DVELLUM_AUTHORING_TEST_BUNDLE="$VELLUM_AUTHORING_TEST_BUNDLE" \
+            -DVELLUM_PHASE3_TEST_BUNDLE="$VELLUM_PHASE3_TEST_BUNDLE" \
+            -DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE" \
+            -DVELLUM_ENABLE_MIRROR=ON \
+            -DVELLUM_MIRROR_DEPS_DIR="$VELLUM_MIRROR_DEPS_DIR" \
+            -DVELLUM_ENABLE_DRACO=ON \
+            -DVELLUM_VIEW_AUDIO_ARCHIVE="$VELLUM_VIEW_AUDIO_ARCHIVE" \
+            -DVELLUM_ENABLE_RMLUI=ON \
+            -DVELLUM_RMLUI_VELLUM_RENDERER=ON
+          cmake --build build-no-v8 --parallel "$VELLUM_BUILD_JOBS"
+
       # The receipt a later merge-queue run compares its own tree against.
       # Written only after every proof step above has passed.
       - name: Record the tree this pull-request proof covered
@@ -2089,6 +2220,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-gpu-proof-tree
+          overwrite: true  # A retry replaces the earlier attempt's.
           path: ${{ runner.temp }}/gpu-proof-tree/gpu-proof-tree.json
           if-no-files-found: error
           retention-days: 14
@@ -2229,6 +2361,8 @@ jobs:
           case "$GITHUB_EVENT_NAME" in pull_request|merge_group) ;; *)
             echo "::error::a $GITHUB_EVENT_NAME run may not skip the proof"; exit 1 ;;
           esac
+          # The queue proves a deferred pull request; the variable cannot skip a queue run.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "${VELLUM_PR_DEFERRED:-}" = true ]; then exit 0; fi
           # A queue entry is judged against main's tip. Its first parent, like the
           # base the merge_group event names, can be an unlanded entry's group.
           # Unless main's tip is strictly below this commit, the base stays empty
@@ -2309,6 +2443,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-gpu-classifier-skip
+          overwrite: true  # A retry replaces the earlier attempt's.
           path: ${{ runner.temp }}/gpu-classifier-skip/gpu-classifier-skip.json
           if-no-files-found: warn
           retention-days: 14
@@ -2365,7 +2500,7 @@ jobs:
         if: always() && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.destroyed-group.outcome != 'failure'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: vellum-gpu-macos-arm64-evidence
+          name: vellum-gpu-macos-arm64-evidence-attempt-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/vellum-gpu-proof.png
             ${{ runner.temp }}/vellum-gpu-proof.txt
@@ -2462,7 +2597,7 @@ jobs:
         timeout-minutes: 10
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
-          name: vellum-gpu-macos-arm64-evidence
+          name: vellum-gpu-macos-arm64-evidence-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/vellum-sterile-vm/input
 
       - name: Run the complete installed journey without a framework checkout
@@ -2554,6 +2689,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-sterile-consumer-in-proof-vm-evidence
+          overwrite: true  # A retry replaces the earlier attempt's.
           path: |
             ${{ runner.temp }}/vellum-sterile-vm/out/sdk-installed-validation.json
             ${{ runner.temp }}/vellum-sterile-vm/out/sdk-installed-validation.stdout.json
@@ -2691,7 +2827,14 @@ jobs:
           sidecar="${archive%.tar.gz}-provider.dSYM.zip"
           test -s "$input/$sidecar"
           test -s "$second/$sidecar"
-          python3 -I scripts/compare_sdk_archives.py "$input/$archive" "$second/$archive"
+          comparison_failed=0
+          python3 -I scripts/compare_sdk_archives.py "$input/$archive" "$second/$archive" || comparison_failed=1
+          if ! python3 -I scripts/compare_sdk_archives.py "$input/$sidecar" "$second/$sidecar" \
+            > "$RUNNER_TEMP/provider-dsym-difference.txt" 2>&1; then
+            cat "$RUNNER_TEMP/provider-dsym-difference.txt"
+            comparison_failed=1
+          fi
+          test "$comparison_failed" = 0
           cmp "$input/SHA256SUMS" "$second/SHA256SUMS"
           (cd scripts && shasum -a 256 -c INSTALLER_SHA256SUMS)
           cp scripts/install.sh scripts/install_core.py "$input/"
@@ -2719,11 +2862,46 @@ jobs:
             --step "Build matching universal application payload" --output "$RUNNER_TEMP/universal-leg.sh"
           bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/universal-leg.sh"
 
+      - name: Keep both Intel provider dSYMs when they differ
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: vellum-sdk-intel-dsym-mismatch-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/sdk-intel/*-provider.dSYM.zip
+            ${{ runner.temp }}/sdk-intel-second/*-provider.dSYM.zip
+            ${{ runner.temp }}/provider-dsym-difference.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Build Intel and universal companion archives
+        env:
+          CCACHE_DISABLE: "1"
+        run: |
+          set -euo pipefail
+          for target in darwin-x64 darwin-universal; do
+            output="$RUNNER_TEMP"
+            if [ "$target" = darwin-universal ]; then
+              output="$RUNNER_TEMP/universal-companions"
+            fi
+            python3 -I scripts/build_release_companions.py \
+              --target "$target" --source-commit "$GITHUB_SHA" \
+              --renderer-archive "$VELLUM_SKIA_ARCHIVE" --output-dir "$output" --jobs 2
+          done
+
       - name: Retain the Intel SDK and sterile controls
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: vellum-gpu-macos-intel-evidence
+          name: vellum-gpu-macos-intel-evidence-attempt-${{ github.run_attempt }}
           path: |
+            ${{ runner.temp }}/universal-companions/
+            ${{ runner.temp }}/vellum-gpu-runtime-*-darwin-x64.tar.gz
+            ${{ runner.temp }}/vellum-rmlui-sdk-*-darwin-x64.tar.gz
+            ${{ runner.temp }}/gpu-runtime-verification.json
+            ${{ runner.temp }}/rmlui-sdk-verification.json
+            ${{ runner.temp }}/vellum-gpu-runtime.sha256
+            ${{ runner.temp }}/vellum-rmlui-sdk.sha256
+            ${{ runner.temp }}/companion-builder-paths.json
             ${{ runner.temp }}/universal-leg/
             ${{ runner.temp }}/vellum-sdk-*-darwin-x64.tar.gz
             ${{ runner.temp }}/vellum-sdk-*-darwin-x64-provider.dSYM.zip
@@ -2780,7 +2958,7 @@ jobs:
 
       - name: Report a change the proof does not cover
         if: needs.gpu-macos-arm64.outputs.unaffected == 'true'
-        run: echo "::notice::gpu-macos-arm64 proved this change touches only observatory evidence"
+        run: echo "::notice::gpu-macos-arm64 ran no Mac proof; its notice says why (only observatory evidence changed, or the merge queue runs the full proof)"
 
       - name: Report the cheap pull-request lane
         if: needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap == 'true'
@@ -2869,7 +3047,7 @@ jobs:
         if: needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == '' && needs.gpu-macos-arm64.outputs.sterile_in_proof_vm != 'true'
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
-          name: vellum-gpu-macos-arm64-evidence
+          name: ${{ needs.gpu-macos-arm64.outputs.evidence_artifact }}
           path: ${{ runner.temp }}/vellum-input
 
       - name: Record exact Chrome browser provenance
@@ -2961,7 +3139,7 @@ jobs:
         if: always() && needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == '' && needs.gpu-macos-arm64.outputs.sterile_in_proof_vm != 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: vellum-sterile-consumer-evidence
+          name: vellum-sterile-consumer-evidence-attempt-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/sdk-installed-validation.json
             ${{ runner.temp }}/sdk-installed-validation.stdout.json
@@ -3019,6 +3197,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-sterile-journey-pair
+          overwrite: true  # A retry replaces the earlier attempt's.
           path: ${{ runner.temp }}/sterile-journey-pair.json
           if-no-files-found: error
           retention-days: 90

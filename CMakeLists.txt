@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(Vellum
-    VERSION 0.2.12
+    VERSION 0.2.15
     DESCRIPTION "Experimental audio-free native application kernel"
     LANGUAGES CXX)
 
@@ -17,6 +17,11 @@ endif()
 # that adds Vellum with add_subdirectory().
 include(cmake/VellumMsvcRuntime.cmake)
 
+# MSVC otherwise reads sources and writes string literals in the machine's code
+# page, where a character such as U+65E5 has no encoding and becomes '?'.
+# Every other compiler Vellum uses already takes both as UTF-8.
+add_compile_options("$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CXX_COMPILER_ID:MSVC>>:/utf-8>")
+
 # Executables and DLLs share one directory on Windows (no rpath there).
 include(cmake/VellumWindowsRuntimeLayout.cmake)
 
@@ -31,6 +36,8 @@ option(VELLUM_ENABLE_GPU "Build the pinned Skia Graphite + Dawn GPU backend when
 option(VELLUM_REQUIRE_GPU "Fail configure unless the requested Skia/Dawn GPU backend is available" OFF)
 option(VELLUM_ENABLE_AUTHORING "Build the native JavaScript/TypeScript application host" ON)
 option(VELLUM_ENABLE_WEB "Build the experimental browser/Wasm proof" OFF)
+option(VELLUM_ENABLE_WEB_VIEW
+    "Build the View tree for browsers (needs VELLUM_ENABLE_WEB and the locked wasm32 Skia archive)" OFF)
 option(VELLUM_ENABLE_MIRROR
     "Package the landed mirror's units (needs the locked Skia/Dawn archive)" OFF)
 option(VELLUM_ENABLE_V8
@@ -50,6 +57,8 @@ option(VELLUM_ENABLE_ADDRESS_SANITIZER
     "Instrument Vellum targets with AddressSanitizer" OFF)
 option(VELLUM_ENABLE_TRACING
     "Compile development-only native Perfetto tracing into the mirrored framework units (needs VELLUM_ENABLE_MIRROR; never ship enabled)" OFF)
+option(VELLUM_ENABLE_DEV_HOOKS
+    "Compile the environment switches for debugging the mirrored framework units (needs VELLUM_ENABLE_MIRROR; never ship enabled)" OFF)
 option(VELLUM_ENABLE_RMLUI
     "Build the optional RmlUi module (rmlui/; fetches its pinned RmlUi source)" OFF)
 set(VELLUM_PULP_CENSUS_LIBRARIES "" CACHE STRING
@@ -73,6 +82,12 @@ if(VELLUM_ENABLE_ADDRESS_SANITIZER)
     add_link_options(-fsanitize=address)
 endif()
 
+set(VELLUM_PACKAGE_LINUX_CXX_RUNTIME OFF)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    include(cmake/VellumElfUniqueSymbols.cmake)
+    include(cmake/VellumLinuxCxxRuntime.cmake)
+endif()
+
 # The minimum macOS every Vellum binary declares. It is 13.3, not the 13.0 the
 # locked Dawn archive's objects need, because the mirrored runtime formats
 # floating-point values with std::format, and libc++.dylib exports the
@@ -89,6 +104,20 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND VELLUM_ENABLE_GPU AND
    NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "${VELLUM_MACOS_DEPLOYMENT_TARGET}" CACHE STRING
         "Minimum macOS version for the locked Vellum GPU artifact" FORCE)
+endif()
+
+# The minimum iOS of an SDK: libc++ makes the floating-point std::to_chars and
+# std::format the runtime uses available from 16.3. Without a value here Xcode
+# compiles for the newest iOS its SDK knows.
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    set(VELLUM_IOS_DEPLOYMENT_TARGET "16.3")
+    if(NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+        set(CMAKE_OSX_DEPLOYMENT_TARGET "${VELLUM_IOS_DEPLOYMENT_TARGET}" CACHE STRING
+            "Minimum iOS version for the Vellum libraries" FORCE)
+    elseif(CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS VELLUM_IOS_DEPLOYMENT_TARGET)
+        message(FATAL_ERROR "Vellum: iOS ${VELLUM_IOS_DEPLOYMENT_TARGET} is the oldest supported version; "
+            "CMAKE_OSX_DEPLOYMENT_TARGET is ${CMAKE_OSX_DEPLOYMENT_TARGET}")
+    endif()
 endif()
 
 include(cmake/VellumThreeJsPayload.cmake)
@@ -160,6 +189,11 @@ if(VELLUM_ENABLE_WEB)
         message(FATAL_ERROR "VELLUM_ENABLE_WEB requires VELLUM_ENABLE_GRAPHICS")
     endif()
     add_subdirectory(web)
+    if(VELLUM_ENABLE_WEB_VIEW)
+        add_subdirectory(web/host)
+    endif()
+elseif(VELLUM_ENABLE_WEB_VIEW)
+    message(FATAL_ERROR "VELLUM_ENABLE_WEB_VIEW requires VELLUM_ENABLE_WEB")
 endif()
 
 # The architecture this configure builds for: the one selected explicitly, or
@@ -188,6 +222,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-gpu)
     endif()
 
     add_subdirectory(apps/gpu-native)
+endif()
+
+if(CMAKE_SYSTEM_NAME MATCHES "^(Darwin|Linux|Windows)$" AND TARGET vellum-gpu)
     add_subdirectory(apps/gpu-adapter-probe)
 endif()
 
@@ -220,6 +257,9 @@ if(VELLUM_BUILD_TESTS)
         add_test(NAME vellum.limits-drift
             COMMAND "${VELLUM_NODE_EXECUTABLE}" --test
                 "${CMAKE_CURRENT_SOURCE_DIR}/tools/limits/test/limits.test.mjs")
+        add_test(NAME vellum.web.vector-canvas-builder
+            COMMAND "${VELLUM_NODE_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/web/tests/vector_canvas_builder_test.mjs")
         add_test(NAME vellum.web.editor-gesture
             COMMAND "${VELLUM_NODE_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/web/tests/editor_gesture_test.mjs")
@@ -454,6 +494,11 @@ if(VELLUM_BUILD_TESTS)
                 "$<TARGET_FILE:vellum-gpu>"
                 "$<TARGET_FILE:vellum-skia-dawn-provider>"
                 ${_vellum_provider_map_args})
+        if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
+            add_test(NAME vellum.provider-std-exceptions
+                COMMAND "${CMAKE_COMMAND}" "-DMAP=${VELLUM_WINDOWS_PROVIDER_MAP}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/gpu-runtime/tests/check_windows_std_exceptions.cmake")
+        endif()
         if(APPLE)
             # Every in-tree consumer of the provider (apps, tools and tests)
             # finds each symbol it binds or coalesces exported by the built
@@ -468,6 +513,15 @@ if(VELLUM_BUILD_TESTS)
                     --provider "$<TARGET_FILE:vellum-skia-dawn-provider>"
                     ${_vellum_provider_map_args}
                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+            # A provider built for release carries no development hook. The SDK
+            # builder repeats this over the finished install tree.
+            if(VELLUM_ENABLE_MIRROR AND NOT VELLUM_ENABLE_DEV_HOOKS AND NOT VELLUM_ENABLE_TRACING)
+                add_test(NAME vellum.release-hooks-in-tree
+                    COMMAND "${Python3_EXECUTABLE}" -I
+                        "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_release_hooks.py"
+                        "$<TARGET_FILE:vellum-skia-dawn-provider>"
+                    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+            endif()
             # Every out-of-line function, constructor, destructor and data the
             # installed public headers declare, and the provider defines, is
             # exported, whether or not a known consumer calls it yet. Installs
@@ -531,6 +585,8 @@ if(VELLUM_BUILD_TESTS)
         add_executable(vellum-gpu-frame-readback-test
             graphics/tests/gpu_frame_readback_test.cpp)
         target_link_libraries(vellum-gpu-frame-readback-test PRIVATE Vellum::Gpu Vellum::DawnHeaders)
+        target_include_directories(vellum-gpu-frame-readback-test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/graphics/src)
         add_test(NAME vellum.gpu.frame_readback_has_pixels
             COMMAND vellum-gpu-frame-readback-test)
 
@@ -538,6 +594,21 @@ if(VELLUM_BUILD_TESTS)
             graphics/tests/text_shaping_concurrency_test.cpp)
         target_link_libraries(
             vellum-text-shaping-concurrency-test PRIVATE Vellum::Gpu)
+        if(TARGET vellum-authoring)
+            find_program(VELLUM_TEXT_ANCHOR_NODE NAMES node)
+            add_executable(vellum-text-anchor-render authoring/tests/text_anchor_render.cpp)
+            target_include_directories(vellum-text-anchor-render PRIVATE authoring/src)
+            target_link_libraries(vellum-text-anchor-render
+                PRIVATE Vellum::Authoring Vellum::Gpu Vellum::DawnHeaders)
+            if(VELLUM_TEXT_ANCHOR_NODE)
+                add_test(NAME vellum.gpu.imported-text-anchor
+                    COMMAND "${Python3_EXECUTABLE}"
+                            "${CMAKE_CURRENT_SOURCE_DIR}/authoring/tests/run_text_anchor_browser.py"
+                            $<TARGET_FILE:vellum-text-anchor-render> "${VELLUM_TEXT_ANCHOR_NODE}")
+                set_tests_properties(vellum.gpu.imported-text-anchor PROPERTIES
+                    SKIP_RETURN_CODE 77 LABELS gui)
+            endif()
+        endif()
         add_test(NAME vellum.gpu.text-shaping-concurrency
             COMMAND vellum-text-shaping-concurrency-test)
 
@@ -626,6 +697,7 @@ if(VELLUM_BUILD_TESTS)
                 "-DVELLUM_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
                 "-DVELLUM_BUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}"
                 "-DVELLUM_INSTALL_CONSUMER_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/apps/minimal-scene"
+                "-DVELLUM_INSTALL_CONSUMER_MEASURES_TEXT=$<TARGET_EXISTS:vellum-gpu>"
                 "-DVELLUM_INSTALL_LIBDIR=${CMAKE_INSTALL_LIBDIR}"
                 "-DTEST_CONFIG=$<CONFIG>"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/RunInstallConsumer.cmake")
@@ -752,6 +824,9 @@ if(VELLUM_BUILD_TESTS)
     # vellum.provider-exports-in-tree.
     add_test(NAME vellum.provider-exports
         COMMAND "${Python3_EXECUTABLE}" -I scripts/test_provider_exports.py
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME vellum.release-hooks
+        COMMAND "${Python3_EXECUTABLE}" -I scripts/test_check_release_hooks.py
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     add_test(NAME vellum.renderer-lock-drift
         COMMAND "${Python3_EXECUTABLE}" -I scripts/check_renderer_lock.py
@@ -912,6 +987,7 @@ if(VELLUM_BUILD_TESTS)
                 "-DVELLUM_BUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}"
                 "-DVELLUM_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
                 "-DVELLUM_INSTALL_LIBDIR=${CMAKE_INSTALL_LIBDIR}"
+                "-DVELLUM_LINUX_CXX_RUNTIME=${VELLUM_PACKAGE_LINUX_CXX_RUNTIME}"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/RunMirrorExportConsumer.cmake")
         set(_vellum_view_audio_archive_arg)
         if(DEFINED VELLUM_VIEW_AUDIO_ARCHIVE AND
@@ -925,6 +1001,11 @@ if(VELLUM_BUILD_TESTS)
             set(_vellum_gpu_runtime_prefix_arg
                 "-DVELLUM_GPU_RUNTIME_PREFIX=${VELLUM_GPU_RUNTIME_PREFIX}")
         endif()
+        # Linux and Windows have their own proof; this one reads Mach-O images.
+        set(_vellum_mirror_consumer_script RunMirrorConsumer.cmake)
+        if(CMAKE_SYSTEM_NAME MATCHES "^(Linux|Windows)$")
+            set(_vellum_mirror_consumer_script RunPortableMirrorConsumer.cmake)
+        endif()
         add_test(NAME vellum.mirror-install-consumer
             COMMAND "${CMAKE_COMMAND}"
                 "-DVELLUM_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
@@ -934,6 +1015,10 @@ if(VELLUM_BUILD_TESTS)
                 "-DVELLUM_INSTALL_LIBDIR=${CMAKE_INSTALL_LIBDIR}"
                 "-DPython3_EXECUTABLE=${Python3_EXECUTABLE}"
                 "-DVELLUM_TARGET_SYSTEM_NAME=${CMAKE_SYSTEM_NAME}"
+                "-DVELLUM_GENERATOR=${CMAKE_GENERATOR}"
+                "-DVELLUM_GENERATOR_PLATFORM=${CMAKE_GENERATOR_PLATFORM}"
+                "-DVELLUM_GENERATOR_INSTANCE=${CMAKE_GENERATOR_INSTANCE}"
+                "-DVELLUM_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
                 "-DVELLUM_PROVIDER_LINK_MAPS=${VELLUM_PROVIDER_LINK_MAPS}"
                 "-DVELLUM_ENABLE_V8=${VELLUM_MIRROR_HAS_V8}"
                 "-DVELLUM_V8_VERSION=${VELLUM_V8_VERSION}"
@@ -941,7 +1026,9 @@ if(VELLUM_BUILD_TESTS)
                 "-DVELLUM_PULP_CENSUS_LIBRARIES=${VELLUM_PULP_CENSUS_LIBRARIES}"
                 ${_vellum_gpu_runtime_prefix_arg}
                 ${_vellum_view_audio_archive_arg}
-                -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/mirror/RunMirrorConsumer.cmake")
+                "-DVELLUM_INSTALL_BINDIR=${CMAKE_INSTALL_BINDIR}"
+                "-DTEST_CONFIG=$<CONFIG>"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/mirror/${_vellum_mirror_consumer_script}")
         set_property(TEST vellum.mirror-install-consumer APPEND PROPERTY LABELS gui)
         # An installed consumer reaches Vellum's value model through the view
         # unit alone.
@@ -1091,6 +1178,11 @@ if(BUILD_TESTING)
     set_tests_properties(vellum-notices-manifest PROPERTIES LABELS "pr-fast")
 endif()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND VELLUM_BUILD_TESTS)
+    vellum_test_elf_unique_symbols()
+    vellum_test_linux_cxx_runtime()
+endif()
+
 # Every test carries one of the pr-fast, gpu or slow class labels.
 include(cmake/VellumTestClasses.cmake)
 vellum_apply_test_classes("${CMAKE_CURRENT_SOURCE_DIR}/scripts/ctest_classes.json")
@@ -1137,7 +1229,7 @@ configure_package_config_file(
     cmake/VellumConfig.cmake.in
     "${CMAKE_CURRENT_BINARY_DIR}/VellumConfig.cmake"
     INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/Vellum"
-    PATH_VARS CMAKE_INSTALL_DATADIR)
+    PATH_VARS CMAKE_INSTALL_DATADIR CMAKE_INSTALL_BINDIR CMAKE_INSTALL_LIBDIR)
 write_basic_package_version_file(
     "${CMAKE_CURRENT_BINARY_DIR}/VellumConfigVersion.cmake"
     VERSION "${PROJECT_VERSION}"

@@ -2,10 +2,10 @@
   "schema": "vellum.framework-platform-closure.v1",
   "platform": "ios-simulator-arm64",
   "pulp_repository": "Generous-Corp/pulp",
-  "pulp_sha": "5634b008db55543aa9a1e6812317198356ed88da",
+  "pulp_sha": "b104a6d518524813fc22565af31a4cbf8484cd9e",
   "tool": {
     "path": "tools/scripts/vellum_closure.py",
-    "pulp_blob": "01d37c09a1c3e90a030468abf3c3b5861f9a1819"
+    "pulp_blob": "024e8dd5a918807a55b4731e3a071d9d085bff61"
   },
   "configure": {
     "identity": {
@@ -16,7 +16,7 @@
       "system": "iOS",
       "text_shaping": true
     },
-    "options_sha256": "c0ab38f810d9d2995ed5c51b1bb744a543d59ec86556d546a922f709266ff1d1"
+    "options_sha256": "370f05ac006e041a9e9c9996a8e6b1df154bccabd7aba124a952946a6367fd3d"
   },
   "runner_image": {
     "name": "macos-15",
@@ -24,58 +24,58 @@
   },
   "renderer_asset": {
     "name": "skia-build-ios-simulator-arm64-x86_64-gpu-release.zip",
-    "sha256": "c112e1f0866891cd356c096c05b435f26e11381e4e81de81fb0cbf36dd2a4cb8"
+    "sha256": "9eaeac48f387c4751bb2920735b010eb6b3471d9854b11728bd401ac457b60c6"
   },
   "units": [
     {
       "name": "canvas",
       "closure_manifest": "provenance/framework/platforms/ios-simulator-arm64/canvas.json",
-      "closure_sha256": "ba432f44297a2fb8037399341c2308d05f155ebba6226f026351f58d02bfd4e1"
+      "closure_sha256": "de67ff0c0d11d1f4fd66d4296590b7a823090f2fb8823d358b3071768f64df61"
     },
     {
       "name": "dataplane",
       "closure_manifest": "provenance/framework/platforms/ios-simulator-arm64/dataplane.json",
-      "closure_sha256": "2fafb6e8444ae6ad91e58ab00a2de83cd717d63ff8458183cec010517cf71cc9"
+      "closure_sha256": "329932305e6a6aef8fa085f16a329bea53558b6596a6bf328cd083624a324267"
     },
     {
       "name": "design-import",
       "closure_manifest": "provenance/framework/platforms/ios-simulator-arm64/design-import.json",
-      "closure_sha256": "c00797f585e517c5e2695ee4813f0883ab524bf714f8230177254d52d8d7916a"
+      "closure_sha256": "0488b0b792b74e2cf1caf285bf69e989843e2c0df999c19849134dabcc772cfe"
     },
     {
       "name": "foundation",
       "closure_manifest": "provenance/framework/platforms/ios-simulator-arm64/foundation.json",
-      "closure_sha256": "2fed772f116b93ff4c02140dc45b03170804e67fed9fb0fc1e821bfb1bf9af3d"
+      "closure_sha256": "4eb5dd7809314ee4a6b2cd789ea9df790a7e02b80fe1c8670d61d1117c4487c9"
     },
     {
       "name": "gpu-device-api",
       "closure_manifest": "provenance/framework/platforms/ios-simulator-arm64/gpu-device-api.json",
-      "closure_sha256": "4a32032d9cfcb9c7e9130ee92a200771e55ccb56171ca88e5e25244ce7a482df"
+      "closure_sha256": "82026e21213ca9c49de592bff1b7bda536a039f841334f44c9b54c328bb9b1f9"
     },
     {
       "name": "render-2d",
       "closure_manifest": "provenance/framework/platforms/ios-simulator-arm64/render-2d.json",
-      "closure_sha256": "8eba434622701c834631b9981623fe1d499b4498bc802f1f4c9e7ef4354bc9ed"
+      "closure_sha256": "cc1a1c7c06883fc92676b787a7146f7c9ddd955cbe855fd6a04106fd86bfb433"
     },
     {
       "name": "state-core",
       "closure_manifest": "provenance/framework/platforms/ios-simulator-arm64/state-core.json",
-      "closure_sha256": "3a977ad324da51b6225f733965e173368758fb8a3361f85568bcd4ab7cb174a7"
+      "closure_sha256": "99fa2ffdfc8d2b90547dad3266fdca1462f82dd693a8efd6bfcded1319b3f269"
     },
     {
       "name": "view-core",
       "closure_manifest": "provenance/framework/platforms/ios-simulator-arm64/view-core.json",
-      "closure_sha256": "9a0bde5d24c5d3419eaab00231a6836fa9a985e7b774921bb4dbd0d5927d3510"
+      "closure_sha256": "c4f093a45005f5d3ca5a6699cd0799cdb3d14e25c6a81a4aed505c9e90175b88"
     },
     {
       "name": "view-script",
       "closure_manifest": "provenance/framework/platforms/ios-simulator-arm64/view-script.json",
-      "closure_sha256": "be337d0141bdce4ffe4452d7ec4517efce907aeadf2c85e6d8be9533531955a1"
+      "closure_sha256": "e882139c356e59a9e956eef03649e93e897a7746b000b17496bc28da9343d888"
     }
   ],
   "export": {
-    "run_url": "https://github.com/Generous-Corp/pulp/actions/runs/50193549529",
-    "artifact_sha256": "03d68964d13e1da3c0b4ba2815a5296bca414dad2959c5e5bbd4bde2d431d5cc",
-    "manifest_sha256": "3d619f58cea8bec399859f385324e8501c713a7bef52b76f77ecc81d215d4a2a"
+    "run_url": "https://github.com/Generous-Corp/pulp/actions/runs/51519631276",
+    "artifact_sha256": "9929cdd2ca0769a183468c3a8436d06e6fece76bed4ad86d46591d1da48b05aa",
+    "manifest_sha256": "57bd04718a9bdc16a2da1caafabb7bdff29c4d4b11d36b211b0064577257043b"
   }
 }

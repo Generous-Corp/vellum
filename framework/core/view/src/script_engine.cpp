@@ -6,6 +6,20 @@
 
 namespace vellum::view {
 
+namespace {
+
+// A native call from a script whose engine was closed does nothing.
+NativeFunction until_closed(std::shared_ptr<std::atomic<bool>> closed, NativeFunction fn) {
+    return [closed = std::move(closed), fn = std::move(fn)](const choc::value::Value* args,
+                                                            size_t num_args) -> choc::value::Value {
+        if (closed->load(std::memory_order_acquire))
+            return {};
+        return fn(args, num_args);
+    };
+}
+
+} // namespace
+
 ScriptEngine::ScriptEngine()
     : engine_(create_default_js_engine())
 {
@@ -21,7 +35,7 @@ ScriptEngine::~ScriptEngine() = default;
 ScriptEngine::ScriptEngine(ScriptEngine&& other) noexcept
     : registration_guard_(std::move(other.registration_guard_)),
       engine_(std::move(other.engine_)),
-      bridge_call_counter_(std::move(other.bridge_call_counter_)),
+      bridge_call_counter_(std::move(other.bridge_call_counter_)), closed_(other.closed_),
       choc_context_(other.choc_context_) {}
 
 ScriptEngine& ScriptEngine::operator=(ScriptEngine&& other) noexcept {
@@ -30,15 +44,20 @@ ScriptEngine& ScriptEngine::operator=(ScriptEngine&& other) noexcept {
         engine_ = std::move(other.engine_);
         choc_context_ = other.choc_context_;
         bridge_call_counter_ = std::move(other.bridge_call_counter_);
+        closed_ = other.closed_;
     }
     return *this;
 }
 
 choc::value::Value ScriptEngine::evaluate(const std::string& code) {
+    if (closed())
+        return {};
     return engine_->evaluate(code);
 }
 
 choc::value::Value ScriptEngine::evaluate_script(const std::string& code) {
+    if (closed())
+        return {};
     return engine_->evaluate_script(code);
 }
 
@@ -48,12 +67,16 @@ bool ScriptEngine::supports_bounded_json_evaluation() const {
 
 std::string ScriptEngine::evaluate_bounded_json(const std::string& code,
                                                 std::size_t max_bytes) {
+    if (closed())
+        return {};
     return engine_->evaluate_bounded_json(code, max_bytes);
 }
 
 void ScriptEngine::run_module(const std::string& code,
                               ModuleResolver resolver,
                               ModuleCompletionHandler completion) {
+    if (closed())
+        return;
     engine_->run_module(code, std::move(resolver), std::move(completion));
 }
 
@@ -64,7 +87,7 @@ void ScriptEngine::register_function(const std::string& name, NativeFunction fn)
             return handler(args, count);
         };
     }
-    engine_->register_function(name, std::move(fn));
+    engine_->register_function(name, until_closed(closed_, std::move(fn)));
 }
 
 void ScriptEngine::register_function(const std::string& name,
@@ -80,14 +103,18 @@ void ScriptEngine::register_function(const std::string& name,
 }
 
 void ScriptEngine::register_host_object(const std::string& name, HostObjectDescriptor descriptor) {
+    for (auto& method : descriptor.methods)
+        method.fn = until_closed(closed_, std::move(method.fn));
     engine_->register_host_object(name, std::move(descriptor));
 }
 
 void ScriptEngine::register_promise_function(const std::string& name, NativePromiseFunction fn) {
-    engine_->register_promise_function(name, std::move(fn));
+    engine_->register_promise_function(name, until_closed(closed_, std::move(fn)));
 }
 
 choc::value::Value ScriptEngine::invoke(std::string_view name) {
+    if (closed())
+        return {};
     return engine_->invoke(name);
 }
 
@@ -96,6 +123,8 @@ void ScriptEngine::set_log_callback(LogCallback callback) {
 }
 
 void ScriptEngine::pump_message_loop() {
+    if (closed())
+        return;
     engine_->pump_message_loop();
 }
 

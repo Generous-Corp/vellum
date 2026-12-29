@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.append(str(Path(__file__).resolve().parent))
 import rename_mirror_namespace as rename  # noqa: E402
@@ -415,6 +416,27 @@ class RenameTest(unittest.TestCase):
         self.assertEqual(sorted(f["match"] for f in c["native_refusals"]), ['<vellum/view/', 'vellum::view'])
         self.assertEqual([q["native"] for q in c["blob_quarantine"]], ["graphics/src/copied.cpp"])
 
+    def test_exempt_native_files_may_use_mirror_names_but_not_copy_files_or_classes(self) -> None:
+        native = {
+            "tools/provenance/verify_extraction.py":
+                'RENAMED_MIRROR_EXEMPT_PATHS = {"tools/policy.txt"}\nRENAMED_MIRROR_EXEMPT_PREFIXES = ("web/host/",)\n',
+            "tools/policy.txt": "vellum::view\n",
+            "web/host/src/host.cpp": "#include <vellum/view/view.hpp>\nvellum::view::View v;\n",
+        }
+        build_native(self.tmp, native)
+        code, report = run(str(self.root))
+        self.assertEqual(code, 0, report.get("errors"))
+        self.assertEqual(report["collisions"]["blob_quarantine"], [])
+        build_native(self.tmp, {**native, "web/host/src/copied.cpp": FIXTURE["core/runtime/src/log.cpp"]})
+        code, report = run(str(self.root))
+        self.assertEqual(code, 1)
+        self.assertEqual([q["native"] for q in report["collisions"]["blob_quarantine"]], ["web/host/src/copied.cpp"])
+        self.assertEqual(report["collisions"]["objc_class_collisions"], [])
+        build_native(self.tmp, {**native, "web/host/src/view.mm": "@interface VellumMirrorView : NSView\n@end\n"})
+        code, report = run(str(self.root))
+        self.assertEqual(code, 1)
+        self.assertEqual([c["native"] for c in report["collisions"]["objc_class_collisions"]], ["web/host/src/view.mm"])
+
     def test_objc_class_collision_with_native_fails(self) -> None:
         build_native(self.tmp, {"graphics/src/view.mm": "@interface VellumMirrorView : NSView\n@end\n"})
         code, report = run(str(self.root))
@@ -665,6 +687,104 @@ class RenameTest(unittest.TestCase):
         side_records = [dict(r, pulp_commit=side,
                              pulp_git_blob_sha=g("rev-parse", f"{side}:{r['pulp_path']}")) for r in records]
         self.assertTrue(any("not an ancestor" in e for e in raw_from_records(pulp, side_records, side, "main")[1]))
+
+    def test_batched_reads_change_no_answer(self) -> None:
+        """Each wrong record is reported alike with the batch readers and with one git command per record."""
+        import subprocess
+        import verify_mirror_rename_identity as identity
+        raw, receipt = self.renamed_with_raw()
+        pulp, head, good = self.pulp_repo_from(raw)
+        path = good[0]["pulp_path"]
+        records = [*good, dict(good[1], pulp_git_blob_sha="0" * 40), dict(good[2], pulp_path=path + "x"),
+                   dict(good[3], pulp_commit="1" * 40), dict(good[4], pulp_path="core/runtime"), good[5]]
+        plain = lambda answer: ({k: (b.sha, b.mode, b.read_bytes()) for k, b in answer[0].items()}, answer[1])
+        for case, commit in (("on main", head), ("no such commit", "2" * 40)):
+            asked = [dict(r, pulp_commit=commit) if r["pulp_commit"] == head else r for r in records]
+            with self.subTest(case):
+                batched = plain(identity.raw_from_records(pulp, asked, commit, "main"))
+                with mock.patch.object(identity, "tree_entries", return_value={}):
+                    single = plain(identity.raw_from_records(pulp, asked, commit, "main"))
+                self.assertEqual(batched, single)
+                self.assertEqual(len(batched[1]), 6 if commit == head else len(asked) + 1)
+        files = identity.git_tree(pulp, head)
+        identity.read_ahead(files)
+        with mock.patch.object(identity.subprocess, "run", side_effect=AssertionError("read again")):
+            self.assertEqual({p: b.read_bytes() for p, b in files.items()}, {p: (raw / p).read_bytes() for p in files})
+        # A few git processes in all, not one per record.
+        with mock.patch.object(identity.subprocess, "run", side_effect=subprocess.run) as run:
+            rebuilt, _ = identity.raw_from_records(pulp, good, head, "main")
+            self.assertEqual(run.call_count, 2)
+            self.assertEqual(identity.verify(rebuilt, self.root, receipt), [])
+            self.assertEqual(run.call_count, 3)
+        half = subprocess.CompletedProcess([], 128, b"100644 blob " + b"0" * 40 + b"\tcore/a.cpp\0", b"")
+        with mock.patch.object(identity.subprocess, "run", return_value=half):
+            self.assertEqual(identity.tree_entries(pulp, head), {})
+
+    def test_a_file_and_a_directory_of_one_name_are_refused(self) -> None:
+        import subprocess
+        import verify_mirror_rename_identity as identity
+        raw, _ = self.renamed_with_raw()
+        pulp, _, _ = self.pulp_repo_from(raw)
+        git = lambda *a, data=None: subprocess.run(["git", "-C", str(pulp), *a], check=True, capture_output=True,
+                                                   input=data).stdout.decode().strip()
+        blob = git("hash-object", "-w", "--stdin", data=b"int a;\n")
+        inner = git("mktree", data=f"100644 blob {blob}\tx.cpp\n".encode())
+        damaged = git("hash-object", "-w", "-t", "tree", "--literally", "--stdin",
+                      data=b"100644 a\0" + bytes.fromhex(blob) + b"40000 a\0" + bytes.fromhex(inner))
+        commit = git("-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", "-m", "damaged", damaged)
+        git("branch", "damaged", commit)
+        record = {"pulp_commit": commit, "pulp_path": "a", "pulp_git_blob_sha": blob}
+        files, errors = identity.raw_from_records(pulp, [record], commit, "damaged")
+        self.assertEqual((files, errors), ({}, [f"{commit}:a resolves to 2 entries, not one blob"]))
+
+    def test_a_missing_or_damaged_object_is_left_to_the_single_read(self) -> None:
+        import subprocess
+        import zlib
+        import verify_mirror_rename_identity as identity
+        raw, receipt = self.renamed_with_raw()
+        pulp, head, records = self.pulp_repo_from(raw)
+        shas = [r["pulp_git_blob_sha"] for r in records]
+        everything = identity.read_blobs(pulp, shas)
+        self.assertEqual(set(everything), set(shas))
+        self.assertEqual(identity.read_blobs(pulp, [head, "0" * 40, "HEAD", shas[0]]), {shas[0]: everything[shas[0]]})
+        victim = sorted(set(shas))[1]
+        loose = pulp / ".git/objects" / victim[:2] / victim[2:]
+        whole = loose.read_bytes()
+        loose.chmod(0o644)
+        for case, content in (("gone", None), ("cut short", whole[:len(whole) // 2]), ("not an object", b"x"),
+                              ("other bytes", zlib.compress(b"blob 5\0other"))):
+            with self.subTest(case):
+                loose.unlink() if content is None else loose.write_bytes(content)
+                answer = identity.read_blobs(pulp, shas)
+                self.assertNotIn(victim, answer)
+                self.assertTrue(all(everything[sha] == data for sha, data in answer.items()))
+                rebuilt, _ = identity.raw_from_records(pulp, records, head, "main")
+                if case == "other bytes":
+                    self.assertTrue(identity.verify(rebuilt, self.root, receipt))
+                else:
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        identity.verify(rebuilt, self.root, receipt)
+
+    def test_an_answer_that_does_not_fit_its_request_ends_the_batch(self) -> None:
+        import subprocess
+        import verify_mirror_rename_identity as identity
+        data = {hashlib.sha1(b"blob 1\0" + x).hexdigest(): x for x in (b"a", b"b", b"c")}
+        one, two, three = sorted(data)
+        answer = lambda sha, kind=b"blob": sha.encode() + b" " + kind + b" 1\n" + data[sha] + b"\n"
+        cases = {
+            "in order": (answer(one) + answer(two) + answer(three), {one, two, three}),
+            "one missing": (one.encode() + b" missing\n" + answer(two) + answer(three), {two, three}),
+            "one left out": (answer(one) + answer(three), {one}),
+            "ended early": (answer(one) + answer(two)[:-2], {one}),
+            "wrong type": (answer(one, b"commit") + answer(two) + answer(three), {two, three}),
+            "no size": (answer(one) + two.encode() + b" blob x\nb\n" + answer(three), {one}),
+            "wrong bytes": (answer(one)[:-2] + b"z\n" + answer(two) + answer(three), {two, three}),
+            "silent": (b"", set()),
+        }
+        for case, (stdout, want) in cases.items():
+            with self.subTest(case), mock.patch.object(
+                    identity, "cat_file", return_value=subprocess.CompletedProcess([], 0, stdout, b"")):
+                self.assertEqual(identity.read_blobs(Path("."), data), {sha: data[sha] for sha in want})
 
     def test_records_mode_from_the_command_line(self) -> None:
         import subprocess
