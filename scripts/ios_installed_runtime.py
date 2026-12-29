@@ -67,27 +67,44 @@ def unfinished(output: str, status: int) -> str | None:
     return None
 
 
+# How each test must fail in the run with the broken app. The first draws a cyan corner. The
+# others keep their GPU, so the white card stays where the mark of the first new GPU belongs.
+_LIGHT = r"2(?:4[7-9]|5[0-5])"
+BROKEN_APP_FAILURES = {
+    "testWindowDrawsAndAnimates": rf"window-portrait: corner 0 of \d+x\d+ is [0-8],{_LIGHT},{_LIGHT}\b",
+    "testWindowReplacesALostGpu": rf"lost-replaced-1 is {_LIGHT},{_LIGHT},{_LIGHT}\b",
+    "testEditorReplacesALostGpu": rf"lost-editor-replaced-1 is {_LIGHT},{_LIGHT},{_LIGHT}\b",
+}
+
+
 def accepted_broken_app(output: str, status: int) -> str | None:
-    """Why the run with a wrong corner colour is not the expected failure, or None. A runner that
-    never started or crashed, or a test that failed for another reason, does not show that the check works.
+    """Why the run with the broken app is not the expected failure, or None. A runner that
+    never started or crashed, or a test that failed for another reason, does not show that the checks work.
     The runner ends with status 0 when a test fails and the suite finishes."""
     if status:
-        return f"with a wrong corner colour the test runner ended with status {status}"
+        return f"with the broken app the test runner ended with status {status}"
     results = re.findall(r"Test Case '-\[RuntimeTests (\w+)\]' (passed|failed|skipped)", output)
-    if results != [("testWindowDrawsAndAnimates", "failed")]:
-        return f"with a wrong corner colour the tests reported {results}, not one failure"
-    corner = re.search(r"window-portrait: corner 0 of \d+x\d+ is (\d+),(\d+),(\d+)", output)
-    if not corner or not (int(corner[1]) <= 8 and int(corner[2]) >= 247 and int(corner[3]) >= 247):
-        return "with a wrong corner colour the test failed for another reason"
-    if not re.search(r"^Test Suite 'All tests' failed at .*\s+Executed 1 test, with 1 failure \(0 unexpected\)",
+    if sorted(results) != sorted((name, "failed") for name in BROKEN_APP_FAILURES):
+        return f"with the broken app the tests reported {results}, not one failure each"
+    for name, reason in BROKEN_APP_FAILURES.items():
+        if not re.search(rf"error: -\[RuntimeTests {name}\] : .*{reason}", output):
+            return f"with the broken app {name} failed for another reason"
+    count = len(BROKEN_APP_FAILURES)
+    if not re.search(rf"^Test Suite 'All tests' failed at .*\s+Executed {count} tests, with {count} failures \(0 unexpected\)",
                      output, re.MULTILINE):
-        return "with a wrong corner colour the test suite did not finish"
+        return "with the broken app the test suite did not finish"
     return None
 
 
+# What XCTest prints only once a test runs: its start, steps, assertions and result, and the
+# suite's result. A log can be cut off anywhere, so each of them counts.
+TEST_RAN = re.compile(r"Test Case '|-\[RuntimeTests\b|\bui_tests\.m:\d+|Start Test at |"
+                      r"Test Suite '[^'\n]*' (?:passed|failed)|Executed \d+ tests?\b")
+
+
 def start_failure(output: str) -> str | None:
-    """Why XCTest began no test at all, or None once one began."""
-    if re.search(r"Test Case '-\[RuntimeTests \w+\]' started", output):
+    """Why XCTest began no test at all, or None when anything shows that one began."""
+    if TEST_RAN.search(output):
         return None
     reason = re.search(r"Failed to initialize for UI testing: .*?(?= UserInfo=|$)", output, re.MULTILINE)
     return reason.group(0) if reason else "it ended without a reason"
@@ -182,7 +199,7 @@ def main() -> None:
         if problem := accepted_broken_app(broken, broken_status):
             missing.append(problem)
         else:
-            print(f"{model}: testWindowDrawsAndAnimates failed as it must when the app draws a wrong corner")
+            print(f"{model}: {', '.join(BROKEN_APP_FAILURES)} failed as they must with the broken app")
         if missing:
             failures[model] = missing
     errors = [f"error: {model}: the simulator's test runner did not start, so no test ran: {reason}"

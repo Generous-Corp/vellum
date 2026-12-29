@@ -646,6 +646,41 @@ class GpuMirrorReleaseReceipt(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "SDK mirror inertness proof fields differ"):
                         check_mirror(receipt["mirror"], target)
 
+    def test_an_ios_archive_in_any_directory_needs_its_inspection_in_the_receipt(self):
+        matrix = runpy.run_path(str(MATRIX))
+        stems = {"provider": "lib/provider.a", "canvas": "mirror/lib/canvas.a"}
+        inspected = {"provider.a": 1, "canvas.a": 1, "vellum-mirror-consumer": 1}
+
+        def check(images: dict, *extra: str, platform: str = "ios-device-arm64") -> None:
+            export = json.dumps({"units": [], "export_id": "x", "pulp_sha": "p", "mirror_sha": "m"}).encode()
+            files = {"sdk/mirror/share/provenance/export.json": export, "sdk/share/vellum/runtime-images.json": b"{}",
+                     **{f"sdk/{name}": b"" for name in (*stems.values(), *extra)}}
+            with tempfile.TemporaryDirectory() as temporary:
+                archive = Path(temporary) / "sdk.tar"
+                with tarfile.open(archive, "w") as stream:
+                    for name, data in files.items():
+                        entry = tarfile.TarInfo(name)
+                        entry.size = len(data)
+                        stream.addfile(entry, io.BytesIO(data))
+                (Path(temporary) / "export.json").write_bytes(export)
+                proof = {"packaged_units": [], "export_id": "x", "pulp_sha": "p", "mirror_sha": "m",
+                         "evidence": {"images": images}}
+                with tarfile.open(archive) as stream, mock.patch.dict(
+                        matrix["check_mirror_install"].__globals__, runtime_images=lambda *_: stems):
+                    matrix["check_mirror_install"]({"inertness": proof, "debt_probe_includes": []}, stream,
+                                                   Path(temporary) / "export.json", platform)
+
+        check(inspected)
+        for nested in ("lib/extra/feature.a", "mirror/lib/extra/feature.a", "share/vellum/feature.a", "lib/feature.dylib"):
+            with self.subTest(nested=nested):
+                with self.assertRaisesRegex(ValueError, "inspection images differ"):
+                    check(inspected, nested)
+                check({**inspected, Path(nested).name: 1}, nested)
+        with self.assertRaisesRegex(ValueError, "duplicate image basenames"):
+            check(inspected, "lib/extra/canvas.a")
+        # Elsewhere only mirror/lib is inspected, as before.
+        check(inspected, "lib/extra/feature.a", platform="darwin-arm64")
+
     def test_a_linked_receipt_and_a_run_receipt_are_never_interchangeable(self):
         matrix = runpy.run_path(str(MATRIX))
         with tempfile.TemporaryDirectory() as temporary:

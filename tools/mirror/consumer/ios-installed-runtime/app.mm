@@ -11,11 +11,13 @@
 //   still         the same without a frame loop; the slider changes colour in the background
 //   editor        the same page in the plug-in editor host, as an AUv3 shows it
 //   still-editor  that editor without a frame loop, told that its extension became active
-//   lost, lost-editor  the window or editor, which loses its GPU at every tap on the button
+//   lost, lost-editor  the window or editor, which loses its GPU at every tap on the button and
+//                 gets a mark in another colour for each new one
 //   losing, losing-editor  the same, but every GPU is lost after a few frames
 //   scene         a graphics scene on SkiaDawnSurface, without the window host
 //   uikit         plain UIViews, to show that the test reads a screenshot correctly
 // A second argument, "cpu", draws a window or editor without the GPU.
+// APP_KEEPS_GPU in the environment disconnects the taps from the GPU, which the test must notice.
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
 #include <sys/mman.h>
@@ -190,13 +192,46 @@ struct Page {
     }
 };
 
-// As when iOS takes the GPU away.
-template <class Host> void lose_gpu(Host& host) {
+// As when iOS takes the GPU away. Returns whether there was one to lose.
+template <class Host> bool lose_gpu(Host& host) {
     auto* gpu = host.gpu_surface();
     std::fprintf(stderr, "%.2f %s\n", CACurrentMediaTime(), gpu ? "lose the GPU" : "no GPU to lose");
     if (gpu)
         static_cast<wgpu::Device*>(gpu->dawn_device_handle())
             ->ForceLoss(wgpu::DeviceLostReason::Unknown, "a test lost it");
+    return gpu != nullptr;
+}
+
+// A UIKit view `y` points under the centre of the window.
+void add_mark(UIWindow* window, CGFloat y, UIColor* fill) {
+    UIView* mark = [[[UIView alloc] initWithFrame:CGRectMake(0, 0, 60, 20)] autorelease];
+    mark.center = CGPointMake(window.bounds.size.width / 2, window.bounds.size.height / 2 + y);
+    mark.backgroundColor = fill;
+    [window addSubview:mark];
+}
+
+UIWindow* first_window() {
+    return ((UIWindowScene*)UIApplication.sharedApplication.connectedScenes.anyObject).windows.firstObject;
+}
+
+// Loses the GPU at each press. UIKit marks the card once the host has another device than the
+// lost one: cyan for the first loss, orange for the second, magenta for the third.
+template <class Host> void lose_gpu_at_each_press(Page& page, Host& host) {
+    auto losses = std::make_shared<int>(0);
+    if (!std::getenv("APP_KEEPS_GPU"))
+        page.on_press = [&host, losses] { *losses += lose_gpu(host); };
+    // Holding the last device keeps its address from being used for the next one.
+    page.on_tick = [&host, losses, device = wgpu::Device(), replaced = 0]() mutable {
+        auto* gpu = host.gpu_surface();
+        if (!gpu) return;
+        const wgpu::Device now = *static_cast<wgpu::Device*>(gpu->dawn_device_handle());
+        if (device && now.Get() != device.Get() && ++replaced == *losses) {
+            std::fprintf(stderr, "%.2f new GPU after loss %d\n", CACurrentMediaTime(), replaced);
+            UIColor* colours[] = {UIColor.cyanColor, UIColor.orangeColor, UIColor.magentaColor};
+            add_mark(first_window(), 115, colours[(replaced - 1) % 3]);
+        }
+        device = now;
+    };
 }
 
 // Loses every GPU after five ticks, too soon for the host to trust it, until the host stops
@@ -211,12 +246,7 @@ template <class Host> void keep_losing_gpu(Page& page, Host& host) {
         } else if (++without == 40) {
             recolour(*page.button, 0xFF00FF);
         } else if (without == 60) {
-            UIWindowScene* scene = (UIWindowScene*)UIApplication.sharedApplication.connectedScenes.anyObject;
-            UIWindow* window = scene.windows.firstObject;
-            UIView* mark = [[[UIView alloc] initWithFrame:CGRectMake(0, 0, 60, 20)] autorelease];
-            mark.center = CGPointMake(window.bounds.size.width / 2, window.bounds.size.height / 2 + 95);
-            mark.backgroundColor = UIColor.cyanColor;
-            [window addSubview:mark];
+            add_mark(first_window(), 95, UIColor.cyanColor);
         }
     };
 }
@@ -307,8 +337,7 @@ struct GuardedPage {
             }];
         else
             _host->set_idle_callback([page] { page->tick(); });
-        if ([argument(1) isEqualToString:@"lost-editor"])
-            _page->on_press = [host = _host.get()] { lose_gpu(*host); };
+        if ([argument(1) isEqualToString:@"lost-editor"]) lose_gpu_at_each_press(*_page, *_host);
         if ([argument(1) isEqualToString:@"losing-editor"]) keep_losing_gpu(*_page, *_host);
         _host->attach_to_parent(self);
     } else {
@@ -379,7 +408,7 @@ struct GuardedPage {
     if ([mode isEqualToString:@"viewport"]) _host->set_design_viewport(kDesign, kDesign);
     auto* page = _page.get();
     if (![mode isEqualToString:@"still"]) _host->set_idle_callback([page] { page->tick(); });
-    if ([mode isEqualToString:@"lost"]) _page->on_press = [host = _host.get()] { lose_gpu(*host); };
+    if ([mode isEqualToString:@"lost"]) lose_gpu_at_each_press(*_page, *_host);
     if ([mode isEqualToString:@"losing"]) keep_losing_gpu(*_page, *_host);
     _host->run_event_loop();
     if ([mode isEqualToString:@"close"]) {

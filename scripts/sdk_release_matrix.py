@@ -1074,15 +1074,14 @@ def check_mirror_install(mirror: dict, archive: tarfile.TarFile, export_path: Pa
             manifest = stream.read()
         json.loads(manifest, object_pairs_hook=reject_duplicates)
     images = {PurePosixPath("sdk") / name for name in runtime_images(manifest, platform).values()}
-    libraries = {path for path in installed_paths if path.parent == mirror / "lib"
-                 and any(path.match(pattern) for pattern in LIBRARY_GLOBS)}
+    # verify_mirror_inertness.py inspects an iOS SDK's libraries at any depth.
+    libraries = {path for path in installed_paths if any(path.match(pattern) for pattern in LIBRARY_GLOBS)
+                 and (path.parent == mirror / "lib"
+                      or platform in IOS_PLATFORMS and path.is_relative_to("sdk"))}
     windows = platform.startswith("windows-")
     if windows:
         libraries.update(path for path in installed_paths if path.parent == mirror / "bin"
                          and path.suffix.lower() == ".dll")
-    if platform in IOS_PLATFORMS:
-        libraries.update(path for path in installed_paths if path.parent == PurePosixPath("sdk/lib")
-                         and path.suffix == ".a")
     image_paths = libraries | images
     consumer = "vellum-mirror-consumer.exe" if windows else "vellum-mirror-consumer"
     expected_images = {path.name for path in image_paths} | {consumer}

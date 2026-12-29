@@ -10,7 +10,7 @@ static const Pixel kBlack = {0, 0, 0}, kOrange = {255, 128, 0};
 static const int kTolerance = 8;
 
 // Page coordinates from the centre of the window: x and y of each item on the card.
-static const CGPoint kButton = {0, 5}, kSlider = {0, 55}, kStrip = {0, 95};
+static const CGPoint kButton = {0, 5}, kSlider = {0, 55}, kStrip = {0, 95}, kGpuMark = {0, 115};
 static const CGPoint kEmoji = {-55, -65}, kUnassigned = {55, -65};
 
 @interface Shot : NSObject
@@ -33,13 +33,15 @@ static const CGPoint kEmoji = {-55, -65}, kUnassigned = {55, -65};
 
 @implementation RuntimeTests
 
-// Set by scripts/ios_installed_runtime.py for a second run, in which this one test must fail.
+// Set by scripts/ios_installed_runtime.py for a second run, in which the app draws a wrong corner
+// or keeps its GPU, and each of these tests must fail.
 static BOOL appIsBroken(void) { return NSProcessInfo.processInfo.environment[@"RUNTIME_BREAK_APP"] != nil; }
 
 + (XCTestSuite *)defaultTestSuite {
     if (!appIsBroken()) return [super defaultTestSuite];
     XCTestSuite *suite = [XCTestSuite testSuiteWithName:@"RuntimeTests"];
-    [suite addTest:[self testCaseWithSelector:@selector(testWindowDrawsAndAnimates)]];
+    for (NSString *name in @[ @"testWindowDrawsAndAnimates", @"testWindowReplacesALostGpu", @"testEditorReplacesALostGpu" ])
+        [suite addTest:[self testCaseWithSelector:NSSelectorFromString(name)]];
     return suite;
 }
 
@@ -50,8 +52,11 @@ static BOOL appIsBroken(void) { return NSProcessInfo.processInfo.environment[@"R
 
 - (void)launch:(NSString *)mode failedGpuStarts:(NSString *)count {
     self.app = [[XCUIApplication alloc] initWithBundleIdentifier:@"org.vellum.installed-ios-runtime"];
-    self.app.launchArguments = [(appIsBroken() ? @"wrong-colour" : mode) componentsSeparatedByString:@" "];
-    self.app.launchEnvironment = @{@"VELLUM_TEST_GPU_STARTS_FAIL" : count};
+    const BOOL wrongColour = appIsBroken() && [mode isEqualToString:@"window"];
+    self.app.launchArguments = [(wrongColour ? @"wrong-colour" : mode) componentsSeparatedByString:@" "];
+    NSMutableDictionary *environment = [@{@"VELLUM_TEST_GPU_STARTS_FAIL" : count} mutableCopy];
+    if (appIsBroken()) environment[@"APP_KEEPS_GPU"] = @"1";
+    self.app.launchEnvironment = environment;
     [self.app launch];
 }
 
@@ -271,6 +276,7 @@ static CGRect whole(Shot *shot) { return CGRectMake(0, 0, shot.width, shot.heigh
 }
 
 // A tap on the button loses the GPU and changes the button's colour, which only a new GPU can show.
+// The app marks each new GPU, because a tap that lost nothing would change the colour as well.
 - (void)testWindowReplacesALostGpu { [self checkLostGpu:@"lost" always:@"losing"]; }
 - (void)testEditorReplacesALostGpu { [self checkLostGpu:@"lost-editor" always:@"losing-editor"]; }
 - (void)checkLostGpu:(NSString *)mode always:(NSString *)losing {
@@ -278,6 +284,8 @@ static CGRect whole(Shot *shot) { return CGRectMake(0, 0, shot.width, shot.heigh
     [self waitFor:kGrey at:kButton zoom:1 name:[mode stringByAppendingString:@"-before"]];
     for (int loss = 1; loss <= 3; ++loss) {
         [[self coordinate:kButton zoom:1] tap];
+        [self waitFor:loss == 1 ? kCyan : loss == 2 ? kOrange : kMagenta at:kGpuMark zoom:1
+                 name:[NSString stringWithFormat:@"%@-replaced-%d", mode, loss]];
         [self waitFor:loss % 2 ? kMagenta : kGrey at:kButton zoom:1 name:[NSString stringWithFormat:@"%@-%d", mode, loss]];
     }
     [self waitForCorners:[mode stringByAppendingString:@"-corners"]];

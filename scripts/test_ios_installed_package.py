@@ -1,6 +1,7 @@
 """Exercise the installed CMake package's iOS SDK family guard without a compiler."""
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -42,31 +43,48 @@ class RuntimeRunnerTests(unittest.TestCase):
             with self.subTest(output=output):
                 self.assertEqual(self.runtime.unfinished(output, 0), "the test suite did not finish")
 
-    def test_the_broken_app_must_fail_at_its_wrong_corner(self):
-        # As XCTest printed it in a run on an iPhone simulator.
+    def test_the_broken_app_must_fail_each_test_at_its_point(self):
+        # As XCTest printed it in runs on an iPhone simulator.
         end = ("Test Suite 'All tests' failed at 2026-12-28 03:42:56.456.\r\n"
-               "\t Executed 1 test, with 1 failure (0 unexpected) in 16.373 (16.379) seconds\r\n")
+               "\t Executed 3 tests, with 3 failures (0 unexpected) in 46.373 (46.379) seconds\r\n")
+        points = {"testWindowDrawsAndAnimates": '((fault) == nil) failed: "corner 0 of 1206x2622 is 0,255,255" - '
+                                                "window-portrait: corner 0 of 1206x2622 is 0,255,255",
+                  "testWindowReplacesALostGpu": "failed - lost-replaced-1 is 255,255,255",
+                  "testEditorReplacesALostGpu": "failed - lost-editor-replaced-1 is 255,255,255"}
 
-        def output(result, corner="0,255,255", name="testWindowDrawsAndAnimates"):
-            return (f"ui_tests.m:115: error: -[RuntimeTests {name}] : ((fault) == nil) failed: "
-                    f"\"corner 0 of 1206x2622 is {corner}\" - window-portrait: corner 0 of 1206x2622 is {corner}\r\n"
-                    f"Test Case '-[RuntimeTests {name}]' {result} (16.373 seconds).\r\n")
+        def output(result="failed", **changed):
+            return "".join(f"ui_tests.m:115: error: -[RuntimeTests {name}] : {changed.get(name, point)}\r\n"
+                           f"Test Case '-[RuntimeTests {name}]' {result} (16.373 seconds).\r\n"
+                           for name, point in points.items())
         judge = self.runtime.accepted_broken_app
-        self.assertIsNone(judge(output("failed") + end, 0))
-        self.assertIn("status 1", judge(output("failed") + end, 1))
-        for text in ("", output("passed") + end, output("skipped") + end, output("failed", name="testRotation") + end,
-                     output("failed") + output("passed", name="testRotation") + end):
+        self.assertEqual(set(points), set(self.runtime.BROKEN_APP_FAILURES))
+        self.assertIsNone(judge(output() + end, 0))
+        self.assertIn("status 1", judge(output() + end, 1))
+        whole = output()
+        for text in ("", output("passed") + end, output("skipped") + end, whole.replace("testWindowDraws", "testOther") + end,
+                     whole + "Test Case '-[RuntimeTests testRotation]' passed (1.0 seconds).\r\n" + end,
+                     *(whole.replace(f"{name}]' failed", f"{name}]' passed") + end for name in points)):
             with self.subTest(text=text):
-                self.assertIn("not one failure", judge(text, 0))
-        for text in (output("failed", "0,0,0"), output("failed", "255,0,0"),
-                     output("failed").replace("corner 0", "corner 1")):
-            with self.subTest(text=text):
-                self.assertIn("another reason", judge(text + end, 0))
-        # A runner that crashed after the failure was reported.
+                self.assertIn("not one failure each", judge(text, 0))
+        for name, point in points.items():
+            # A failure of the right kind in another test does not stand in for this one.
+            other = points["testWindowReplacesALostGpu" if name != "testWindowReplacesALostGpu" else "testEditorReplacesALostGpu"]
+            for changed in (point.replace("255", "128"), point.replace("corner 0", "corner 1").replace("-1 is", "-2 is"),
+                            point.replace("replaced-1", "1"), other):
+                if changed == point:
+                    continue
+                with self.subTest(name=name, changed=changed):
+                    self.assertIn(f"{name} failed for another reason", judge(output(**{name: changed}) + end, 0))
+        # A runner that crashed after the failures were reported.
         for tail in ("", end.replace("All tests", "RuntimeTests"), end.replace("(0 unexpected)", "(1 unexpected)"),
-                     end.replace("failed at", "passed at")):
+                     end.replace("failed at", "passed at"), end.replace("3 tests", "1 test")):
             with self.subTest(tail=tail):
-                self.assertIn("did not finish", judge(output("failed") + tail, 0))
+                self.assertIn("did not finish", judge(whole + tail, 0))
+
+    def test_the_run_with_the_broken_app_holds_the_tests_that_are_judged(self):
+        source = (self.runtime.SOURCES / "ui_tests.m").read_text()
+        suite = source[source.index("+ (XCTestSuite *)defaultTestSuite"):source.index("- (void)setUp")]
+        self.assertEqual(sorted(re.findall(r'@"(test\w+)"', suite)), sorted(self.runtime.BROKEN_APP_FAILURES))
 
     def test_a_runner_that_never_started_is_not_a_failed_test(self):
         refused = ('Failed to initialize for UI testing: Error Domain=x Code=10300 "Failed to background '
@@ -77,6 +95,19 @@ class RuntimeRunnerTests(unittest.TestCase):
         self.assertTrue(self.runtime.start_failure(""))
         # Once a test began, a crash is a failure and is never tried again.
         self.assertIsNone(self.runtime.start_failure("Test Case '-[RuntimeTests testA]' started.\n" + refused))
+        # XCTest names the suites before it begins a test.
+        suites = "Test Suite 'All tests' started at 2026-12-29 17:06:33.766.\nTest Suite 'RuntimeTests' started at x.\n"
+        self.assertTrue(self.runtime.start_failure(suites + refused))
+
+    def test_a_log_with_any_trace_of_a_test_is_never_tried_again(self):
+        for trace in ("Test Case '-[RuntimeTests testA]' failed (1.0 seconds).\n",
+                      "/x/ui_tests.m:118: error: -[RuntimeTests testA] : ((fault) == nil) failed",
+                      "/x/ui_tests.m:118: err", "error: -[RuntimeTests tes", "Test Case '-[Runt",
+                      "    t =     0.00s Start Test at 2026-12-29 17:06:33.769\n",
+                      "Test Suite 'RuntimeTests' failed at 2026-12-29 17:10:48.790.\n",
+                      "\t Executed 1 test, with 1 failure (0 unexpected) in 14.188 (14.190) seconds\n"):
+            with self.subTest(trace=trace):
+                self.assertIsNone(self.runtime.start_failure(trace))
 
     def test_every_ui_test_is_expected(self):
         source = (self.runtime.SOURCES / "ui_tests.m").read_text()
@@ -224,6 +255,17 @@ message(STATUS "REASON=${{Vellum_NOT_FOUND_MESSAGE}}")
             (0, collision, False),
             (1, collision.replace("SkCanvas", "deflate"), False),
             (1, collision.replace("libother-skia.a", "libthird.a"), False),
+            (1, collision.replace("libvellum-skia-dawn-provider-ab12.a", "libthird.a"), False),
+            # Both archives are in the log, but the duplicate belongs to others.
+            (1, "    clang++ -o App a/libother-skia.a sdk/lib/libvellum-skia-dawn-provider-ab12.a\n"
+                "duplicate symbol 'SkCanvas::save()' in:\n  a/libthird.a[2](x.o)\n  a/libfourth.a[2](y.o)\n"
+                "    clang++ a/libother-skia.a sdk/lib/libvellum-skia-dawn-provider-ab12.a\n", False),
+            # Each archive has a duplicate, but not the same one.
+            (1, collision.replace("libother-skia.a", "libthird.a")
+                + collision.replace("libvellum-skia-dawn-provider-ab12.a", "libthird.a"), False),
+            # Only another symbol is defined by both.
+            (1, "duplicate symbol 'SkCanvas::save()' in:\n  a/libthird.a[2](x.o)\n  a/libfourth.a[2](y.o)\n"
+                + collision.replace("SkCanvas", "deflate"), False),
             (1, "Undefined symbols for architecture arm64: SkCanvas", False),
         ):
             with self.subTest(status=status, text=text):

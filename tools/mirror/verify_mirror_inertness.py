@@ -261,7 +261,7 @@ LIBRARY_GLOBS = ("*.dylib", "*.so", "*.so.*", "*.a", "*.dll")
 IOS_BUILD_PLATFORMS = {"ios-device-arm64": "2", "ios-simulator-arm64": "7"}
 MACHO_ARM64 = "16777228"  # CPU_TYPE_ARM64, as otool -h prints it
 ANDROID_MACHINES = {"android-arm64-v8a": 183, "android-x86_64": 62}
-ARCHIVE_MEMBER = re.compile(r"^.*\([^()]*\):$", re.M)
+ARCHIVE_INDEX = re.compile(r"__\.SYMDEF.*")  # the archive's own symbol table, not an object
 
 
 # Mach-O universal headers (FAT_MAGIC, FAT_MAGIC_64), big-endian on disk.
@@ -511,6 +511,30 @@ def demangle(names: list[str]) -> list[str]:
     return [mapping[name] for name in names]
 
 
+def object_listings(path: Path, listing: str) -> list[str]:
+    """What `otool` lists for each object of `path`. No member of an archive may be missing."""
+    if path.suffix == ".a":
+        ar = shutil.which("ar")
+        if not ar:
+            raise EvidenceError("ar is required for an iOS SDK")
+        members = subprocess.run([ar, "-t", str(path)], capture_output=True, text=True, check=False)
+        if members.returncode:
+            raise EvidenceError(f"ar failed on {path}: {members.stderr.strip()}")
+        expected = [name for name in members.stdout.splitlines() if not ARCHIVE_INDEX.fullmatch(name)]
+        # A member's name may hold parentheses itself, so only the archive's path splits the listing.
+        _, *parts = re.split(rf"^{re.escape(str(path))}\((.*)\):$", listing, flags=re.M)
+        names, objects = parts[::2], parts[1::2]
+        if names != expected:
+            raise EvidenceError(f"{path}: otool did not list every member as an object")
+    else:
+        objects = [listing]
+    if not objects:
+        raise EvidenceError(f"{path} holds no object")
+    if len(re.findall(r"^Mach header$", listing, re.M)) != len(objects):
+        raise EvidenceError(f"{path}: otool listed a Mach header that belongs to no object")
+    return objects
+
+
 def check_image_target(path: Path, target: str) -> None:
     """Refuse an iOS or Android image that was built for another platform or processor."""
     if target in ANDROID_MACHINES:
@@ -527,19 +551,20 @@ def check_image_target(path: Path, target: str) -> None:
     listed = subprocess.run([otool, "-hl", str(path)], capture_output=True, text=True, check=False)
     if listed.returncode:
         raise EvidenceError(f"otool failed on {path}: {listed.stderr.strip()}")
-    objects = ARCHIVE_MEMBER.split(listed.stdout)[1:] if path.suffix == ".a" else [listed.stdout]
-    for commands in objects:
+    for commands in object_listings(path, listed.stdout):
         if (re.findall(r"^\s*platform (\S+)$", commands, re.M) != [IOS_BUILD_PLATFORMS[target]]
                 or re.findall(r"^\s*0xfeedfac[ef]\s+(\d+)\s", commands, re.M) != [MACHO_ARM64]):
             raise EvidenceError(f"{path} is not built for {target}")
-    if not objects:
-        raise EvidenceError(f"{path} holds no object")
 
 
-def symbol_lines(listing: str) -> list[str]:
-    """The names of an `nm -j` listing, without the member headers of an archive."""
-    return [line.strip() for line in listing.splitlines()
-            if line.strip() and not ARCHIVE_MEMBER.fullmatch(line)]
+def symbol_lines(listing: str, *, archive: bool = False) -> list[str]:
+    """The names of an `nm -j` listing, without the member headers of an archive.
+
+    A header is a line that ends in a colon after an empty one. A symbol can end in a colon too.
+    """
+    lines = [line.strip() for line in listing.splitlines()]
+    return [line for previous, line in zip(["", *lines], lines)
+            if line and not (archive and not previous and line.endswith(":"))]
 
 
 def slice_flags(path: Path) -> list[list[str]]:
@@ -568,7 +593,7 @@ def nm_names(path: Path, *flags: str) -> list[str]:
     listed = subprocess.run([nm, *flags, "-j", str(path)], capture_output=True, text=True, check=False)
     if listed.returncode:
         raise EvidenceError(f"nm failed on {path}: {listed.stderr.strip()}")
-    return symbol_lines(listed.stdout)
+    return symbol_lines(listed.stdout, archive=path.suffix == ".a")
 
 
 def image_symbols(path: Path) -> list[str]:
@@ -584,20 +609,14 @@ def image_symbols(path: Path) -> list[str]:
 
 
 def image_defined_symbols(path: Path) -> list[str]:
-    """Demangled symbols every slice of `path` defines: its symbols minus the undefined ones.
+    """Demangled symbols every slice of `path` defines for other binaries to link.
 
     This serves only checks that require a symbol; forbidden symbols are read
-    with `image_symbols`, which reports what any slice lists.
+    with `image_symbols`, which reports what any slice lists. `-g` leaves out
+    local definitions, which only `path` itself can use. Undefined names are not
+    subtracted: one member of an archive may reference what another defines.
     """
-    slices = []
-    for flags in slice_flags(path):
-        if path.suffix == ".a":
-            # One member may reference what another defines, so an archive's
-            # undefined names cannot be subtracted from the whole.
-            slices.append(nm_names(path, *flags, "--defined-only"))
-            continue
-        undefined = set(nm_names(path, *flags, "-u"))
-        slices.append([name for name in nm_names(path, *flags) if name not in undefined])
+    slices = [nm_names(path, *flags, "-g", "--defined-only") for flags in slice_flags(path)]
     everywhere = set(slices[0]).intersection(*slices[1:])
     return [line for line in demangle([name for name in slices[0] if name in everywhere]) if line]
 
@@ -777,8 +796,9 @@ def verify(prefix: Path, consumer_build: Path, image: Path,
     if not libraries:
         raise EvidenceError("the package carries no mirror libraries")
     if static:
-        # A consumer links these into its own binary, so each one is inspected.
-        libraries.update((prefix / install_libdir).glob("*.a"))
+        # A consumer links these into its own binary, from any directory a target
+        # names, so each one in the SDK is inspected.
+        libraries.update(path for pattern in LIBRARY_GLOBS for path in prefix.rglob(pattern) if not path.is_dir())
     if provider_path is not None:
         provider = prefix / provider_path
         provider_dir = "bin" if windows else install_libdir

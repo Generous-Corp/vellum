@@ -58,9 +58,17 @@ def build_command(build: Path, target: str) -> list[str]:
 
 def second_skia_refused(result: subprocess.CompletedProcess[str]) -> bool:
     """The link failed because Vellum's provider and the other Skia both define SkCanvas."""
-    text = result.stdout + result.stderr
-    return (result.returncode != 0 and re.search(r"duplicate symbol[^\n]*SkCanvas", text) is not None
-            and "libvellum-skia-dawn-provider" in text and "libother-skia.a" in text)
+    # The linker lists the owners of a duplicate, indented, right under its name:
+    #     path/libother-skia.a[2](other_skia.o)
+    if result.returncode == 0:
+        return False
+    for block in re.findall(r"duplicate symbol[^\n]*SkCanvas[^\n]* in:[ \t]*\n((?:[ \t]+\S[^\n]*(?:\n|$))+)",
+                            result.stdout + result.stderr):
+        owners = set(re.findall(r"^[ \t]+(?:.*/)?([^/\n]+?\.a)(?:\[\d+\])?\([^/\n]+\)[ \t]*$", block, re.M))
+        if "libother-skia.a" in owners and any(re.fullmatch(r"libvellum-skia-dawn-provider[\w-]*\.a", name)
+                                               for name in owners):
+            return True
+    return False
 
 
 def self_contained(libraries: str) -> bool:

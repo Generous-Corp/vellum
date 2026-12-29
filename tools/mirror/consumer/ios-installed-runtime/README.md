@@ -10,8 +10,10 @@ python3 scripts/ios_installed_runtime.py --prefix "$SIMULATOR_SDK" --work-direct
 `.github/workflows/ios-installed-runtime.yml` does this on an iPhone simulator when a pull
 request changes the iOS hosts or these tests.
 
-After the tests, the script starts `testWindowDrawsAndAnimates` once more while the app draws
-one corner in a wrong colour. The run is an error unless that test fails at that corner.
+After the tests, the script runs three of them once more with a broken app. It draws one corner
+in a wrong colour for `testWindowDrawsAndAnimates`, and its taps lose no GPU for
+`testWindowReplacesALostGpu` and `testEditorReplacesALostGpu`. The run is an error unless each
+test fails at exactly that point.
 
 The tests judge the app only by screenshots. Vellum's own frame counters can report a
 frame that never reached the screen.
@@ -30,7 +32,7 @@ frame that never reached the screen.
 | `testStillWindowRedrawsWhenActive` | a window that asks for no frames is redrawn when the app returns |
 | `testStillEditorRedrawsWhenItsHostIsActive` | an editor does the same when the app that hosts its extension becomes active. The notification is posted by hand |
 | `testWindowDrawsAfterAFailedGpuStart` | a window whose first GPU start fails draws after a later one. Control: it stays blank when every start fails |
-| `testWindowReplacesALostGpu`, `testEditorReplacesALostGpu` | after a forced loss of the GPU the next change is drawn, three times in a row. When every new GPU is lost too, the host gives up and the next change is not drawn |
+| `testWindowReplacesALostGpu`, `testEditorReplacesALostGpu` | after a forced loss of the GPU the host gets a new one, which the app marks, and the next change is drawn, three times in a row. When every new GPU is lost too, the host gives up and the next change is not drawn |
 | `testRotation` | correct corners and touches in landscape, and after turning back |
 | `testBackgroundAndForeground` | three trips to the home screen, each followed by a touch and new frames |
 | `testDesignViewportMapsTouches` | a letterboxed page, with touches mapped into it |
