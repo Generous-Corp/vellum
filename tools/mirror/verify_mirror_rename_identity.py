@@ -97,10 +97,85 @@ class GitBlob:
 
     def __init__(self, repo: Path, sha: str, mode: str = "100644") -> None:
         self.repo, self.sha, self.mode = repo, sha, mode
+        self.data: bytes | None = None
 
     def read_bytes(self) -> bytes:
+        if self.data is not None:
+            return self.data
         return subprocess.run(["git", "-C", str(self.repo), "cat-file", "blob", self.sha],
                               check=True, capture_output=True).stdout
+
+
+# One git process per record was most of the provenance check's time. The three batch readers below only answer
+# the clean case. Whatever they leave out, the caller asks for with its own git command, one record at a time,
+# so a missing, damaged or oddly named object is judged and reported by that command.
+OBJECT_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+
+
+def cat_file(repo: Path, option: str, requests: list[str]) -> subprocess.CompletedProcess:
+    # From a file: git can fill its output pipe before it has read all requests.
+    with tempfile.TemporaryFile() as source:
+        source.write(b"".join(os.fsencode(request) + b"\n" for request in requests))
+        source.seek(0)
+        return subprocess.run(["git", "-C", str(repo), "cat-file", option], stdin=source, capture_output=True)
+
+
+def read_blobs(repo: Path, shas) -> dict[str, bytes]:
+    """{id: bytes} for each id git answered with a blob whose bytes hash to that id."""
+    wanted = sorted({sha for sha in shas if OBJECT_ID.fullmatch(sha)})
+    data = cat_file(repo, "--batch", wanted).stdout if wanted else b""
+    found, offset = {}, 0
+    for sha in wanted:
+        end = data.find(b"\n", offset)
+        header = data[offset:end].split() if end >= 0 else []
+        if header == [sha.encode(), b"missing"]:
+            offset = end + 1
+            continue
+        if len(header) != 3 or not header[2].isdigit():
+            break  # git stopped early
+        payload = data[end + 1:end + 1 + int(header[2])]
+        offset = end + 1 + int(header[2]) + 1
+        digest = hashlib.sha1 if len(sha) == 40 else hashlib.sha256
+        if header[1] == b"blob" and digest(b"blob %d\0" % len(payload) + payload).hexdigest() == sha:
+            found[sha] = payload
+    return found
+
+
+def objects_named(repo: Path, specs) -> dict[str, str]:
+    """{`commit:path`: object id} for each spec git resolved to an object it holds."""
+    # Batch mode drops a trailing carriage return, ends a name at a NUL and takes `a..b` or `a^!` for a file name.
+    asked = [spec for spec in dict.fromkeys(specs) if OBJECT_ID.fullmatch(spec.partition(":")[0])
+             and re.fullmatch(r"[ -\]_-~]+", spec) and ".." not in spec]
+    if not asked:
+        return {}
+    answer = cat_file(repo, "--batch-check", asked)
+    lines = answer.stdout.split(b"\n")
+    if answer.returncode != 0 or len(lines) != len(asked) + 1:
+        return {}
+    resolved = (re.fullmatch(rb"([0-9a-f]+) (?:blob|tree|commit|tag) [0-9]+", line) for line in lines)
+    return {spec: match[1].decode() for spec, match in zip(asked, resolved) if match}
+
+
+def tree_entries(repo: Path, commit: str) -> dict[bytes, list[bytes]]:
+    """{path: its `ls-tree -z` entries} for the whole commit, or nothing when git could not list all of it.
+
+    Directories are listed too: a damaged tree can hold a file and a directory of one name."""
+    listed = subprocess.run(["git", "-C", str(repo), "ls-tree", "-r", "-t", "-z", commit], capture_output=True)
+    entries: dict[bytes, list[bytes]] = {}
+    for entry in listed.stdout.split(b"\0") if listed.returncode == 0 else []:
+        if entry:
+            entries.setdefault(entry.split(b"\t", 1)[1], []).append(entry)
+    return entries
+
+
+def read_ahead(*trees: dict) -> None:
+    """Read the blobs of git-backed trees in one pass per repository."""
+    blobs = [entry for tree in trees for entry in tree.values() if isinstance(entry, GitBlob)]
+    for repo in {blob.repo for blob in blobs}:
+        data = read_blobs(repo, (blob.sha for blob in blobs if blob.repo == repo))
+        for blob in blobs:
+            if blob.repo == repo:
+                blob.data = data.get(blob.sha)
 
 
 def git_tree(repo: Path, treeish: str) -> dict[str, GitBlob]:
@@ -144,6 +219,7 @@ def raw_from_records(pulp_repo: Path, records: list[dict], pulp_sha: str,
                               capture_output=True)
     if ancestor.returncode != 0:
         errors.append(f"pulp_sha {pulp_sha} is not an ancestor of Pulp {main_ref}")
+    listed = tree_entries(pulp_repo, pulp_sha)
     for record in records:
         path, commit, want = record.get("pulp_path", ""), record.get("pulp_commit", ""), record.get("pulp_git_blob_sha")
         if commit != pulp_sha:
@@ -155,9 +231,11 @@ def raw_from_records(pulp_repo: Path, records: list[dict], pulp_sha: str,
         if not safe_relative(path):
             errors.append(f"record path {path!r} is not a safe relative path")
             continue
-        out = subprocess.run(["git", "-C", str(pulp_repo), "--literal-pathspecs", "ls-tree", "-z", commit, "--", path],
-                             capture_output=True).stdout
-        entries = [e for e in out.split(b"\0") if e]
+        entries = listed.get(path.encode(), [])
+        if len(entries) != 1:
+            out = subprocess.run(["git", "-C", str(pulp_repo), "--literal-pathspecs", "ls-tree", "-z", commit, "--", path],
+                                 capture_output=True).stdout
+            entries = [e for e in out.split(b"\0") if e]
         if len(entries) != 1:
             errors.append(f"{commit}:{path} resolves to {len(entries)} entries, not one blob")
             continue
@@ -292,6 +370,7 @@ def verify(raw_root, mirror_root, rename: dict) -> list[str]:
     frm, to, prefix = rename["from"], rename["to"], rename["objc_class_prefix"]
     raw = as_files(raw_root)
     mirror = as_files(mirror_root)
+    read_ahead(raw, mirror)
 
     # Only regular files may cross: no symlink, gitlink or other entry on either side.
     for side, tree in (("raw export", raw), ("mirror", mirror)):
