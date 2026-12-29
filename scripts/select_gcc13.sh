@@ -3,8 +3,8 @@
 #
 # The linux-x64 SDK is built on 22.04 so that it needs glibc 2.35 and no newer.
 # That image's own GCC 11 has no <format>. The compiler does not change which
-# glibc the objects link; it does need the matching C++ library, which the same
-# archive (ppa:ubuntu-toolchain-r/test) also provides to users of the SDK.
+# glibc the objects link. The few C++ library functions that its headers use and
+# 22.04's library lacks are in cmake/linux-cxx-runtime, which the SDK links in.
 set -euo pipefail
 . /etc/os-release
 test "$ID $VERSION_ID" = "ubuntu 22.04" || { echo "GCC 13 is selected on Ubuntu 22.04 only, not $ID $VERSION_ID" >&2; exit 2; }

@@ -26,7 +26,7 @@ PLATFORM_MINIMUMS = {
 # older release must render its published page without a change.
 LINUX_MINIMUM_SINCE = (0, 2, 16)
 LINUX_MINIMUMS = {
-    "x64": "Ubuntu 22.04+ with GCC 13's C++ library",
+    "x64": "Ubuntu 22.04+",
     "arm64": "Ubuntu 24.04+",
 }
 PLATFORMS = (
@@ -101,9 +101,9 @@ MACOS_LIMITS = {
 }
 MACOS_LIMITS["v0.2.15"] = MACOS_LIMITS["v0.2.14"]
 LINUX_MINIMUM_LIMIT = (
-    "The x64 SDK needs glibc 2.35 and GCC 13's C++ library. Ubuntu 24.04 has that library. On Ubuntu 22.04, install it from "
-    "the `ppa:ubuntu-toolchain-r/test` archive. A plug-in that links the C++ library statically needs it there too, because "
-    "Vellum's shared libraries use the system's. The ARM64 SDK is built and checked on Ubuntu 24.04."
+    "The x64 SDK needs glibc 2.35 and runs with the C++ library of an untouched Ubuntu 22.04. So does a plug-in built with "
+    "GCC 13. To build one on Ubuntu 22.04, install GCC 13 from the `ppa:ubuntu-toolchain-r/test` archive. A program built "
+    "with a newer GCC can need a newer C++ library. The ARM64 SDK is built and checked on Ubuntu 24.04."
 )
 LINUX_LIMITS = (
     "The Linux SDK does not declare a toolchain floor beyond the tested Ubuntu runner. Check the producer's "
