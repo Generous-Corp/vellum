@@ -10,8 +10,10 @@ python3 scripts/ios_installed_runtime.py --prefix "$SIMULATOR_SDK" --work-direct
 `.github/workflows/ios-installed-runtime.yml` does this on an iPhone simulator when a pull
 request changes the iOS hosts or these tests.
 
-After the tests, the script starts `testWindowDrawsAndAnimates` once more while the app draws
-one corner in a wrong colour. The run is an error unless that test fails at that corner.
+After the tests, the script runs three of them once more with a broken app. It draws one corner
+in a wrong colour for `testWindowDrawsAndAnimates`, and its taps lose no GPU for
+`testWindowReplacesALostGpu` and `testEditorReplacesALostGpu`. The run is an error unless each
+test fails at exactly that point.
 
 The tests judge the app only by screenshots. Vellum's own frame counters can report a
 frame that never reached the screen.
@@ -25,13 +27,20 @@ frame that never reached the screen.
 | `testDropdownCoversTheViewUnderIt` | a tap on an open dropdown's row does not press the button behind it; a tap outside closes it without choosing |
 | `testPopoverCoversTheViewUnderIt` | an open popover gets the press, not the button behind it or its gesture recognizer; a tap outside closes it |
 | `testDragHandlerClosesTheWindow` | a drag handler can close the window and destroy its views |
+| `testCpuWindowTouches`, `testCpuEditorTouches`, `testCpuDropdownCoversTheViewUnderIt` | the same touch and dropdown checks in the hosts that draw with the CPU |
+| `testCpuEditorRunsItsIdleCallback` | the editor that draws with the CPU keeps calling its idle callback, which runs scripts and timers |
+| `testStillWindowRedrawsWhenActive` | a window that asks for no frames is redrawn when the app returns |
+| `testStillEditorRedrawsWhenItsHostIsActive` | an editor does the same when the app that hosts its extension becomes active. The notification is posted by hand |
+| `testWindowDrawsAfterAFailedGpuStart` | a window whose first GPU start fails draws after a later one. Control: it stays blank when every start fails |
+| `testWindowReplacesALostGpu`, `testEditorReplacesALostGpu` | after a forced loss of the GPU the host gets a new one, which the app marks, and the next change is drawn, three times in a row. When every new GPU is lost too, the host gives up and the next change is not drawn |
 | `testRotation` | correct corners and touches in landscape, and after turning back |
 | `testBackgroundAndForeground` | three trips to the home screen, each followed by a touch and new frames |
 | `testDesignViewportMapsTouches` | a letterboxed page, with touches mapped into it |
-| `testEditorDrawsAndTakesTouches` | the plug-in editor host, inside a plain app rather than an AUv3 host |
+| `testEditorDrawsAndTakesTouches` | the plug-in editor host, inside a plain app rather than an AUv3 host. The app registers no Dawn bootstrap, so the editor must |
 | `testSceneSurface` | a scene drawn on `SkiaDawnSurface` without the window host |
 | `testScreenshotOfUIKitCorners` | control: the same check passes on plain UIKit views |
 | `testWrongColourIsRejected` | control: the check fails when one corner has the wrong colour |
 
 Each device's directory holds the screenshots, `tests.log`, `broken-app.log` and the app's own `app.log`.
+`app.log` names every touch the app got, so a tap that never arrived can be told from one the host lost.
 The simulator draws with the Mac's GPU, so this does not show that a physical device works.

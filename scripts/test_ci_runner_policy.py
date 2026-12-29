@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import copy
 import hashlib
 import importlib.util
 import io
@@ -1926,6 +1927,95 @@ def trigger_names(on: object) -> set[str] | None:
     return set(names)
 
 
+ACTIVE_PULL_REQUEST_TYPES = {"opened", "synchronize", "reopened"}
+
+
+def pull_request_trigger_problems(on: object) -> list[str]:
+    """Why a pull_request trigger cannot produce a check for an active PR into main."""
+    if not isinstance(on, dict) or "pull_request" not in on:
+        return []
+    config = on["pull_request"]
+    if config is None:
+        return []
+    if not isinstance(config, dict):
+        return ["pull_request configuration is unreadable"]
+
+    problems = []
+    branches = config.get("branches")
+    ignored = config.get("branches-ignore")
+    if branches is not None and ignored is not None:
+        problems.append("pull_request cannot use both branches and branches-ignore")
+    for field, values in (("branches", branches), ("branches-ignore", ignored)):
+        if values is not None and (not isinstance(values, list) or not all(isinstance(value, str) for value in values)):
+            problems.append(f"pull_request {field} is unreadable")
+        elif isinstance(values, list) and any(value.startswith("!") or any(char in value for char in "*?[") for value in values):
+            problems.append(f"pull_request {field} uses an unsupported pattern")
+    if isinstance(branches, list) and "main" not in branches:
+        problems.append("pull_request branches exclude main")
+    if isinstance(ignored, list) and "main" in ignored:
+        problems.append("pull_request branches-ignore excludes main")
+
+    paths = config.get("paths")
+    paths_ignored = config.get("paths-ignore")
+    for field, values in (("paths", paths), ("paths-ignore", paths_ignored)):
+        if values is not None and (not isinstance(values, list) or not all(isinstance(value, str) for value in values)):
+            problems.append(f"pull_request {field} is unreadable")
+        elif isinstance(values, list) and any(value.startswith("!") for value in values):
+            problems.append(f"pull_request {field} uses an unsupported pattern")
+    if isinstance(paths, list) and not paths:
+        problems.append("pull_request paths exclude all files")
+    if isinstance(paths_ignored, list) and any(value in {"*", "**", "**/*", "/**", "/**/*"} for value in paths_ignored):
+        problems.append("pull_request paths-ignore excludes all files")
+
+    types = config.get("types")
+    if types is not None:
+        if not isinstance(types, list) or not all(isinstance(value, str) for value in types):
+            problems.append("pull_request types are unreadable")
+        elif not ACTIVE_PULL_REQUEST_TYPES.issubset(types):
+            problems.append("pull_request types omit active PR activity")
+    return problems
+
+
+SHIPYARD_TEST_NAMES = (
+    "a_red_named_check_goes_to_the_repair_lane_with_its_name_and_link",
+    "a_check_that_turned_red_after_the_observation_is_caught_on_the_final_read",
+    "an_absent_green_or_skipped_named_check_has_no_effect",
+    "a_list_that_does_not_parse_admits_nothing",
+    "a_base_config_the_pass_could_not_read_is_read_again_before_an_enqueue",
+    "an_unfinished_named_check_waits_then_is_enqueued_and_named",
+    "a_head_whose_checks_cannot_be_read_is_not_enqueued",
+    "a_failure_stands_until_a_rerun_has_passed_however_long_that_is_pending",
+)
+
+
+def shipyards_rule_problems(workflow: dict) -> list[str]:
+    """Why the advisory workflow cannot prove Shipyard's named tests ran."""
+    jobs = workflow.get("jobs")
+    job = jobs.get("shipyard-admission-rule") if isinstance(jobs, dict) else None
+    steps = job.get("steps") if isinstance(job, dict) else None
+    if not isinstance(steps, list):
+        return ["shipyard-admission-rule has no readable steps"]
+    matching = [step for step in steps if isinstance(step, dict) and step.get("name") == "Run the tests of must_not_be_red"]
+    if len(matching) != 1:
+        return ["shipyard-admission-rule is missing its named Cargo test step"]
+    run = matching[0].get("run")
+    if not isinstance(run, str) or "cargo test --locked --lib must_not_be_red" not in run:
+        return ["shipyard-admission-rule does not run cargo test --locked --lib must_not_be_red"]
+    lines = [line.strip() for line in run.splitlines()]
+    cargo = [line for line in lines if line.startswith("cargo test --locked --lib must_not_be_red")]
+    if len(cargo) != 1 or " | tee " not in cargo[0] or "|| true" in run:
+        return ["shipyard-admission-rule does not execute the Cargo test with failure propagation"]
+    if "for name in \\" not in run or "||\n" not in run or "exit 1" not in run:
+        return ["shipyard-admission-rule does not loop over the named test results"]
+    problems = []
+    for name in SHIPYARD_TEST_NAMES:
+        if name not in run or 'grep -q "must_not_be_red::$name \\.\\.\\. ok$" "$RUNNER_TEMP/tests.log" ||' not in run:
+            problems.append(f"shipyard-admission-rule does not require the result of {name}")
+    if "grep '^test result:'" not in run:
+        problems.append("shipyard-admission-rule does not record the Cargo test result")
+    return problems
+
+
 def must_not_be_red_problems(files: dict[str, str], *, allow_pyyaml: bool = True) -> list[str]:
     """Why a name in MUST_NOT_BE_RED is not the check of exactly its one pull request job."""
     problems = []
@@ -1955,6 +2045,9 @@ def must_not_be_red_problems(files: dict[str, str], *, allow_pyyaml: bool = True
                     problems.append(f"{file}: triggers are unreadable")
                 elif "pull_request" not in events:
                     problems.append(f"{file}: does not run on pull requests")
+                else:
+                    problems.extend(f"{file}: {problem}" for problem in pull_request_trigger_problems(
+                        doc.get("on", doc.get("true"))))
     return problems + [f"no job reports {check}" for check in MUST_NOT_BE_RED if check not in found]
 
 
@@ -2001,6 +2094,33 @@ class MustNotBeRedTests(unittest.TestCase):
                          ("danielraffel/Shipyard", "${{ env.SHIPYARD_REVISION }}"))
         # A failure must not be passed over.
         self.assertFalse([step for step in [job, *job["steps"]] if "continue-on-error" in step or "if" in step])
+        self.assertEqual(shipyards_rule_problems(workflow), [])
+
+        checkout_only = copy.deepcopy(workflow)
+        checkout_only["jobs"]["shipyard-admission-rule"]["steps"] = [
+            checkout_only["jobs"]["shipyard-admission-rule"]["steps"][0]
+        ]
+        self.assertEqual(len(shipyards_rule_problems(checkout_only)), 1)
+
+        commented = copy.deepcopy(workflow)
+        run = commented["jobs"]["shipyard-admission-rule"]["steps"][1]["run"]
+        commented["jobs"]["shipyard-admission-rule"]["steps"][1]["run"] = run.replace(
+            "cargo test --locked --lib must_not_be_red", "# cargo test --locked --lib must_not_be_red"
+        )
+        self.assertEqual(len(shipyards_rule_problems(commented)), 1)
+
+        suppressed = copy.deepcopy(workflow)
+        run = suppressed["jobs"]["shipyard-admission-rule"]["steps"][1]["run"]
+        suppressed["jobs"]["shipyard-admission-rule"]["steps"][1]["run"] = run.replace(
+            'grep -q "must_not_be_red::$name \\.\\.\\. ok$" "$RUNNER_TEMP/tests.log" ||',
+            'grep -q "must_not_be_red::$name \\.\\.\\. ok$" "$RUNNER_TEMP/tests.log" || true',
+        )
+        self.assertEqual(len(shipyards_rule_problems(suppressed)), 1)
+
+        no_exit = copy.deepcopy(workflow)
+        run = no_exit["jobs"]["shipyard-admission-rule"]["steps"][1]["run"]
+        no_exit["jobs"]["shipyard-admission-rule"]["steps"][1]["run"] = run.replace("; exit 1", "; true")
+        self.assertEqual(len(shipyards_rule_problems(no_exit)), 1)
 
     def test_each_name_is_the_check_of_its_one_job(self) -> None:
         self.assertEqual(must_not_be_red_problems(workflow_texts()), [])
@@ -2030,6 +2150,24 @@ class MustNotBeRedTests(unittest.TestCase):
                         must_not_be_red_problems({"ios.yml": job, "web-linux.yml": files["web-linux.yml"]},
                                                  allow_pyyaml=allow_pyyaml),
                         [f"ios.yml: {problem}"] if problem else [])
+
+    def test_pull_request_filters_must_reach_main_and_active_prs(self) -> None:
+        files = workflow_texts()
+        template = "on:\n  pull_request:\n    {filter}\njobs:\n  ios-simulator:\n    name: ios-simulator\n    runs-on: macos-15\n"
+        for label, filter_text, expected in (
+            ("excluded branch", "branches: [release]", "ios.yml: pull_request branches exclude main"),
+            ("wildcard branch exclusion", "branches-ignore: ['*']", "ios.yml: pull_request branches-ignore uses an unsupported pattern"),
+            ("final branch exclusion", "branches: [main, '!main']", "ios.yml: pull_request branches uses an unsupported pattern"),
+            ("closed only", "types: [closed]", "ios.yml: pull_request types omit active PR activity"),
+            ("reopened only", "types: [reopened]", "ios.yml: pull_request types omit active PR activity"),
+            ("all paths ignored", "paths-ignore: ['**']", "ios.yml: pull_request paths-ignore excludes all files"),
+            ("negative path exclusion", "paths: ['**', '!**']", "ios.yml: pull_request paths uses an unsupported pattern"),
+        ):
+            with self.subTest(label):
+                problems = must_not_be_red_problems(
+                    {"ios.yml": template.format(filter=filter_text), "web-linux.yml": files["web-linux.yml"]}
+                )
+                self.assertEqual(problems, [expected])
 
     def test_a_name_that_no_longer_means_its_job_is_refused(self) -> None:
         files = workflow_texts()
@@ -6217,7 +6355,7 @@ class ReleaseShapeTests(unittest.TestCase):
                                                  "compiled_by": []}}
                 changed = {**mirror, "debt_probe_includes": [h for h in shipped if h not in omitted],
                            "inertness": {**proof, "debts": debts}}
-                matrix.check_mirror(changed)  # internally consistent, so only the archive can refuse it
+                matrix.check_mirror(changed, "darwin-arm64")  # internally consistent, so only the archive can refuse it
                 for directory in (trusted, validation):
                     (directory / name).write_text(json.dumps({**original, "mirror": changed}))
                 message = "debt probe includes differ"

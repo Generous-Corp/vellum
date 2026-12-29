@@ -1,4 +1,5 @@
-// The app under test in ui_tests.m. It includes only headers from the installed SDK.
+// The app under test in ui_tests.m. It includes only headers from the installed SDK, with
+// one exception that is explained below.
 // The first launch argument picks what fills the window:
 //   window        a Vellum View tree in the GPU window host
 //   wrong-colour  the same with a cyan top-left corner, which the test must reject
@@ -7,9 +8,16 @@
 //   dropdown      the same, with a dropdown whose open list covers the button
 //   popover       the same, with an open popover that covers the button
 //   close         the same, closed and destroyed by a drag, which leaves plain UIViews
+//   still         the same without a frame loop; the slider changes colour in the background
 //   editor        the same page in the plug-in editor host, as an AUv3 shows it
+//   still-editor  that editor without a frame loop, told that its extension became active
+//   lost, lost-editor  the window or editor, which loses its GPU at every tap on the button and
+//                 gets a mark in another colour for each new one
+//   losing, losing-editor  the same, but every GPU is lost after a few frames
 //   scene         a graphics scene on SkiaDawnSurface, without the window host
 //   uikit         plain UIViews, to show that the test reads a screenshot correctly
+// A second argument, "cpu", draws a window or editor without the GPU.
+// APP_KEEPS_GPU in the environment disconnects the taps from the GPU, which the test must notice.
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
 #include <sys/mman.h>
@@ -21,6 +29,12 @@
 #include <vellum/view/ui_components.hpp>
 #include <vellum/view/widgets.hpp>
 #include <vellum/view/window_host.hpp>
+
+#include <webgpu/webgpu_cpp.h>
+
+// The SDK keeps this header to itself. Only lose_gpu() needs it, and the shipped
+// library must not offer a way to lose the GPU.
+#include "../../../../framework/core/render/include/vellum/render/gpu_surface.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -65,6 +79,13 @@ struct Popover : vv::View {
     void on_mouse_down(vv::Point) override { pressed(); }
 };
 
+NSString* argument(NSUInteger index) {
+    NSArray<NSString*>* all = NSProcessInfo.processInfo.arguments;
+    return index < all.count ? all[index] : @"";
+}
+
+bool uses_gpu() { return ![argument(2) isEqualToString:@"cpu"]; }
+
 // Four different corners, so a flip, a rotation or swapped channels all show. The
 // white card holds an emoji, a code point no font has, a button, a slider and a
 // strip that changes colour for as long as frames are drawn.
@@ -83,6 +104,8 @@ struct Page {
     bool pressed = false;
     bool ended = false;
     int ticks = 0;
+    std::function<void()> on_press;
+    std::function<void()> on_tick;
 
     explicit Page(const std::string& mode) {
         const std::uint32_t colours[] = {mode == "wrong-colour" ? 0x00FFFFU : 0xFF0000U, 0x00FF00U,
@@ -116,6 +139,7 @@ struct Page {
         button->on_click = [this] {
             pressed = !pressed;
             std::fprintf(stderr, "%.2f click\n", CACurrentMediaTime());
+            if (on_press) on_press();
             recolour(*button, pressed ? 0xFF00FF : 0x808080);
         };
         // Under the popover, so it must not hear touches there.
@@ -164,8 +188,68 @@ struct Page {
             ended = true;
             recolour(*button, 0x00FFFF);
         }
+        if (on_tick) on_tick();
     }
 };
+
+// As when iOS takes the GPU away. Returns whether there was one to lose.
+template <class Host> bool lose_gpu(Host& host) {
+    auto* gpu = host.gpu_surface();
+    std::fprintf(stderr, "%.2f %s\n", CACurrentMediaTime(), gpu ? "lose the GPU" : "no GPU to lose");
+    if (gpu)
+        static_cast<wgpu::Device*>(gpu->dawn_device_handle())
+            ->ForceLoss(wgpu::DeviceLostReason::Unknown, "a test lost it");
+    return gpu != nullptr;
+}
+
+// A UIKit view `y` points under the centre of the window.
+void add_mark(UIWindow* window, CGFloat y, UIColor* fill) {
+    UIView* mark = [[[UIView alloc] initWithFrame:CGRectMake(0, 0, 60, 20)] autorelease];
+    mark.center = CGPointMake(window.bounds.size.width / 2, window.bounds.size.height / 2 + y);
+    mark.backgroundColor = fill;
+    [window addSubview:mark];
+}
+
+UIWindow* first_window() {
+    return ((UIWindowScene*)UIApplication.sharedApplication.connectedScenes.anyObject).windows.firstObject;
+}
+
+// Loses the GPU at each press. UIKit marks the card once the host has another device than the
+// lost one: cyan for the first loss, orange for the second, magenta for the third.
+template <class Host> void lose_gpu_at_each_press(Page& page, Host& host) {
+    auto losses = std::make_shared<int>(0);
+    if (!std::getenv("APP_KEEPS_GPU"))
+        page.on_press = [&host, losses] { *losses += lose_gpu(host); };
+    // Holding the last device keeps its address from being used for the next one.
+    page.on_tick = [&host, losses, device = wgpu::Device(), replaced = 0]() mutable {
+        auto* gpu = host.gpu_surface();
+        if (!gpu) return;
+        const wgpu::Device now = *static_cast<wgpu::Device*>(gpu->dawn_device_handle());
+        if (device && now.Get() != device.Get() && ++replaced == *losses) {
+            std::fprintf(stderr, "%.2f new GPU after loss %d\n", CACurrentMediaTime(), replaced);
+            UIColor* colours[] = {UIColor.cyanColor, UIColor.orangeColor, UIColor.magentaColor};
+            add_mark(first_window(), 115, colours[(replaced - 1) % 3]);
+        }
+        device = now;
+    };
+}
+
+// Loses every GPU after five ticks, too soon for the host to trust it, until the host stops
+// replacing it. Then the button changes colour, which nothing can draw any more. A cyan UIKit
+// mark over the strip follows once the host has had time to draw. Ticks are counted instead of
+// seconds, so a slow simulator changes nothing.
+template <class Host> void keep_losing_gpu(Page& page, Host& host) {
+    page.on_tick = [&page, &host, without = 0]() mutable {
+        if (host.gpu_surface()) {
+            without = 0;
+            if (page.ticks > 30 && page.ticks % 5 == 0) lose_gpu(host);
+        } else if (++without == 40) {
+            recolour(*page.button, 0xFF00FF);
+        } else if (without == 60) {
+            add_mark(first_window(), 95, UIColor.cyanColor);
+        }
+    };
+}
 
 // Keeps a page in memory of its own that becomes unreadable once the page is destroyed,
 // so any later use of its tree is a crash and not a silent read of old memory.
@@ -240,13 +324,21 @@ struct GuardedPage {
     const auto width = static_cast<std::uint32_t>(self.bounds.size.width);
     const auto height = static_cast<std::uint32_t>(self.bounds.size.height);
     if (!_host) {
-        _page = std::make_unique<Page>("editor");
+        _page = std::make_unique<Page>(argument(1).UTF8String);
         vv::PluginViewHost::Options options;
         options.size = {width, height};
-        options.use_gpu = true;
+        options.use_gpu = uses_gpu();
         _host = vv::PluginViewHost::create(_page->root, options);
         auto* page = _page.get();
-        _host->set_idle_callback([page] { page->tick(); });
+        if ([argument(1) isEqualToString:@"still-editor"])
+            [NSTimer scheduledTimerWithTimeInterval:6 repeats:NO block:^(NSTimer*) {
+                page->slider->set_background_color(colour(0x00FFFF));
+                [NSNotificationCenter.defaultCenter postNotificationName:NSExtensionHostDidBecomeActiveNotification object:nil];
+            }];
+        else
+            _host->set_idle_callback([page] { page->tick(); });
+        if ([argument(1) isEqualToString:@"lost-editor"]) lose_gpu_at_each_press(*_page, *_host);
+        if ([argument(1) isEqualToString:@"losing-editor"]) keep_losing_gpu(*_page, *_host);
         _host->attach_to_parent(self);
     } else {
         _host->set_size(width, height);
@@ -291,24 +383,33 @@ struct GuardedPage {
     self.window.rootViewController = controller;
     [self.window makeKeyAndVisible];
 }
+// Nothing asks for a frame, so only the host's own repaint can show the new colour.
+- (void)sceneDidEnterBackground:(UIScene*)scene {
+    if (_page && [argument(1) isEqualToString:@"still"]) _page->slider->set_background_color(colour(0x00FFFF));
+}
 - (void)scene:(UIScene*)scene willConnectToSession:(UISceneSession*)session options:(UISceneConnectionOptions*)options {
-    NSString* mode = NSProcessInfo.processInfo.arguments.count > 1 ? NSProcessInfo.processInfo.arguments[1] : @"window";
+    NSString* mode = argument(1);
     std::string error;
-    if (!vellum::app_host::register_native_dawn_bootstrap(&error))
+    // The editor registers Dawn itself, because a plug-in has no app code that could.
+    if (![mode hasSuffix:@"editor"] && !vellum::app_host::register_native_dawn_bootstrap(&error))
         std::fprintf(stderr, "error bootstrap: %s\n", error.c_str());
     NSDictionary<NSString*, Class>* views =
-        @{@"uikit" : [UIKitCornersView class], @"scene" : [SceneSurfaceView class], @"editor" : [EditorView class]};
+        @{@"uikit" : [UIKitCornersView class], @"scene" : [SceneSurfaceView class], @"editor" : [EditorView class],
+          @"still-editor" : [EditorView class], @"lost-editor" : [EditorView class],
+          @"losing-editor" : [EditorView class]};
     if (Class view = views[mode]) {
         [self show:view in:(UIWindowScene*)scene];
         return;
     }
     _page = GuardedPage::create(mode.UTF8String);
     vv::WindowOptions window;
-    window.use_gpu = true;
+    window.use_gpu = uses_gpu();
     _host = vv::WindowHost::create(_page->root, window);
     if ([mode isEqualToString:@"viewport"]) _host->set_design_viewport(kDesign, kDesign);
     auto* page = _page.get();
-    _host->set_idle_callback([page] { page->tick(); });
+    if (![mode isEqualToString:@"still"]) _host->set_idle_callback([page] { page->tick(); });
+    if ([mode isEqualToString:@"lost"]) lose_gpu_at_each_press(*_page, *_host);
+    if ([mode isEqualToString:@"losing"]) keep_losing_gpu(*_page, *_host);
     _host->run_event_loop();
     if ([mode isEqualToString:@"close"]) {
         // The root hears a drag last, after the slider and the card.
@@ -326,6 +427,23 @@ struct GuardedPage {
 }
 @end
 
+// Logs each touch iOS delivers, so a missing click can be told from a tap that never arrived.
+@interface RuntimeApplication : UIApplication
+@end
+
+@implementation RuntimeApplication
+- (void)sendEvent:(UIEvent*)event {
+    for (UITouch* touch in event.allTouches)
+        if (touch.phase == UITouchPhaseBegan || touch.phase == UITouchPhaseEnded ||
+            touch.phase == UITouchPhaseCancelled) {
+            const CGPoint at = [touch locationInView:nil];
+            std::fprintf(stderr, "%.2f touch phase %ld at %.0f,%.0f\n", CACurrentMediaTime(),
+                         static_cast<long>(touch.phase), at.x, at.y);
+        }
+    [super sendEvent:event];
+}
+@end
+
 @interface RuntimeAppDelegate : UIResponder <UIApplicationDelegate>
 @end
 
@@ -338,6 +456,7 @@ int main(int argc, char* argv[]) {
         std::freopen(log.c_str(), "a", stderr);
         std::setvbuf(stderr, nullptr, _IOLBF, 0);
         std::fprintf(stderr, "== %s\n", argc > 1 ? argv[1] : "window");
-        return UIApplicationMain(argc, argv, nil, NSStringFromClass([RuntimeAppDelegate class]));
+        return UIApplicationMain(argc, argv, NSStringFromClass([RuntimeApplication class]),
+                                 NSStringFromClass([RuntimeAppDelegate class]));
     }
 }

@@ -2134,6 +2134,25 @@ class GreenRehearsal(unittest.TestCase):
         self.assertEqual(self.require(sleep=sleep), DRY_TAG)
         self.assertEqual(self.slept, dry.POLL_SECONDS)
 
+    def test_the_finalizer_run_itself_must_succeed(self) -> None:
+        # Its required jobs passed, but another one, such as the cleanup, did not or still runs.
+        for conclusion in ("failure", "cancelled", "timed_out"):
+            with self.subTest(conclusion=conclusion):
+                number = self.finalized()
+                self.finalizers[0]["conclusion"] = conclusion
+                self.assertIn(f"the {dry.FINALIZER_PATH} run concluded {conclusion}: https://example/runs/{number}", self.refusal())
+                self.assertEqual(self.slept, 0)
+        number = self.finalized("in_progress")
+        self.assertIn(f"has not finished {dry.FINALIZER_PATH} (run {number})", self.refusal())
+
+        def sleep(seconds: float) -> None:
+            self.sleep(seconds)
+            self.finalizers[0].update(status="completed", conclusion="success")
+
+        self.slept = 0
+        self.assertEqual(self.require(sleep=sleep), DRY_TAG)
+        self.assertEqual(self.slept, dry.POLL_SECONDS)
+
     def test_only_a_finalizer_that_names_this_gpu_run_counts(self) -> None:
         # Another run's green finalizer, one without the name, and none at all are never green.
         self.dry_run()
