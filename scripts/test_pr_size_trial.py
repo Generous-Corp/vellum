@@ -22,6 +22,144 @@ class TrialConfigTest(unittest.TestCase):
         self.assertEqual(trial.get("refuse_threshold"), 1500)
 
 
+@unittest.skipUnless(SHIPYARD, "Shipyard CLI is required for target selection tests")
+class ShipyardTargetSelectionTest(unittest.TestCase):
+    """Exercise the local target's opt-in contract with the real Shipyard CLI."""
+
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.repo = root / "work"
+        self.repo.mkdir()
+        self.state = root / "s"
+        self.global_dir = root / "g"
+        self.home = root / "home"
+        (self.home / "Library/Application Support/shipyard-dev").mkdir(parents=True)
+        self.global_dir.mkdir()
+        self.bin_dir = root / "bin"
+        self.bin_dir.mkdir()
+        self.gh = self.bin_dir / "gh"
+        self.ssh = self.bin_dir / "ssh"
+        self.env = {
+            **os.environ,
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "HOME": str(self.home),
+            "GHAPP_REAL_GH": str(self.gh),
+            "GIT_SSH_COMMAND": str(self.ssh),
+            "PATH": f"{self.bin_dir}{os.pathsep}{os.environ['PATH']}",
+        }
+        for name in (
+            "FLEET_CLAIM_FENCE", "FLEET_CLAIM_PR", "FLEET_CLAIM_REPO",
+            "FLEET_CLAIM_SIGNER", "FLEET_CLAIM_TAG", "FLEET_PUSH_GATE_SSH",
+            "FLEET_REVIEWER_PREFLIGHT", "SHIPYARD_AGENT_ID", "SHIPYARD_CLAIM_OWNER",
+        ):
+            self.env.pop(name, None)
+        self.git("init", "--quiet", "--initial-branch=main")
+        self.git("config", "user.name", "Vellum test")
+        self.git("config", "user.email", "test@example.invalid")
+        (self.repo / ".shipyard").mkdir()
+        (self.repo / "scripts").mkdir()
+        (self.repo / "scripts/gate.sh").write_text(
+            "#!/bin/sh\nprintf 'ran\\n' >> gate-marker\n", encoding="utf-8"
+        )
+        (self.repo / "scripts/gate.sh").chmod(0o755)
+        self.write_config(tomllib.loads(CONFIG)["targets"]["mac"]["default"])
+        self.commit("Commit target-selection fixture on main")
+        self.git("clone", "--quiet", "--bare", ".", str(root / "origin.git"))
+        self.git("remote", "add", "origin", "git@github.com:Generous-Corp/test.git")
+        self.git("switch", "--quiet", "-c", "proposal")
+        (self.repo / "change.txt").write_text("change\n", encoding="utf-8")
+        self.commit("Add proposal")
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
+        self.ssh.write_text(
+            f"#!/bin/sh\ncase \"$*\" in\n  *git-receive-pack*) exec git-receive-pack '{root / 'origin.git'}' ;;\n  *) exec git-upload-pack '{root / 'origin.git'}' ;;\nesac\n",
+            encoding="utf-8",
+        )
+        self.ssh.chmod(0o755)
+        self.gh.write_text(
+            f'''#!/bin/sh
+case "$*" in
+  *"pr list"*) printf '[{{"number":1,"url":"https://github.com/Generous-Corp/test/pull/1","title":"fixture","state":"OPEN","headRefName":"proposal","headRefOid":"{head}","baseRefName":"main"}}]\\n' ;;
+  *"pr view"*) printf '{{"number":1,"url":"https://github.com/Generous-Corp/test/pull/1","title":"fixture","state":"OPEN","headRefName":"proposal","headRefOid":"{head}","baseRefName":"main"}}\\n' ;;
+  *"api repos/Generous-Corp/test/actions/secrets"*) printf '[]\\n' ;;
+  *"api repos/Generous-Corp/test/pulls"*) printf '[]\\n' ;;
+  *"api repos/Generous-Corp/test"*) printf '{{}}\\n' ;;
+  *) printf '{{}}\\n' ;;
+esac
+''',
+            encoding="utf-8",
+        )
+        self.gh.chmod(0o755)
+        (self.home / "Library/Application Support/shipyard-dev/config.toml").write_text(
+            '[github.auth]\nsource = "command"\ntoken_command = ["/bin/echo", "token"]\n',
+            encoding="utf-8",
+        )
+
+    def git(self, *args):
+        subprocess.run(["git", *args], cwd=self.repo, env=self.env, check=True, timeout=15)
+
+    def commit(self, message):
+        self.git("add", ".")
+        self.git("commit", "--quiet", "-m", message)
+
+    def write_config(self, default):
+        (self.repo / CONFIG_PATH).write_text(
+            f'''[validation]\npr_gates = false\n\n[project]\nname = "fixture"\ntype = "python"\n\n[validation.default]\ncommand = "scripts/gate.sh"\n\n[targets.mac]\ndefault = {str(default).lower()}\nbackend = "local"\nplatform = "macos-arm64"\n\n[github]\ncli = "{self.gh}"\n''',
+            encoding="utf-8",
+        )
+
+    def run_validation(self, *args):
+        return subprocess.run(
+            [
+                SHIPYARD,
+                "--mode", "isolated",
+                "--state-dir", str(self.state),
+                "run", "--foreground", "--allow-root-mismatch",
+                "--allow-unreachable-targets", "--json", *args,
+            ],
+            cwd=self.repo, env=self.env, capture_output=True, text=True, timeout=60,
+        )
+
+    def run_pr(self, *args):
+        return subprocess.run(
+            [
+                SHIPYARD,
+                "--mode", "isolated", "--global-dir", str(self.global_dir),
+                "--state-dir", str(self.state),
+                "ship", "--pr", "1", "--foreground", "--no-arm",
+                "--allow-unreachable-targets", "--allow-fleet-epoch-drift",
+                "--skip-landability", *args,
+            ],
+            cwd=self.repo, env=self.env, capture_output=True, text=True, timeout=60,
+        )
+
+    def run_pr_creation(self, *args):
+        return subprocess.run(
+            [
+                SHIPYARD,
+                "--mode", "isolated", "--state-dir", str(self.state),
+                "pr", "--no-arm", "--no-steward-handoff",
+                "--allow-unreachable-targets", "--allow-fleet-epoch-drift",
+                "--skip-landability", *args,
+            ],
+            cwd=self.repo, env=self.env, capture_output=True, text=True, timeout=60,
+        )
+
+    def test_plain_pr_selection_skips_opt_in_target(self):
+        """Plain PR creation does not invoke a default=false local target."""
+        result = self.run_pr_creation()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("no Shipyard target runs by default", result.stdout)
+        self.assertIn("mac: opt-in, not run", result.stdout)
+        self.assertEqual((self.repo / "gate-marker").exists(), False)
+
+    def test_explicit_mac_selection_invokes_local_gate(self):
+        result = self.run_pr("--target", "mac")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.repo / "gate-marker").read_text(encoding="utf-8"), "ran\n")
+        self.assertIn("local validation passed", result.stdout)
+
+
 @unittest.skipUnless(SHIPYARD, "Shipyard CLI is required for the size gate tests")
 class ShipyardSizeGateTest(unittest.TestCase):
     def setUp(self):
