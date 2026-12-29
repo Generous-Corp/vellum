@@ -429,12 +429,12 @@ class FakeRelease:
 
 class WasmRelease(FakeRelease):
     """A release carrying scalar and SIMD wasm rows plus emsdk manifests."""
-    def __init__(self):
+    def __init__(self, toolchain: str = "emsdk-6.0.2"):
         super().__init__({k: v for k, v in evidence.PLATFORM_ASSETS.items()
                           if k in evidence.TOOLCHAIN_PLATFORMS})
         for asset in list(self.keys.values()):
             stem = asset.removesuffix(".zip")
-            data = json.dumps({"schema": 1, "toolchain": "emsdk-6.0.2"}).encode()
+            data = json.dumps({"schema": 1, "toolchain": toolchain}).encode()
             digest = hashlib.sha256(data).hexdigest()
             name = f"{stem}.emsdk-toolchain.sha256-{digest}.json"
             self.files[name], self.digests[name] = data, digest
@@ -467,6 +467,7 @@ class WasmRowsTest(unittest.TestCase):
             record = result["platforms"][key]
             self.assertIn("toolchain_manifest", record)
             self.assertIn(".emsdk-toolchain.sha256-", record["toolchain_manifest"]["name"])
+            self.assertEqual(record["toolchain_manifest"]["emscripten_version"], "6.0.2")
 
     def test_explicit_wasm_selection_cannot_report_zero_verified_subjects(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -489,6 +490,19 @@ class WasmRowsTest(unittest.TestCase):
         del self.fake.digests[name]
         with self.assertRaisesRegex(evidence.DeriveError, "emsdk toolchain manifests"):
             self.derive()
+
+    def test_a_malformed_toolchain_version_is_refused(self) -> None:
+        record = json.loads((DATA / "wasm-rows.json").read_text(encoding="utf-8"))["platforms"]["wasm32"]
+        for value in ("", "latest", "7.0", "7.0.0\n", "7.0.0-git"):
+            with self.subTest(value=value):
+                self.fake = WasmRelease("emsdk-" + value)
+                with self.assertRaisesRegex(evidence.DeriveError, "missing emsdk toolchain version"):
+                    self.derive()
+                record["toolchain_manifest"]["emscripten_version"] = value
+                problems = []
+                evidence.check_evidence_record("wasm32", record, problems)
+                self.assertEqual(problems, [f"{evidence.EVIDENCE}: wasm32 emsdk toolchain version "
+                                            "is missing or malformed"])
 
     def test_wrong_toolchain_digest_is_refused(self) -> None:
         name = next(n for n in self.fake.digests if ".emsdk-toolchain." in n)

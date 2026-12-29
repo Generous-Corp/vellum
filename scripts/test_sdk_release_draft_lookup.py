@@ -9,6 +9,8 @@ way, so a lookup that depends on the by-tag endpoint fails here.
 from __future__ import annotations
 
 import json
+import io
+import tarfile
 import re
 import os
 import stat
@@ -26,7 +28,6 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/sdk-release.yml"
 TAG = "v9.9.9"
 NAME = "Vellum 9.9.9 SDK"
-UNAVAILABLE = "Not in this release"
 OTHER_PLATFORM_ROWS = (
     ("macOS", "x86_64 (Intel)"),
     ("macOS", "Universal (arm64 and x86_64)"),
@@ -428,6 +429,73 @@ class ReleaseNotesTest(unittest.TestCase):
     }
     DOWNLOAD_BASE = f"https://github.com/{REPOSITORY}/releases/download/v0.2.8"
 
+    def render_fixture(self, tag, assets):
+        with tempfile.TemporaryDirectory() as directory:
+            paths = {}
+            for name in assets:
+                if not name.endswith(".tar.gz"):
+                    continue
+                if name.startswith("vellum-sdk-"):
+                    files = ("bin/vellum", "lib/libvellum-gpu.so", "lib/cmake/VellumMirrorTargets.cmake")
+                elif name.startswith("vellum-gpu-runtime-"):
+                    files = ("lib/cmake/VellumGpuRuntimeConfig.cmake", "lib/libdawn_combined.a")
+                else:
+                    files = ("lib/cmake/VellumRmlUiNativeConfig.cmake",)
+                path = Path(directory) / name
+                with tarfile.open(path, "w:gz") as archive:
+                    for file in files:
+                        info = tarfile.TarInfo(file)
+                        info.size = 1
+                        archive.addfile(info, io.BytesIO(b"x"))
+                paths[name] = path
+            return release_notes.render(self.REPOSITORY, tag, assets, package_paths=paths)
+
+    def test_notes_describe_archive_contents_and_missing_packages(self) -> None:
+        name = "vellum-sdk-0.2.14-darwin-x64.tar.gz"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / name
+            def write(names):
+                with tarfile.open(path, "w:gz") as archive:
+                    for member in names:
+                        info = tarfile.TarInfo(member)
+                        info.size = 1
+                        archive.addfile(info, io.BytesIO(b"x"))
+            base = ["bin/vellum", "lib/vellum/sdk/lib/libvellum-gpu.dylib",
+                    "mirror/lib/cmake/VellumMirror/VellumMirrorTargets.cmake"]
+            write(base)
+            notes = release_notes.render(self.REPOSITORY, "v0.2.14", {name}, package_paths={name: path})
+            self.assertNotIn("includes everything", notes)
+            self.assertIn("Contains: CLI, GPU renderer, mirror libraries.", notes)
+            self.assertIn("Not packaged: authoring, application host, host C API, RmlUi editor, Node", notes)
+            self.assertIn("Not published: no validated archive", notes)
+            self.assertIn("13.3+", notes)
+            macos_rows = [line for line in notes.splitlines() if line.startswith("| macOS |")]
+            self.assertEqual(len(macos_rows), 3)
+            linked, = [line for line in macos_rows if "/releases/download/" in line]
+            self.assertTrue(linked.startswith("| macOS | x86_64 (Intel) |"))
+            self.assertEqual(linked.count(f"/{name})"), 1)
+            self.assertNotIn("—", notes)
+            write(base + ["lib/cmake/VellumRmlUi/VellumRmlUiConfig.cmake", "web/manifest.json"])
+            changed = release_notes.render(self.REPOSITORY, "v0.2.14", {name}, package_paths={name: path})
+            self.assertIn("mirror libraries, RmlUi editor, web payload.", changed)
+            self.assertNotEqual(notes, changed)
+            with self.assertRaisesRegex(ValueError, "package contents required"):
+                release_notes.render(self.REPOSITORY, "v0.2.14", {name})
+            write(["bin/vellum", "include/vellum-gpu.h"])
+            headers_only = release_notes.render(self.REPOSITORY, "v0.2.14", {name}, package_paths={name: path})
+            self.assertIn("Contains: CLI. Not packaged: GPU renderer", headers_only)
+            write([])
+            with self.assertRaisesRegex(ValueError, "empty package"):
+                release_notes.render(self.REPOSITORY, "v0.2.14", {name}, package_paths={name: path})
+
+    def test_published_notes_ignore_local_package_inputs(self) -> None:
+        for version in ("0.2.12", "0.2.13"):
+            name = f"vellum-sdk-{version}-darwin-x64.tar.gz"
+            notes = release_notes.render(self.REPOSITORY, "v" + version, {name})
+            self.assertEqual(notes, release_notes.render(self.REPOSITORY, "v" + version, {name},
+                                                        package_paths={name: Path("missing")}))
+            self.assertIn("includes everything", notes)
+
     def test_the_windows_limits_appear_only_with_an_archive_that_carries_skia_or_dawn(self) -> None:
         limit = "Known limits on Windows"
         self.assertNotIn(limit, release_notes.render(self.REPOSITORY, "v0.2.8", self.DARWIN_ASSETS))
@@ -439,6 +507,38 @@ class ReleaseNotesTest(unittest.TestCase):
                 notes = release_notes.render(self.REPOSITORY, "v0.2.8", {name})
                 self.assertIn(limit, notes)
                 self.assertIn("do not go on using Skia or Dawn", notes)
+
+    def test_the_notes_say_how_to_install_the_sdk_on_windows(self) -> None:
+        said = "`python install_core.py unpack --archive ARCHIVE --checksums SHA256SUMS --directory FOLDER`"
+        for name, stated in (("vellum-sdk-0.2.8-windows-x64.tar.gz", True), ("vellum-sdk-0.2.8-windows-arm64.tar.gz", True),
+                             ("vellum-gpu-runtime-0.2.8-windows-x64.tar.gz", False), ("vellum-sdk-0.2.8-linux-x64.tar.gz", False)):
+            with self.subTest(name=name):
+                self.assertEqual(said in release_notes.render(self.REPOSITORY, "v0.2.8", {name}), stated)
+
+    def test_the_macos_fixes_and_limits_belong_to_one_release(self) -> None:
+        headings = ("Fixed on macOS:", "Known limits on macOS:")
+
+        def notes(tag: str, names: set[str]) -> str:
+            return self.render_fixture(tag, {name.replace("0.2.8", tag[1:]) for name in names})
+
+        shipped = notes("v0.2.13", self.DARWIN_ASSETS)
+        for text in (*headings, "built with this release no longer do this", "not with VST3 or CLAP",
+                     "tested only under Rosetta", "issues/1585"):
+            self.assertEqual(shipped.count(text), 1, text)
+        # A published release's notes must render again without a change, and
+        # v0.2.14 must carry the inherited macOS limits even when Linux assets
+        # are present in the same release.
+        for heading in headings:
+            self.assertNotIn(heading, notes("v0.2.12", self.DARWIN_ASSETS))
+        v0214_assets = self.DARWIN_ASSETS | {
+            "vellum-sdk-0.2.8-linux-x64.tar.gz",
+            "vellum-sdk-0.2.8-linux-arm64.tar.gz",
+        }
+        shipped_v0214 = notes("v0.2.14", v0214_assets)
+        for text in ("Known limits on macOS:", "pulp ship", "can mix up each other's graphics code", "not with VST3 or CLAP", "issues/1585",
+                     "Linux toolchain floor not declared"):
+            self.assertIn(text, shipped_v0214, text)
+        self.assertNotIn(headings[1], notes("v0.2.13", {"vellum-sdk-0.2.8-linux-x64.tar.gz"}))
 
     def test_a_release_without_a_parity_record_says_so(self) -> None:
         sys.path.insert(0, str(ROOT / "tools/provenance"))
@@ -452,10 +552,17 @@ class ReleaseNotesTest(unittest.TestCase):
         self.assertEqual(release_notes.NO_PARITY_CLAIM,
                          {tag for tag in MIRROR_PROMOTION_RELEASE_TAGS if version(tag) > (0, 2, 12)})
         disclaimer = "This release does not claim that Vellum matches Pulp's own UI"
-        for tag, stated in (("v0.2.13", True), ("v0.2.14", False)):
+        for tag, stated in (("v0.2.13", True), ("v0.2.14", True), ("v0.2.15", True), ("v0.2.16", False)):
             with self.subTest(tag=tag):
                 assets = {name.replace("0.2.8", tag[1:]) for name in self.DARWIN_ASSETS}
-                self.assertEqual(disclaimer in release_notes.render(self.REPOSITORY, tag, assets), stated)
+                self.assertEqual(disclaimer in self.render_fixture(tag, assets), stated)
+
+    def test_a_behavior_change_appears_only_in_the_release_that_has_it(self) -> None:
+        change = "`this` in an `on()` handler is now `undefined`"
+        self.assertIn(change, self.render_fixture("v0.2.14", {"vellum-sdk-0.2.14-darwin-arm64.tar.gz"}))
+        self.assertNotIn(change, release_notes.render(
+            self.REPOSITORY, "v0.2.13", {"vellum-sdk-0.2.13-darwin-arm64.tar.gz"}))
+        self.assertNotIn(change, release_notes.render(self.REPOSITORY, "v0.2.8", self.DARWIN_ASSETS))
 
     def test_six_platform_matrix_links_only_the_final_allowlist(self) -> None:
         import sdk_release_matrix as matrix
@@ -495,6 +602,93 @@ class ReleaseNotesTest(unittest.TestCase):
         self.assertNotIn("Not in this release", notes)
         self.assertIn("Not yet available: Windows, Linux, iOS, Android.", notes)
         self.assertIn("Most people want the Vellum SDK for their platform; it includes everything.", notes)
+
+    def test_notes_show_every_platform_row_and_explain_missing_packages(self) -> None:
+        missing = "Not published: no validated archive for this platform and architecture."
+        metal = "Not built: the standalone renderer requires macOS Metal."
+        for version in ("0.2.14", "0.2.15"):
+            with self.subTest(version=version):
+                assets = {name.replace("0.2.8", version) for name in self.DARWIN_ASSETS}
+                assets.update(f"vellum-sdk-{version}-linux-{arch}.tar.gz" for arch in ("x64", "arm64"))
+                notes = self.render_fixture(f"v{version}", assets)
+                table = [line for line in notes.splitlines() if line.startswith("| ")]
+                rows = [line.strip("|").strip().split(" | ") for line in table[2:]]
+                self.assertEqual([tuple(row[:2]) for row in rows],
+                                 [("macOS", "arm64 (Apple silicon)"), *OTHER_PLATFORM_ROWS])
+                for platform, arch, minimum, sdk, runtime, rmlui in rows:
+                    with self.subTest(platform=platform, architecture=arch):
+                        self.assertTrue(minimum)
+                        if platform == "macOS" and arch == "arm64 (Apple silicon)":
+                            for cell, component in ((sdk, "CLI"), (runtime, "GPU runtime"),
+                                                    (rmlui, "RmlUi Native and Metal")):
+                                self.assertIn(f"Contains: {component}", cell)
+                        elif platform == "Linux":
+                            self.assertIn(f"vellum-sdk-{version}-linux-{arch}.tar.gz", sdk)
+                            self.assertIn("Contains: CLI, GPU renderer, mirror libraries.", sdk)
+                            self.assertEqual((runtime, rmlui), (missing, metal))
+                        else:
+                            self.assertEqual((sdk, runtime, rmlui),
+                                             (missing, missing, missing if platform == "macOS" else metal))
+                self.assertNotIn("includes everything", notes)
+                self.assertNotIn("—", notes)
+
+    def test_linux_limits_follow_the_sdk_to_later_releases(self) -> None:
+        for version in ("0.2.14", "0.2.15"):
+            with self.subTest(version=version):
+                notes = self.render_fixture(f"v{version}", {f"vellum-sdk-{version}-linux-arm64.tar.gz"})
+                self.assertEqual(notes.count("Known limits on Linux:"), 1)
+                self.assertEqual("you cannot type into its text fields" in notes, version == "0.2.15")
+                self.assertIn("display scale 1", notes)
+                self.assertIn("libdbus-1.so.3", notes)
+                self.assertIn("contains no color emoji font", notes)
+                self.assertIn(
+                    "The SDK also has no C interface to the app host, packaged Node runtime, design debug runner, "
+                    "service discovery library or timeline editor library, and it cannot decode "
+                    "Draco-compressed meshes.", notes)
+                self.assertIn("The Vellum SDK for Linux also has no design import tools", notes)
+                self.assertIn("If it uses RTLD_GLOBAL, one plug-in can end up running the other's copy", notes)
+
+    def test_a_release_without_a_parity_record_names_its_limits_on_macos(self) -> None:
+        for tag in sorted(release_notes.NO_PARITY_CLAIM):
+            with self.subTest(tag=tag):
+                notes = self.render_fixture(tag, {name.replace("0.2.8", tag[1:]) for name in self.DARWIN_ASSETS})
+                self.assertEqual(notes.count("Known limits on macOS:"), 1)
+
+    def test_each_windows_sdk_names_its_own_limits(self) -> None:
+        heading = "Known limits on Windows {}:"
+        for version in ("0.2.15", "0.2.16"):
+            both = [f"vellum-sdk-{version}-windows-{arch}.tar.gz" for arch in ("x64", "arm64")]
+            for shipped in (both[:1], both[1:], both):
+                with self.subTest(version=version, shipped=shipped):
+                    notes = self.render_fixture(f"v{version}", set(shipped))
+                    for arch, name in zip(("x64", "arm64"), both):
+                        self.assertEqual(notes.count(heading.format(arch)), int(name in shipped))
+                    for text in ("takes mouse, wheel and keyboard input and runs animations, but no dropped files", "Build your program with `/MT`",
+                                 "The SDK has no C interface to the app host, packaged Node runtime, design debug runner"):
+                        self.assertEqual(notes.count(text), len(shipped), text)
+                    self.assertEqual("The GPU and plug-in editor tests did not run on ARM64" in notes, both[1] in shipped)
+                    self.assertEqual("Windows Server 2022" in notes, both[0] in shipped)
+        companion = self.render_fixture("v0.2.15", {"vellum-gpu-runtime-0.2.15-windows-x64.tar.gz"})
+        self.assertNotIn(heading.format("x64"), companion)
+
+    def test_linux_limits_require_the_sdk_not_just_a_companion(self) -> None:
+        name = "vellum-gpu-runtime-0.2.15-linux-x64.tar.gz"
+        notes = self.render_fixture("v0.2.15", {name})
+        self.assertIn(name, notes)
+        self.assertNotIn("Known limits on Linux:", notes)
+        self.assertNotIn("The Vellum SDK for Linux", notes)
+
+    def test_a_linux_or_windows_sdk_is_not_said_to_include_everything(self) -> None:
+        for targets, named in ((("linux-x64",), "Linux"), (("windows-arm64",), "Windows"),
+                               (("windows-x64", "linux-arm64"), "Linux and Windows")):
+            with self.subTest(targets=targets):
+                assets = self.DARWIN_ASSETS | {f"vellum-sdk-0.2.8-{target}.tar.gz" for target in targets}
+                notes = release_notes.render(self.REPOSITORY, "v0.2.8", assets)
+                self.assertIn("SDK for their platform; on macOS it includes everything.", notes)
+                self.assertIn(f"The Vellum SDK for {named} contains the GPU renderer", notes)
+                self.assertIn("It has no app host, JavaScript app runtime, `@vellum/ui` or RmlUi", notes)
+                self.assertIn("or import HTML or Claude Design files into a project.", notes)
+        self.assertNotIn("It has no app host", release_notes.render(self.REPOSITORY, "v0.2.8", self.DARWIN_ASSETS))
 
     def test_missing_platform_asset_does_not_create_a_dead_link(self) -> None:
         assets = self.DARWIN_ASSETS | {"vellum-sdk-0.2.8-darwin-x64.tar.gz"}

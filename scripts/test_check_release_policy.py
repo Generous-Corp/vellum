@@ -1344,6 +1344,11 @@ class RunAllowlist(unittest.TestCase):
             self.assertEqual(len(judging), 1)
             self.assertEqual(judging[0].get("env"), {"BASE_SHA": "${{ github.event.pull_request.base.sha }}"})
             self.assertTrue(str(judging[0]["run"]).startswith(run_prefix), str(judging[0]["run"])[:400])
+        # The one time limit the job may set, one change before it does.
+        limited = text.replace("    runs-on: ubuntu-latest\n", "    runs-on: ubuntu-latest\n    timeout-minutes: 20\n")
+        self.assertNotEqual(limited, text)
+        self.assertEqual(policy.run_body_problems(name, limited), [])
+        self.assertTrue(policy.run_body_problems(name, limited.replace("minutes: 20\n", "minutes: 1\n")))
         # The event-base step it replaced is no longer allowed.
         old = text.replace(self.QUEUE_BASE_NEW, self.QUEUE_BASE_OLD)
         self.assertNotEqual(old, text)
@@ -1620,6 +1625,25 @@ class RunAllowlist(unittest.TestCase):
         missing = {key: value for key, value in policy.RUN_ALLOWLIST.items() if key != (name, "sign-release-tag")}
         self.assert_unsupported(policy.run_body_problems(name, text, missing))
 
+    def test_tag_jobs_accept_the_pinned_runner(self) -> None:
+        name = policy.SIGNING_WORKFLOW
+        text = self.workflows[name]
+        line = "    runs-on: ubuntu-24.04\n"
+        parts = text.split(line)
+        self.assertEqual(len(parts), 7)
+        self.assertEqual(policy.run_body_problems(name, text), [])
+        expected = policy.allowlist_entries(name, text)
+        self.assertEqual(len(expected), 6)
+        for job, entry in expected.items():
+            with self.subTest(job=job):
+                variants = policy.RUN_ALLOWLIST[(name, job)]
+                self.assertEqual([v for v in variants if v[0]["job"]["runs-on"] == "ubuntu-24.04"],
+                                 [entry])
+        for index in range(1, len(parts)):
+            changed = line.join(parts[:index]) + "    runs-on: ubuntu-26.04\n" + line.join(parts[index:])
+            with self.subTest(job=index):
+                self.assert_unsupported(policy.run_body_problems(name, changed))
+
     def test_only_the_two_api_steps_of_the_dry_run_gate_hold_the_read_only_token(self) -> None:
         name, job = policy.SIGNING_WORKFLOW, "dry-run-gate"
         text = self.workflows[name]
@@ -1635,9 +1659,8 @@ class RunAllowlist(unittest.TestCase):
         token = "          GH_TOKEN: ${{ github.token }}\n"
         self.assertEqual(text[start:end].count(token + gate), 1)
         without = text[:start] + text[start:end].replace(token + gate, gate) + text[end:]
-        # Only the committed shape passes.
-        only, = policy.RUN_ALLOWLIST[(name, job)]
-        self.assertEqual(only, policy.allowlist_entries(name, text)[job])
+        only = policy.allowlist_entries(name, text)[job]
+        self.assertIn(only, policy.RUN_ALLOWLIST[(name, job)])
         self.assertEqual([entry.get("env", {}).get("GH_TOKEN") for entry in only],
                          [None, None, "${{ github.token }}", "${{ github.token }}"])
         self.assertEqual(only[0]["job"]["permissions"], {"actions": "read", "contents": "read"})
@@ -1645,8 +1668,8 @@ class RunAllowlist(unittest.TestCase):
             "the shape without the token": policy.run_body_problems(name, without),
             "token on the checkout": edit("          persist-credentials: false\n",
                                           "          persist-credentials: false\n        env:\n" + token),
-            "token on the job": edit("    runs-on: ubuntu-latest\n",
-                                     "    runs-on: ubuntu-latest\n    env:\n      GH_TOKEN: ${{ github.token }}\n"),
+            "token on the job": edit("    runs-on: ubuntu-24.04\n",
+                                     "    runs-on: ubuntu-24.04\n    env:\n      GH_TOKEN: ${{ github.token }}\n"),
             "token on a new step": edit("      - name: Decide whether", "      - name: Extra\n        env:\n" + token
                                         + "        run: echo hi\n\n      - name: Decide whether"),
             "another name": edit(gate, token.replace("GH_TOKEN", "GITHUB_TOKEN") + gate, without),
@@ -1772,10 +1795,10 @@ class RunAllowlist(unittest.TestCase):
                     job + "    permissions:\n      contents: write\n"):
             with self.subTest(new=new):
                 self.assert_unsupported(self.judged(policy.VERSION_WORKFLOW, job, new))
-        sign = "    runs-on: ubuntu-latest\n    environment: release\n"
+        sign = "    runs-on: ubuntu-24.04\n    environment: release\n"
         self.assertEqual(self.workflows[policy.SIGNING_WORKFLOW].count(sign), 2)
         for new in ("    runs-on: macos-latest\n    environment: release\n",
-                    "    runs-on: ubuntu-latest\n    environment: release\n    env:\n      BASH_ENV: x.sh\n"):
+                    "    runs-on: ubuntu-24.04\n    environment: release\n    env:\n      BASH_ENV: x.sh\n"):
             with self.subTest(new=new):
                 text = self.workflows[policy.SIGNING_WORKFLOW].replace(sign, new, 1)
                 problems = policy.run_body_problems(policy.SIGNING_WORKFLOW, text)

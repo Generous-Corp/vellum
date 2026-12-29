@@ -1,6 +1,7 @@
+#include "loaded_images.hpp"
+
 #include <dlfcn.h>
 #include <cstring>
-#include <mach-o/dyld.h>
 #include <string>
 #include <string_view>
 
@@ -16,6 +17,9 @@ namespace mirror_runtime = pulp::runtime;
 #error "the installed mirror SDK must provide a runtime/log.hpp header"
 #endif
 #define VELLUM_MIRROR_CHECK_LOG_REGISTRY 1
+#if !defined(__APPLE__)
+#include <vellum/view/accessibility.hpp>
+#endif
 
 namespace {
 
@@ -23,6 +27,26 @@ constexpr char kProviderLogProbeSymbol[] = "vellum_gpu_runtime_log_delivery_prob
 // The exact record both probes log (gpu_runtime_hooks.cpp in the provider and
 // local_provider_log_probe.cpp in the control).
 constexpr std::string_view kProviderLogProbeMessage = "mirror-provider-log-delivery-probe";
+
+// Makes provider code log one record. Only the macOS provider compiles
+// gpu_runtime_hooks.cpp and its probe. Elsewhere the public announcement
+// function, which logs its text while no sink is set, does the same.
+#if defined(__APPLE__)
+constexpr char kProviderLogSymbol[] = "vellum_gpu_runtime_log_delivery_probe";
+constexpr std::string_view kProviderLogRecord = kProviderLogProbeMessage;
+void log_from_provider(void* function) { reinterpret_cast<void (*)()>(function)(); }
+#else
+constexpr char kProviderLogSymbol[] =
+    "_ZN6vellum4view22announce_accessibilityESt17basic_string_viewIcSt11char_traitsIcEE"
+    "NS0_20AnnouncementPriorityE";
+constexpr std::string_view kProviderLogRecord =
+    "a11y announce (polite): mirror-provider-log-delivery-probe";
+void log_from_provider(void* function) {
+    using Announce = decltype(&vellum::view::announce_accessibility);
+    reinterpret_cast<Announce>(function)(kProviderLogProbeMessage,
+                                         vellum::view::AnnouncementPriority::Polite);
+}
+#endif
 
 // Whether `function` is defined by the image loaded from `image_path`. dlsym on
 // a library handle also searches that library's dependencies, so a handle alone
@@ -33,15 +57,16 @@ bool defined_by(void* function, const char* image_path) {
            std::strcmp(info.dli_fname, image_path) == 0;
 }
 
-// Result codes: 0 the provider's own probe reached this sink; 1 it did not;
-// 2 the probe resolved from the provider handle is defined by another image;
-// 3 the defining-image check accepted a probe another image defines; 4 setup.
+// Result codes: 0 the provider's own record reached this sink; 1 it did not;
+// 2 the function resolved from the provider handle is defined by another image;
+// 3 the defining-image check accepted a probe another image defines; 4 setup;
+// 5 the provider has no function to call.
 int provider_log_reaches_this_sink(void* provider, const char* provider_path,
                                    bool* local_control_seen, const char* local_control_path) {
     static bool seen = false;
     auto previous = mirror_runtime::set_log_sink(
         [](mirror_runtime::LogLevel, std::string_view, std::string_view message) {
-            if (message == kProviderLogProbeMessage)
+            if (message == kProviderLogProbeMessage || message == kProviderLogRecord)
                 seen = true;
         });
 
@@ -63,15 +88,14 @@ int provider_log_reaches_this_sink(void* provider, const char* provider_path,
     *local_control_seen = seen;
     seen = false;
 
-    auto const provider_probe = reinterpret_cast<LogProbe>(
-        dlsym(provider, kProviderLogProbeSymbol));
+    void* const provider_probe = dlsym(provider, kProviderLogSymbol);
     if (provider_probe == nullptr)
-        return 4;
+        return 5;
     // The record must come from provider code, not from a dependency the
     // handle search reached that also logs through the shared registry.
-    if (!defined_by(reinterpret_cast<void*>(provider_probe), provider_path))
+    if (!defined_by(provider_probe, provider_path))
         return 2;
-    provider_probe();
+    log_from_provider(provider_probe);
     mirror_runtime::set_log_sink(std::move(previous));
     return seen ? 0 : 1;
 }
@@ -99,19 +123,19 @@ int main(int argc, char** argv) {
 
     using FromHsv = units::canvas::Color (*)(units::canvas::Color::HSV, float);
     constexpr char symbol[] = VELLUM_MIRROR_FROM_HSV_SYMBOL;
-    const char* provider_path = nullptr;
-    for (uint32_t i = 0; i < _dyld_image_count(); ++i) {
-        const char* const image = _dyld_get_image_name(i);
-        if (image != nullptr &&
-            std::strstr(image, argv[2]) != nullptr) {
-            provider_path = image;
+    std::string provider_image;
+    for (const std::string& image : loaded_images()) {
+        if (image.find(argv[2]) != std::string::npos) {
+            provider_image = image;
             break;
         }
     }
-    if (provider_path == nullptr)
+    if (provider_image.empty())
         return 3;
+    const char* const provider_path = provider_image.c_str();
 
-    void* const provider = dlopen(provider_path, RTLD_NOLOAD | RTLD_GLOBAL);
+    // glibc refuses a mode without RTLD_NOW or RTLD_LAZY.
+    void* const provider = dlopen(provider_path, RTLD_NOW | RTLD_NOLOAD | RTLD_GLOBAL);
     if (provider == nullptr)
         return 4;
     auto const from_hsv = reinterpret_cast<FromHsv>(dlsym(provider, symbol));
@@ -136,6 +160,7 @@ int main(int argc, char** argv) {
     case 0: break;
     case 2: return 11;
     case 3: return 12;
+    case 5: return 13;
     default: return 9;
     }
     if (local_control_seen)

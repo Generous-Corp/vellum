@@ -508,7 +508,9 @@ grows by the chain's radius and is bounded only by clips outside the group; a
 colour matrix that lifts transparent pixels makes the group's whole area its
 damage; and damage reaching the area a backdrop samples damages the backdrop's
 box. A partial redraw encloses each effect group whole, together with the area
-its backdrop samples. Materials come from `MaterialRegistry`: a scene names one
+its backdrop samples. While a group that empties its backdrop is visible, every
+redraw is a full one: its layer spans the frame, and a smaller one can move
+pixels by a level. Materials come from `MaterialRegistry`: a scene names one
 by id and carries values only, and the registry holds each material's typed
 uniforms, ranges, defaults and provenance. An application material registers
 through the custom component host, carries the `extension` disposition and is
@@ -563,6 +565,16 @@ builds the application host against the public `Vellum::Gpu` target. Native
 scenario, capture, and packaging evidence exercises that path from a sterile
 installed SDK. Applications may use only the public installed targets and
 headers; reaching into Vellum source or renderer internals is forbidden.
+
+To switch content in an embedded Cocoa editor, call
+`vellum::app_host::reload_application_view` on the main thread outside the
+state observer. Pass the same bundle path, initial state and observer arguments
+as for `create_application_view`. The host prepares a new model before it
+releases the old keys and pointer capture. It keeps the existing view and
+Metal surface, drops cached layers and restarts the animation clock. Failure to
+load the bundle, its images or the initial state leaves the current editor
+usable. The observer can also reject the initial snapshot by throwing a
+standard exception. A submitted frame is separate from a displayed frame.
 
 `SkiaDawnSurface::Config` retains its original layout. A host linked with
 `Vellum::Gpu` and `Vellum::DawnHeaders` calls the separate versioned

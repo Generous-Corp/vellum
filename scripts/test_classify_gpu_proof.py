@@ -109,7 +109,7 @@ class EarlyProofTests(unittest.TestCase):
 
     def test_gpu_sources_and_workflow_controls_stay_early(self) -> None:
         for path in ("graphics/src/canvas.cpp", "gpu-runtime/src/dawn_native_bootstrap.cpp",
-                     "shaders/blur.wgsl", "gpu-runtime/cmake-lock.json",
+                     "shaders/blur.wgsl", "gpu-runtime/cmake-lock.json", "web/host/src/input_web.cpp",
                      "cmake/VellumSkiaDawn.cmake", ".github/workflows/gpu-macos.yml",
                      "scripts/select_reusable_gpu_proof.py"):
             with self.subTest(path=path):
@@ -163,6 +163,8 @@ class EarlyProofTests(unittest.TestCase):
             ("rmlui/tests/metal/metal_effects_test.cpp", True),
             ("tools/mirror/consumer/threejs-demo/capture_test.cmake", True),
             ("cmake/CheckWgslRejects.cmake", True),
+            ("web/host/src/input_router.cpp", True),
+            ("web/host/src/input_router.hpp", True),
             # The plug-in view host consumer program: the cheap lane runs
             # vellum.mirror-install-consumer (cheap-lane-extra), so it stays cheap.
             ("tools/mirror/consumer/plugin_view_host_main.mm", False),
@@ -345,7 +347,7 @@ class StepHarness(unittest.TestCase):
         return self.git("rev-parse", "HEAD")
 
     def run_step(self, name: str, sha: str, event: str = "pull_request", queue_base: str = "",
-                 origin_main: str | None = None):
+                 origin_main: str | None = None, **extra: str):
         """Run one step. ``origin_main`` sets refs/remotes/origin/main (None leaves it
         unset); ``queue_base`` is the event's base, which no step may read."""
         if origin_main is None:
@@ -362,13 +364,69 @@ class StepHarness(unittest.TestCase):
             cwd=self.root, capture_output=True, text=True,
             env=dict(os.environ, GITHUB_SHA=sha, GITHUB_OUTPUT=str(output),
                      GITHUB_EVENT_NAME=event, RUNNER_TEMP=str(temp), QUEUE_BASE=queue_base,
-                     PR_GATING=self.gating),
+                     PR_GATING=self.gating) | extra,
         )
         return result, output.read_text()
 
     def merge_again(self, changes: dict[str, str]) -> str:
         self.git("branch", "-q", "-D", "topic")
         return self.merge(changes)
+
+
+class DeferTests(StepHarness):
+    """A pull request whose Mac proof is left to the merge queue."""
+
+    def ask(self, mode: str = "all", rules: str | None = "pull_request\nmerge_queue",
+            labels: str | None = "bug") -> tuple[int, str]:
+        temp = Path(self.directory.name) / "defer"
+        temp.mkdir(exist_ok=True)
+        gh = temp / "gh"
+        gh.write_text('#!/bin/bash\ncase "$*" in\n'
+                      '  *repos/o/r/rules/branches/main*) answer="$RULES" ;;\n'
+                      '  *repos/o/r/issues/7/labels*) answer="$LABELS" ;;\n  *) exit 9 ;;\nesac\n'
+                      '[ "$answer" != unreadable ] || exit 1\nprintf "%s\\n" "$answer"\n')
+        gh.chmod(0o700)
+        result, output = self.run_step(
+            "Ask whether the merge queue will prove this pull request", "", MODE=mode, PR_NUMBER="7",
+            GITHUB_REPOSITORY="o/r", PATH=f"{temp}:{os.environ['PATH']}",
+            RULES="unreadable" if rules is None else rules, LABELS="unreadable" if labels is None else labels)
+        return result.returncode, output
+
+    def test_a_pull_request_is_deferred_only_when_every_fact_says_so(self) -> None:
+        self.assertEqual(self.ask(), (0, "deferred=true\n"))
+        self.assertEqual(self.ask(labels=""), (0, "deferred=true\n"))
+        for mode in ("", "on", "ALL", "All"):
+            self.assertEqual(self.ask(mode=mode), (0, ""), mode)
+        self.assertEqual(self.ask(rules="pull_request\nrequired_status_checks"), (0, ""))
+        self.assertEqual(self.ask(rules=""), (0, ""))
+        self.assertEqual(self.ask(labels="bug\nmac-proof"), (0, ""))
+        # What cannot be read is not a yes.
+        self.assertEqual(self.ask(rules=None), (1, ""))
+        self.assertEqual(self.ask(labels=None), (1, ""))
+
+    def test_a_deferred_pull_request_only_reports_and_the_queue_never_skips(self) -> None:
+        sha = self.merge({SDK: "int changed;\n"})
+        main = self.git("rev-parse", f"{sha}^1")
+        for event, deferred, output, guard in (("pull_request", "true", "unaffected=true\n", 0),
+                                               ("pull_request", "", "", 1), ("merge_group", "true", "", 1)):
+            with self.subTest(event=event, deferred=deferred):
+                run = dict(event=event, origin_main=main, VELLUM_PR_DEFERRED=deferred)
+                self.assertEqual(self.run_step(CLASSIFY_STEP, sha, **run)[1], output)
+                self.assertEqual(self.run_step(GUARD_STEP, sha, **run)[0].returncode, guard)
+
+    def test_the_answer_comes_from_github_and_reaches_only_the_proof_job(self) -> None:
+        job = self.text.split("\n  defer:\n", 1)[1].split("\n  decide:\n", 1)[0]
+        self.assertIn("\n    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == "
+                      "github.repository && github.event.pull_request.base.ref == 'main' && vars.VELLUM_PR_MAC_SKIP == 'all'\n", job)
+        self.assertIn("\n      deferred: ${{ steps.ask.outputs.deferred }}\n", job)
+        # A failed answer keeps the Mac; it does not fail the pull request.
+        self.assertIn("\n    continue-on-error: true\n", job)
+        # Nothing from the tree: no checkout, no script.
+        self.assertNotIn("uses:", job)
+        self.assertNotIn("scripts/", job)
+        self.assertEqual(self.text.count("VELLUM_PR_DEFERRED=true"), 1)
+        self.assertIn("        if: needs.defer.outputs.deferred == 'true'\n"
+                      "        run: echo \"VELLUM_PR_DEFERRED=true\" >> \"$GITHUB_ENV\"\n", self.text)
 
 
 class WorkflowStepTests(StepHarness):
@@ -807,7 +865,7 @@ class CheapLaneWorkflowTests(unittest.TestCase):
 
     def test_the_required_contexts_keep_their_names(self) -> None:
         self.assertEqual(sorted(self.workflow["jobs"]),
-                         ["cancel-destroyed-groups", "decide", "gpu-input-key-lookup",
+                         ["cancel-destroyed-groups", "decide", "defer", "gpu-input-key-lookup",
                           "gpu-macos-arm64", "gpu-package-offslot", "sdk-intel-release",
                           "sterile-consumer"])
         for job in ("gpu-macos-arm64", "sterile-consumer"):
@@ -846,6 +904,8 @@ class CheapLaneWorkflowTests(unittest.TestCase):
         # record the starting environment and the mode and prove nothing.
         "Record the starting environment for the in-VM sterile journey",
         "Choose where the sterile-consumer journey runs",
+        # Runs only when nothing at all is proved here.
+        "Leave this pull request's proof to the merge queue",
         # Gated on merge_group alone, so it never runs in the cheap pull-request lane.
         "Stop a proof whose merge group no longer exists",
     }

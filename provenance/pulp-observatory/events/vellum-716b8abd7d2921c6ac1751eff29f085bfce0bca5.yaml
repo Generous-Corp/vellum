@@ -1,0 +1,70 @@
+{
+  "class": "schema",
+  "contract_keys": [
+    "canvas-kernel",
+    "capture-primitives",
+    "design-schema-compiler",
+    "macos-shell",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "direction": "framework-to-Pulp",
+  "discovered_at": "2026-12-27T08:56:41Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "vellum-716b8abd7d2921c6ac1751eff29f085bfce0bca5",
+  "include_dependency_deltas": [
+    "authoring/include/vellum/authoring/js_application.hpp",
+    "graphics/include/vellum/graphics/hit_test.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "canvas-kernel",
+    "capture-primitives",
+    "design-schema-compiler",
+    "macos-shell",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "apps/app-host/main.mm",
+    "apps/app-host/test_embedded_view.mm",
+    "authoring/include/vellum/authoring/js_application.hpp",
+    "authoring/src/rendered_tree_materializer.mm",
+    "authoring/tests/rendered_tree_materializer_test.cpp",
+    "graphics/include/vellum/graphics/hit_test.hpp",
+    "graphics/src/hit_test.cpp",
+    "graphics/tests/hit_test_test.cpp",
+    "packages/vellum-design-ir/src/browser-svg-gradients.js",
+    "packages/vellum-design-ir/test/browser-capture.test.js",
+    "packages/vellum-ui/src/design.js",
+    "packages/vellum-ui/test/design.test.js"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "6b90474cc0dbb2458c6b234d4857cc0549fbff95",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "204f6be4eb98544f174c5c37aa56a55b50bcbdda",
+    "to_commit": "716b8abd7d2921c6ac1751eff29f085bfce0bca5"
+  },
+  "schema_api_deltas": [
+    "packages/vellum-design-ir/src/browser-svg-gradients.js",
+    "packages/vellum-design-ir/test/browser-capture.test.js"
+  ],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "716b8abd7d2921c6ac1751eff29f085bfce0bca5",
+  "source_repository": "Generous-Corp/vellum",
+  "transitive_paths": []
+}

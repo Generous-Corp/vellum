@@ -560,10 +560,8 @@ void Knob::paint(canvas::Canvas& canvas) {
         const auto color = ind_color_authored_
             ? ind_color_
             : resolve_color("knob.thumb", ind_color_);
-        draw_knob_captured_pointer(canvas, cx, cy, ind_r_in_ * pointer_radius,
-                                   ind_r_out_ * pointer_radius,
-                                   std::max(1.5f, ind_width_ * pointer_radius), color, shown,
-                                   ind_phase_rad_, ind_outline_color_, ind_outline_width_);
+        draw_knob_captured_pointer(canvas, *this, cx, cy, pointer_radius,
+                                   std::max(1.5f, ind_width_ * pointer_radius), color, shown);
         captured_indicator_drawn = true;
     };
 

@@ -406,6 +406,139 @@ class ChromeDiscoveryTests(unittest.TestCase):
                     chrome_path()
 
 
+class ComputedMaskAndTextTests(unittest.TestCase):
+    # Chromium serializes both stops explicitly, including the transparent RGB.
+    mask = ("radial-gradient(farthest-side, rgba(0, 0, 0, 0) calc(100% - 6px), "
+            "rgb(0, 0, 0) calc(100% - 6px))")
+    hole = "M0 0H80V80H0ZM6 40A34 34 0 0 0 74 40A34 34 0 0 0 6 40Z"
+
+    def snapshot(self, mask=None, *, parent=None, styles=None, size=(80, 80)):
+        strings = ["#document", "SECTION", "DIV", "#text", "izmir ışık", "İZMİR IŞIK"]
+
+        def row(computed):
+            computed = {"box-shadow": "none", **computed}
+            strings.extend(computed.values())
+            return [strings.index(computed[key]) if key in computed else -1 for key in CAPTURE_STYLE_NAMES]
+
+        fill = "conic-gradient(rgb(255, 0, 0), rgb(0, 0, 255))"
+        target = {"mask": mask or self.mask, "background-image": fill, **(styles or {})}
+        return {"strings": strings, "documents": [{
+            "nodes": {"nodeType": [9, 1, 1, 3], "nodeName": [0, 1, 2, 3],
+                      "parentIndex": [-1, 0, 1, 1], "nodeValue": [-1, -1, -1, 4]},
+            "layout": {"nodeIndex": [0, 1, 2, 3], "text": [-1, -1, -1, 5],
+                       "styles": [[], row(parent or {}), row(target), row({"text-transform": "uppercase"})],
+                       "bounds": [[0, 0, 800, 600], [7, 5, 200, 150], [40, 28, *size], [45, 110, 64, 14]]},
+        }]}
+
+    def lower(self, snapshot):
+        root, _, _ = lower_dom_snapshot(snapshot, settled_snapshot=snapshot, screenshot={})
+        target, label = root["children"][0]["children"]
+        return target["properties"]["paint"], label["text"], browser_capture_loss_diagnostics(root)
+
+    def test_hard_stop_mask_is_a_local_hole_preserving_conic_fill(self) -> None:
+        for stop in ("calc(100% - 6px)", "85%", "34px"):
+            with self.subTest(stop=stop):
+                paint, _, diagnostics = self.lower(self.snapshot(self.mask.replace("calc(100% - 6px)", stop)))
+                self.assertEqual(paint["backgroundGradients"][0]["kind"], "conic")
+                self.assertEqual(paint.get("clipPath"), self.hole)
+                self.assertEqual(diagnostics, [])
+
+    def test_unsupported_masks_are_reported_without_a_misleading_clip(self) -> None:
+        for changes in (
+            {"mask": self.mask.replace("6px", "9px", 1)},  # soft edge
+            {"mask": self.mask.replace(", 0) calc", ", 0.05) calc", 1)},
+            {"mask": self.mask + " luminance"}, {"mask": self.mask + " 50% 50% / 80%"},
+            {"mask": self.mask + ", " + self.mask}, {"mask": self.mask.replace("6px", "40px")},
+            {"mask": self.mask.replace("6px", "-6px")}, {"mask": "url(#other)"},
+            {"size": (80, 74)}, {"styles": {"clip-path": "circle(80%)"}},
+            {"styles": {"rotate": "30deg"}}, {"parent": {"transform": "matrix(2, 0, 0, 2, 0, 0)"}},
+            {"parent": {"scale": "1.5"}}, {"parent": {"zoom": "2"}},
+        ):
+            with self.subTest(changes=changes):
+                paint, _, diagnostics = self.lower(self.snapshot(**changes))
+                self.assertNotIn("clipPath", paint)
+                self.assertEqual([d["code"] for d in diagnostics], ["browser-mask-unmaterialized"])
+        for changes in ({"mask": "none"}, {"styles": {"visibility": "hidden"}}, {"size": (0, 0)}):
+            snapshot = self.snapshot(**changes)
+            root, _, _ = lower_dom_snapshot(snapshot, settled_snapshot=snapshot, screenshot={})
+            self.assertEqual(browser_capture_loss_diagnostics(root), [])
+
+    def test_mask_on_a_group_does_not_clip_interactive_children(self) -> None:
+        snapshot = self.snapshot()
+        snapshot["documents"][0]["nodes"]["parentIndex"][3] = 2
+        root, _, _ = lower_dom_snapshot(snapshot, settled_snapshot=snapshot, screenshot={})
+        group = root["children"][0]["children"][0]
+        self.assertNotIn("clipPath", group["properties"]["paint"])
+        self.assertEqual([d["code"] for d in browser_capture_loss_diagnostics(root)], ["browser-mask-unmaterialized"])
+
+    def test_mask_preserves_an_authored_pointer_target(self) -> None:
+        snapshot = self.snapshot()
+        root, _, _ = lower_dom_snapshot(snapshot, settled_snapshot=snapshot, screenshot={},
+                                        authored_events=[["section", []], ["div", ["pointerdown"]]])
+        target = root["children"][0]["children"][0]["properties"]
+        self.assertEqual(target["authoredEvents"], ["pointerdown"])
+        self.assertNotIn("clipPath", target["paint"])
+        self.assertEqual([d["code"] for d in browser_capture_loss_diagnostics(root)], ["browser-mask-unmaterialized"])
+
+    def test_locale_specific_text_uses_layout_and_keeps_the_raw_evidence(self) -> None:
+        snapshot = self.snapshot()
+        self.assertEqual(self.lower(snapshot)[1], "İZMİR IŞIK")
+        self.assertEqual(snapshot["strings"][4], "izmir ışık")
+        layout = snapshot["documents"][0]["layout"]
+        layout["text"][3] = -1
+        self.assertEqual(self.lower(snapshot)[1], "izmir ışık")
+        for index in (True, -2, len(snapshot["strings"])):
+            layout["text"][3] = index
+            with self.subTest(index=index), self.assertRaisesRegex(BackendFailure, "invalid string index"):
+                self.lower(snapshot)
+        del layout["text"]
+        self.assertEqual(self.lower(snapshot)[1], "izmir ışık")
+
+    def test_untransformed_text_uses_authored_value(self) -> None:
+        snapshot = self.snapshot()
+        snapshot["documents"][0]["layout"]["styles"][3] = []
+        self.assertEqual(self.lower(snapshot)[1], "izmir ışık")
+
+    def test_ambiguous_transformed_fragments_keep_the_authored_label(self) -> None:
+        snapshot = self.snapshot()
+        layout = snapshot["documents"][0]["layout"]
+        for row in layout.values():
+            row.append(row[-1])
+        self.assertEqual(self.lower(snapshot)[1], "İZMİR IŞIK")
+        layout["text"][-1] = 4
+        self.assertEqual(self.lower(snapshot)[1], "izmir ışık")
+        layout["text"].pop()
+        with self.assertRaisesRegex(BackendFailure, "layout text is malformed"):
+            self.lower(snapshot)
+
+    @live_browser.requires_pinned_chrome
+    def test_live_capture_preserves_ring_and_transformed_label(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            site = Path(folder)
+            (site / "index.html").write_text(
+                '<!doctype html><meta charset="utf-8"><body style="margin:0;background:white">'
+                '<div style="width:80px;height:80px;border-radius:50%;background:conic-gradient(red,blue);'
+                'mask:radial-gradient(farthest-side,transparent calc(100% - 6px),#000 calc(100% - 6px))"></div>'
+                '<p lang="tr" style="text-transform:uppercase">izmir ışık</p>', encoding="utf-8")
+            plan = validate_interaction_plan({
+                "schema": "vellum.browser-interaction-plan.v1", "name": "computed-material",
+                "viewport": {"width": 320, "height": 200}, "steps": [{"action": "snapshot", "name": "page"}],
+            })
+            result = run_chrome_interaction_capture(site, plan)
+            pending = [result["root"]]
+            clips, labels = [], []
+            while pending:
+                node = pending.pop()
+                pending.extend(node["children"])
+                if clip := node["properties"].get("paint", {}).get("clipPath"):
+                    clips.append(clip)
+                if node.get("text"):
+                    labels.append(node["text"])
+            self.assertEqual(clips, [self.hole])
+            self.assertIn("İZMİR IŞIK", labels)
+            self.assertEqual(result["diagnostics"], [])
+
+
 class BrowserCaptureLoweringTests(unittest.TestCase):
     def test_document_canvas_fills_only_a_transparent_page(self) -> None:
         promote = BACKEND_MODULE["_promote_page_background"]
@@ -705,6 +838,41 @@ class BrowserCaptureLoweringTests(unittest.TestCase):
         computed = root["children"][0]["properties"]["computedStyles"]
         self.assertEqual(computed[CAPTURE_STYLE_NAMES[0]], "block")
         self.assertEqual(computed[CAPTURE_STYLE_NAMES[1]], "")
+
+    def test_circle_survives_one_layout_unit_of_rounding_in_rotated_bounds(self) -> None:
+        styles = [2 if name.endswith("-radius") else -1 for name in CAPTURE_STYLE_NAMES]
+        for width, height in ((10.84375, 10.828125), (10.828125, 10.84375)):
+            with self.subTest(width=width, height=height):
+                snapshot = {
+                    "strings": ["#document", "::after", "50%"],
+                    "documents": [{
+                        "nodes": {"nodeType": [9, 1], "nodeName": [0, 1], "nodeValue": [-1, -1],
+                                  "parentIndex": [-1, 0], "attributes": [[], []]},
+                        "layout": {"nodeIndex": [0, 1], "styles": [[], styles],
+                                   "bounds": [[0, 0, 800, 600], [326.65625, 292.8125, width, height]]},
+                    }],
+                }
+                root, _, _ = lower_dom_snapshot(snapshot, settled_snapshot=snapshot, screenshot={})
+                properties = root["children"][0]["properties"]
+                self.assertEqual(properties["paint"], {"borderRadius": 5.4140625})
+                self.assertEqual(properties["layout"], {
+                    "x": 326.6562, "y": 292.8125, "width": round(width, 4), "height": round(height, 4),
+                })
+
+    def test_circle_rounding_does_not_allow_distinct_elliptical_materials(self) -> None:
+        circle = {f"border-{corner}-radius": "50%" for corner in
+                  ("top-left", "top-right", "bottom-right", "bottom-left")}
+        for styles, width, height in (
+            (circle, 10.84375, 10.8125),  # Two layout units.
+            (circle, 10.1, 10.115625),  # Off the layout grid.
+            (circle, 1 / 64, 2 / 64),
+            ({"border-top-left-radius": "50%"}, 10.84375, 10.828125),
+            ({**circle, "border-bottom-right-radius": "25%"}, 10.84375, 10.828125),
+        ):
+            with self.subTest(styles=styles, width=width, height=height):
+                with self.assertRaisesRegex(BackendFailure, "elliptical") as raised:
+                    lower_computed_material({"kind": "view", "properties": {}}, styles, (0, 0, width, height))
+                self.assertEqual(raised.exception.status, "unsupported_material")
 
     def test_empty_pseudo_element_row_cannot_replace_its_painted_box(self) -> None:
         gradient = "radial-gradient(80% 60% at 50% 20%, rgb(0, 0, 0), rgba(0, 0, 0, 0))"

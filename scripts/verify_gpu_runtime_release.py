@@ -42,6 +42,9 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from sdk_release_matrix import COMPANION_TARGETS
+
 SCHEMA = "vellum.gpu-runtime-release-verification.v1"
 TARGET = "darwin-arm64"
 CHECKSUM_NAME = "vellum-gpu-runtime.sha256"
@@ -115,7 +118,7 @@ def checksum_line(path: Path, name: str) -> str:
 def renderer_asset(lock_path: Path, platform: str = TARGET) -> tuple[str, str, str]:
     """Return the requested renderer's locked URL, asset name and digest."""
     lock = json.loads(lock_path.read_text(encoding="utf-8"), object_pairs_hook=reject_duplicate_keys)
-    key = "macos-arm64" if platform == TARGET else platform
+    key = COMPANION_TARGETS[platform][1] if platform in COMPANION_TARGETS else platform
     row = lock["platforms"].get(key)
     require(isinstance(row, dict), f"renderer lock has no row for {platform}")
     repository, milestone = lock["builder"]["repository"], lock["milestone"]
@@ -150,9 +153,10 @@ def load_sibling(name: str, path: Path):
 def trusted_verify(archive: Path, source_root: Path, renderer: Path) -> dict[str, Any]:
     """Main's verifier, held to the source, with the consumer and a GPU adapter."""
     verifier = load_sibling("verify_gpu_runtime_artifact", HERE / "verify_gpu_runtime_artifact.py")
-    generated = verifier.regenerate_package_files(source_root, renderer)
+    _, target = verifier.archive_identity(archive)
+    generated = verifier.regenerate_package_files(source_root, renderer, target)
     result = verifier.verify(archive, source_root, generated)
-    result["consumer"] = verifier.run_consumer(archive, str(result["version"]), source_root, True)
+    result["consumer"] = verifier.run_consumer(archive, str(result["version"]), target, source_root, True)
     return result
 
 
@@ -169,8 +173,7 @@ def source_head(source_root: Path) -> str:
 def validate(gpu_dir: Path, source_root: Path, version: str, source_commit: str, *,
              platform: str = TARGET, verify_fn=trusted_verify, closure_fn=trusted_closure, fetch_fn=fetch_renderer,
              head_fn=source_head) -> dict[str, Any]:
-    # The trusted package regeneration and installed consumer qualify only this target.
-    require(platform == TARGET, f"gpu-runtime release validation is unqualified for {platform}")
+    require(platform in COMPANION_TARGETS, f"gpu-runtime release validation is unqualified for {platform}")
     require(bool(COMMIT.fullmatch(source_commit)), "the release source commit is not a full sha")
     require(head_fn(source_root) == source_commit, "the source checkout is not at the release source commit")
     name = archive_name(version, platform)
@@ -235,7 +238,7 @@ def finalize(gpu_dir: Path, record_path: Path, version: str, source_commit: str,
              *, source_pins: Path, platform: str = TARGET) -> str:
     """Bind the archive the finalizer publishes to the validated record, and write
     the published checksum from those bytes."""
-    require(platform == TARGET, f"gpu-runtime release finalization is unqualified for {platform}")
+    require(platform in COMPANION_TARGETS, f"gpu-runtime release finalization is unqualified for {platform}")
     record = json.loads(record_path.read_text(encoding="utf-8"), object_pairs_hook=reject_duplicate_keys)
     check_proof(record, finalized=True)
     name = archive_name(version, platform)
