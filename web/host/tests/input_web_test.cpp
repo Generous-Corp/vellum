@@ -55,7 +55,11 @@ public:
 
 /// Calls of the placement callback left before it takes the page down.
 int calls_to_destroy = 0;
+bool destroy_on_resize = false;
 RootPlacement placement();
+
+struct Page;
+extern std::unique_ptr<Page> page;
 
 struct Page {
     View root;
@@ -86,10 +90,19 @@ struct Page {
         };
         router = std::make_unique<WebInputRouter>(root, [] {});
         listeners = std::make_unique<WebInputListeners>(
-            "#canvas", root, *router, placement,
+            "#canvas", root, *router,
+            [] {
+                if (!page)
+                    events += "late;";
+                return placement();
+            },
             [](CanvasBox box) {
                 note("size", box.width, box.height);
                 note("ratio", box.device_pixel_ratio, 0);
+                if (destroy_on_resize) {
+                    destroy_on_resize = false;
+                    page.reset();
+                }
             });
     }
 };
@@ -134,6 +147,8 @@ EMSCRIPTEN_KEEPALIVE void input_destroy_on_press() {
 }
 
 EMSCRIPTEN_KEEPALIVE void input_destroy_on_placement(int calls) { calls_to_destroy = calls; }
+
+EMSCRIPTEN_KEEPALIVE void input_destroy_on_resize() { destroy_on_resize = true; }
 
 EMSCRIPTEN_KEEPALIVE int input_running() { return page != nullptr; }
 
