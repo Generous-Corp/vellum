@@ -306,6 +306,7 @@ void PopupWindow::set_size(float width, float height) {
 void PopupWindow::close() { impl_->dismiss(PopupDismissReason::client); }
 bool PopupWindow::is_open() const { return impl_->open; }
 PopupRect PopupWindow::screen_frame() const {
+    PixelCoordinates pixels;
     RECT rect{};
     if (!impl_->window || !GetWindowRect(impl_->window, &rect)) return {};
     return {rect.left / impl_->scale, rect.top / impl_->scale,

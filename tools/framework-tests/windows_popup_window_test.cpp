@@ -305,6 +305,26 @@ FRAMEWORK_TEST(placement_uses_each_available_monitor_work_area) {
     if (monitors.size() < 2)
         std::printf("Mixed-DPI hardware coverage unavailable: one monitor.\n");
 }
+FRAMEWORK_TEST(two_live_popups_have_independent_window_classes) {
+    Editor e;
+    e.open();
+    if (!e.popup) return;
+    PopupWindowOptions options;
+    options.view = e.view; options.width = 100; options.height = 60;
+    options.takes_key_focus = false;
+    auto second = PopupWindow::open(e.scope, options, [](auto) {});
+    CHECK(second != nullptr);
+    if (!second) return;
+    wchar_t first_name[96]{}, second_name[96]{};
+    GetClassNameW(static_cast<HWND>(e.popup->native_window()), first_name, 96);
+    GetClassNameW(static_cast<HWND>(second->native_window()), second_name, 96);
+    CHECK(std::wstring(first_name) != second_name);
+    second.reset();
+    CHECK(e.popup->is_open());
+    click(e.owner, 4, 4);
+    CHECK(pump([&] { return e.reports == 1; }));
+    CHECK(e.reason == PopupDismissReason::outside_click);
+}
 FRAMEWORK_TEST(window_classes_are_released_after_the_last_close) {
     Editor e;
     for (int i = 0; i < 3; ++i) {
