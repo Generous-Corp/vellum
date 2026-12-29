@@ -82,10 +82,69 @@ class TextAnchorTests(unittest.TestCase):
         # The text's own value wins over its container's.
         self.assertIsNone(anchor(text("Ready", 0, 0, 30, **{"text-align": "left"}), text_align="center")[0])
 
-    def test_a_flex_row_keeps_its_last_value_on_the_right(self) -> None:
-        found, _ = anchor(wrapped_label("Bars", 0, 20), wrapped_label("1 : 4 : 10", 46, 50),
+    def test_a_flex_row_reports_its_shared_rightmost_value(self) -> None:
+        found, unclear = anchor(wrapped_label("Bars", 0, 20), wrapped_label("1 : 4 : 10", 46, 50),
                           display="flex", justify_content="space-between")
-        self.assertEqual((found["align"], found["x"] + found["width"]), ("end", 50))
+        self.assertIsNone(found)
+        self.assertEqual(unclear, [("1 : 4 : 10", "it shares its line with other content")])
+
+    def test_shared_alignment_never_claims_the_siblings_box(self) -> None:
+        for height in (14, 28):
+            for justify in ("space-between", "flex-end", "center"):
+                for nested in (False, True):
+                    for alignment in ("left", "center", "right"):
+                        with self.subTest(height=height, justify=justify,
+                                          nested=nested, alignment=alignment):
+                            label = text("Value", 46, 0, 50, height,
+                                         **{"text-align": alignment})
+                            item = label
+                            if nested:
+                                label["properties"]["layout"]["x"] = 0
+                                item = view(46, 0, 50, height,
+                                            view(0, 0, 50, height, label),
+                                            text_align=alignment)
+                            original = dict(label["properties"]["layout"])
+                            found, unclear = anchor(view(0, 0, 20, height), item,
+                                                    display="flex", justify_content=justify)
+                            self.assertIsNone(found)
+                            self.assertEqual(unclear, [("Value", "it shares its line with other content")])
+                            self.assertEqual(label["properties"]["layout"], original)
+                            self.assertEqual((original["x"], original["width"]),
+                                             (0 if nested else 46, 50))
+
+    def test_shared_alignment_also_rejects_a_following_sibling(self) -> None:
+        for height in (14, 28):
+            for alignment in ("center", "right"):
+                label = text("Value", 0, 0, 50, height, **{"text-align": alignment})
+                found, unclear = anchor(label, view(76, 0, 20, height),
+                                        display="flex", justify_content="space-between")
+                self.assertIsNone(found)
+                self.assertEqual(unclear, [("Value", "it shares its line with other content")])
+                self.assertEqual((label["properties"]["layout"]["x"],
+                                  label["properties"]["layout"]["width"]), (0, 50))
+
+    def test_shared_row_can_use_an_items_exclusive_content_box(self) -> None:
+        for height in (14, 28):
+            for alignment, x, expected in (("center", 10, "center"), ("right", 20, "end")):
+                label = text("Value", x, 0, 30, height, **{"text-align": alignment})
+                item = view(46, 0, 50, height, label, text_align=alignment)
+                found, unclear = anchor(view(0, 0, 20, height), item,
+                                        display="flex", justify_content="space-between")
+                self.assertEqual((found["align"], found["x"], found["width"]),
+                                 (expected, 0, 50))
+                self.assertEqual(unclear, [])
+
+    def test_empty_siblings_leave_the_exclusive_alignment_box(self) -> None:
+        for height in (14, 28):
+            for alignment, x, expected in (("center", 23, "center"), ("right", 46, "end")):
+                for empty in (view(0, 0, 0, height), view(0, 0, 20, 0)):
+                    label = text("Value", x, 0, 50, height, **{"text-align": alignment})
+                    found, unclear = anchor(empty, label, text_align=alignment)
+                    self.assertEqual((found["align"], found["x"], found["width"]),
+                                     (expected, 0, 96))
+                    self.assertEqual(unclear, [])
+        self.assertEqual(anchor(text("", 46, 0, 50, 28), view(0, 0, 20, 28),
+                                display="flex", justify_content="space-between"), (None, []))
 
     def test_wrapped_centred_text_wraps_in_the_same_box(self) -> None:
         found, _ = anchor(text("two lines", 8, 0, 80, 28, **{"text-align": "center"}))

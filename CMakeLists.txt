@@ -603,7 +603,8 @@ if(VELLUM_BUILD_TESTS)
                     COMMAND "${Python3_EXECUTABLE}"
                             "${CMAKE_CURRENT_SOURCE_DIR}/authoring/tests/run_text_anchor_browser.py"
                             $<TARGET_FILE:vellum-text-anchor-render> "${VELLUM_TEXT_ANCHOR_NODE}")
-                set_tests_properties(vellum.gpu.imported-text-anchor PROPERTIES SKIP_RETURN_CODE 77)
+                set_tests_properties(vellum.gpu.imported-text-anchor PROPERTIES
+                    SKIP_RETURN_CODE 77 LABELS gui)
             endif()
         endif()
         add_test(NAME vellum.gpu.text-shaping-concurrency

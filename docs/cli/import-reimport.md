@@ -362,7 +362,8 @@ A browser import keeps a centered or right-aligned label aligned when its text
 changes. The label is placed again inside the box the browser gave it, and
 nothing else is laid out again. This covers `text-align` and flex centering,
 including a centered label in a button or pill. A label whose alignment cannot be
-told apart from its position, such as a centered icon and label sharing a row,
+told apart from its position, such as a centered icon and label sharing a row
+or the rightmost label in a `space-between` row,
 stays left-aligned and is counted in the `browser-text-alignment-unclear`
 warning. Check those labels if your code changes them. Designs imported before
 this behaviour, and Figma imports, draw as they did; reimport a browser design to

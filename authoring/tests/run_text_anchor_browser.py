@@ -58,7 +58,7 @@ div {{ line-height: 16px; }}
  style="padding:0 10px;background:#333333">{label("All")}</div></div>
 <div style="position:absolute;left:40px;top:130px;width:200px;text-align:right">{label("1 : 4 : 10")}</div>
 <div style="position:absolute;left:40px;top:160px;width:240px;display:flex;justify-content:space-between">
-<div>Bars</div><div class="n">{label("12 ms")}</div></div>
+<div>Bars</div><div class="n" style="width:100px;text-align:right">{label("12 ms")}</div></div>
 <div style="position:absolute;left:20px;top:200px">Left stays put</div>
 </body></html>"""
 

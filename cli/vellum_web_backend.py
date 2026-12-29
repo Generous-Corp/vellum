@@ -1827,7 +1827,7 @@ def _classify(text: dict[str, Any], ancestors: list[dict[str, Any]]) -> tuple[st
                       for key in ("transform", "rotate", "scale", "zoom"))
     if transformed:
         return "inside a CSS transform" if symmetric or flush_end else None
-    if beside and (centred or (ended and not last) or (row and justify in _CENTRE)):
+    if beside and (centred or ended or text_align in _CENTRE | _END):
         return "it shares its line with other content"
     if wrapped:
         if centred or text_align in _CENTRE:
@@ -1839,7 +1839,7 @@ def _classify(text: dict[str, Any], ancestors: list[dict[str, Any]]) -> tuple[st
     span = content
     if centred and symmetric and not beside:
         return ("center", box["x"] + width / 2 - span / 2, span)  # type: ignore[index]
-    if ended and flush_end and (not beside or last):
+    if ended and flush_end and not beside:
         return ("end", box["x"] + width - span, span)  # type: ignore[index]
     if symmetric:
         return "it shares its line with other content" if beside else "the gaps are even but no style centres it"
