@@ -149,6 +149,14 @@ LINUX_RELEASE_LIMITS = {
         "A plug-in editor made with `PluginViewHost` takes mouse and wheel input, but you cannot type into its text "
         "fields. Nothing in it moves by itself, and the mouse cursor does not change shape.",
     ),
+    "v0.2.16": (
+        "A plug-in editor made with `PluginViewHost` takes mouse, wheel and keyboard input and runs animations, but "
+        "does not accept dropped files. Text from an input method appears once it is committed, without a preview in the "
+        "editor. IBus and Fcitx were not tested. In a DAW that never set a locale, dead keys only produce accented "
+        "letters from Latin-1.",
+        "On a computer without a graphics driver, an editor stops for about two seconds when it draws its first text.",
+        "Plug-in editors were not tested in a DAW or on graphics hardware.",
+    ),
 }
 _WINDOWS_LIMITS = (
     "A plug-in editor made with `PluginViewHost` takes mouse, wheel and keyboard input and runs animations, but no "
