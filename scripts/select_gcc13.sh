@@ -9,8 +9,15 @@
 # linux_x64_gcc13.sha256 names every package file by its address and SHA-256:
 # GCC 13 from the Ubuntu toolchain archive, and the runtime libraries it needs
 # there. Only those files are installed, after their hashes match, and that
-# archive is not added to apt. The hashes were taken from the archive's signed
-# index. An address holds its file also after the archive has a newer version.
+# archive is not added to apt. An address holds its file also after the archive
+# has a newer version.
+#
+# To change the list, take the hashes from the archive's signed index, not from
+# a downloaded file. In https://ppa.launchpadcontent.net/ubuntu-toolchain-r/test/ubuntu/dists/jammy
+# check InRelease with gpgv against the key
+# C8EC952E2A0E1FBDC5090F6A2C277A0A352154E5, compare the SHA-256 that it gives for
+# main/binary-amd64/Packages.xz with that file, and copy each package's SHA256
+# from there. The address of a file is on the package's Launchpad page.
 #
 # These packages replace the system's C++ library, so whether something runs on
 # an untouched Ubuntu 22.04 is checked by check_linux_x64_sdk.sh, not here.
