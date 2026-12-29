@@ -306,7 +306,7 @@ class TimingStepTests(unittest.TestCase):
     def run_step(self, name: str, sha: str, fail: str = "", tests: str = TIMED_NAME,
                  extra_env: dict[str, str] | None = None):
         env = {**os.environ, **(extra_env or {}), "PATH": f"{self.bin}:{os.environ['PATH']}",
-               "GITHUB_SHA": sha,
+               "GITHUB_SHA": sha, "GITHUB_EVENT_NAME": (extra_env or {}).get("GITHUB_EVENT_NAME", "pull_request"),
                "RUNNER_TEMP": str(self.temp), "FAKE_TESTS": tests, "FAKE_FAIL": fail,
                "FAKE_STATE": str(self.dir / "ctest-runs")}
         return subprocess.run(["bash", str(self.step(name))], cwd=self.repo.root, env=env,
@@ -390,6 +390,44 @@ class TimingStepTests(unittest.TestCase):
         self.assertEqual(stressed.returncode, 1, stressed.stdout)
         self.assertIn("5 timing tests changed; a pull request may change at most 4", stressed.stdout)
         self.assertFalse((self.dir / "ctest-runs.runs").exists())
+
+    def test_a_queue_run_checks_and_stresses_every_entry_of_its_group(self) -> None:
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        condition = workflow.split(f"      - name: {STRESS_STEP}\n        if: ", 1)[1].splitlines()[0]
+        self.assertIn(""" && contains(fromJSON('["pull_request","merge_group"]'), github.event_name)""", condition)
+        queue = {"GITHUB_EVENT_NAME": "merge_group"}
+        self.repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        # The entry ahead changes the timing test; the last entry, which is the one built, does not.
+        self.repo.merge({TIMED: CLOCK_SOURCE + "// changed\n"})
+        self.repo.git("branch", "-D", "topic")
+        last = self.repo.merge({"docs/a.md": "x\n"})
+        self.assertEqual(self.run_step(CHECK_STEP, last, extra_env=queue).returncode, 0)
+        self.assertNotEqual(self.run_step(STRESS_STEP, last, fail="5", extra_env=queue).returncode, 0)
+        # A re-run after the group landed still has its own entry to judge.
+        self.repo.git("update-ref", "refs/remotes/origin/main", last)
+        self.assertEqual(self.run_step(CHECK_STEP, last, extra_env=queue).returncode, 0)
+        self.assertEqual((self.temp / "timing-paths").read_text(), "docs/a.md\0")
+        self.repo.git("branch", "-D", "topic")
+        unmarked = self.repo.merge({CLOCKED: CLOCK_SOURCE})
+        self.assertEqual(self.run_step(CHECK_STEP, unmarked, extra_env=queue).returncode, 1)
+        # Without main's tip there is nothing to compare with.
+        self.repo.git("update-ref", "-d", "refs/remotes/origin/main")
+        self.assertEqual(self.run_step(CHECK_STEP, last, extra_env=queue).returncode, 1)
+
+    def test_a_queue_run_shares_the_step_time_between_many_timing_tests(self) -> None:
+        names = [f"vellum.framework.rate-{i}" for i in range(5)]
+        paths = [f"tools/framework-tests/rate_{i}_test.mm" for i in range(5)]
+        self.repo.commit({"scripts/ctest_classes.json": manifest(names, names), **{p: "int y;\n" for p in paths}})
+        self.repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        sha = self.repo.merge({p: CLOCK_SOURCE for p in paths})
+        queue = {"GITHUB_EVENT_NAME": "merge_group"}
+        self.assertEqual(self.run_step(CHECK_STEP, sha, extra_env=queue).returncode, 0)
+        # Record the budgets instead of running 500 tests.
+        budgets = self.dir / "budgets"
+        (self.repo.root / "scripts/stress_test.py").write_text(
+            f"import sys\nopen({str(budgets)!r}, 'a').write(sys.argv[sys.argv.index('--budget-seconds') + 1] + ' ')\n")
+        self.assertEqual(self.run_step(STRESS_STEP, sha, tests=",".join(names), extra_env=queue).returncode, 0)
+        self.assertEqual(budgets.read_text().split(), ["480"] * 5)
 
     def test_no_changed_timing_test_runs_nothing(self) -> None:
         sha = self.repo.merge({"docs/a.md": "x\n"})

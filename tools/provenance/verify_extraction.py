@@ -151,6 +151,9 @@ RENAMED_MIRROR_EXEMPT_PREFIXES: tuple[str, ...] = (
     # The RmlUi PluginView entry point wraps the mirrored view unit, so it
     # names that unit's headers and namespace.
     "rmlui/plugin_view/",
+    # The browser host implements framework classes (the frame loop, the
+    # clipboard), so it opens their namespaces.
+    "web/host/",
 )
 # The framework units' behavior tests include and call the units by their
 # names, so the renamed-mirror rule does not read them. A test only consumes:
@@ -230,10 +233,14 @@ FRAMEWORK_TEST_QUALIFIED_DEFINITION = re.compile(
 RENAMED_MIRROR_EXEMPT_PATHS = {
     # The consumer built against the installed mirror, file by file: a new
     # file under tools/mirror/consumer/ is scanned like any other.
+    "tools/mirror/consumer/android-installed/app.cpp",
+    "tools/mirror/consumer/android-installed/window_host.cpp",
     "tools/mirror/consumer/cross_image_main.cpp",
     "tools/mirror/consumer/direct_gpu_main.cpp",
     "tools/mirror/consumer/direct_main.cpp",
+    "tools/mirror/consumer/ios-installed-runtime/app.mm",
     "tools/mirror/consumer/main.cpp",
+    "tools/mirror/consumer/plugin_view_host_headless_main.cpp",
     "tools/mirror/consumer/plugin_view_host_main.mm",
     "tools/mirror/consumer/native-gpu-editor/editor.cpp",
     "tools/mirror/consumer/native-gpu-editor/gpu_runtime.cpp",
@@ -1209,22 +1216,31 @@ def verify_origins_against_pulp(
         main = git(pulp_root, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main")
     except subprocess.CalledProcessError:
         return [f"Pulp checkout {pulp_root} has no refs/remotes/origin/main"]
+    records = list(records)
+    # Both facts are git's, asked once for all records: thousands of them cite a handful of commits.
+    on_main: dict[str, bool] = {}
+    named = load_rename_identity_verifier().objects_named(
+        pulp_root, (f"{record['pulp_commit']}:{record['pulp_path']}" for record in records))
     for record in records:
-        on_main = subprocess.run(
-            ["git", "merge-base", "--is-ancestor", record["pulp_commit"], main],
-            cwd=pulp_root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        ).returncode == 0
-        if not on_main:
+        commit = record["pulp_commit"]
+        if commit not in on_main:
+            on_main[commit] = subprocess.run(
+                ["git", "merge-base", "--is-ancestor", commit, main],
+                cwd=pulp_root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            ).returncode == 0
+        if not on_main[commit]:
             errors.append(
                 f"mirror origin {record['mirror_path']} cites Pulp commit "
                 f"{record['pulp_commit']}, which is not on the checked-out Pulp main"
             )
             continue
         spec = f"{record['pulp_commit']}:{record['pulp_path']}"
-        try:
-            actual = git(pulp_root, "rev-parse", "--verify", "--quiet", spec)
-        except subprocess.CalledProcessError:
-            actual = ""
+        actual = named.get(spec)
+        if actual is None:
+            try:
+                actual = git(pulp_root, "rev-parse", "--verify", "--quiet", spec)
+            except subprocess.CalledProcessError:
+                actual = ""
         if actual != record["git_blob_sha"]:
             errors.append(
                 f"mirror origin {record['mirror_path']} is not blob "
@@ -1885,13 +1901,16 @@ def framework_row_files_at_base(root: Path, base: str, ports) -> tuple[dict[str,
             return {}, []  # no row files at the base
         return {}, [f"{ports.ROW_DIR}: cannot list it at the history base {base}"]
     files: dict[str, bytes] = {}
-    for record in listed.stdout.decode("utf-8", errors="surrogateescape").split("\0"):
-        if not record:
-            continue
-        meta, name = record.split("\t", 1)
-        mode, kind, _ = meta.split(" ")
+    rows = [record.split("\t", 1) for record in listed.stdout.decode("utf-8", errors="surrogateescape").split("\0")
+            if record]
+    blobs = load_rename_identity_verifier().read_blobs(root, (meta.split(" ")[2] for meta, _ in rows))
+    for meta, name in rows:
+        mode, kind, blob = meta.split(" ")
         if kind != "blob" or mode not in ("100644", "100755"):
             return {}, [f"{ports.ROW_DIR}/{name}: not a regular file at the history base {base}"]
+        if blob in blobs:
+            files[name] = blobs[blob]
+            continue
         shown = subprocess.run(["git", "-C", str(root), "show", f"{base}:{ports.ROW_DIR}/{name}"],
                                capture_output=True, check=False)
         if shown.returncode != 0:
@@ -2937,17 +2956,15 @@ def tracked_collision_census(rename_tool, root: Path, framework: Path,
     native = collisions.census_tree(top, [top / n for n in natives if source(n)], None, None)
     result = collisions.compare(mirror, native, "vellum")
 
-    # Byte copies: a native file holding a framework/ file's exact blob. The
-    # files that must spell the units' names to refuse them are exempt, as in
-    # the second-copy guard; framework/external/ blobs shared natively are
+    # Byte copies: a native file holding a framework/ file's exact blob. No file
+    # is exempt: those that may use the units' names still may not copy a file
+    # or define its classes. framework/external/ blobs shared natively are
     # third-party, listed rather than refused.
     native_blobs: dict[str, str] = {}
     native_classes: dict[str, str] = {}
     declaration = re.compile(r"@(?:interface|implementation)\s+([A-Za-z_]\w*)")
     objc_suffixes = rename_tool.OBJC_SOURCE_SUFFIXES
     for name in natives:
-        if name in RENAMED_MIRROR_EXEMPT_PATHS or name.startswith(RENAMED_MIRROR_EXEMPT_PREFIXES or ("\0",)):
-            continue
         path = top / name
         if not path.is_file() or path.is_symlink():
             continue

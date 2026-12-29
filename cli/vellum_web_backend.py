@@ -25,7 +25,7 @@ import tarfile
 import tempfile
 import threading
 import time
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Iterator, Mapping
 from urllib.parse import parse_qs, quote, unquote_to_bytes
 
 from vellum_dev import build_input_digest, staleness, write_source_digest
@@ -68,6 +68,15 @@ MAX_CAPTURE_ASSETS = 128
 MAX_CAPTURE_ASSET_BYTES = 8 * 1024 * 1024
 MAX_CAPTURE_ATTRIBUTE_BYTES = 64 * 1024
 MAX_CAPTURE_GRADIENTS = 8
+# The complete computed row stays in the snapshot. Only nondefault mask
+# geometry and text transforms affect the imported node.
+_CAPTURE_DEFAULT_STYLES = {
+    "mask": "none", "clip-path": "none", "transform": "none",
+    "rotate": "none", "scale": "none", "zoom": "1", "text-transform": "none",
+    "text-align": "start", "align-items": "normal", "justify-content": "normal",
+    "justify-items": "normal", "flex-direction": "row", "white-space": "normal",
+    "padding-left": "0px", "padding-right": "0px",
+}
 
 
 
@@ -307,15 +316,21 @@ def build_component_modules(
 
 def validate_web_payload(sdk: Path) -> dict[str, Any]:
     web = sdk / "web"
+    # Checked before anything is read: a link would pass as the file it points to.
+    if web.is_symlink() or any(path.is_symlink() for path in web.rglob("*")):
+        raise BackendFailure("Installed web payload carries a link, which its manifest cannot describe",
+                             status="invalid_sdk")
     manifest = load_json(web / "manifest.json", "vellum.web-payload.v1", "web_payload")
     metadata = load_json(sdk / "metadata.json", "vellum.sdk-artifact.v1", "sdk_metadata")
     if manifest.get("source_commit") != metadata.get("source_commit"):
         raise BackendFailure("Installed web payload provenance differs from the SDK", status="invalid_sdk")
-    actual_names = {path.name for path in web.iterdir() if path.is_file()}
-    if actual_names != set(manifest.get("files", {})) | {"manifest.json"}:
+    records = {**manifest.get("files", {}), **manifest.get("view", {})}
+    actual_names = {path.relative_to(web).as_posix() for path in web.rglob("*")
+                    if not path.is_dir()}
+    if actual_names != set(records) | {"manifest.json"}:
         raise BackendFailure("Installed web payload inventory differs from its manifest", status="invalid_sdk")
     import hashlib
-    for name, record in manifest.get("files", {}).items():
+    for name, record in records.items():
         path = web / name
         if not path.is_file() or not isinstance(record, dict) or \
                 record.get("size") != path.stat().st_size or \
@@ -838,16 +853,28 @@ def _lower_layout_boxes(
     # and a root width/height would override the scenario viewport (800x600 by
     # default). Children are placed by their parent-relative boxes alone.
     root_rect = boxes[root_index]
-    pending = [(child, root_rect) for child in tree_children.get(root_index, [])]
+    pending = [(child, root_rect, False) for child in tree_children.get(root_index, [])]
     while pending:
-        index, parent = pending.pop()
-        properties = source_nodes[index]["properties"]  # type: ignore[index]
+        index, parent, transformed = pending.pop()
+        node = source_nodes[index]
+        assert node is not None
+        properties = node["properties"]
+        styles = properties.get("computedStyles", {})
+        transformed = transformed or any(key in styles for key in ("transform", "rotate", "scale", "zoom"))
         if boxed(index):
             rect = boxes[index]
             properties["layout"] = {
                 "x": rounded(rect[0] - parent[0]), "y": rounded(rect[1] - parent[1]),
                 "width": rounded(rect[2]), "height": rounded(rect[3]),
             }
+            # A browser mask only affects paint. A retained clip on an
+            # interactive group could also change its descendants' hit area.
+            mask = styles.get("mask")
+            if (mask and not transformed and node["kind"] == "view" and not node["children"]
+                    and not properties.get("authoredEvents")
+                    and rect[2] == rect[3] and not styles.get("clip-path") and properties.get("paint")):
+                if clip := _radial_mask_clip(mask, rect[2]):
+                    properties["paint"]["clipPath"] = clip
         elif contains_box[index]:
             rect = parent
             properties["layout"] = {
@@ -856,7 +883,7 @@ def _lower_layout_boxes(
         else:
             properties["layout"] = {"display": "none"}
             continue
-        pending.extend((child, rect) for child in tree_children.get(index, []))
+        pending.extend((child, rect, transformed) for child in tree_children.get(index, []))
 
 
 _CSS_NUMBER = r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)"
@@ -942,6 +969,40 @@ def _css_components(value: str) -> list[str]:
             start = index + 1
     parts.append(value[start:].strip())
     return parts
+
+
+def _radial_mask_clip(mask: str, size: float) -> str | None:
+    """Lower one centered, hard-edged alpha hole in the default CSS mask box."""
+    # The shorthand includes nondefault size, mode, origin and position.
+    # Accepting only the gradient avoids applying a clip in the wrong space.
+    gradient = re.fullmatch(r"radial-gradient\((.*)\)(?: no-repeat)?(?: alpha)?", mask)
+    if not gradient or not 1 <= size <= 65536:
+        return None
+    parts = _css_components(gradient[1])
+    if len(parts) != 3 or parts[0] not in {"farthest-side", "circle farthest-side"}:
+        return None
+    positions = []
+    for stop, opacity in zip(parts[1:], (0, 1)):
+        color = _CSS_RGB.match(stop)
+        if (not color or float(color[4] or 1) != opacity or not stop[color.end():].startswith(" ")
+                or not all(0 <= float(channel) <= 255 for channel in color.groups()[:3])):
+            return None
+        positions.append(stop[color.end():].strip())
+    position, second = positions
+    if position != second:
+        return None
+    center = size / 2
+    radius = _computed_length(position)
+    if (percent := _computed_length(position, "%")) is not None:
+        radius = center * percent / 100
+    if offset := re.fullmatch(rf"calc\(100% - ({_CSS_NUMBER})px\)", position):
+        radius = center - float(offset[1])
+    if radius is None or not 0 < radius < center:
+        return None
+    # Opposite winding leaves the center transparent under a nonzero fill.
+    arc = f"A{radius:.12g} {radius:.12g} 0 0 0 "
+    return (f"M0 0H{size:.12g}V{size:.12g}H0ZM{center-radius:.12g} {center:.12g}"
+            f"{arc}{center+radius:.12g} {center:.12g}{arc}{center-radius:.12g} {center:.12g}Z")
 
 
 def _computed_gradient(layer: str, box: tuple[float, ...] | None = None) -> dict[str, Any] | None:
@@ -1150,6 +1211,17 @@ def _computed_box_shadow(layer: str) -> dict[str, Any] | None:
     return shadow
 
 
+def _quantized_circle(computed: dict[str, str], box: tuple[float, ...]) -> bool:
+    # A rotated square can span one more Blink layout unit on one axis.
+    # Limit this to circles at least one CSS pixel across, where a single
+    # unit cannot account for a substantial fraction of the diameter.
+    unit = 1 / 64
+    smaller, larger = sorted(box[2:4])
+    return (smaller >= 1 and smaller % unit == 0 and larger - smaller == unit
+            and all(_computed_length(computed.get(f"border-{corner}-radius", ""), "%") == 50
+                    for corner, _ in _BOX_CORNERS))
+
+
 def _lower_computed_material(node: dict[str, Any], computed: dict[str, str],
                              box: tuple[float, ...] | None) -> None:
     properties = node["properties"]
@@ -1238,7 +1310,8 @@ def _lower_computed_material(node: dict[str, Any], computed: dict[str, str],
         if radius is None and box:
             percent = _computed_length(value, "%")
             if percent is not None:
-                if not math.isclose(box[2], box[3], rel_tol=0.0, abs_tol=1e-6):
+                if (not math.isclose(box[2], box[3], rel_tol=0.0, abs_tol=1e-6)
+                        and not _quantized_circle(computed, box)):
                     raise BackendFailure(
                         f"percentage border radius {css} is elliptical on a non-square box",
                         status="unsupported_material", exit_code=4,
@@ -1518,6 +1591,8 @@ def lower_dom_snapshot(
     if isinstance(layout, dict):
         boxes = _snapshot_layout_boxes(layout, included)
         layout_styles = layout.get("styles")
+        layout_text = layout.get("text")
+        transformed_labels: dict[int, str | None] = {}
         if layout_indices is not None or layout_styles is not None:
             if not isinstance(layout_indices, list) or not isinstance(layout_styles, list) or len(layout_indices) != len(layout_styles):
                 raise BackendFailure("DOMSnapshot layout arrays are malformed", status="test_failed")
@@ -1534,15 +1609,29 @@ def lower_dom_snapshot(
                         snapshot, string_index, f"computed style[{node_index}]", allow_absent=True
                     )
                     replaced, found = _replace_data_urls(value, records)
-                    computed[CAPTURE_STYLE_NAMES[style_index]] = replaced
+                    key = CAPTURE_STYLE_NAMES[style_index]
+                    if key in _CAPTURE_DEFAULT_STYLES and replaced in ("", _CAPTURE_DEFAULT_STYLES[key]):
+                        continue
+                    computed[key] = replaced
                     refs.extend(found)
                 node = source_nodes[node_index]
                 assert node is not None
+                if node["kind"] == "text" and computed.get("text-transform") and layout_text is not None:
+                    if not isinstance(layout_text, list) or len(layout_text) != len(layout_indices):
+                        raise BackendFailure("DOMSnapshot layout text is malformed", status="test_failed")
+                    rendered = _snapshot_string(snapshot, layout_text[row_index], "layout text", allow_absent=True)
+                    if rendered and transformed_labels.setdefault(node_index, rendered) != rendered:
+                        transformed_labels[node_index] = None
                 node["properties"]["computedStyles"] = computed
                 _lower_computed_material(node, computed, boxes.get(node_index))
                 if refs:
                     existing = source_nodes[node_index]["properties"].get("assetRefs", [])  # type: ignore[index]
                     source_nodes[node_index]["properties"]["assetRefs"] = sorted(set(existing + refs))  # type: ignore[index]
+            # Chromium already applied language-specific case mappings. Keep
+            # the DOM value for missing or ambiguous layout fragments.
+            for index, label in transformed_labels.items():
+                if label:
+                    source_nodes[index]["text"] = label  # type: ignore[index]
     else:
         boxes = {}
     if not included:
@@ -1589,9 +1678,239 @@ def lower_dom_snapshot(
     }
     root = source_nodes[root_index]
     assert root is not None
+    anchor_text_alignment(root)
     _promote_page_background(root, document_canvas)
     root["properties"]["captureEvidence"] = evidence
     return root, assets, evidence
+
+
+# Chrome gives each text node a box exactly as wide as its string, placed where
+# the page's layout put it. The alignment lives in an ancestor: the first box
+# wider than the text. A label is anchored only when the measured gaps and that
+# box's style agree. When they do not, it stays left-aligned and is reported.
+# Gaps that differ by no more than this, in CSS pixels, are equal.
+TOLERANCE = 2.0
+_CENTRE = {"center", "-webkit-center"}
+# Chrome 159 computes `flex-end` as `flow-end`.
+_END = {"right", "end", "-webkit-right", "flex-end", "flow-end"}
+
+
+def _styles(node: dict[str, Any]) -> dict[str, str]:
+    return node.get("properties", {}).get("computedStyles", {})
+
+
+def _box(node: dict[str, Any]) -> dict[str, float] | None:
+    layout = node.get("properties", {}).get("layout", {})
+    return layout if "width" in layout and "x" in layout else None
+
+
+def _px(styles: dict[str, str], key: str) -> float:
+    value = styles.get(key, "")
+    try:
+        return float(value[:-2]) if value.endswith("px") else 0.0
+    except ValueError:
+        return 0.0
+
+
+def _content(node: dict[str, Any]) -> tuple[float, float]:
+    """The content box's left inset and width inside the border box."""
+    styles = _styles(node)
+    left = _px(styles, "padding-left") + _px(styles, "border-left-width")
+    right = _px(styles, "padding-right") + _px(styles, "border-right-width")
+    return left, max(0.0, _box(node)["width"] - left - right)  # type: ignore[index]
+
+
+def _rendered(node: dict[str, Any]) -> list[dict[str, Any]]:
+    # A child with no area takes no room on its line.
+    return [child for child in node.get("children", [])
+            if (box := _box(child)) is not None and box["width"] > 0 and box["height"] > 0]
+
+
+def _stacks_centred(node: dict[str, Any], child: dict[str, Any]) -> bool:
+    """Whether `node` centres `child` above or below its other children."""
+    mine = _box(child)
+    others = [other for other in _rendered(node) if other is not child]
+    if any(_box(other)["y"] < mine["y"] + mine["height"] and  # type: ignore[index]
+           mine["y"] < _box(other)["y"] + _box(other)["height"] for other in others):  # type: ignore[index]
+        return False
+    styles = _styles(node)
+    if styles.get("display", "block") in {"flex", "inline-flex"}:
+        return (styles.get("flex-direction", "row").startswith("column")
+                and styles.get("align-items") == "center")
+    return styles.get("text-align") in _CENTRE
+
+
+def _classify(text: dict[str, Any], ancestors: list[dict[str, Any]]) -> tuple[str, float, float] | str | None:
+    """(align, x, width) in the text node's parent, a reason, or None for left."""
+    box = _box(text)
+    styles = _styles(text)
+    width = box["width"]  # type: ignore[index]
+    size = _px(styles, "font-size") or 16.0
+    wrapped = box["height"] > size * 1.8  # type: ignore[index]
+    offset = box["x"]  # type: ignore[index]
+    child = text
+    container = None
+    for node_index in range(len(ancestors) - 1, -1, -1):
+        node = ancestors[node_index]
+        if _box(node) is None:
+            break
+        inset, content = _content(node)
+        alone = len(_rendered(node)) == 1
+        # A box only as wide as this label says nothing about its alignment,
+        # also when it centres narrower siblings above or below it.
+        if abs(content - width) <= 0.75 and (alone or _stacks_centred(node, child)):
+            node_styles = _styles(node)
+            node_align = node_styles.get("text-align", "start")
+            node_display = node_styles.get("display", "block")
+            flex_ancestor = any(_styles(part).get("display") in
+                                {"flex", "inline-flex", "grid", "inline-grid"}
+                                for part in ancestors)
+            if (alone and node_align in _CENTRE | _END and child is text and
+                    flex_ancestor):
+                for outer in reversed(ancestors[:node_index]):
+                    outer_child = node
+                    outer_box = _box(outer)
+                    mine = _box(outer_child)
+                    if outer_box is None or mine is None:
+                        break
+                    if any(_box(other)["y"] < mine["y"] + mine["height"] and
+                           mine["y"] < _box(other)["y"] + _box(other)["height"]
+                           for other in _rendered(outer) if other is not outer_child):
+                        return "it shares its line with other content"
+                    outer_child = outer
+            if (alone and node_align in _CENTRE | _END and
+                    node_display not in {"flex", "inline-flex", "grid", "inline-grid"} and
+                    child is text and node_index == len(ancestors) - 1 and
+                    not any(_styles(part).get("display") in
+                            {"flex", "inline-flex", "grid", "inline-grid"}
+                            for part in ancestors)):
+                if any(key in _styles(part) for part in [*ancestors, text]
+                       for key in ("transform", "rotate", "scale", "zoom")):
+                    return "inside a CSS transform"
+                # Check the enclosing line before accepting a shrink-wrapped box.
+                # Coordinates are relative to each parent, so compare siblings
+                # with the immediate child at each level.
+                outer_child = node
+                for outer in reversed(ancestors[:node_index]):
+                    outer_box = _box(outer)
+                    mine = _box(outer_child)
+                    if outer_box is None or mine is None:
+                        break
+                    if any(_box(other)["y"] < mine["y"] + mine["height"] and
+                           mine["y"] < _box(other)["y"] + _box(other)["height"]
+                           for other in _rendered(outer) if other is not outer_child):
+                        return "it shares its line with other content"
+                    if outer_box["width"] > mine["width"] + 0.75:
+                        break
+                    outer_child = outer
+                return ("center" if node_align in _CENTRE else "end",
+                        offset, content)
+            offset += _box(node)["x"]  # type: ignore[index]
+            child = node
+            continue
+        container = node
+        break
+    if container is None:
+        return None
+
+    inset, content = _content(container)
+    left = offset - inset
+    right = content - left - width
+    style = _styles(container)
+    # Alignment is inherited: a capture that lists no value on the text itself
+    # takes the one of its container.
+    text_align = styles.get("text-align") or style.get("text-align", "start")
+    display = style.get("display", "block")
+    flex = display in {"flex", "inline-flex"}
+    column = flex and style.get("flex-direction", "row").startswith("column")
+    row = flex and not column
+    grid = display in {"grid", "inline-grid"}
+    justify = style.get("justify-content", "normal")
+    align = style.get("align-items", "normal")
+    items = style.get("justify-items", "normal")
+
+    centred = ((column and align == "center") or (row and justify == "center")
+               or (grid and (items == "center" or justify == "center"))
+               or (not flex and not grid and text_align in _CENTRE))
+    ended = ((column and align in _END) or (row and justify in _END)
+             or (grid and (items in _END or justify in _END))
+             or (not flex and not grid and text_align in _END))
+    # A flex item that fills its line still aligns its own text.
+    if child is not text and abs(content - _box(child)["width"]) <= 0.75:  # type: ignore[index]
+        centred = centred or text_align in _CENTRE
+        ended = ended or text_align in _END
+
+    mine = _box(child)
+    beside = [
+        other for other in _rendered(container) if other is not child
+        and _box(other)["y"] < mine["y"] + mine["height"]  # type: ignore[index]
+        and mine["y"] < _box(other)["y"] + _box(other)["height"]]  # type: ignore[index]
+    last = bool(beside) and all(_box(other)["x"] + _box(other)["width"] <= mine["x"] + 0.75  # type: ignore[index]
+                                for other in beside)
+    if row and justify == "space-between" and last:
+        ended = True
+
+    symmetric = left > TOLERANCE / 2 and abs(left - right) <= TOLERANCE
+    flush_end = left > TOLERANCE and abs(right) <= TOLERANCE
+    transformed = any(key in _styles(node) for node in [*ancestors, text]
+                      for key in ("transform", "rotate", "scale", "zoom"))
+    if transformed:
+        return "inside a CSS transform" if symmetric or flush_end else None
+    if beside and (centred or ended or text_align in _CENTRE | _END):
+        return "it shares its line with other content"
+    if wrapped:
+        if centred or text_align in _CENTRE:
+            return ("center", box["x"] + width / 2 - content / 2, content)  # type: ignore[index]
+        if ended or text_align in _END:
+            return ("end", box["x"] + width - content, content)  # type: ignore[index]
+        return None
+
+    span = content
+    if centred and symmetric and not beside:
+        return ("center", box["x"] + width / 2 - span / 2, span)  # type: ignore[index]
+    if ended and flush_end and not beside:
+        return ("end", box["x"] + width - span, span)  # type: ignore[index]
+    if symmetric:
+        return "it shares its line with other content" if beside else "the gaps are even but no style centres it"
+    if flush_end and not beside:
+        return "it touches the right edge but no style right-aligns it"
+    return None
+
+
+def _walk(root: dict[str, Any]) -> Iterator[tuple[dict[str, Any], list[dict[str, Any]]]]:
+    pending: list[tuple[dict[str, Any], list[dict[str, Any]]]] = [(root, [])]
+    while pending:
+        node, ancestors = pending.pop()
+        if node.get("kind") == "text":
+            if _box(node) is not None and node.get("text", "").strip():
+                yield node, ancestors
+            continue
+        chain = [*ancestors, node]
+        pending.extend((child, chain) for child in reversed(node.get("children", [])))
+
+
+def anchor_text_alignment(root: dict[str, Any]) -> None:
+    """Record on each centred or right-aligned label the box it aligns within."""
+    for node, ancestors in _walk(root):
+        found = _classify(node, ancestors)
+        if isinstance(found, tuple):
+            align, x, width = found
+            # The label's own box is kept so the runtime can tell whether the
+            # application has since moved or resized it.
+            own = node["properties"]["layout"]
+            node["properties"].setdefault("text", {})["anchor"] = {
+                "align": align, "x": round(x, 4), "width": round(width, 4), "text": node["text"],
+                "boxX": own.get("x", 0), "boxWidth": own.get("width", 0)}
+
+
+def unclear_alignment(root: dict[str, Any]) -> list[tuple[str, str]]:
+    """Labels that look aligned but were left as they are, with the reason."""
+    found = []
+    for node, ancestors in _walk(root):
+        result = _classify(node, ancestors)
+        if isinstance(result, str):
+            found.append((node["text"].strip()[:40], result))
+    return found
 
 
 def browser_capture_loss_diagnostics(root: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1611,6 +1930,7 @@ def browser_capture_loss_diagnostics(root: dict[str, Any]) -> list[dict[str, Any
         return " ".join(text)[:160]
 
     counts = {"svg": 0, "button": 0}
+    lost_masks = 0
     lost_box_shadows = 0
     buttons = []
     controls = []
@@ -1621,10 +1941,14 @@ def browser_capture_loss_diagnostics(root: dict[str, Any]) -> list[dict[str, Any
         layout = properties.get("layout", {})
         x, y = parent_x + layout.get("x", 0), parent_y + layout.get("y", 0)
         pending.extend((child, x, y) for child in reversed(node.get("children", [])))
+        styles = properties.get("computedStyles", {})
+        if (styles.get("mask") and not properties.get("paint", {}).get("clipPath")
+                and styles.get("visibility") not in {"hidden", "collapse"}
+                and layout.get("width", 0) > 0 and layout.get("height", 0) > 0):
+            lost_masks += 1
         if node.get("kind") != "view":
             continue
         name = node.get("name")
-        styles = properties.get("computedStyles", {})
         shadow = styles.get("box-shadow", "none")
         if layout.get("width", 0) > 0 and layout.get("height", 0) > 0 and shadow != "none":
             lost_box_shadows += len(_css_components(shadow)) - len(
@@ -1653,6 +1977,21 @@ def browser_capture_loss_diagnostics(root: dict[str, Any]) -> list[dict[str, Any
                     detail["label"] = label
                 buttons.append(detail)
     losses = []
+    if unclear := unclear_alignment(root):
+        shown = "; ".join(f'"{label}" ({reason})' for label, reason in unclear[:8])
+        losses.append({
+            "code": "browser-text-alignment-unclear",
+            "severity": "warning",
+            "disposition": "unsupported",
+            "message": f"{len(unclear)} labels stay left-aligned when their text changes: {shown}.",
+        })
+    if lost_masks:
+        losses.append({
+            "code": "browser-mask-unmaterialized",
+            "severity": "warning",
+            "disposition": "unsupported",
+            "message": f"{lost_masks} visible CSS masks have no native clip.",
+        })
     if lost_box_shadows:
         losses.append({
             "code": "browser-box-shadow-unmaterialized",
@@ -1913,6 +2252,8 @@ def run_chrome_interaction_capture(
                                 **requested_viewport, "deviceScaleFactor": 1, "mobile": False,
                             })
                             client.navigate(entry_url)
+                        else:
+                            client.wait_for_document()
                         client.wait_for_dom()
                         if any(step["action"] in {"assert-text", "click", "drag", "focus", "input", "key"}
                                for step in plan["steps"]):

@@ -84,9 +84,10 @@ bool draw_custom_shader_body(canvas::Canvas& canvas, CustomShaderHost& host, Vie
                                ? host.shader_scope_binding()->data
                                : nullptr;
     options.geometry = host.shader_geometry();
+    const bool can_shade = canvas.accepts_shader_draws();
     bool chart_painted = false;
     const auto placement = chart_placement(view, w, h);
-    if (!host.chart_shader().empty() && placement) {
+    if (can_shade && !host.chart_shader().empty() && placement) {
         canvas::Canvas::SDFStyle style;
         style.fill_color = u.fill_color;
         style.stroke_color = u.fill_color;
@@ -132,7 +133,7 @@ bool draw_custom_shader_body(canvas::Canvas& canvas, CustomShaderHost& host, Vie
             canvas.restore();
         }
     }
-    const bool body_painted = (!chart_painted || host.has_custom_shader()) &&
+    const bool body_painted = can_shade && (!chart_painted || host.has_custom_shader()) &&
                               canvas.draw_with_sksl(host.custom_shader(), 0, 0, w, h, options);
     if (chart_only)
         *chart_only = chart_painted && !body_painted;
@@ -559,10 +560,8 @@ void Knob::paint(canvas::Canvas& canvas) {
         const auto color = ind_color_authored_
             ? ind_color_
             : resolve_color("knob.thumb", ind_color_);
-        draw_knob_captured_pointer(canvas, cx, cy, ind_r_in_ * pointer_radius,
-                                   ind_r_out_ * pointer_radius,
-                                   std::max(1.5f, ind_width_ * pointer_radius), color, shown,
-                                   ind_phase_rad_, ind_outline_color_, ind_outline_width_);
+        draw_knob_captured_pointer(canvas, *this, cx, cy, pointer_radius,
+                                   std::max(1.5f, ind_width_ * pointer_radius), color, shown);
         captured_indicator_drawn = true;
     };
 

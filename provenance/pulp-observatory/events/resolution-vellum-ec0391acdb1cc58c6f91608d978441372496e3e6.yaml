@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-ec0391acdb1cc58c6f91608d978441372496e3e6",
+  "kind": "resolution",
+  "created_at": "2026-12-27T13:04:56Z",
+  "resolves": "vellum-ec0391acdb1cc58c6f91608d978441372496e3e6",
+  "disposition": "framework-only",
+  "rationale": "Adds dispatch and observer guards to Vellum's embedded application host entry points and tests them through its reload API. Pulp main da5d07ff7bbb38aece8b771fb18bb7d7a00ca661. File counts from git grep -IlwF: dispatch_application_pointer (0), dispatchHostAction (0), _publishingState (0). Control GpuSurface (185).",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "ec0391acdb1cc58c6f91608d978441372496e3e6"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}

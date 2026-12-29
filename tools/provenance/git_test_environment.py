@@ -9,13 +9,20 @@ import sys
 def disable_auto_maintenance() -> None:
     """Keep fixture repositories quiescent before temporary-directory cleanup."""
     count = int(os.environ.get("GIT_CONFIG_COUNT", "0"))
+    settings = {"maintenance.auto": "false", "gc.auto": "0"}
+    inherited = set()
     for index in range(count):
-        if os.environ.get(f"GIT_CONFIG_KEY_{index}") == "maintenance.auto":
-            os.environ[f"GIT_CONFIG_VALUE_{index}"] = "false"
-            return
-    os.environ[f"GIT_CONFIG_KEY_{count}"] = "maintenance.auto"
-    os.environ[f"GIT_CONFIG_VALUE_{count}"] = "false"
-    os.environ["GIT_CONFIG_COUNT"] = str(count + 1)
+        key = os.environ.get(f"GIT_CONFIG_KEY_{index}")
+        if key in settings:
+            os.environ[f"GIT_CONFIG_VALUE_{index}"] = settings[key]
+            inherited.add(key)
+    for key, value in settings.items():
+        if key in inherited:
+            continue
+        os.environ[f"GIT_CONFIG_KEY_{count}"] = key
+        os.environ[f"GIT_CONFIG_VALUE_{count}"] = value
+        count += 1
+    os.environ["GIT_CONFIG_COUNT"] = str(count)
 
 
 disable_auto_maintenance()

@@ -17,13 +17,9 @@ class LinuxArm64SdkWorkflowTest(unittest.TestCase):
         job = self.workflow["jobs"]["build-and-validate"]
         self.assertEqual(job["permissions"], {"actions": "read", "contents": "read"})
 
-    def test_runner_uses_reviewed_variable_with_hosted_fallback(self):
+    def test_runner_is_the_recorded_hosted_arm_image(self):
         selector = self.workflow["jobs"]["build-and-validate"]["runs-on"]
-        self.assertEqual(
-            selector,
-            '${{ fromJSON(vars.VELLUM_LINUX_ARM64_SDK_RUNS_ON_JSON || '
-            '\'["ubuntu-24.04-arm"]\') }}',
-        )
+        self.assertEqual(selector, "ubuntu-24.04-arm")
 
     def test_checkout_uses_dispatched_commit_and_validates_ancestry(self):
         checkout = self.workflow["jobs"]["build-and-validate"]["steps"][0]
@@ -47,6 +43,13 @@ class LinuxArm64SdkWorkflowTest(unittest.TestCase):
         self.assertIn("view_audio_archive=Path(sys.argv[5])", build)
         self.assertLess(names.index("Fetch and verify the pinned Pulp view-audio archive"),
                         names.index("Build and validate the SDK"))
+
+    def test_the_adapter_probe_check_has_a_vulkan_driver(self):
+        steps = self.workflow["jobs"]["build-and-validate"]["steps"]
+        names = [step.get("name") for step in steps]
+        install = names.index("Install Linux ARM64 SDK dependencies")
+        self.assertEqual(steps[install]["run"], "bash scripts/install_linux_sdk_deps.sh linux-arm64 --validate")
+        self.assertLess(install, names.index("Build and validate the SDK"))
 
 
 if __name__ == "__main__":

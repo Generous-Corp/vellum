@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-7ad8511cd3cdb3be3933e582ebb9e639c4a0a4df",
+  "kind": "resolution",
+  "created_at": "2026-12-25T09:02:48Z",
+  "resolves": "vellum-7ad8511cd3cdb3be3933e582ebb9e639c4a0a4df",
+  "disposition": "framework-only",
+  "rationale": "Vellum's import refuses a page under --fail-on-unbound-interactions when a visible range, checkbox or radio input has no native control. Pulp only forwards that flag to Vellum (docs/reference/cli.md, test/cli_vellum_forward_test.sh) and gets the stricter check from Vellum's bundle, without a change of its own. The schema delta is packages/vellum-design-ir/bin/backend-commands.js, a command, not a document format. Pulp search on 2026-12-25 at main c80dd75db7bfc2c840e638b82491932277683f59 (git grep -lwF over the whole tree): unmaterialized_browser_form_controls, browser-form-control-unmaterialized, requireBrowserInteractionBindings return 0 files; control GpuSurface returns 185. Reason derived on 2026-12-25 from the commit and this search. Classified by the Vellum lead under the owner's general approval of 2026-12-25. Any later resolution overrides it.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "7ad8511cd3cdb3be3933e582ebb9e639c4a0a4df"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 5
+}

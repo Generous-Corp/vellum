@@ -9,6 +9,7 @@
 #include <gpu_runtime/gpu_host_hooks.hpp>
 #include <gpu_runtime/gpu_proc_installer.hpp>
 
+#include "detail/dawn_errors.hpp"
 #include "detail/native_dawn_bindings.hpp"
 
 #include <cstdio>
@@ -122,6 +123,31 @@ int main() {
     check(captured.instants.size() == 1 &&
               captured.instants[0].find("gpu.diagnostic severity=error source=test.source") == 0,
           "the trace sink did not receive the diagnostic and its annotations");
+
+    // An error raised by every frame is counted every time, while its log lines stop
+    // after a burst and resume, with the number dropped, in the next window.
+    {
+        detail::DawnErrors errors;
+        const auto lines = captured.lines.size();
+        for (unsigned i = 0; i < 100; ++i)
+            errors.report("Test", wgpu::ErrorType::Validation, "bad pass");
+        check(errors.rejected() == 100, "a validation error was not counted");
+        check(captured.lines.size() == lines + detail::LogLimiter::burst &&
+                  captured.lines.back() == "Test: WebGPU validation error: bad pass",
+              "repeated errors flooded the log, or lost their type or message");
+        errors.report("Test", wgpu::ErrorType::Internal, "bad driver");
+        errors.report("Test", wgpu::ErrorType::Unknown, "bad luck");
+        check(errors.rejected() == 101, "only validation and internal errors reject a frame");
+
+        detail::LogLimiter limiter;
+        const auto start = detail::LogLimiter::Clock::now();
+        for (unsigned i = 0; i < detail::LogLimiter::burst; ++i)
+            check(limiter.admit(start).write, "the first burst was not written");
+        check(!limiter.admit(start).write && !limiter.admit(start).write,
+              "a line after the burst was written");
+        const auto later = limiter.admit(start + detail::LogLimiter::window);
+        check(later.write && later.dropped == 2, "the next window did not report the dropped lines");
+    }
 
     // No Skia library registered: the bridge reports no Skia.
     check(!skia_log_bridge_available(), "a bridge is available with nothing registered");

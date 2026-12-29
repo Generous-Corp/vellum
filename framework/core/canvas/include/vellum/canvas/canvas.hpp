@@ -1272,6 +1272,13 @@ public:
     /// documented fallback rather than silently emitting an unfaithful frame.
     virtual bool supports(CanvasCapability) const { return false; }
 
+    /// Whether a shader draw reaches this canvas without painting a placeholder.
+    /// Ask before `draw_with_sksl` or `draw_sdf_shape_with_shader` when the
+    /// caller has its own fallback: the base versions paint one and return false.
+    virtual bool accepts_shader_draws() const {
+        return supports(CanvasCapability::sksl_draw);
+    }
+
     // ── Images ───────────────────────────────────────────────────────────
     /// Whether this backend can actually decode + draw a raster image (the
     /// `draw_image_from_*` verbs below). Thin alias for

@@ -528,6 +528,7 @@ public:
         : options_(options), frame_point_(frame_point) {}
 
     bool visit(const SceneNode& node, float parent_x, float parent_y, const Mat& parent) {
+        if (options_.ignore_subtrees && options_.ignore_subtrees->contains(node.id)) return false;
         if (!known_kind(node.kind) || !compositing_is_finite(node)) return false;
         if (node.clip && !clip_is_valid(*node.clip)) return false;
         if (!(std::clamp(node.opacity, 0.0F, 1.0F) > 0.0F)) return false;
@@ -567,6 +568,7 @@ private:
         if (masked) {
             PickOptions painted_only = options_;
             painted_only.interactive = nullptr;
+            painted_only.ignore_subtrees = nullptr;
             for (const auto& child : node.children) {
                 if (!child.mask) continue;
                 Walker coverage(painted_only, frame_point_);

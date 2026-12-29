@@ -3,19 +3,12 @@
 #include <vellum/canvas/canvas.hpp>
 
 namespace vellum::view {
+class Knob;
 class SpriteStrip;
 }
 
-// Knob indicator-pointer paint helpers, quarantined out of widgets.cpp.
-//
-// These are the importer-coupled "captured disc + pointer" and synthetic
-// rotating-notch drawing routines shared by Knob::paint's several branches
-// (the silver vector knob, the single-frame sprite-body knob, and the
-// imported-sprite captured-indicator overlay). They are pure free functions
-// over canvas primitives — no Knob member state — so they live apart from the
-// large Knob::paint body. The sprite-strip frame-blit body itself stays inline
-// in Knob::paint because it is entangled with Knob's sprite_strip_/sprite_core_
-// members.
+// The widget and designed-control painters share captured pointer geometry.
+// Read the indicator from the control and keep sprite layout in Knob::paint.
 
 namespace vellum::view {
 
@@ -30,18 +23,14 @@ void draw_knob_indicator_notch(canvas::Canvas& canvas,
                                float notch_r, float width_ref,
                                float value);
 
-// Pointer reproduced from the design's OWN indicator node
-// (set_captured_indicator). Same [-135°,+135°] value→angle arc as the
-// synthetic notch, but the radii, width and color come from the imported art,
-// and it pivots at the disc core center (cx, cy). An optional outline records
-// an HTML border without changing the single-stroke SVG pointer path.
-void draw_knob_captured_pointer(canvas::Canvas& canvas,
-                                float cx, float cy,
-                                float r_in, float r_out, float width,
-                                canvas::Color color, float value,
-                                float phase_rad = 0.0f,
-                                canvas::Color outline_color = {},
-                                float outline_width = 0.0f);
+// A captured dot has identical positive radii in the authored geometry.
+bool has_captured_dot(const Knob& knob);
+
+// Scale both radii against the current body, preserving the captured phase,
+// outline and color. The caller resolves the width and color for its skin.
+void draw_knob_captured_pointer(canvas::Canvas& canvas, const Knob& knob,
+                                float cx, float cy, float radius, float width,
+                                canvas::Color color, float value);
 
 // Whether the frame at (fx, fy) of a byte-backed sprite strip can be drawn,
 // shared by the Knob and Fader strip paints. Bytes that decode are bounded by

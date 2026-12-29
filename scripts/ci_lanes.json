@@ -188,6 +188,16 @@
         }
       },
       {
+        "script": "scripts/test_build_web_payload.py",
+        "linux_covered": {
+          "events": [
+            "pull_request",
+            "merge_group"
+          ],
+          "lane": "product-quality"
+        }
+      },
+      {
         "script": "scripts/readme_exec.py",
         "args": [
           "--lint"
@@ -439,6 +449,10 @@
         "isolated": true
       },
       {
+        "script": "scripts/ios_static_provider_test.py",
+        "isolated": true
+      },
+      {
         "script": "tools/mirror/consumer/ios-auv3/test_metal_ios_runtime_contract.py",
         "isolated": true
       },
@@ -643,6 +657,9 @@
         "script": "scripts/test_fetch_pinned_renderer.py"
       },
       {
+        "script": "scripts/test_build_web_payload.py"
+      },
+      {
         "script": "scripts/test_download_limits.py"
       },
       {
@@ -705,6 +722,10 @@
       },
       {
         "script": "scripts/test_ci_runner_policy.py"
+      },
+      {
+        "script": "scripts/test_pr_size_trial.py",
+        "isolated": true
       },
       {
         "script": "scripts/test_offgate_report.py"
@@ -790,6 +811,10 @@
       },
       {
         "script": "scripts/test_provider_exports.py",
+        "isolated": true
+      },
+      {
+        "script": "scripts/test_check_release_hooks.py",
         "isolated": true
       },
       {
@@ -954,6 +979,7 @@
     "tools/provenance/test_verify_renderer_eligibility.py": "workflow:provenance.yml",
     "tools/tracing/test_check_slice_names.py": "cmake:CMakeLists.txt",
     "tools/tracing/test_check_tracing.py": "cmake:CMakeLists.txt",
+    "web/bench/test_bench.py": "cmake:web/CMakeLists.txt",
     "web/tests/test_browser_process_cleanup.py": "cmake:web/CMakeLists.txt",
     "web/tests/test_browser_proof_wait.py": "cmake:web/CMakeLists.txt",
     "web/tests/backend_capability_test.mjs": "cmake:CMakeLists.txt",
