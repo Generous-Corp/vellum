@@ -28,10 +28,7 @@ is the one the next release of that version would carry. The release identity
             release-path file (RELEASE_PATHS), so the dry run tags a commit
             that contains the change; and never while a release tag's GPU
             proof or provenance run, or any SDK finalizer run, is waiting,
-            queued or in progress. A scheduled or manual one also stays away
-            while a push run of release-tag.yml is unfinished: that run may be
-            waiting for its own dry run, which the later one would replace as
-            the newest. A push whose commit release-tag.yml would
+            queued or in progress. A push whose commit release-tag.yml would
             tag starts one, because require_green holds that tag for it, unless
             a dry run of equivalent source is already green.
 
@@ -163,8 +160,6 @@ ACTIVE = ("queued", "in_progress", "waiting", "pending", "requested")
 # mean a real release may be in flight; a dry run then waits for next time.
 RELEASE_PIPELINE = ("Locked macOS GPU proof", "Provenance and forbidden dependencies")
 FINALIZER = "Finalize immutable SDK release"
-TAG_WORKFLOW = "Sign the release tag"
-TAG_WORKFLOW_PATH = ".github/workflows/release-tag.yml"
 ZERO = "0" * 40
 # The files the observatory health report is built from.
 OBSERVATORY_INPUTS = (
@@ -262,26 +257,6 @@ def busy(runs: object) -> list[str]:
     return found
 
 
-def tag_runs(runs: list) -> list[str]:
-    """Unfinished push runs of release-tag.yml, from the pages `busy` has checked.
-
-    The path names the workflow; another one can have the same name. A row
-    counts unless a field that can be read rules it out, and so does a malformed page or row.
-    """
-    found = []
-    pages = [page.get("workflow_runs") if isinstance(page, dict) else None for page in runs]
-    for row in (row for page in pages for row in (page if isinstance(page, list) else [None])):
-        if not isinstance(row, dict):
-            found.append("a part of the runs listing that cannot be read")
-            continue
-        path, name, event = row.get("path"), row.get("name"), row.get("event")
-        ours = (path.split("@")[0] == TAG_WORKFLOW_PATH if isinstance(path, str)
-                else name == TAG_WORKFLOW or not isinstance(name, str))
-        if ours and event not in ("schedule", "workflow_dispatch") and row.get("status") != "completed":
-            found.append(f"{TAG_WORKFLOW} (run {row.get('id')})")
-    return found
-
-
 def waiting_release(root: Path, commit: str) -> str | None:
     """The tag release-tag.yml's select step would give `commit`, or None."""
     version = val.project_version(rr.git(root, "show", f"{commit}:{rr.CMAKELISTS}"))
@@ -305,8 +280,6 @@ def gate(root: Path, event: str, before: str, after: str, runs: object,
     if in_flight:
         return False, "a release run may be in flight: " + "; ".join(in_flight)
     if event in ("schedule", "workflow_dispatch"):
-        if waiting := tag_runs(runs):
-            return False, "a push run may be waiting for its own dry run: " + "; ".join(waiting)
         return True, f"{event} runs a dry run"
     if event != "push":
         return False, f"{event} never runs a dry run"
@@ -371,19 +344,12 @@ def gh_rows(path: str, key: str, timeout: float = READ_SECONDS) -> list[dict]:
     return [row for page in json.loads(done.stdout) for row in page[key]]
 
 
-def one_row_per_run(rows: list[dict]) -> list[dict]:
-    """`rows` of a runs listing; ValueError when a run is listed twice, since the rows could differ."""
-    if len({row["id"] for row in rows}) != len(rows):
-        raise ValueError("a workflow run is listed twice")
-    return rows
-
-
 def newest_dry_run(commits: list[str], version: str, required: dict[str, tuple[str, ...]],
                    read: Callable[[str, str], list[dict]]) -> tuple[str, list[dict]]:
     """The newest dry-run tag of `version` on any of `commits`, and its workflow runs."""
     found: dict[tuple[int, int], tuple[str, list[dict]]] = {}
     for commit in commits:
-        for run in one_row_per_run(read(f"runs?head_sha={commit}&event=push&per_page=100", "workflow_runs")):
+        for run in read(f"runs?head_sha={commit}&event=push&per_page=100", "workflow_runs"):
             tag = str(run["head_branch"])
             match = DRY_RUN_TAG.fullmatch(tag)
             if (match and match["version"] == version and run["head_sha"] == commit
@@ -412,8 +378,8 @@ def tag_objects(rows: list[dict]) -> list[str]:
 def finalizer_run(gpu: dict, read: Callable[[str, str], list[dict]]) -> tuple[dict, list[dict]] | None:
     """The newest SDK finalizer run that this attempt of GPU run `gpu` started, and its jobs."""
     name = SOURCE_STEP.format(gpu["id"], gpu["run_attempt"])
-    rows = one_row_per_run(read(f"workflows/{Path(FINALIZER_PATH).name}/runs?event=workflow_run"
-                                f"&created=%3E%3D{gpu['created_at']}&per_page=100", "workflow_runs"))
+    rows = read(f"workflows/{Path(FINALIZER_PATH).name}/runs?event=workflow_run"
+                f"&created=%3E%3D{gpu['created_at']}&per_page=100", "workflow_runs")
     for run in sorted(rows, key=lambda row: row["id"], reverse=True):
         if run["conclusion"] != "skipped":
             jobs = attempt_jobs(run, read)
