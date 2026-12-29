@@ -134,6 +134,7 @@ std::atomic<bool> enclose_group_layers{true};
 std::atomic<bool> enclose_vector_assets{true};
 std::atomic<bool> enclose_effects{true};
 std::atomic<bool> enclose_backdrops{true};
+std::atomic<bool> enclose_clearing_groups{true};
 
 std::atomic<std::uint32_t> failing_recreations{0U};
 std::atomic<std::uint32_t> losing_recreations{0U};
@@ -1658,6 +1659,13 @@ bool close_over_layers(const Scene& scene, const std::vector<PaintCommand>& comm
     std::vector<PixelRect> layers;
     std::vector<Extent> extents;
     for (std::size_t begin = 0; begin < commands.size(); ++begin) {
+        // The layer of a group that empties its backdrop reaches as far as the
+        // clip, cached or not, so a cut anywhere in the frame resizes it and can
+        // move its pixels by a level.
+        if (enclose_clearing_groups && commands[begin].kind == PaintCommand::Kind::begin_layer &&
+            blend_mode_clears_backdrop(commands[begin].blend_mode)) {
+            return false;
+        }
         // An effect group's filters and backdrop do not reproduce through a
         // partial clip, cached or not: its whole painted area, and the area
         // its backdrop samples, are redrawn together.
@@ -2686,7 +2694,8 @@ public:
         if (evidence_.adapter.empty()) {
             evidence_.adapter = "Dawn " + evidence_.backend + " adapter";
         }
-        evidence_.texture_format = "bgra8unorm";
+        // configure_surface has already named a window's format.
+        if (!surface_) evidence_.texture_format = "bgra8unorm";
         if (evidence_.backend != platform_backend_name()) {
             set_error(error, "requested " + std::string(platform_backend_name()) +
                       " backend but Dawn selected " + evidence_.backend);
@@ -3091,18 +3100,25 @@ private:
             std::lround(static_cast<double>(config_.height) * config_.scale)));
     }
 
+    bool presents_bgra() const {
+        return preferred_format_ == wgpu::TextureFormat::BGRA8Unorm;
+    }
+
     bool configure_surface(std::string* error) {
         wgpu::SurfaceCapabilities capabilities{};
         surface_.GetCapabilities(adapter_, &capabilities);
+        // Desktop windows take BGRA. Android's Vulkan loader offers RGBA instead.
         preferred_format_ = wgpu::TextureFormat::Undefined;
         for (std::size_t index = 0; index < capabilities.formatCount; ++index) {
-            if (capabilities.formats[index] == wgpu::TextureFormat::BGRA8Unorm) {
-                preferred_format_ = wgpu::TextureFormat::BGRA8Unorm;
+            const auto format = capabilities.formats[index];
+            if (format == wgpu::TextureFormat::BGRA8Unorm) {
+                preferred_format_ = format;
                 break;
             }
+            if (format == wgpu::TextureFormat::RGBA8Unorm) preferred_format_ = format;
         }
         if (preferred_format_ == wgpu::TextureFormat::Undefined) {
-            set_error(error, "Dawn surface does not support the required BGRA8Unorm format");
+            set_error(error, "Dawn surface supports neither BGRA8Unorm nor RGBA8Unorm");
             return false;
         }
 
@@ -3128,7 +3144,7 @@ private:
 #if SK_MILESTONE >= 160
         surface_needs_configure_ = false;
 #endif
-        evidence_.texture_format = "bgra8unorm";
+        evidence_.texture_format = presents_bgra() ? "bgra8unorm" : "rgba8unorm";
         return true;
     }
 
@@ -3981,7 +3997,8 @@ private:
             return false;
         }
         frame_surface_ = SkSurfaces::WrapBackendTexture(
-            recorder_.get(), backend_texture, kBGRA_8888_SkColorType,
+            recorder_.get(), backend_texture,
+            presents_bgra() ? kBGRA_8888_SkColorType : kRGBA_8888_SkColorType,
             SkColorSpace::MakeSRGB(), nullptr);
         if (!frame_surface_) {
             set_error(error, "Skia could not wrap Dawn's native surface texture");
@@ -4550,6 +4567,7 @@ void set_partial_redraw_rules(const PartialRedrawRules& rules) noexcept {
     enclose_vector_assets = rules.enclose_vector_assets;
     enclose_effects = rules.enclose_effects;
     enclose_backdrops = rules.enclose_backdrops;
+    enclose_clearing_groups = rules.enclose_clearing_groups;
 }
 
 PartialRedrawRules partial_redraw_rules() noexcept {
@@ -4561,7 +4579,8 @@ PartialRedrawRules partial_redraw_rules() noexcept {
             .enclose_group_layers = enclose_group_layers,
             .enclose_vector_assets = enclose_vector_assets,
             .enclose_effects = enclose_effects,
-            .enclose_backdrops = enclose_backdrops};
+            .enclose_backdrops = enclose_backdrops,
+            .enclose_clearing_groups = enclose_clearing_groups};
 }
 
 void set_rectangle_batching(bool enabled) noexcept { rectangle_batching = enabled; }

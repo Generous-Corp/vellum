@@ -270,7 +270,17 @@ public:
     virtual SwapchainStats swapchain_stats() const {
         return {};
     }
+
+    /// Release an acquired drawable without presenting it. Kept at the vtable
+    /// tail for the same reason as startup_timings().
+    virtual void discard_frame() {}
 };
+
+/// Validation and internal errors the surface's own Dawn device has reported;
+/// 0 for any other kind of surface. Dawn drops the work that raised such an
+/// error, so SkiaSurface reads this around each submission. Builds with Skia
+/// define it.
+std::uint64_t rejected_gpu_work(const GpuSurface& surface);
 
 } // namespace vellum::render
 

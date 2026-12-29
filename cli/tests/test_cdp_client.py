@@ -54,6 +54,7 @@ def _send_server_frame(connection: socket.socket, payload: bytes) -> None:
 
 class _FakeCdpHandler(socketserver.BaseRequestHandler):
     screenshot_delay = 0.0
+    listing_delay = 0.0
     loading_polls = 0
     evaluations = 0
     empty_listings = 0
@@ -77,6 +78,9 @@ class _FakeCdpHandler(socketserver.BaseRequestHandler):
             )
             return
         if target == "/json/list":
+            if _FakeCdpHandler.listing_delay:
+                import time
+                time.sleep(_FakeCdpHandler.listing_delay)
             if _FakeCdpHandler.empty_listings > 0:
                 _FakeCdpHandler.empty_listings -= 1
                 listed = []
@@ -207,12 +211,16 @@ class CdpClientTests(unittest.TestCase):
         # The HTML import failures said only "timed out": the 2 s readiness
         # poll bound also bounded every capture command. A command now names
         # itself and its bound, and the capture's longer bound waits for it.
+        # The short bound is for the capture alone: on a loaded host the fake
+        # takes longer than that to answer discovery, as the delay here does.
         _FakeCdpHandler.screenshot_delay = 0.6
+        _FakeCdpHandler.listing_delay = 0.3
         log = Path(self.temporary.name) / "timings.jsonl"
         try:
             with CdpAdmission(str(self.socket_path)) as admission:
-                client = CdpClient(admission.endpoint, timeout=0.2)
+                client = CdpClient(admission.endpoint)
                 client.connect()
+                client.set_timeout(0.2)
                 try:
                     with self.assertRaisesRegex(
                         CdpClientError, r"CDP Page.captureScreenshot got no response within 0.2 s"
@@ -222,11 +230,11 @@ class CdpClientTests(unittest.TestCase):
                     client.close()
                 # The fake serves one connection at a time; let it finish the
                 # slow answer to the closed session before connecting again.
-                client = CdpClient(admission.endpoint, timeout=2.0)
+                client = CdpClient(admission.endpoint)
                 client.connect()
                 try:
                     client.set_timeout(0.2)
-                    client.set_timeout(5.0)
+                    client.set_timeout(15.0)
                     import os
                     os.environ["VELLUM_CDP_TIMING_LOG"] = str(log)
                     try:
@@ -238,6 +246,7 @@ class CdpClientTests(unittest.TestCase):
                     client.close()
         finally:
             _FakeCdpHandler.screenshot_delay = 0.0
+            _FakeCdpHandler.listing_delay = 0.0
         rows = [json.loads(line) for line in log.read_text().splitlines()]
         self.assertEqual([row["method"] for row in rows], ["Page.captureScreenshot"])
         self.assertGreaterEqual(rows[-1]["seconds"], 0.5)
@@ -294,12 +303,13 @@ class CdpClientTests(unittest.TestCase):
         vellum_cdp_client.ALLOWED_COMMANDS.add("Emulation.setVirtualTimePolicy")
         try:
             with CdpAdmission(str(self.socket_path)) as admission:
-                client = CdpClient(admission.endpoint, timeout=0.5)
+                client = CdpClient(admission.endpoint)
                 client.connect()
                 try:
                     client.command("Emulation.setVirtualTimePolicy", {
                         "policy": "pauseIfNetworkFetchesPending", "budget": 1000,
                     })
+                    client.set_timeout(0.5)
                     with self.assertRaisesRegex(CdpClientError, "Page.captureScreenshot got no response"):
                         client.capture_screenshot()
                 finally:
