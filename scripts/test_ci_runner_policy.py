@@ -5012,7 +5012,7 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
         text = (WORKFLOWS / "windows.yml").read_text(encoding="utf-8")
         return module.step_script(text, "windows", name)
 
-    def test_only_windows_x64_builds_the_mirror_with_gpu(self) -> None:
+    def test_both_windows_legs_build_the_mirror_with_gpu(self) -> None:
         text = (WORKFLOWS / "windows.yml").read_text(encoding="utf-8")
         job = workflow_jobs(text)["windows"]
         legs = re.findall(r"(?m)^          - arch: (\w+)\n"
@@ -5021,7 +5021,7 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
                           r"            mirror_gpu: '(ON|OFF)'$", job)
         self.assertCountEqual(legs, [
             ("x64", '["windows-2022"]', "windows-x64", "ON"),
-            ("ARM64", '["windows-11-arm"]', "windows-arm64", "OFF"),
+            ("ARM64", '["windows-11-arm"]', "windows-arm64", "ON"),
         ])
         # Both legs test the installed gpu-runtime package with the locked archive.
         download = job.split("- name: Download and verify the locked Skia and Dawn archive\n", 1)[1]
