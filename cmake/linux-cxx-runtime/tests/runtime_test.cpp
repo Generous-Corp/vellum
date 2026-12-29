@@ -17,26 +17,28 @@ struct Early {
     Early() { std::cout << "streams ready\n"; }
 } early;
 
-std::string letters(std::size_t length) {
-    std::string text;
-    for (std::size_t i = 0; i < length; ++i) text += static_cast<char>('a' + i % 26);
+template <typename String>
+String letters(std::size_t length) {
+    String text;
+    for (std::size_t i = 0; i < length; ++i) text += static_cast<typename String::value_type>('a' + i % 26);
     return text;
 }
 
 // Every way to replace a part of a string by another part of itself.
+template <typename String>
 bool replaces_within_itself(std::size_t length, std::size_t room) {
-    const std::string start = letters(length);
+    const auto start = letters<String>(length);
     for (std::size_t at = 0; at <= length; ++at)
         for (std::size_t old_length = 0; at + old_length <= length; ++old_length)
             for (std::size_t from = 0; from <= length; ++from)
                 for (std::size_t count = 0; from + count <= length; ++count) {
-                    std::string text = start;
+                    String text = start;
                     text.reserve(room);
                     text.replace(at, old_length, text.data() + from, count);
-                    const std::string want = start.substr(0, at) + start.substr(from, count) + start.substr(at + old_length);
+                    const String want = start.substr(0, at) + start.substr(from, count) + start.substr(at + old_length);
                     if (text != want) {
-                        std::cerr << "replace(" << at << ", " << old_length << ", +" << from << ", " << count << ") of " << start
-                                  << " gave " << text << ", not " << want << '\n';
+                        std::cerr << "replace(" << at << ", " << old_length << ", +" << from << ", " << count << ") of " << length
+                                  << " characters is wrong\n";
                         return false;
                     }
                 }
@@ -46,7 +48,7 @@ bool replaces_within_itself(std::size_t length, std::size_t room) {
 
 int main() {
     for (std::size_t length = 0; length <= 12; ++length)
-        if (!replaces_within_itself(length, 64)) return 1;
+        if (!replaces_within_itself<std::string>(length, 64) || !replaces_within_itself<std::wstring>(length, 64)) return 1;
     if (std::format("{:.3f} {}", 1.5, 0.1) != "1.500 0.1") return 2;
     char out[64];
     const auto end = float128_to_chars(out, out + sizeof out, static_cast<_Float128>(0.5)).ptr;
