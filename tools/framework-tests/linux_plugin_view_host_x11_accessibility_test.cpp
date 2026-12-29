@@ -149,16 +149,16 @@ public:
         : display_(framework_test::open_x_display()) {
         window = XCreateSimpleWindow(display_, DefaultRootWindow(display_), 30, 20, 640, 480, 0, 0,
                                      0);
-        const Window frame = XCreateSimpleWindow(display_, window, 60, 40, 400, 300, 0, 0, 0);
+        frame_ = XCreateSimpleWindow(display_, window, 60, 40, 400, 300, 0, 0, 0);
         XMapWindow(display_, window);
-        XMapWindow(display_, frame);
+        XMapWindow(display_, frame_);
         XSync(display_, False);
         root.set_bounds({0, 0, 400, 300});
         PluginViewHost::Options options;
         options.size = {400, 300};
         options.keyboard = keyboard;
         host = PluginViewHost::create(root, options);
-        host->attach_to_parent(reinterpret_cast<void*>(static_cast<uintptr_t>(frame)));
+        attach();
         // An editor may be filled only once it is attached.
         auto added = std::make_unique<Slider>();
         added->set_access_role(View::AccessRole::slider);
@@ -173,6 +173,9 @@ public:
         XCloseDisplay(display_);
     }
 
+    void attach() {
+        host->attach_to_parent(reinterpret_cast<void*>(static_cast<uintptr_t>(frame_)));
+    }
     void tick() {
         if (!host) return;
         time_ += 0.016;
@@ -209,6 +212,7 @@ public:
 
 private:
     Display* display_;
+    Window frame_ = 0;
     double time_ = 0;
 };
 
@@ -417,6 +421,42 @@ FRAMEWORK_TEST(x11_a_screen_readers_change_may_close_the_editor) {
     editor.ask([&](DBus& client) { return set_value(client, name, views[0], 3); });
     CHECK(editor.host == nullptr);
     CHECK(editor.slider->value == 3);
+}
+
+// As a dialog does that runs its own event loop.
+FRAMEWORK_TEST(x11_a_screen_readers_change_may_run_the_editors_timer) {
+    Desktop desktop;
+    CHECK(desktop.ready());
+    Editor editor(Keyboard::owned);
+    const std::string name = connect(editor, desktop);
+    CHECK(!name.empty());
+    if (name.empty()) return;
+    const auto views = children(editor, name);
+    CHECK(views.size() == 1);
+    if (views.size() != 1) return;
+    const int connections = desktop.connections();
+    editor.slider->changed = [&] {
+        for (int i = 0; i < 60; ++i) {
+            editor.tick();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    };
+    editor.ask([&](DBus& client) { return set_value(client, name, views[0], 3); });
+    CHECK(editor.slider->value == 3);
+    CHECK(desktop.connections() == connections);
+    CHECK(desktop.editor() == name);
+    CHECK(children(editor, name).size() == 1);
+
+    // A closed editor connects again when it is opened again.
+    editor.host->detach();
+    CHECK(children(editor, name).empty());
+    editor.attach();
+    for (int i = 0; i < 2000 && desktop.editor() == name; ++i) {
+        editor.tick();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(desktop.editor() != name);
+    CHECK(children(editor, desktop.editor()).size() == 1);
 }
 
 }  // namespace

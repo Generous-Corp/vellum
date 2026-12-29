@@ -25,7 +25,9 @@ public:
     /// destroy this object: `still_open` is asked before it is used again.
     template <typename StillOpen, typename ReportPlace>
     void serve(View& root, StillOpen still_open, ReportPlace report_place) {
-        // The provider may still be inside the call that closes the editor.
+        // The provider may still be inside the call that closes the editor, or
+        // one that runs the UI's timers again. That call finds no provider here
+        // and no connection left to take, and returns.
         AccessibilityRegistration provider = std::move(provider_);
         if (!provider.get()) {
             if (!desktop_) ask_desktop();
@@ -35,9 +37,7 @@ public:
         }
         report_place(provider.get());
         accessibility_pump(provider.get());
-        if (!still_open()) return;
-        provider_ = std::move(provider);
-        desktop_.reset();
+        if (still_open()) provider_ = std::move(provider);
     }
 
     /// Also drops a connection that is still being made or was not taken over.
