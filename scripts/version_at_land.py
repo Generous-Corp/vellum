@@ -51,6 +51,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
@@ -119,6 +120,7 @@ BOT_TRAILER = 'Version-Bump: skip reason="the version-at-land bump itself"'
 # GitHub redirects this public link to the newest published release. A tag, a
 # draft and a prerelease do not move it.
 LATEST_RELEASE = "https://github.com/Generous-Corp/vellum/releases/latest"
+RELEASES_API = "https://api.github.com/repos/Generous-Corp/vellum/releases/tags"
 
 
 class VersionError(RuntimeError):
@@ -844,6 +846,46 @@ def latest_published(link: str, pause: float = 5.0) -> str:
     raise VersionError(f"cannot read the newest published release from {link}: {problem}")
 
 
+def published_release(tag: str, api: str = RELEASES_API) -> bool:
+    """Require GitHub's exact Vellum tag endpoint to describe a published release."""
+    url = f"{api.rstrip('/')}/{urllib.parse.quote(tag, safe='')}"
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"Accept": "application/vnd.github+json"}),
+                                    timeout=20) as answer:
+            data = json.load(answer)
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return False
+        raise VersionError(f"cannot read release {tag} from {url}: HTTP {error.code}") from error
+    except (OSError, ValueError, TypeError) as error:
+        raise VersionError(f"cannot read release {tag} from {url}: {error}") from error
+    if not isinstance(data, dict):
+        raise VersionError(f"release {tag} from {url} was not an object")
+    if data.get("tag_name") != tag or data.get("repository_url") != "https://api.github.com/repos/Generous-Corp/vellum":
+        raise VersionError(f"release lookup for {tag} returned another repository or tag")
+    return data.get("draft") is False and isinstance(data.get("published_at"), str)
+
+
+def proposal(root: Path, commit: str, remote: str, retired_tags: Any, release_api: str) -> Plan:
+    """Plan from a fresh tag snapshot and revalidate it immediately before a bump."""
+    tags = remote_release_tags(root, remote)
+    result = plan(root, commit, tags, retired_tags)
+    if result.action != "bump":
+        return result
+    tags = remote_release_tags(root, remote)
+    result = plan(root, commit, tags, retired_tags)
+    if result.action != "bump":
+        return result
+    newest = max((name for name in tags if tag_version(name)),
+                 key=lambda name: tag_version(name) or (), default=None)
+    if newest and newest not in retired(retired_tags) and not published_release(newest, release_api):
+        return Plan("pending", result.current,
+                    f"{result.version} waits until {newest} is published; if {newest} is given up, "
+                    f"retire it in {RETIRED_TAGS}", level=result.level, since=result.since,
+                    changes=result.changes)
+    return result
+
+
 def unpublished_release(tags: dict[str, str], retired_tags: Any, published: str) -> str | None:
     """The newest release tag while its release is not published yet, or None.
 
@@ -872,6 +914,7 @@ def main(argv: list[str]) -> int:
     one.add_argument("--commit", required=True)
     one.add_argument("--remote", default="origin")
     one.add_argument("--latest-release", default=LATEST_RELEASE, help="link that redirects to the newest release")
+    one.add_argument("--release-api", default=RELEASES_API, help="exact Vellum release API endpoint")
     two = sub.add_parser("apply", help="rewrite every version surface to --to")
     two.add_argument("--to", required=True)
     two.add_argument("--root", type=Path, default=ROOT)
@@ -890,15 +933,7 @@ def main(argv: list[str]) -> int:
         if not re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", args.commit):
             raise VersionError("the commit must be a full SHA")
         retired_tags = json.loads(git(ROOT, "show", f"{args.commit}:{RETIRED_TAGS}"))
-        tags = remote_release_tags(ROOT, args.remote)
-        result = plan(ROOT, args.commit, tags, retired_tags)
-        if result.action == "bump":
-            waiting = unpublished_release(tags, retired_tags, latest_published(args.latest_release))
-            if waiting:
-                result = Plan("pending", result.current,
-                              f"{result.version} waits until {waiting} is published; if {waiting} is given up, "
-                              f"retire it in {RETIRED_TAGS}", level=result.level, since=result.since,
-                              changes=result.changes)
+        result = proposal(ROOT, args.commit, args.remote, retired_tags, args.release_api)
     except (OSError, ValueError, VersionError) as error:
         print(f"version-at-land refused: {error}", file=sys.stderr)
         return 1

@@ -1015,6 +1015,30 @@ class LatestRelease:
         self.link = f"http://127.0.0.1:{server.server_port}/releases/latest"
 
 
+class ReleaseApi:
+    """A local exact-tag release endpoint shaped like GitHub's response."""
+
+    def __init__(self, case: unittest.TestCase, response: object, status: int = 200) -> None:
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                self.send_response(outer.status)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(outer.response).encode())
+
+            def log_message(self, *_: object) -> None:
+                pass
+
+        self.response, self.status = response, status
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        case.addCleanup(server.server_close)
+        case.addCleanup(server.shutdown)
+        self.url = f"http://127.0.0.1:{server.server_port}/repos/Generous-Corp/vellum/releases/tags"
+
+
 def released(tag: str) -> tuple[int, str]:
     return 302, f"https://github.com/Generous-Corp/vellum/releases/tag/{tag}"
 
@@ -1034,6 +1058,18 @@ class PublishedFirst(unittest.TestCase):
     def test_a_retired_tag_is_not_waited_for(self) -> None:
         self.assertIsNone(val.unpublished_release({"v0.2.13": "b", "v0.2.14": "c"}, self.RETIRED, "v0.2.13"))
 
+    def test_a_tag_arriving_during_planning_is_seen_before_the_bump(self) -> None:
+        repo = Repo(self)
+        repo.tag("v0.1.10")
+        root_sha = repo.tags["v0.1.10"]
+        repo.land("fix: correct the core", {"foundation/src/core.cpp": "int y;\n"})
+        snapshots = [{"v0.1.10": root_sha}, {"v0.1.10": root_sha, "v0.1.11": root_sha}]
+        with mock.patch.object(val, "remote_release_tags", side_effect=snapshots) as lookup, \
+             mock.patch.object(val, "published_release", return_value=False):
+            result = val.proposal(repo.root, repo.main, "origin", NO_RETIRED, "unused")
+        self.assertEqual(result.action, "pending")
+        self.assertEqual(lookup.call_count, 2)
+
     def test_the_redirect_names_the_release(self) -> None:
         server = LatestRelease(self, released("v0.2.13"))
         self.assertEqual(val.latest_published(server.link), "v0.2.13")
@@ -1051,6 +1087,27 @@ class PublishedFirst(unittest.TestCase):
                 with self.assertRaisesRegex(val.VersionError, "newest published release"):
                     val.latest_published(server.link, pause=0)
                 self.assertEqual(server.asked, 3)
+
+    def test_exact_release_lookup_requires_the_requested_published_vellum_tag(self) -> None:
+        response = {"tag_name": "v0.2.13", "repository_url": "https://api.github.com/repos/Generous-Corp/vellum",
+                    "draft": False, "published_at": "2026-12-28T00:00:00Z"}
+        server = ReleaseApi(self, response)
+        self.assertTrue(val.published_release("v0.2.13", server.url))
+        for changed in ({**response, "tag_name": "v0.2.14"},
+                        {**response, "repository_url": "https://api.github.com/repos/other/project"},
+                        {**response, "draft": True}, {**response, "published_at": None}):
+            with self.subTest(changed=changed):
+                bad = ReleaseApi(self, changed)
+                if changed["tag_name"] != "v0.2.13" or changed["repository_url"].endswith("other/project"):
+                    with self.assertRaises(val.VersionError):
+                        val.published_release("v0.2.13", bad.url)
+                else:
+                    self.assertFalse(val.published_release("v0.2.13", bad.url))
+
+    def test_exact_release_lookup_failure_is_an_error(self) -> None:
+        server = ReleaseApi(self, {"message": "rate limited"}, status=503)
+        with self.assertRaisesRegex(val.VersionError, "cannot read release"):
+            val.published_release("v0.2.13", server.url)
 
 
 class Cli(unittest.TestCase):
@@ -1072,10 +1129,15 @@ class Cli(unittest.TestCase):
         shutil.copy2(ROOT / "scripts/retired_release_tags.py", script.parent / "retired_release_tags.py")
         head = repo.git("rev-parse", "HEAD")
 
-        def run(commit: str, latest: str) -> subprocess.CompletedProcess[str]:
+        def run(commit: str, latest: str, release_status: int = 200) -> subprocess.CompletedProcess[str]:
             link = LatestRelease(self, released(latest)).link
+            release = ReleaseApi(self, {"tag_name": "v0.1.10",
+                                        "repository_url": "https://api.github.com/repos/Generous-Corp/vellum",
+                                        "draft": False, "published_at": "2026-12-28T00:00:00Z"},
+                                 status=release_status)
             return subprocess.run([sys.executable, "-I", str(script), "plan", "--commit", commit,
-                                   "--latest-release", link], capture_output=True, text=True, check=False)
+                                   "--latest-release", link, "--release-api", release.url],
+                                  capture_output=True, text=True, check=False)
 
         done = run(head, "v0.1.10")
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -1083,13 +1145,37 @@ class Cli(unittest.TestCase):
                                                     "since=v0.1.10", "current=0.1.10"])
         self.assertIn("bump: patch from 1 landed change(s) since v0.1.10", done.stderr)
         # The workflow accepts `pending` only with an empty version.
-        held = run(head, "v0.1.9")
+        held = run(head, "v0.1.9", release_status=404)
         self.assertEqual(held.returncode, 0, held.stderr)
         self.assertEqual(held.stdout.splitlines()[:2], ["action=pending", "version="])
         self.assertIn("0.1.11 waits until v0.1.10 is published", held.stderr)
         failed = run("abc", "v0.1.10")
         self.assertEqual(failed.returncode, 1)
         self.assertIn("full SHA", failed.stderr)
+
+    def test_retired_newest_tag_skips_the_release_endpoint(self) -> None:
+        repo = Repo(self)
+        repo.tag("v0.1.10")
+        repo.land("fix: correct the core", {"foundation/src/core.cpp": "int y;\n"})
+        repo.write("provenance/retired-release-tags.json", json.dumps({"schema": NO_RETIRED["schema"],
+                                                                        "tags": [{"tag": "v0.1.10"}]}))
+        repo.git("add", "-A")
+        repo.git("commit", "-q", "-m", "retire tag")
+        repo.git("tag", "v0.1.10", repo.tags["v0.1.10"])
+        remote = repo.root.parent / (repo.root.name + "-remote.git")
+        self.addCleanup(shutil.rmtree, remote, True)
+        subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+        repo.git("remote", "add", "origin", str(remote))
+        repo.git("push", "-q", "origin", "HEAD:refs/heads/main", "refs/tags/v0.1.10")
+        script = repo.root / "scripts/version_at_land.py"
+        script.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / "scripts/version_at_land.py", script)
+        shutil.copy2(ROOT / "scripts/retired_release_tags.py", script.parent / "retired_release_tags.py")
+        endpoint = ReleaseApi(self, {"message": "must not be called"}, status=503)
+        result = subprocess.run([sys.executable, "-I", str(script), "plan", "--commit", repo.git("rev-parse", "HEAD"),
+                                 "--release-api", endpoint.url], capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[:2], ["action=bump", "version=0.1.11"])
 
 
 if __name__ == "__main__":
