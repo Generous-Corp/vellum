@@ -594,6 +594,21 @@ if(VELLUM_BUILD_TESTS)
             graphics/tests/text_shaping_concurrency_test.cpp)
         target_link_libraries(
             vellum-text-shaping-concurrency-test PRIVATE Vellum::Gpu)
+        if(TARGET vellum-authoring)
+            find_program(VELLUM_TEXT_ANCHOR_NODE NAMES node)
+            add_executable(vellum-text-anchor-render authoring/tests/text_anchor_render.cpp)
+            target_include_directories(vellum-text-anchor-render PRIVATE authoring/src)
+            target_link_libraries(vellum-text-anchor-render
+                PRIVATE Vellum::Authoring Vellum::Gpu Vellum::DawnHeaders)
+            if(VELLUM_TEXT_ANCHOR_NODE)
+                add_test(NAME vellum.gpu.imported-text-anchor
+                    COMMAND "${Python3_EXECUTABLE}"
+                            "${CMAKE_CURRENT_SOURCE_DIR}/authoring/tests/run_text_anchor_browser.py"
+                            $<TARGET_FILE:vellum-text-anchor-render> "${VELLUM_TEXT_ANCHOR_NODE}")
+                set_tests_properties(vellum.gpu.imported-text-anchor PROPERTIES
+                    SKIP_RETURN_CODE 77 LABELS gui)
+            endif()
+        endif()
         add_test(NAME vellum.gpu.text-shaping-concurrency
             COMMAND vellum-text-shaping-concurrency-test)
 

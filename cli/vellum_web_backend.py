@@ -25,7 +25,7 @@ import tarfile
 import tempfile
 import threading
 import time
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Iterator, Mapping
 from urllib.parse import parse_qs, quote, unquote_to_bytes
 
 from vellum_dev import build_input_digest, staleness, write_source_digest
@@ -73,6 +73,9 @@ MAX_CAPTURE_GRADIENTS = 8
 _CAPTURE_DEFAULT_STYLES = {
     "mask": "none", "clip-path": "none", "transform": "none",
     "rotate": "none", "scale": "none", "zoom": "1", "text-transform": "none",
+    "text-align": "start", "align-items": "normal", "justify-content": "normal",
+    "justify-items": "normal", "flex-direction": "row", "white-space": "normal",
+    "padding-left": "0px", "padding-right": "0px",
 }
 
 
@@ -1669,9 +1672,239 @@ def lower_dom_snapshot(
     }
     root = source_nodes[root_index]
     assert root is not None
+    anchor_text_alignment(root)
     _promote_page_background(root, document_canvas)
     root["properties"]["captureEvidence"] = evidence
     return root, assets, evidence
+
+
+# Chrome gives each text node a box exactly as wide as its string, placed where
+# the page's layout put it. The alignment lives in an ancestor: the first box
+# wider than the text. A label is anchored only when the measured gaps and that
+# box's style agree. When they do not, it stays left-aligned and is reported.
+# Gaps that differ by no more than this, in CSS pixels, are equal.
+TOLERANCE = 2.0
+_CENTRE = {"center", "-webkit-center"}
+# Chrome 159 computes `flex-end` as `flow-end`.
+_END = {"right", "end", "-webkit-right", "flex-end", "flow-end"}
+
+
+def _styles(node: dict[str, Any]) -> dict[str, str]:
+    return node.get("properties", {}).get("computedStyles", {})
+
+
+def _box(node: dict[str, Any]) -> dict[str, float] | None:
+    layout = node.get("properties", {}).get("layout", {})
+    return layout if "width" in layout and "x" in layout else None
+
+
+def _px(styles: dict[str, str], key: str) -> float:
+    value = styles.get(key, "")
+    try:
+        return float(value[:-2]) if value.endswith("px") else 0.0
+    except ValueError:
+        return 0.0
+
+
+def _content(node: dict[str, Any]) -> tuple[float, float]:
+    """The content box's left inset and width inside the border box."""
+    styles = _styles(node)
+    left = _px(styles, "padding-left") + _px(styles, "border-left-width")
+    right = _px(styles, "padding-right") + _px(styles, "border-right-width")
+    return left, max(0.0, _box(node)["width"] - left - right)  # type: ignore[index]
+
+
+def _rendered(node: dict[str, Any]) -> list[dict[str, Any]]:
+    # A child with no area takes no room on its line.
+    return [child for child in node.get("children", [])
+            if (box := _box(child)) is not None and box["width"] > 0 and box["height"] > 0]
+
+
+def _stacks_centred(node: dict[str, Any], child: dict[str, Any]) -> bool:
+    """Whether `node` centres `child` above or below its other children."""
+    mine = _box(child)
+    others = [other for other in _rendered(node) if other is not child]
+    if any(_box(other)["y"] < mine["y"] + mine["height"] and  # type: ignore[index]
+           mine["y"] < _box(other)["y"] + _box(other)["height"] for other in others):  # type: ignore[index]
+        return False
+    styles = _styles(node)
+    if styles.get("display", "block") in {"flex", "inline-flex"}:
+        return (styles.get("flex-direction", "row").startswith("column")
+                and styles.get("align-items") == "center")
+    return styles.get("text-align") in _CENTRE
+
+
+def _classify(text: dict[str, Any], ancestors: list[dict[str, Any]]) -> tuple[str, float, float] | str | None:
+    """(align, x, width) in the text node's parent, a reason, or None for left."""
+    box = _box(text)
+    styles = _styles(text)
+    width = box["width"]  # type: ignore[index]
+    size = _px(styles, "font-size") or 16.0
+    wrapped = box["height"] > size * 1.8  # type: ignore[index]
+    offset = box["x"]  # type: ignore[index]
+    child = text
+    container = None
+    for node_index in range(len(ancestors) - 1, -1, -1):
+        node = ancestors[node_index]
+        if _box(node) is None:
+            break
+        inset, content = _content(node)
+        alone = len(_rendered(node)) == 1
+        # A box only as wide as this label says nothing about its alignment,
+        # also when it centres narrower siblings above or below it.
+        if abs(content - width) <= 0.75 and (alone or _stacks_centred(node, child)):
+            node_styles = _styles(node)
+            node_align = node_styles.get("text-align", "start")
+            node_display = node_styles.get("display", "block")
+            flex_ancestor = any(_styles(part).get("display") in
+                                {"flex", "inline-flex", "grid", "inline-grid"}
+                                for part in ancestors)
+            if (alone and node_align in _CENTRE | _END and child is text and
+                    flex_ancestor):
+                for outer in reversed(ancestors[:node_index]):
+                    outer_child = node
+                    outer_box = _box(outer)
+                    mine = _box(outer_child)
+                    if outer_box is None or mine is None:
+                        break
+                    if any(_box(other)["y"] < mine["y"] + mine["height"] and
+                           mine["y"] < _box(other)["y"] + _box(other)["height"]
+                           for other in _rendered(outer) if other is not outer_child):
+                        return "it shares its line with other content"
+                    outer_child = outer
+            if (alone and node_align in _CENTRE | _END and
+                    node_display not in {"flex", "inline-flex", "grid", "inline-grid"} and
+                    child is text and node_index == len(ancestors) - 1 and
+                    not any(_styles(part).get("display") in
+                            {"flex", "inline-flex", "grid", "inline-grid"}
+                            for part in ancestors)):
+                if any(key in _styles(part) for part in [*ancestors, text]
+                       for key in ("transform", "rotate", "scale", "zoom")):
+                    return "inside a CSS transform"
+                # Check the enclosing line before accepting a shrink-wrapped box.
+                # Coordinates are relative to each parent, so compare siblings
+                # with the immediate child at each level.
+                outer_child = node
+                for outer in reversed(ancestors[:node_index]):
+                    outer_box = _box(outer)
+                    mine = _box(outer_child)
+                    if outer_box is None or mine is None:
+                        break
+                    if any(_box(other)["y"] < mine["y"] + mine["height"] and
+                           mine["y"] < _box(other)["y"] + _box(other)["height"]
+                           for other in _rendered(outer) if other is not outer_child):
+                        return "it shares its line with other content"
+                    if outer_box["width"] > mine["width"] + 0.75:
+                        break
+                    outer_child = outer
+                return ("center" if node_align in _CENTRE else "end",
+                        offset, content)
+            offset += _box(node)["x"]  # type: ignore[index]
+            child = node
+            continue
+        container = node
+        break
+    if container is None:
+        return None
+
+    inset, content = _content(container)
+    left = offset - inset
+    right = content - left - width
+    style = _styles(container)
+    # Alignment is inherited: a capture that lists no value on the text itself
+    # takes the one of its container.
+    text_align = styles.get("text-align") or style.get("text-align", "start")
+    display = style.get("display", "block")
+    flex = display in {"flex", "inline-flex"}
+    column = flex and style.get("flex-direction", "row").startswith("column")
+    row = flex and not column
+    grid = display in {"grid", "inline-grid"}
+    justify = style.get("justify-content", "normal")
+    align = style.get("align-items", "normal")
+    items = style.get("justify-items", "normal")
+
+    centred = ((column and align == "center") or (row and justify == "center")
+               or (grid and (items == "center" or justify == "center"))
+               or (not flex and not grid and text_align in _CENTRE))
+    ended = ((column and align in _END) or (row and justify in _END)
+             or (grid and (items in _END or justify in _END))
+             or (not flex and not grid and text_align in _END))
+    # A flex item that fills its line still aligns its own text.
+    if child is not text and abs(content - _box(child)["width"]) <= 0.75:  # type: ignore[index]
+        centred = centred or text_align in _CENTRE
+        ended = ended or text_align in _END
+
+    mine = _box(child)
+    beside = [
+        other for other in _rendered(container) if other is not child
+        and _box(other)["y"] < mine["y"] + mine["height"]  # type: ignore[index]
+        and mine["y"] < _box(other)["y"] + _box(other)["height"]]  # type: ignore[index]
+    last = bool(beside) and all(_box(other)["x"] + _box(other)["width"] <= mine["x"] + 0.75  # type: ignore[index]
+                                for other in beside)
+    if row and justify == "space-between" and last:
+        ended = True
+
+    symmetric = left > TOLERANCE / 2 and abs(left - right) <= TOLERANCE
+    flush_end = left > TOLERANCE and abs(right) <= TOLERANCE
+    transformed = any(key in _styles(node) for node in [*ancestors, text]
+                      for key in ("transform", "rotate", "scale", "zoom"))
+    if transformed:
+        return "inside a CSS transform" if symmetric or flush_end else None
+    if beside and (centred or ended or text_align in _CENTRE | _END):
+        return "it shares its line with other content"
+    if wrapped:
+        if centred or text_align in _CENTRE:
+            return ("center", box["x"] + width / 2 - content / 2, content)  # type: ignore[index]
+        if ended or text_align in _END:
+            return ("end", box["x"] + width - content, content)  # type: ignore[index]
+        return None
+
+    span = content
+    if centred and symmetric and not beside:
+        return ("center", box["x"] + width / 2 - span / 2, span)  # type: ignore[index]
+    if ended and flush_end and not beside:
+        return ("end", box["x"] + width - span, span)  # type: ignore[index]
+    if symmetric:
+        return "it shares its line with other content" if beside else "the gaps are even but no style centres it"
+    if flush_end and not beside:
+        return "it touches the right edge but no style right-aligns it"
+    return None
+
+
+def _walk(root: dict[str, Any]) -> Iterator[tuple[dict[str, Any], list[dict[str, Any]]]]:
+    pending: list[tuple[dict[str, Any], list[dict[str, Any]]]] = [(root, [])]
+    while pending:
+        node, ancestors = pending.pop()
+        if node.get("kind") == "text":
+            if _box(node) is not None and node.get("text", "").strip():
+                yield node, ancestors
+            continue
+        chain = [*ancestors, node]
+        pending.extend((child, chain) for child in reversed(node.get("children", [])))
+
+
+def anchor_text_alignment(root: dict[str, Any]) -> None:
+    """Record on each centred or right-aligned label the box it aligns within."""
+    for node, ancestors in _walk(root):
+        found = _classify(node, ancestors)
+        if isinstance(found, tuple):
+            align, x, width = found
+            # The label's own box is kept so the runtime can tell whether the
+            # application has since moved or resized it.
+            own = node["properties"]["layout"]
+            node["properties"].setdefault("text", {})["anchor"] = {
+                "align": align, "x": round(x, 4), "width": round(width, 4), "text": node["text"],
+                "boxX": own.get("x", 0), "boxWidth": own.get("width", 0)}
+
+
+def unclear_alignment(root: dict[str, Any]) -> list[tuple[str, str]]:
+    """Labels that look aligned but were left as they are, with the reason."""
+    found = []
+    for node, ancestors in _walk(root):
+        result = _classify(node, ancestors)
+        if isinstance(result, str):
+            found.append((node["text"].strip()[:40], result))
+    return found
 
 
 def browser_capture_loss_diagnostics(root: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1738,6 +1971,14 @@ def browser_capture_loss_diagnostics(root: dict[str, Any]) -> list[dict[str, Any
                     detail["label"] = label
                 buttons.append(detail)
     losses = []
+    if unclear := unclear_alignment(root):
+        shown = "; ".join(f'"{label}" ({reason})' for label, reason in unclear[:8])
+        losses.append({
+            "code": "browser-text-alignment-unclear",
+            "severity": "warning",
+            "disposition": "unsupported",
+            "message": f"{len(unclear)} labels stay left-aligned when their text changes: {shown}.",
+        })
     if lost_masks:
         losses.append({
             "code": "browser-mask-unmaterialized",
