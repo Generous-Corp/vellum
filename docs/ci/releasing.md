@@ -44,8 +44,8 @@ The Linux and Windows SDKs come from a second workflow,
 `sdk-desktop-release.yml`, that the same tag push starts.
 `DESKTOP_RELEASE_LEGS` in `scripts/sdk_target_profile.py` lists the four legs
 (`linux-x64`, `linux-arm64`, `windows-x64`, `windows-arm64`). All four are
-disabled today, so a release carries none of them. `sdk-release.yml` reads that
-table at the tagged commit. For each enabled leg it waits up to three hours for
+enabled, so a release carries all of them. `sdk-release.yml` reads that table at
+the tagged commit. For each enabled leg it waits up to three hours for
 the producer run, holds that run and its job to the tag, the commit and the
 runner, then validates the SDK on the same kind of runner. A leg that is
 missing, failed or late fails the release; it is never left out. A tagged table
@@ -91,15 +91,21 @@ finalizer takes the newest attempt that ran the leg's job, and refuses the
 release if that attempt failed. GitHub's job listing shows which attempt that
 was, and the leg's artifact name ends in the same attempt number. A tag from
 before artifact names had that number cannot be released by this finalizer.
-An older payload whose sterile tar stream differs from
-the newly pinned controls stops before the installed journey. Retrying that
-incompatible SDK run keeps the same mismatch.
+
+The checks come from the default branch, but the content
+they compare comes from the tagged commit: the sterile bundle, including the
+installed-journey scripts in it, and `NOTICE.md` and `DEPENDENCIES.md` for the
+renderer lock. A change to those on `main` does not affect a release that is
+already tagged. The tagged commit must be on `main`. The first job lists, as
+notices, the checks that changed on `main` since the tag, and the bundle files
+for which this release still uses the tag's version. A fix to one of those,
+such as `scripts/validate_installed_sdk.py`, needs a new tag to take effect.
 
 Supporting an older format in a new run would require a trusted compatibility
 protocol. The baseline requires the exact successful tagged GPU push run,
 the frozen annotated tag with the pinned signer identity and fingerprint, and
 the same source commit throughout. The sterile tar stream must match a bundle
-rebuilt from trusted controls, and both fetch receipts must match the descriptor
+rebuilt from the tagged commit, and both fetch receipts must match the descriptor
 bytes at the tagged commit. An immutable replay verifies the published asset
 digests and tag attestation against those exact inputs.
 

@@ -682,7 +682,7 @@ def validate_renderer_attestation(renderer: dict[str, object], attestation: obje
     return copy.deepcopy(attestation)
 
 
-def load_lock(path: Path, attestation_path: Path = ATTESTATION_PATH) -> tuple[dict[str, object], dict[str, object]]:
+def load_lock(path: Path, attestation_path: Path = ATTESTATION_PATH, documents: Path = ROOT) -> tuple[dict[str, object], dict[str, object]]:
     lock = json.loads(path.read_text(encoding="utf-8"))
     require(lock.get("schema_version") == 2, "renderer lock schema must be version 2")
     runtime = lock.get("runtime_toolchain_dependencies")
@@ -763,8 +763,8 @@ def load_lock(path: Path, attestation_path: Path = ATTESTATION_PATH) -> tuple[di
     require(required_components <= component_names,
             "observed renderer component inventory is incomplete")
 
-    notice = (ROOT / "NOTICE.md").read_text(encoding="utf-8")
-    dependencies = (ROOT / "DEPENDENCIES.md").read_text(encoding="utf-8")
+    notice = (documents / "NOTICE.md").read_text(encoding="utf-8")
+    dependencies = (documents / "DEPENDENCIES.md").read_text(encoding="utf-8")
     for name in required_components | {"Dawn and Tint", "Skia and skcms"}:
         require(name in notice, f"NOTICE.md does not cover {name}")
     for commit in (identities["skia"]["commit"], identities["dawn"]["commit"],
@@ -1100,6 +1100,9 @@ def main() -> int:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--lock", type=Path, default=LOCK_PATH)
     parser.add_argument("--attestation", type=Path, default=ATTESTATION_PATH)
+    parser.add_argument("--documents", type=Path, default=ROOT, metavar="DIR",
+                        help="the directory with the NOTICE.md and DEPENDENCIES.md that belong to the lock "
+                             "(default: this checkout)")
     parser.add_argument("--archive", type=Path)
     parser.add_argument("--require-macho", action="store_true")
     parser.add_argument("--legal-manifest", type=Path,
@@ -1136,7 +1139,7 @@ def main() -> int:
             with tempfile.TemporaryDirectory(prefix="vellum-renderer-record-") as temporary:
                 candidate = Path(temporary) / "renderer-attestation.json"
                 candidate.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-                _, renderer = load_lock(args.lock, candidate)
+                _, renderer = load_lock(args.lock, candidate, args.documents)
                 result = prove_builder_records(
                     renderer, renderer["_attestation"], archive=args.archive,
                     legal_manifest=args.legal_manifest, toolchain_receipt=args.toolchain_receipt,
@@ -1149,7 +1152,7 @@ def main() -> int:
                   else f"Wrote the proven builder-attested record to {args.emit_attestation}.")
             return 0
 
-        _, renderer = load_lock(args.lock, args.attestation)
+        _, renderer = load_lock(args.lock, args.attestation, args.documents)
         attestation = renderer["_attestation"]
         result: dict[str, object] = {
             "ok": True,
