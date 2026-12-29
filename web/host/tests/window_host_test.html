@@ -10,6 +10,7 @@ canvas { position: absolute; left: 0; }
 #frame { position: absolute; top: 500px; width: 200px; }
 #fluid { width: 100%; height: auto; }
 #drawn { top: 700px; }
+.forced { display: block !important; }
 </style>
 <canvas id="canvas"></canvas>
 <canvas id="unsized" width="120" height="60"></canvas>
@@ -82,6 +83,13 @@ window.__editorFixture = {
   frameWidth: (value) => { document.getElementById('frame').style.width = value; },
   style: (name, value) => { canvas.style[name] = value; },
   reveal: (shown = true) => { document.getElementById('hidden').hidden = !shown; },
+  veil: (seen = true) => { document.getElementById('hidden').style.visibility = seen ? '' : 'hidden'; },
+  // Another canvas that the selector of a window finds.
+  replace: () => { const other = document.createElement('canvas'); other.id = 'canvas'; canvas.replaceWith(other); },
+  returned: () => { const other = document.getElementById('canvas'); const size = [other.width, other.height]; other.replaceWith(canvas); return size; },
+  force: (on) => { canvas.classList.toggle('forced', on); },
+  look: () => getComputedStyle(canvas).display,
+  typing: () => document.activeElement.tagName === 'TEXTAREA',
   loaded: (path) => loaded.includes(path),
   asked: () => asked.sort(),
   waiting: () => waiting.size,

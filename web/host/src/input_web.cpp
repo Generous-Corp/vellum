@@ -49,13 +49,14 @@ using Listeners = vellum::view::web::WebInputListeners::State;
 // clang-format off
 EM_JS(float, vellum_canvas_measure, (const char* selector, int what), {
     if (what === 2) return window.devicePixelRatio || 1;
-    var canvas = document.querySelector(UTF8ToString(selector));
+    var canvas = specialHTMLTargets[UTF8ToString(selector)] || document.querySelector(UTF8ToString(selector));
     if (!canvas) return 0;
     // It has no box while it or a parent is hidden, and the computed size is
     // then the declared one. Otherwise that is the laid out size with its
     // fraction, before any transform.
     if (!canvas.getClientRects().length) return 0;
     var style = getComputedStyle(canvas);
+    if (style.visibility !== "visible" || canvas.checkVisibility?.() === false) return 0;
     return parseFloat(what ? style.height : style.width) || 0;
 });
 
@@ -75,9 +76,9 @@ EM_JS(void, vellum_styles_install, (), {
         return {
             restore,
             restoreAll: () => { for (var name of [...kept.keys()]) restore(name); },
-            set: (name, value) => {
+            set: (name, value, priority = "") => {
                 var had = ours(name) ? kept.get(name).had : read(name);
-                style.setProperty(name, value);
+                style.setProperty(name, value, priority);
                 kept.set(name, { had, ours: read(name) });
             },
         };
@@ -85,7 +86,7 @@ EM_JS(void, vellum_styles_install, (), {
 });
 
 EM_JS(void, vellum_input_install, (Listeners* self, const char* selector), {
-    var canvas = document.querySelector(UTF8ToString(selector));
+    var canvas = specialHTMLTargets[UTF8ToString(selector)] || document.querySelector(UTF8ToString(selector));
     if (!canvas) return;
     var all = Module["vellumInput"] || (Module["vellumInput"] = new Map());
     var stop = new AbortController();
@@ -248,9 +249,15 @@ EM_JS(void, vellum_input_install, (Listeners* self, const char* selector), {
         _vellum_input_text(self, 3, string(e.data || ""));
     });
 
-    var resized = () => _vellum_input_resized(self);
+    // Nothing reports that a canvas with a box becomes visible, so ask until then.
+    var asking;
+    var resized = state.measure = () => {
+        clearTimeout(asking);
+        if (!_vellum_input_resized(self) && !stop.signal.aborted && canvas.offsetWidth)
+            asking = setTimeout(resized, 100);
+    };
     var observer = new ResizeObserver(resized);
-    stop.signal.addEventListener("abort", () => observer.disconnect());
+    stop.signal.addEventListener("abort", () => { observer.disconnect(); clearTimeout(asking); });
     on(window, "resize", resized);
     // Moving to another screen may change the device pixels and nothing else.
     try {
@@ -319,7 +326,10 @@ EM_JS(void, vellum_input_cursor, (Listeners* self, const char* name), {
     if (state) state.styles.set("cursor", UTF8ToString(name));
 });
 
-EM_JS_DEPS(vellum_input, "$UTF8ToString,$lengthBytesUTF8,$stringToUTF8");
+EM_JS(void, vellum_input_measure, (Listeners* self), { Module["vellumInput"]?.get(self)?.measure(); });
+EM_JS(void, vellum_input_leave, (Listeners* self), { Module["vellumInput"]?.get(self)?.field.blur(); });
+
+EM_JS_DEPS(vellum_input, "$specialHTMLTargets,$UTF8ToString,$lengthBytesUTF8,$stringToUTF8");
 // clang-format on
 
 namespace vellum::view::web {
@@ -423,6 +433,8 @@ WebInputListeners::~WebInputListeners() {
 }
 
 void WebInputListeners::sync() { state_->sync(); }
+void WebInputListeners::measure() { vellum_input_measure(state_.get()); }
+void WebInputListeners::leave() { vellum_input_leave(state_.get()); }
 
 } // namespace vellum::view::web
 
@@ -509,10 +521,12 @@ EMSCRIPTEN_KEEPALIVE void vellum_input_blur(Listeners* self) { self->router.blur
 
 EMSCRIPTEN_KEEPALIVE void vellum_input_sync(Listeners* self) { self->sync(); }
 
-EMSCRIPTEN_KEEPALIVE void vellum_input_resized(Listeners* self) {
-    self->box = vellum::view::web::measure_canvas(self->selector);
+/// Whether the canvas is visible.
+EMSCRIPTEN_KEEPALIVE bool vellum_input_resized(Listeners* self) {
+    const auto box = self->box = vellum::view::web::measure_canvas(self->selector);
     // A copy, because the host may destroy the listeners in it.
-    if (const auto resized = self->resized) resized(self->box);
+    if (const auto resized = self->resized) resized(box);
+    return box.width > 0;
 }
 
 } // extern "C"
