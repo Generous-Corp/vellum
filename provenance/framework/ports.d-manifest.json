@@ -172,6 +172,9 @@
     "provenance/framework/ports.d/wgsl_diagnostics.cpp~63986295~6.json": "09fcc4f6d105f4d4a744150dfb9b641c9aa2fe66c038bc46bf3259e647a1e9b3",
     "provenance/framework/ports.d/window_host_ios.mm~b80bc729~1.json": "1237261bab3132e586e0d00461d6d2e250b6549f57d5b83a0e147e3a3fb546bb",
     "provenance/framework/ports.d/window_host_ios.mm~b80bc729~2.json": "f029bedb4296248b318314370b01e8999fc62b61720db74e1f13efcf248bec1d",
+    "provenance/framework/ports.d/x11_cursor.hpp~76100f6b~1.json": "f5a4b95fc3cb2924bea9442fa96bc531a49a12413dfc0a34bad4a57f22051f30",
+    "provenance/framework/ports.d/x11_screen_reader.hpp~01ac6163~1.json": "503e0af203f4720fe2c44c797bb81e63b6f67cce56b8e5498c5fd2f1e36ed6a9",
+    "provenance/framework/ports.d/x11_text_input.hpp~0b1f972c~1.json": "9f5d7116a3bd83ac61739e8a58d4b5f1f35b1075da570d45564d321fc5e7e9db",
     "provenance/framework/ports.d/xml_properties_file.cpp~16980a47~1.json": "99f7b1bf36821e4ceac27fceee68b412a11461763a8599873742ddd0dcfd6252",
     "provenance/framework/ports.d/xml_properties_file.cpp~16980a47~2.json": "4425da6079d472cf92fbf3f7926b21475df01da4deed6b5350b1e587341d51a2",
     "provenance/framework/ports.d/xml_properties_file.cpp~16980a47~3.json": "c898f0607e0341385f4b79b1712960fbf43d365ca2cb4c45d359dedeed9e56ae"

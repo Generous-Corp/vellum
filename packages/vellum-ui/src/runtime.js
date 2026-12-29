@@ -793,6 +793,15 @@ function validateStyle(style, path) {
             result[name] = { ...shadow };
             continue;
         }
+        if (name === 'textPaintBox') {
+            const where = `${path}.style.textPaintBox`;
+            const box = paintStyleObject(value, where, ['x', 'width']);
+            finitePaintNumber(box.x, `${where}.x`);
+            finitePaintNumber(box.width, `${where}.width`);
+            if (box.width <= 0) throw new TypeError(`${where}.width must be positive`);
+            result[name] = { x: box.x, width: box.width };
+            continue;
+        }
         if (name === 'border') {
             result[name] = validateBorder(value, `${path}.style.${name}`);
             continue;

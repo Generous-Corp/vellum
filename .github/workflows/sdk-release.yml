@@ -545,15 +545,27 @@ jobs:
             cmp "$view_audio" "$input/pulp-view-audio/libpulp-view-audio.a"
           fi
           validator="$RUNNER_TEMP/trusted-sterile/vellum-sterile-acceptance/validate_installed_sdk.py"
-          python3 "$validator" \
-            --archive "$input/$RELEASE_ARCHIVE" \
-            --checksums "$input/SHA256SUMS" \
-            --forbid-path "$GITHUB_WORKSPACE" \
-            --runner-search-root "$RUNNER_TEMP/trusted-sterile" \
-            --view-audio-archive "$view_audio" \
-            --require-gpu-claims \
-            --output "$RUNNER_TEMP/trusted-sdk-installed-validation.json" \
-            --json > "$RUNNER_TEMP/trusted-sdk-installed-validation.stdout.json"
+          built_on=
+          if [ "$RELEASE_PLATFORM" = linux-x64 ]; then
+            built_on="$(python3 -I scripts/sdk_release_matrix.py desktop-runner --platform linux-x64 --source "$SOURCE_COMMIT")"
+          fi
+          if [ "$built_on" = ubuntu-22.04 ]; then
+            # Built with a GCC 13 that Ubuntu 22.04 does not have, so it is checked
+            # in containers without a network or a credential; this job reads the
+            # receipt. A tag from before the move is checked on this machine.
+            bash scripts/check_linux_x64_sdk.sh "$input/$RELEASE_ARCHIVE" "$input/SHA256SUMS" "$view_audio" \
+              "$(dirname "$validator")" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/trusted-sdk-installed-validation.json"
+          else
+            python3 "$validator" \
+              --archive "$input/$RELEASE_ARCHIVE" \
+              --checksums "$input/SHA256SUMS" \
+              --forbid-path "$GITHUB_WORKSPACE" \
+              --runner-search-root "$RUNNER_TEMP/trusted-sterile" \
+              --view-audio-archive "$view_audio" \
+              --require-gpu-claims \
+              --output "$RUNNER_TEMP/trusted-sdk-installed-validation.json" \
+              --json > "$RUNNER_TEMP/trusted-sdk-installed-validation.stdout.json"
+          fi
           python3 - <<'PY'
           import os, sys, tarfile
           from pathlib import Path
