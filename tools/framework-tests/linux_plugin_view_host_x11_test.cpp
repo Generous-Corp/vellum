@@ -1,5 +1,7 @@
 #include "framework_test.hpp"
+#include "x11_display.hpp"
 
+#include <vellum/view/frame_clock.hpp>
 #include <vellum/view/plugin_view_host.hpp>
 #include <vellum/view/ui_components.hpp>
 #include <vellum/view/view.hpp>
@@ -21,7 +23,8 @@ using vellum::view::PluginViewHost;
 
 // Xvfb resets when its last client leaves and refuses connections meanwhile, so
 // the next case would skip. One connection stays open across the cases.
-[[maybe_unused]] Display* const keep_server_alive = XOpenDisplay(nullptr);
+[[maybe_unused]] Display* const keep_server_alive =
+    framework_test::open_x_display();
 
 FRAMEWORK_TEST(x11_child_attaches_resizes_and_maps) {
     Display* display = XOpenDisplay(nullptr);
@@ -440,6 +443,77 @@ FRAMEWORK_TEST(x11_clicks_land_under_a_design_viewport) {
     for (const auto& press : presses) CHECK(press.position.x == 50 && press.position.y == 25);
 }
 
+// Counts what the editor asks of the frame loop. Paints are only seen with a GPU.
+struct Painted : vellum::view::View {
+    int paints = 0;
+    void paint(vellum::canvas::Canvas&) override { ++paints; }
+};
+
+FRAMEWORK_TEST(x11_the_plugin_timer_drives_the_clock_and_the_idle_work) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* view = editor.add<Painted>({0, 0, 400, 300});
+    CHECK(editor.root.frame_clock() != nullptr);
+    if (editor.root.frame_clock() == nullptr) return;
+    auto& clock = *editor.root.frame_clock();
+    const bool gpu = editor.host->is_gpu_backed();
+
+    std::vector<float> steps;
+    int left = 3;
+    clock.subscribe([&](float dt) {
+        steps.push_back(dt);
+        // The attach may have painted already, before this view was there. A
+        // request before the first tick would come back as a later Expose.
+        if (steps.size() == 1) view->request_repaint();
+        return --left > 0;
+    });
+    editor.host->advance_frame(10.0);
+    const int first_paints = view->paints;
+    editor.host->advance_frame(10.1);
+    editor.host->advance_frame(10.12);
+    editor.host->advance_frame(10.14);  // the subscriber has left
+    CHECK(steps.size() == 3);
+    if (steps.size() == 3) {
+        CHECK(steps[0] > 0.016f && steps[0] < 0.017f);  // the first frame is nominal
+        CHECK(steps[1] > 0.099f && steps[1] < 0.101f);  // then the timer's own time
+        CHECK(steps[2] > 0.019f && steps[2] < 0.021f);
+    }
+    if (gpu) CHECK(first_paints > 0);
+    CHECK(view->paints == first_paints);  // a silent subscriber costs no frame
+
+    // The idle work runs once a tick, and what it changes shows in that tick.
+    int idles = 0;
+    editor.host->set_idle_callback([&] { ++idles; view->request_repaint(); });
+    editor.host->advance_frame(10.16);
+    CHECK(idles == 1);
+    if (gpu) CHECK(view->paints == first_paints + 1);
+    editor.host->advance_frame(10.18);
+    CHECK(idles == 2);
+    if (gpu) CHECK(view->paints == first_paints + 2);
+
+    // A timer still queued when the editor closes does nothing.
+    editor.host->detach();
+    editor.host->advance_frame(10.2);
+    CHECK(idles == 2);
+}
+
+FRAMEWORK_TEST(x11_idle_work_may_destroy_the_editor) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    int idles = 0;
+    editor.host->set_idle_callback([&] {
+        ++idles;
+        const auto closing = std::move(editor.host);
+    });
+    PluginViewHost* host = editor.host.get();
+    host->advance_frame(1.0);
+    CHECK(idles == 1);
+    CHECK(editor.host == nullptr);
+    CHECK(editor.root.frame_clock() == nullptr);
+}
+
 FRAMEWORK_TEST(x11_a_handler_may_destroy_the_editor) {
     Display* display = open_input_display();
     if (!display) return;
@@ -458,6 +532,41 @@ FRAMEWORK_TEST(x11_a_handler_may_destroy_the_editor) {
     }
     CHECK(editor.host == nullptr);
     CHECK(probe->of(MousePhase::release).size() == 1);
+}
+
+FRAMEWORK_TEST(x11_a_press_a_drag_a_release_or_a_key_may_destroy_the_editor) {
+    for (const MousePhase phase : {MousePhase::press, MousePhase::drag, MousePhase::release}) {
+        Display* display = open_input_display();
+        if (!display) return;
+        Editor editor(display);
+        auto* pad = editor.add<vellum::view::View>({0, 0, 400, 300});
+        int calls = 0;
+        pad->on_pointer_event = [&](const vellum::view::MouseEvent& event) {
+            if (event.phase != phase) return;
+            ++calls;
+            editor.host.reset();
+        };
+        // Queued together, so the host still has events to read when it closes.
+        XTestFakeMotionEvent(display, DefaultScreen(display), 190, 160, CurrentTime);
+        XTestFakeButtonEvent(display, 1, True, CurrentTime);
+        XTestFakeMotionEvent(display, DefaultScreen(display), 200, 170, CurrentTime);
+        XTestFakeButtonEvent(display, 1, False, CurrentTime);
+        editor.settle();
+        CHECK(calls == 1);
+        CHECK(editor.host == nullptr);
+    }
+
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* combo = editor.add<vellum::view::ComboBox>({20, 20, 200, 30});
+    combo->set_items({"Sine", "Saw", "Square"});
+    combo->on_change = [&](int) { editor.host.reset(); };
+    editor.click(100, 35);
+    CHECK(combo->is_open());
+    editor.tap(XK_Down);
+    editor.tap(XK_Return);
+    CHECK(editor.host == nullptr);
 }
 
 FRAMEWORK_TEST(x11_a_resize_callback_may_destroy_the_editor) {
