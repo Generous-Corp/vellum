@@ -2869,6 +2869,7 @@ bool materialize_node(
                 set_error(error, "textPaintBox requires finite x and positive width");
                 return false;
             }
+            // The style x is label-local. The scene rectangle is absolute.
             output.text_paint_box = vellum::graphics::Rect{
                 absolute_box.x + x.floatValue, absolute_box.y,
                 width.floatValue, absolute_box.height};

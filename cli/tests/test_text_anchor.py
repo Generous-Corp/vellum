@@ -56,6 +56,27 @@ class TextAnchorTests(unittest.TestCase):
         self.assertEqual((found["width"], found["text"], unclear), (96.0, "Medium", []))
         self.assertEqual((found["boxX"], found["boxWidth"]), (0, 41.8906))
 
+    def test_nested_padded_alignment_stays_in_the_parent_space(self) -> None:
+        for align, align_items, wrapper_x in (("center", "center", 27.0547),
+                                             ("end", "flex-end", 49.1094)):
+            for height in (14, 28):
+                with self.subTest(align=align, height=height):
+                    label = text("Value", 0, 0, 41.8906, height)
+                    span = view(3, 0, 41.8906, height, label)
+                    wrapper = view(wrapper_x - 3, 0, 41.8906, height, span)
+                    container = view(20, 0, 96, height, wrapper, display="flex",
+                                     flex_direction="column", align_items=align_items,
+                                     padding_left="5px", padding_right="5px")
+                    root = view(10, 0, 200, height, container)
+                    anchor_text_alignment(root)
+                    found = label["properties"]["text"]["anchor"]
+                    parent_x = sum(node["properties"]["layout"]["x"]
+                                   for node in (root, container, wrapper, span))
+                    self.assertEqual(found["align"], align)
+                    self.assertAlmostEqual(found["x"] + parent_x, 35, places=4)
+                    self.assertAlmostEqual(found["x"] + parent_x + found["width"],
+                                           121, places=4)
+
     def test_an_empty_sibling_does_not_stop_the_climb(self) -> None:
         value = view(27, 80, 42, 14, view(0, 0, 42, 14, text("Medium", 0, 0, 42)), view(21, 14, 0, 0))
         found, _ = anchor(value, display="flex", flex_direction="column", align_items="center")

@@ -1265,12 +1265,16 @@ test('an imported label keeps its captured box until its text changes', () => {
     assert.equal(styleOf(plain).textAnchor, undefined);
 });
 
-test('the alignment box moves with a label the application moves', () => {
-    const document = anchoredLabel('6%');
-    document.root.children[0].properties.layout.x = 100;
-    const style = materializeDesign(document).props.children[0].props.style;
-    assert.deepEqual([style.x, style.width, style.textAnchor,
-        style.textPaintBox.x, style.textPaintBox.width], [100, 41.9, 'center', -1927, 4096]);
+test('the paint box stays label-local before and after a move', () => {
+    for (const x of [27, 100]) {
+        const document = anchoredLabel('6%');
+        document.root.children[0].properties.layout.x = x;
+        document.root.children[0].properties.text.anchor.boxX = 27;
+        const style = materializeDesign(document).props.children[0].props.style;
+        assert.equal(style.x, x);
+        assert.equal(style.textAnchor, 'center');
+        assert.deepEqual(style.textPaintBox, { x: -2054, width: 4096 });
+    }
 });
 
 test('a label the application resizes aligns within the new box', () => {

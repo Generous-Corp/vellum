@@ -24,7 +24,7 @@ sys.path.insert(0, str(REPO / "cli"))
 from vellum_interaction import SCHEMA  # noqa: E402
 import vellum_web_backend as web  # noqa: E402
 
-VIEWPORT = {"width": 420, "height": 240}
+VIEWPORT = {"width": 420, "height": 280}
 # Ink sits inside its glyph box by the side bearings, which differ per glyph.
 TOLERANCE = 1.75
 LABELS = {
@@ -36,6 +36,8 @@ LABELS = {
     "All": ("center", "A", "All of them"),
     "1 : 4 : 10": ("end", "1 : 4", "1 : 3.90 : 9.20"),
     "12 ms": ("end", "1 ms", "1250 ms"),
+    "Padded value": ("end", "Pad", "Long padded value"),
+    "Nested value": ("end", "Nest", "Long nested value"),
 }
 
 
@@ -60,6 +62,10 @@ div {{ line-height: 16px; }}
 <div style="position:absolute;left:40px;top:160px;width:240px;display:flex;justify-content:space-between">
 <div>Bars</div><div class="n" style="width:100px;text-align:right">{label("12 ms")}</div></div>
 <div style="position:absolute;left:20px;top:200px">Left stays put</div>
+<div style="position:absolute;left:40px;top:225px;width:200px;padding:0 12px;text-align:right"
+ class="n">{label("Padded value")}</div>
+<div style="{column};align-items:flex-end;left:40px;top:250px;width:200px">
+<div class="n"><span>{label("Nested value")}</span></div></div>
 </body></html>"""
 
 

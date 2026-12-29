@@ -80,6 +80,18 @@ bool anchored_text() {
     if (!painted || !painted_node.text_paint_box ||
         !near(painted_node.text_paint_box->x, -20.0F) ||
         !near(painted_node.text_paint_box->width, 140.0F)) return false;
+    const auto moved = wrap_tree(R"JSON({"type":"text","id":"moved","text":"Ready",
+        "style":{"x":12,"y":4,"width":96,"height":14,"textAnchor":"center",
+                 "textPaintBox":{"x":7,"width":140}},"children":[]})JSON");
+    if (!materialize_rendered_tree(moved, rendered, &error) || !rendered.diagnostics.empty()) return false;
+    const auto& moved_node = rendered.scene.root.children.front();
+    if (!moved_node.text_paint_box || !near(moved_node.text_paint_box->x, 19.0F) ||
+        !near(moved_node.text_paint_box->y, 4.0F) ||
+        !near(moved_node.text_paint_box->width, 140.0F) ||
+        !near(moved_node.text_paint_box->height, 14.0F)) {
+        std::cerr << "moved label paint bounds differ from the absolute rectangle\n";
+        return false;
+    }
     const auto standalone = wrap_tree(R"({"type":"text-run","id":"run","text":"Ready",
         "style":{"width":96,"height":14,"textAnchor":"center"},"children":[]})");
     if (!materialize_rendered_tree(standalone, rendered, &error) || !rendered.diagnostics.empty() ||
@@ -2827,7 +2839,8 @@ int main() {
 
 
 
-    return text_pointer_policy() && anchored_text_keeps_frames() && imported_form_state() && box_material() &&
+    return text_pointer_policy() && anchored_text() && anchored_text_keeps_frames() &&
+           imported_form_state() && box_material() &&
            rounded_border_corner_pixel_regression() && compositing_keys() &&
            explicit_zero_layout() && transform_pivots_once() && transform_ignores_locale() &&
            image_nodes() && path_nodes() && plot_nodes() && grouping_keys() &&

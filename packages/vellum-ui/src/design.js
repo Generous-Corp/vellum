@@ -357,8 +357,9 @@ function retainedStyle(context, node, viewport, root) {
             style.textAnchor = anchor.align;
         } else if (node.text !== anchor.text) {
             style.textAnchor = anchor.align;
+            // textPaintBox.x is relative to the label's own box.
             style.textPaintBox = {
-                x: anchor.x + (style.x ?? 0) - anchor.boxX,
+                x: anchor.x - anchor.boxX,
                 width: anchor.width,
             };
         }
