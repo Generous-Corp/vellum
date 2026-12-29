@@ -53,7 +53,7 @@ class TextAnchorTests(unittest.TestCase):
         self.assertEqual(found["align"], "center")
         # In the text node's parent, the shrink-wrapped span: its own centre.
         self.assertAlmostEqual(found["x"] + found["width"] / 2, 41.8906 / 2, places=3)
-        self.assertEqual((found["width"], found["text"], unclear), (4096.0, "Medium", []))
+        self.assertEqual((found["width"], found["text"], unclear), (96.0, "Medium", []))
         self.assertEqual((found["boxX"], found["boxWidth"]), (0, 41.8906))
 
     def test_an_empty_sibling_does_not_stop_the_climb(self) -> None:
@@ -98,11 +98,22 @@ class TextAnchorTests(unittest.TestCase):
         self.assertIsNone(found)
         self.assertEqual(unclear[0][1], "it shares its line with other content")
 
-    def test_a_pill_sized_to_its_label_stays_centred_on_it(self) -> None:
+    def test_paint_and_padding_do_not_infer_alignment(self) -> None:
         pill = view(10, 0, 50, 20, text("All", 10, 3, 30), paint={"backgroundColor": "#333333"},
                     padding_left="10px", padding_right="10px")
-        found, _ = anchor(pill)
-        self.assertEqual((found["align"], found["x"] + found["width"] / 2), ("center", 25.0))
+        self.assertEqual(anchor(pill), (None, []))
+
+    def test_exact_fit_aligned_box_is_not_skipped(self) -> None:
+        label = view(12, 0, 16, 14, text("12345678", 0, 0, 16), text_align="center")
+        found, _ = anchor(label)
+        self.assertEqual((found["align"], found["x"], found["width"]), ("center", 12, 16))
+
+    def test_transformed_and_shared_line_labels_are_unclear(self) -> None:
+        transformed = text("Value", 30, 0, 36, **{"text-align": "center", "transform": "scale(2)"})
+        self.assertIsNone(anchor(transformed)[0])
+        shared = anchor(wrapped_label("icon", 0, 20), wrapped_label("Value", 30, 40),
+                       display="flex", justify_content="center")
+        self.assertEqual(shared[1][0][1], "it shares its line with other content")
 
 
 if __name__ == "__main__":

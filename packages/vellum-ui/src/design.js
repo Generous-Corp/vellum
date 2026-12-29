@@ -356,12 +356,7 @@ function retainedStyle(context, node, viewport, root) {
         if (resized) {
             style.textAnchor = anchor.align;
         } else if (node.text !== anchor.text) {
-            style.x = (style.x ?? 0) + anchor.x - anchor.boxX;
-            style.width = anchor.width;
             style.textAnchor = anchor.align;
-            // The box is wider than what it shows, so it must not take clicks
-            // meant for what is beside it.
-            if (context.actions[node.id] === undefined) style.pointerEvents = 'none';
         }
     }
     for (const property of VECTOR_PAINT_KEYS) {

@@ -1256,7 +1256,7 @@ test('an imported label keeps its captured box until its text changes', () => {
         assert.deepEqual([unchanged.x, unchanged.width, unchanged.textAnchor], [0, 41.9, undefined]);
         for (const text of ['6%', 'Very much longer value']) {
             const changed = styleOf(anchoredLabel(text, align));
-            assert.deepEqual([changed.x, changed.width, changed.textAnchor], [-2027, 4096, align]);
+            assert.deepEqual([changed.x, changed.width, changed.textAnchor], [0, 41.9, align]);
         }
     }
     const plain = anchoredLabel('60%');
@@ -1268,7 +1268,7 @@ test('the alignment box moves with a label the application moves', () => {
     const document = anchoredLabel('6%');
     document.root.children[0].properties.layout.x = 100;
     const style = materializeDesign(document).props.children[0].props.style;
-    assert.deepEqual([style.x, style.width, style.textAnchor], [-1927, 4096, 'center']);
+    assert.deepEqual([style.x, style.width, style.textAnchor], [100, 41.9, 'center']);
 });
 
 test('a label the application resizes aligns within the new box', () => {
@@ -1295,11 +1295,11 @@ test('text changed and changed back draws as it was captured', () => {
         before.props.children[0].props.style);
 });
 
-test('a label in its wider anchor box lets clicks through unless it has an action', () => {
+test('an imported label keeps its retained pointer policy', () => {
     const styleOf = (document, options) =>
         materializeDesign(document, options).props.children[0].props.style;
     assert.equal(styleOf(anchoredLabel('Medium')).pointerEvents, undefined);
-    assert.equal(styleOf(anchoredLabel('60%')).pointerEvents, 'none');
+    assert.equal(styleOf(anchoredLabel('60%')).pointerEvents, undefined);
     const bound = styleOf(anchoredLabel('60%'), {
         actions: { 'main/value': { press: () => ({}) } },
     });

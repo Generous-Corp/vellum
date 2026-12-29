@@ -92,7 +92,8 @@ struct StyleUse final {
 bool style_key_consumed(std::string_view type, std::string_view key, const StyleUse& use) {
     const bool text = type == "text" || type == "text-run";
     if (key == "width" || key == "height") return true;
-    if (key == "pointerEvents" || key == "textAnchor") return type == "text";
+    if (key == "pointerEvents") return type == "text";
+    if (key == "textAnchor") return type == "text" || type == "text-run";
     if (key == "x" || key == "y") return !use.root;
     if (key == "opacity" || key == "transform" || key == "dropShadow") return true;
     if (key == "overflow" || key == "clipPath" || key == "isolation") return true;

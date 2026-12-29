@@ -75,8 +75,35 @@ bool anchored_text() {
         centred->max_lines != 0U) return false;
     const auto ended = layout(R"(,"textAnchor":"end")");
     if (!ended || ended->align != vellum::graphics::TextAlign::end) return false;
+    const auto standalone = wrap_tree(R"({"type":"text-run","id":"run","text":"Ready",
+        "style":{"width":96,"height":14,"textAnchor":"center"},"children":[]})");
+    if (!materialize_rendered_tree(standalone, rendered, &error) || !rendered.diagnostics.empty() ||
+        !rendered.scene.root.children.front().text_layout ||
+        rendered.scene.root.children.front().text_layout->align != vellum::graphics::TextAlign::center) {
+        return false;
+    }
     return !materialize_rendered_tree(source(R"(,"textAnchor":"middle")"), rendered, &error) &&
            error == "textAnchor must be center or end";
+}
+
+bool anchored_text_keeps_frames() {
+    using namespace vellum::authoring;
+    const auto source = wrap_tree(R"JSON(
+      {"type":"text","id":"label","text":"A much longer replacement",
+       "style":{"x":12,"y":4,"width":42,"height":14,"textAnchor":"center"},
+       "events":{"press":"named:press"},"accessibilityLabel":"Value","children":[]}
+    )JSON");
+    RenderedApplication rendered;
+    std::string error;
+    if (!materialize_rendered_tree(source, rendered, &error) ||
+        rendered.interactions.size() != 1U || rendered.accessibility_nodes.size() != 1U) {
+        std::cerr << "anchored text frames: " << error << '\n';
+        return false;
+    }
+    const auto& interaction = rendered.interactions.front();
+    const auto& accessibility = rendered.accessibility_nodes.front();
+    return near(interaction.bounds.x, 12.0F) && near(interaction.bounds.width, 42.0F) &&
+           near(accessibility.bounds.x, 12.0F) && near(accessibility.bounds.width, 42.0F);
 }
 
 bool imported_form_state() {
@@ -2795,7 +2822,7 @@ int main() {
 
 
 
-    return text_pointer_policy() && imported_form_state() && box_material() &&
+    return text_pointer_policy() && anchored_text_keeps_frames() && imported_form_state() && box_material() &&
            rounded_border_corner_pixel_regression() && compositing_keys() &&
            explicit_zero_layout() && transform_pivots_once() && transform_ignores_locale() &&
            image_nodes() && path_nodes() && plot_nodes() && grouping_keys() &&

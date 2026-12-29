@@ -1684,9 +1684,6 @@ def lower_dom_snapshot(
 # box's style agree. When they do not, it stays left-aligned and is reported.
 # Gaps that differ by no more than this, in CSS pixels, are equal.
 TOLERANCE = 2.0
-# Wider than any window: a label that never wraps in the browser keeps one line.
-UNWRAPPED_WIDTH = 4096.0
-
 _CENTRE = {"center", "-webkit-center"}
 _END = {"right", "end", "-webkit-right", "flex-end"}
 
@@ -1736,11 +1733,6 @@ def _stacks_centred(node: dict[str, Any], child: dict[str, Any]) -> bool:
     return styles.get("text-align") in _CENTRE
 
 
-def _paints(node: dict[str, Any]) -> bool:
-    paint = node.get("properties", {}).get("paint", {})
-    return any(key.startswith(("background", "border")) for key in paint) or node.get("name") == "button"
-
-
 def _classify(text: dict[str, Any], ancestors: list[dict[str, Any]]) -> tuple[str, float, float] | str | None:
     """(align, x, width) in the text node's parent, a reason, or None for left."""
     box = _box(text)
@@ -1749,8 +1741,6 @@ def _classify(text: dict[str, Any], ancestors: list[dict[str, Any]]) -> tuple[st
     text_align = styles.get("text-align", "start")
     size = _px(styles, "font-size") or 16.0
     wrapped = box["height"] > size * 1.8  # type: ignore[index]
-    nowrap = styles.get("white-space", "normal") in {"nowrap", "pre"}
-
     offset = box["x"]  # type: ignore[index]
     child = text
     container = None
@@ -1762,15 +1752,11 @@ def _classify(text: dict[str, Any], ancestors: list[dict[str, Any]]) -> tuple[st
         # A box only as wide as this label says nothing about its alignment,
         # also when it centres narrower siblings above or below it.
         if abs(content - width) <= 0.75 and (alone or _stacks_centred(node, child)):
-            padding = _px(_styles(node), "padding-left")
-            if not alone:
-                pass
-            elif _paints(node) or (padding > 0 and abs(padding - _px(_styles(node), "padding-right")) <= 0.5):
-                # A pill or button sized to its label. The browser would resize
-                # it; keeping the label centred in the drawn box is the closest.
-                if not wrapped:
-                    centre = box["x"] + width / 2  # type: ignore[index]
-                    return ("center", centre - UNWRAPPED_WIDTH / 2, UNWRAPPED_WIDTH)
+            node_styles = _styles(node)
+            node_align = node_styles.get("text-align", "start")
+            if alone and node_align in _CENTRE | _END:
+                return ("center" if node_align in _CENTRE else "end",
+                        _box(node)["x"], content)  # type: ignore[index]
             offset += _box(node)["x"]  # type: ignore[index]
             child = node
             continue
@@ -1813,6 +1799,14 @@ def _classify(text: dict[str, Any], ancestors: list[dict[str, Any]]) -> tuple[st
     if row and justify == "space-between" and last:
         ended = True
 
+    symmetric = left > TOLERANCE / 2 and abs(left - right) <= TOLERANCE
+    flush_end = left > TOLERANCE and abs(right) <= TOLERANCE
+    transformed = any(key in _styles(node) for node in [*ancestors, text]
+                      for key in ("transform", "rotate", "scale", "zoom"))
+    if transformed:
+        return "inside a CSS transform" if symmetric or flush_end else None
+    if beside and (centred or (ended and not last) or (row and justify in _CENTRE)):
+        return "it shares its line with other content"
     if wrapped:
         if centred or text_align in _CENTRE:
             return ("center", box["x"] + width / 2 - content / 2, content)  # type: ignore[index]
@@ -1820,19 +1814,11 @@ def _classify(text: dict[str, Any], ancestors: list[dict[str, Any]]) -> tuple[st
             return ("end", box["x"] + width - content, content)  # type: ignore[index]
         return None
 
-    symmetric = left > TOLERANCE / 2 and abs(left - right) <= TOLERANCE
-    flush_end = left > TOLERANCE and abs(right) <= TOLERANCE
-    transformed = any(key in _styles(node) for node in [*ancestors, text]
-                      for key in ("transform", "rotate", "scale", "zoom"))
-    if transformed:
-        return "inside a CSS transform" if symmetric or flush_end else None
-    span = UNWRAPPED_WIDTH if nowrap else content
+    span = content
     if centred and symmetric and not beside:
         return ("center", box["x"] + width / 2 - span / 2, span)  # type: ignore[index]
     if ended and flush_end and (not beside or last):
         return ("end", box["x"] + width - span, span)  # type: ignore[index]
-    if centred and beside:
-        return "it shares its line with other content"
     if symmetric:
         return "it shares its line with other content" if beside else "the gaps are even but no style centres it"
     if flush_end and not beside:
