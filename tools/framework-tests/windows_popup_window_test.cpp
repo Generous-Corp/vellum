@@ -185,12 +185,13 @@ thread_local bool dismiss_on_show = false;
 LRESULT CALLBACK dismiss_when_shown(int code, WPARAM wp, LPARAM lp) {
     if (code == HC_ACTION && dismiss_on_show) {
         const auto& message = *reinterpret_cast<CWPSTRUCT*>(lp);
-        wchar_t title[16]{};
-        GetWindowTextW(message.hwnd, title, 16);
-        if (message.message == WM_SHOWWINDOW && message.wParam &&
-            std::wstring(title) == L"Popup") {
-            dismiss_on_show = false;
-            SendMessageW(message.hwnd, WM_KEYDOWN, VK_ESCAPE, 0);
+        if (message.message == WM_SHOWWINDOW && message.wParam) {
+            wchar_t title[16]{};
+            GetWindowTextW(message.hwnd, title, 16);
+            if (std::wstring(title) == L"Popup") {
+                dismiss_on_show = false;
+                SendMessageW(message.hwnd, WM_KEYDOWN, VK_ESCAPE, 0);
+            }
         }
     }
     return CallNextHookEx(nullptr, code, wp, lp);
