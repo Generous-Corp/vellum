@@ -86,12 +86,12 @@ def _hex_excerpt(data: bytes, offset: int) -> str:
     return f"{start}: {data[start:start + 16].hex()}"
 
 
-def _zip_rows(path: Path) -> dict[str, bytes]:
+def _zip_rows(path: Path) -> dict[str, bytes | None]:
     with zipfile.ZipFile(path) as archive:
         infos = archive.infolist()
         if len(infos) > MAX_ZIP_MEMBERS:
             raise ValueError("ZIP has too many members")
-        rows: dict[str, bytes] = {}
+        rows: dict[str, bytes | None] = {}
         for info in infos:
             name = info.filename
             parts = name.rstrip("/").split("/")
@@ -104,8 +104,7 @@ def _zip_rows(path: Path) -> dict[str, bytes]:
                 raise ValueError(f"ZIP member is too large {name!r}")
             if name in rows:
                 raise ValueError(f"ZIP contains duplicate member {name!r}")
-            if not info.is_dir():
-                rows[name] = archive.read(info)
+            rows[name] = None if info.is_dir() else archive.read(info)
         return rows
 
 
@@ -121,6 +120,9 @@ def zip_differences(first: Path, second: Path) -> list[str]:
             continue
         one, two = rows_a[name], rows_b[name]
         if one == two:
+            continue
+        if one is None or two is None:
+            found.append(f"{name}: member type differs")
             continue
         offset = next((index for index, (a, b) in enumerate(zip(one, two)) if a != b), min(len(one), len(two)))
         location = _macho_location(one, offset)

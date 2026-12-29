@@ -672,6 +672,28 @@ def normalize_macho_dylibs(
         run([codesign, "--verify", "--strict", str(path)])
 
 
+def provider_dsym_members(bundle: Path) -> dict[str, tuple[Path, bool]]:
+    """Validate the whole tree without following links, including empty directories."""
+    members = {}
+
+    def visit(path: Path) -> None:
+        mode = path.lstat().st_mode
+        if stat.S_ISLNK(mode):
+            raise ArtifactError(f"provider dSYM contains a symlink: {path}")
+        directory = stat.S_ISDIR(mode)
+        if not directory and not stat.S_ISREG(mode):
+            raise ArtifactError(f"provider dSYM contains unsupported entry: {path}")
+        if path == bundle and not directory:
+            raise ArtifactError("provider dSYM root must be a directory")
+        members[path.relative_to(bundle).as_posix()] = (path, directory)
+        if directory:
+            for child in sorted(path.iterdir()):
+                visit(child)
+
+    visit(bundle)
+    return members
+
+
 def emit_provider_dsym(install_tree: Path, output_dir: Path, version: str, target: str) -> Path:
     """Emit the provider's debug symbols as a release asset outside the SDK payload."""
 
@@ -703,6 +725,7 @@ def emit_provider_dsym(install_tree: Path, output_dir: Path, version: str, targe
             output = run([dsymutil, "--num-threads", "1", str(providers[0]), "-o", str(bundle)])
             if output and re.search(r"\bwarning\b", output, re.IGNORECASE):
                 raise ArtifactError(f"dsymutil emitted a warning; refusing provider dSYM:\n{output}")
+            provider_dsym_members(bundle)
             dwarf = bundle / "Contents" / "Resources" / "DWARF" / providers[0].name
             if not dwarf.is_file() or dwarf.stat().st_size == 0:
                 raise ArtifactError("dsymutil produced no usable DWARF for the provider")
@@ -727,17 +750,18 @@ def emit_provider_dsym(install_tree: Path, output_dir: Path, version: str, targe
         # unrepeatable dsymutil before the SDK's second full build starts.
         generate(first_bundle)
         generate(second_bundle)
-        first_files = {path.relative_to(first_bundle).as_posix(): path
-                       for path in first_bundle.rglob("*") if path.is_file()}
-        second_files = {path.relative_to(second_bundle).as_posix(): path
-                        for path in second_bundle.rglob("*") if path.is_file()}
-        if set(first_files) != set(second_files):
+        first_members = provider_dsym_members(first_bundle)
+        second_members = provider_dsym_members(second_bundle)
+        first_types = {name: directory for name, (_, directory) in first_members.items()}
+        second_types = {name: directory for name, (_, directory) in second_members.items()}
+        if first_types != second_types:
             raise ArtifactError(
-                "dsymutil produced non-repeatable provider dSYM: member sets differ "
-                f"({sorted(set(first_files) ^ set(second_files))})"
+                "dsymutil produced non-repeatable provider dSYM: member sets or types differ "
+                f"({sorted(name for name in first_types.keys() | second_types.keys()
+                           if first_types.get(name) != second_types.get(name))})"
             )
-        for name in sorted(first_files):
-            if first_files[name].read_bytes() != second_files[name].read_bytes():
+        for name, (path, directory) in sorted(first_members.items()):
+            if not directory and path.read_bytes() != second_members[name][0].read_bytes():
                 raise ArtifactError(
                     "dsymutil produced non-repeatable provider dSYM: "
                     f"canonical member differs: {name}"
