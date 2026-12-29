@@ -498,6 +498,7 @@
       "vellum.release-hooks-in-tree",
       "vellum.rmlui.cpu-blend-control",
       "vellum.rmlui.cpu-vs-metal",
+      "vellum.rmlui.dawn-vs-metal",
       "vellum.rmlui.first-frame-transform",
       "vellum.rmlui.metal-blend-control",
       "vellum.rmlui.metal-effects",

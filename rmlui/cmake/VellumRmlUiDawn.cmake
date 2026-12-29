@@ -12,7 +12,7 @@ if(NOT TARGET VellumGpuRuntime::Device)
         "${CMAKE_CURRENT_BINARY_DIR}/gpu-runtime")
 endif()
 add_library(vellum-rmlui-dawn STATIC
-    src/dawn_render_interface.cpp src/metal_effects.cpp)
+    src/dawn_render_interface.cpp src/dawn_headless.cpp src/metal_effects.cpp)
 add_library(VellumRmlUi::Dawn ALIAS vellum-rmlui-dawn)
 set_target_properties(vellum-rmlui-dawn PROPERTIES
     EXPORT_NAME Dawn POSITION_INDEPENDENT_CODE ON)
@@ -30,4 +30,18 @@ if(VELLUM_RMLUI_BUILD_TESTS)
     add_test(NAME vellum.rmlui.dawn COMMAND vellum-rmlui-dawn-test)
     add_test(NAME vellum.rmlui.dawn-validation-control COMMAND vellum-rmlui-dawn-test --invalid)
     set_tests_properties(vellum.rmlui.dawn-validation-control PROPERTIES WILL_FAIL TRUE)
+endif()
+
+if(VELLUM_RMLUI_BUILD_TESTS AND VELLUM_RMLUI_METAL AND VELLUM_RMLUI_FONTS)
+    add_executable(vellum-rmlui-dawn-vs-metal tests/metal/dawn_vs_metal_test.mm)
+    target_compile_options(vellum-rmlui-dawn-vs-metal PRIVATE -fobjc-arc)
+    target_link_libraries(vellum-rmlui-dawn-vs-metal PRIVATE
+        VellumRmlUi::Dawn VellumRmlUi::Metal VellumRmlUi::Native "-framework ImageIO")
+    FetchContent_GetProperties(vellum_rmlui_rmlui SOURCE_DIR _dawn_rmlui_source)
+    option(VELLUM_RMLUI_DAWN_GPU_TESTS "Run the Dawn and Metal pixel comparison" OFF)
+    if(VELLUM_RMLUI_DAWN_GPU_TESTS)
+    add_test(NAME vellum.rmlui.dawn-vs-metal COMMAND vellum-rmlui-dawn-vs-metal
+        "${_dawn_rmlui_source}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+    set_tests_properties(vellum.rmlui.dawn-vs-metal PROPERTIES TIMEOUT 120)
+    endif()
 endif()
