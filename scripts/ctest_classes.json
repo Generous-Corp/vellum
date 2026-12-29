@@ -371,6 +371,8 @@
       "vellum.framework.gpu-window-host-stationary-hover-required-failure",
       "vellum.framework.headless-surface-gpu",
       "vellum.framework.headless-surface-gpu-required-failure",
+      "vellum.framework.linux-plugin-view-host-x11-pixels",
+      "vellum.framework.linux-plugin-view-host-x11-pixels-required-failure",
       "vellum.framework.native-trace",
       "vellum.framework.paragraph-cache-sizes",
       "vellum.framework.paragraph-cache-sizes-required-failure",
@@ -530,6 +532,7 @@
       "vellum.web.browser-smoke",
       "vellum.web.editor-session",
       "vellum.web.editor-session-negative-control",
+      "vellum.web.input-web",
       "vellum.web.phase3-exact-browser",
       "vellum.web.skia-surface",
       "vellum.web.superconvolver-view",
@@ -704,6 +707,18 @@
       "cmake/CheckRequiredGpuFailure.cmake",
       "tools/framework-tests/framework_test.hpp",
       "tools/framework-tests/headless_surface_gpu_test.cpp"
+    ],
+    "vellum.framework.linux-plugin-view-host-x11-pixels": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
+      "tools/framework-tests/linux_plugin_view_host_x11_pixels_test.cpp",
+      "tools/framework-tests/x11_display.hpp"
+    ],
+    "vellum.framework.linux-plugin-view-host-x11-pixels-required-failure": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
+      "tools/framework-tests/linux_plugin_view_host_x11_pixels_test.cpp",
+      "tools/framework-tests/x11_display.hpp"
     ],
     "vellum.framework.native-trace": [
       "tools/framework-tests/native_trace_test.cpp",
@@ -1332,6 +1347,17 @@
     ],
     "vellum.web.editor-session-negative-control": [
       "web/tests/run_editor_session_browser.py"
+    ],
+    "vellum.web.input-web": [
+      "web/host/src/clipboard_web.cpp",
+      "web/host/src/input_router.cpp",
+      "web/host/src/input_router.hpp",
+      "web/host/src/input_web.cpp",
+      "web/host/src/input_web.hpp",
+      "web/host/tests/input_web_test.cpp",
+      "web/host/tests/input_web_test.html",
+      "web/host/tests/input_web_test.py",
+      "web/host/tests/page_driver.py"
     ],
     "vellum.web.phase3-exact-browser": [
       "web/tests/run_text_semantics_browser.py"

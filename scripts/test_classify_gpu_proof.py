@@ -163,6 +163,8 @@ class EarlyProofTests(unittest.TestCase):
             ("rmlui/tests/metal/metal_effects_test.cpp", True),
             ("tools/mirror/consumer/threejs-demo/capture_test.cmake", True),
             ("cmake/CheckWgslRejects.cmake", True),
+            ("web/host/src/input_router.cpp", True),
+            ("web/host/src/input_router.hpp", True),
             # The plug-in view host consumer program: the cheap lane runs
             # vellum.mirror-install-consumer (cheap-lane-extra), so it stays cheap.
             ("tools/mirror/consumer/plugin_view_host_main.mm", False),
