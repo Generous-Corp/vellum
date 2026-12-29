@@ -196,6 +196,19 @@ def coverage_environment_problem(scope: dict) -> bool:
                    for key, value in environment.items()))
 
 
+def is_checkout_retry(first: dict, second: dict) -> bool:
+    step_id = first.get("id", "")
+    return (
+        re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*", step_id) is not None
+        and set(first) <= {"name", "id", "timeout-minutes", "continue-on-error", "uses", "with"}
+        and first.get("continue-on-error") == "true"
+        and set(second) <= {"name", "if", "timeout-minutes", "uses", "with"}
+        and second.get("if") == f"steps.{step_id}.outcome == 'failure'"
+        and second.get("uses") == first["uses"]
+        and second.get("with", {}) == first.get("with", {})
+    )
+
+
 def checkout_problem(block: dict, covering_step: dict, job: str | None = None) -> str | None:
     """Prove the prefix cannot replace the event checkout or bypass the command.
 
@@ -204,7 +217,8 @@ def checkout_problem(block: dict, covering_step: dict, job: str | None = None) -
     through GITHUB_ENV, so their effects cannot establish coverage here.
     """
     source_seen = False
-    for step in block.get("steps", []):
+    steps = iter(block.get("steps", []))
+    for step in steps:
         if source_seen and step is not covering_step and is_reuse_step(step, job):
             continue
         if coverage_environment_problem(step):
@@ -231,8 +245,9 @@ def checkout_problem(block: dict, covering_step: dict, job: str | None = None) -
             return "unsupported step before covering command; event checkout is not proved"
         if inputs.get("path", ".") != ".":
             return "checkout must use the expected workspace"
-        if ("if" in step or failure_suppressed(step.get("continue-on-error", "false"))):
-            return "source checkout can be skipped or fail without failing the job"
+        if "if" in step or failure_suppressed(step.get("continue-on-error", "false")):
+            if not is_checkout_retry(step, next(steps, {})):
+                return "source checkout can be skipped or fail without failing the job"
         if set(inputs) - {"fetch-depth", "persist-credentials", "ref", "repository", "path", "clean"}:
             return "unsupported source checkout inputs"
         if inputs.get("ref", "${{ github.sha }}") != "${{ github.sha }}":
@@ -567,7 +582,8 @@ class CiLaneTests(unittest.TestCase):
                 with self.subTest(workflow=workflow, transform=transform):
                     self.assertTrue(check(transform))
             self.assertEqual(check(lambda t: t.replace(
-                "          fetch-depth: 0", "          ref: ${{ github.sha }}\n          fetch-depth: 0", 1)), [])
+                "          fetch-depth: 0", "          ref: ${{ github.sha }}\n          fetch-depth: 0",
+                2 if workflow.endswith("provenance.yml") else 1)), [])
             merge = (
                 "      - name: Merge current main into the pull request head\n"
                 "        if: github.event_name == 'pull_request'\n"
@@ -577,6 +593,31 @@ class CiLaneTests(unittest.TestCase):
             )
             self.assertEqual(check(lambda t: t.replace(
                 "      - name: Set up Node.js\n", merge + "      - name: Set up Node.js\n", 1)), [])
+
+    def test_covering_checkout_retry_must_repeat_the_failed_checkout(self) -> None:
+        workflow = ".github/workflows/provenance.yml"
+        original = (ROOT / workflow).read_text(encoding="utf-8")
+        job_start = original.index("\n  provenance-verify:\n")
+        retry_start = original.index("      - name: Check out full preserved history, second try\n", job_start)
+        retry_end = original.index("\n      - name: ", retry_start + 1)
+        retry = original[retry_start:retry_end]
+        condition = "        if: steps.source-checkout.outcome == 'failure'\n"
+        self.assertEqual(self.claim_problems_after(workflow, lambda text: text), [])
+        for label, replacement in (
+            ("different inputs", retry.replace("fetch-depth: 0", "fetch-depth: 1")),
+            ("different action commit", retry.replace(CHECKOUT_ACTION, "actions/checkout@" + "a" * 40)),
+            ("ignored failure", retry.replace(condition, condition + "        continue-on-error: true\n")),
+            ("different condition", retry.replace(condition, "        if: steps.other.outcome == 'failure'\n")),
+            ("missing condition", retry.replace(condition, "")),
+            ("missing second try", ""),
+            ("intervening step", "      - uses: " + SETUP_NODE_ACTION + "\n"
+             "        with:\n          node-version: 20\n\n" + retry),
+        ):
+            with self.subTest(label=label):
+                self.assertNotEqual(retry, replacement)
+                problems = self.claim_problems_after(
+                    workflow, lambda text: text[:retry_start] + replacement + text[retry_end:])
+                self.assertTrue(any("source checkout can be skipped or fail" in p for p in problems), problems)
 
     def test_source_mutation_before_coverage_is_rejected(self) -> None:
         quality = LANE_WORKFLOWS["product-quality"]
