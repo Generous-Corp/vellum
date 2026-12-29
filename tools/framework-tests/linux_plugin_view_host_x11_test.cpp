@@ -7,6 +7,7 @@
 #include <vellum/view/ui_components.hpp>
 #include <vellum/view/view.hpp>
 
+#include <X11/Xatom.h>
 #include <X11/XKBlib.h>
 #include <X11/Xlib.h>
 #include <X11/cursorfont.h>
@@ -25,6 +26,7 @@
 #include <utility>
 #include <vector>
 
+#include <cmath>
 #include <cstdint>
 
 namespace {
@@ -350,6 +352,144 @@ Display* open_input_display() {
         return nullptr;
     }
     return display;
+}
+
+// Each test runs on its own Xvfb. Keep the property as it was for other cases.
+class DesktopDpi {
+public:
+    explicit DesktopDpi(Display* display) : display_(display) {
+        atom_ = XInternAtom(display_, "RESOURCE_MANAGER", False);
+        Atom type = None;
+        int format = 0;
+        unsigned long count = 0, remaining = 0;
+        unsigned char* bytes = nullptr;
+        XGetWindowProperty(display_, DefaultRootWindow(display_), atom_, 0, 16384, False,
+                           XA_STRING, &type, &format, &count, &remaining, &bytes);
+        existed_ = type == XA_STRING && format == 8;
+        if (existed_ && bytes) saved_.assign(reinterpret_cast<char*>(bytes), count);
+        if (bytes) XFree(bytes);
+    }
+    ~DesktopDpi() {
+        if (existed_) put(saved_);
+        else XDeleteProperty(display_, DefaultRootWindow(display_), atom_);
+        XSync(display_, False);
+    }
+    void put(const std::string& resources) {
+        XChangeProperty(display_, DefaultRootWindow(display_), atom_, XA_STRING, 8, PropModeReplace,
+                        reinterpret_cast<const unsigned char*>(resources.data()), resources.size());
+        XSync(display_, False);
+    }
+private:
+    Display* display_;
+    Atom atom_ = None;
+    bool existed_ = false;
+    std::string saved_;
+};
+
+void check_native_size(Editor& editor, int width, int height) {
+    XWindowAttributes attributes{};
+    CHECK(XGetWindowAttributes(editor.display(), static_cast<Window>(
+        reinterpret_cast<uintptr_t>(editor.host->native_handle())), &attributes));
+    CHECK(attributes.width == width);
+    CHECK(attributes.height == height);
+}
+
+FRAMEWORK_TEST(x11_scaled_sizes_clicks_wheel_hover_and_overlays) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* small = editor.add<Probe>({40, 40, 8, 8});
+    int clicks = 0;
+    small->on_click = [&] { ++clicks; };
+    auto* combo = editor.add<vellum::view::ComboBox>({70, 20, 120, 24});
+    combo->set_items({"Sine", "Saw", "Square"});
+    for (float scale : {1.0f, 1.25f, 1.5f, 2.0f}) {
+        editor.host->set_scale_factor(scale);
+        editor.host->set_size(201, 151);
+        editor.settle();
+        check_native_size(editor, std::lround(201 * scale), std::lround(151 * scale));
+        const int edge = static_cast<int>(40 * scale);
+        editor.click(edge, edge);
+        CHECK(clicks == 1);
+        CHECK(small->is_hovered());
+        editor.click(edge - 1, edge);
+        CHECK(clicks == 1);
+        CHECK(!small->is_hovered());
+        editor.click(edge, edge, 4);
+        CHECK(!small->events.empty());
+        bool wheel = false;
+        for (const auto& event : small->events) {
+            if (!event.is_wheel) continue;
+            wheel = true;
+            CHECK(event.position.x == 0 && event.position.y == 0);
+            CHECK(event.scroll_delta_y == -1);
+        }
+        CHECK(wheel);
+        small->events.clear();
+        clicks = 0;
+        editor.click(100 * scale, 30 * scale);
+        CHECK(combo->is_open());
+        float x = 0, y = 0, w = 0, h = 0;
+        CHECK(combo->dropdown_window_rect(x, y, w, h));
+        editor.click((x + 20) * scale, (y + h - 6) * scale);
+        CHECK(combo->selected() == 2);
+        CHECK(!combo->is_open());
+    }
+}
+
+FRAMEWORK_TEST(x11_desktop_scale_changes_and_host_override) {
+    Display* display = open_input_display();
+    if (!display) return;
+    // A separate connection outlives Editor, which closes its connection.
+    Display* settings = XOpenDisplay(nullptr);
+    CHECK(settings != nullptr);
+    if (!settings) { XCloseDisplay(display); return; }
+    {
+        DesktopDpi dpi(settings);
+        dpi.put("Xft.dpi: 120\n");
+        Editor editor(display);
+        CHECK(editor.host->scale_factor() == 1.25f);
+        editor.host->set_size(201, 151);
+        dpi.put("Xft.dpi: 144\n");
+        editor.settle();
+        CHECK(editor.host->scale_factor() == 1.5f);
+        check_native_size(editor, 302, 227);
+        dpi.put("Xft.dpi: broken\n");
+        editor.settle();
+        CHECK(editor.host->scale_factor() == 1.0f);
+        check_native_size(editor, 201, 151);
+        // Equal values still establish the caller's policy.
+        editor.host->set_scale_factor(1);
+        dpi.put("Xft.dpi: 192\n");
+        editor.settle();
+        CHECK(editor.host->scale_factor() == 1.0f);
+        editor.host->set_size(205, 155);
+        editor.host->set_scale_factor(2);
+        editor.settle();
+        check_native_size(editor, 410, 310);
+        CHECK(editor.host->get_size().width == 205);
+        CHECK(editor.host->get_size().height == 155);
+        // Neither an event selection nor a window on the DAW connection changed.
+        XWindowAttributes attributes{};
+        XGetWindowAttributes(display, editor.daw, &attributes);
+        CHECK(attributes.your_event_mask == (KeyPressMask | KeyReleaseMask));
+    }
+    XCloseDisplay(settings);
+}
+
+FRAMEWORK_TEST(x11_native_resize_reports_view_units_at_fractional_scale) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    editor.host->set_scale_factor(1.5f);
+    editor.settle();
+    std::vector<std::pair<unsigned, unsigned>> reports;
+    editor.host->set_resize_callback([&](unsigned w, unsigned h) { reports.emplace_back(w, h); });
+    XResizeWindow(display, static_cast<Window>(reinterpret_cast<uintptr_t>(editor.host->native_handle())),
+                  301, 227);
+    editor.settle();
+    check_native_size(editor, 301, 227);
+    CHECK((reports == std::vector<std::pair<unsigned, unsigned>>{{201, 151}}));
 }
 
 FRAMEWORK_TEST(x11_clicks_carry_button_count_modifiers_and_position) {

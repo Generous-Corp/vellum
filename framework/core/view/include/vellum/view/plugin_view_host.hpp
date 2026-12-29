@@ -804,21 +804,24 @@ public:
         return false;
     }
 
-    // ── HiDPI scale (W8 Windows / L9 Linux) ─────────────────────────────
+    // HiDPI scale: physical pixels per view unit.
     //
-    // The DPI scale that maps host *logical* coordinates to physical pixels:
-    // the editor's view tree is laid out in logical units (a 100pt knob), the
-    // GPU/Skia surface is sized at logical × scale physical pixels, and the
-    // SkiaSurface applies this factor as a canvas transform at paint so the UI
-    // renders crisply on HiDPI displays instead of at 1× (small/blurry).
+    // Windows and X11 use view units for Options::size, set_size(), get_size(),
+    // resize callbacks and the design viewport. Native windows, GPU surfaces
+    // and native input use physical pixels. Requested dimensions round to the
+    // nearest pixel; native resizes retain the exact pixel extent. Pointer
+    // positions divide by scale before the design-viewport transform.
     //
-    // Platform hosts auto-detect the scale from the OS (Windows:
-    // GetDpiForWindow; Linux: Xft.dpi / RANDR) and react to live DPI changes
-    // (WM_DPICHANGED). set_scale_factor() lets a DAW/host override the detected
-    // value (e.g. a per-editor zoom, or when the host owns DPI policy) and
-    // makes the scale plumbing testable without a real display. Passing a
-    // non-positive value is ignored. Default impl is a no-op getter returning
-    // 1.0 (CPU/stub hosts that do not scale).
+    // Windows detects GetDpiForWindow and WM_DPICHANGED. X11 reads Xft.dpi
+    // from the root RESOURCE_MANAGER property (96 means 1), including changes
+    // while open. It does not use toolkit variables or per-monitor RANDR DPI.
+    // A valid set_scale_factor() overrides desktop detection for that editor's
+    // lifetime, even if it equals the detected value.
+    //
+    // X11 differences: scales outside [0.25, 8] or non-finite values are invalid;
+    // invalid desktop DPI means 1, and invalid host calls leave policy unchanged.
+    // Sizes clamp to at least one pixel and at most the X11 65535-pixel limit.
+    // The default implementation keeps scale 1.
     virtual void set_scale_factor(float scale) { (void)scale; }
     virtual float scale_factor() const { return 1.0f; }
 
