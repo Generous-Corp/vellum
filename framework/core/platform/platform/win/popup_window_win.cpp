@@ -292,7 +292,7 @@ std::unique_ptr<PopupWindow> PopupWindow::open(MainThreadScope& scope,
     impl->place();
     impl->open = true;
     ShowWindow(impl->window, SW_SHOWNOACTIVATE);
-    if (options.takes_key_focus) impl->take_key();
+    if (impl->open && options.takes_key_focus) impl->take_key();
     return std::unique_ptr<PopupWindow>(new PopupWindow(std::move(impl)));
 }
 

@@ -131,8 +131,8 @@ LRESULT CALLBACK track_title(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR
     return DefSubclassProc(hwnd, msg, wp, lp);
 }
 FRAMEWORK_TEST(escape_uses_the_keyboard_queue) {
-    Editor e;
     bool title_active = false;
+    Editor e;
     SetWindowSubclass(e.owner, track_title, 2, reinterpret_cast<DWORD_PTR>(&title_active));
     e.open(true);
     if (!e.popup) return;
@@ -144,6 +144,68 @@ FRAMEWORK_TEST(escape_uses_the_keyboard_queue) {
     input[0].ki.wVk = input[1].ki.wVk = VK_ESCAPE;
     input[1].ki.dwFlags = KEYEVENTF_KEYUP;
     CHECK(SendInput(2, input, sizeof(INPUT)) == 2);
+    CHECK(pump([&] { return e.reports == 1; }));
+    CHECK(e.reason == PopupDismissReason::escape);
+}
+FRAMEWORK_TEST(content_child_receives_keyboard_input_and_escape) {
+    Editor e;
+    e.open(true);
+    if (!e.popup) return;
+    HWND edit = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+        0, 0, 100, 30, static_cast<HWND>(e.popup->content_view()), nullptr,
+        GetModuleHandleW(nullptr), nullptr);
+    CHECK(edit != nullptr);
+    SetFocus(edit);
+    settle();
+    CHECK(e.popup->is_open());
+    INPUT input[2]{};
+    input[0].type = input[1].type = INPUT_KEYBOARD;
+    input[0].ki.wVk = input[1].ki.wVk = 'A';
+    input[1].ki.dwFlags = KEYEVENTF_KEYUP;
+    CHECK(SendInput(2, input, sizeof(INPUT)) == 2);
+    CHECK(pump([&] { return GetWindowTextLengthW(edit) == 1; }));
+    input[0].ki.wVk = input[1].ki.wVk = VK_ESCAPE;
+    CHECK(SendInput(2, input, sizeof(INPUT)) == 2);
+    CHECK(pump([&] { return e.reports == 1; }));
+    CHECK(e.reason == PopupDismissReason::escape);
+}
+FRAMEWORK_TEST(outside_click_closes_even_when_a_content_child_has_capture) {
+    Editor e;
+    e.open();
+    if (!e.popup) return;
+    HWND child = static_cast<HWND>(e.popup->content_view());
+    SetCapture(child);
+    click(e.owner, 4, 4);
+    CHECK(pump([&] { return e.reports == 1; }));
+    CHECK(e.reason == PopupDismissReason::outside_click);
+    CHECK(e.clicks == 0);
+    CHECK(GetCapture() == nullptr);
+}
+thread_local bool dismiss_on_show = false;
+LRESULT CALLBACK dismiss_when_shown(int code, WPARAM wp, LPARAM lp) {
+    if (code == HC_ACTION && dismiss_on_show) {
+        const auto& message = *reinterpret_cast<CWPSTRUCT*>(lp);
+        wchar_t title[16]{};
+        GetWindowTextW(message.hwnd, title, 16);
+        if (message.message == WM_SHOWWINDOW && message.wParam &&
+            std::wstring(title) == L"Popup") {
+            dismiss_on_show = false;
+            SendMessageW(message.hwnd, WM_KEYDOWN, VK_ESCAPE, 0);
+        }
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+FRAMEWORK_TEST(dismissal_is_ready_before_the_window_is_shown) {
+    Editor e;
+    HHOOK hook = SetWindowsHookExW(WH_CALLWNDPROC, dismiss_when_shown, nullptr, GetCurrentThreadId());
+    CHECK(hook != nullptr);
+    dismiss_on_show = true;
+    e.open();
+    UnhookWindowsHookEx(hook);
+    CHECK(!dismiss_on_show);
+    if (!e.popup) return;
+    CHECK(!e.popup->is_open());
+    CHECK(e.reports == 0);
     CHECK(pump([&] { return e.reports == 1; }));
     CHECK(e.reason == PopupDismissReason::escape);
 }
