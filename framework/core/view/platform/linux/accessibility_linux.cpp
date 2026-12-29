@@ -73,13 +73,24 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace vellum::view {
 
-namespace {
-
 using vellum::platform::DBus;
+
+struct AccessibilityConnection {
+    DBus bus;  // owns the a11y-bus connection
+
+    // The registry's root accessible, captured from Socket.Embed: (bus_name,
+    // object_path). Reported as the application root's Parent so the tree
+    // connects up to the desktop.
+    std::string registry_name;
+    std::string registry_path;
+};
+
+namespace {
 
 // AT-SPI well-known names / paths (the published wire constants).
 constexpr const char* kRootPath      = "/org/a11y/atspi/accessible/root";
@@ -126,14 +137,12 @@ struct AccessNode {
 // The exported accessible tree + its owning a11y connection. Stored as the
 // opaque handle returned by init_accessibility(). One per window/root.
 struct AtspiProvider {
-    DBus bus;                       // owns the a11y-bus connection
-    View* root = nullptr;           // the View tree this application maps
+    explicit AtspiProvider(std::shared_ptr<AccessibilityConnection> connected)
+        : connection(std::move(connected)), bus(connection->bus) {}
 
-    // The registry's root accessible, captured from Socket.Embed: (bus_name,
-    // object_path). Reported as the application root's Parent so the tree
-    // connects up to the desktop.
-    std::string registry_parent_name;
-    std::string registry_parent_path;
+    const std::shared_ptr<AccessibilityConnection> connection;
+    DBus& bus;                      // the connection's
+    View* root = nullptr;           // the View tree this application maps
 
     // Application.Id, assigned by the registry via Properties.Set during/after
     // Embed. -1 until set.
@@ -716,8 +725,8 @@ struct AtspiProvider {
                 auto v = w.open_variant("(so)");
                 DBus::Writer vw = w.sub(v);
                 if (is_root) {
-                    append_object_ref(vw, registry_parent_name,
-                                      registry_parent_path);
+                    append_object_ref(vw, connection->registry_name,
+                                      connection->registry_path);
                 } else {
                     append_self_ref(vw, node.parent_index);
                 }
@@ -782,7 +791,8 @@ struct AtspiProvider {
                 auto v = ew.open_variant("(so)");
                 DBus::Writer vw = ew.sub(v);
                 if (is_root) {
-                    append_object_ref(vw, registry_parent_name, registry_parent_path);
+                    append_object_ref(vw, connection->registry_name,
+                                      connection->registry_path);
                 } else {
                     append_self_ref(vw, node.parent_index);
                 }
@@ -993,67 +1003,69 @@ struct AtspiProvider {
         auto it = view_to_index_.find(v);
         return it == view_to_index_.end() ? -1 : it->second;
     }
-
-    // ── Socket.Embed handshake (links the app up to the registry) ─────────────
-
-    bool embed_with_registry() {
-        const std::string my_name = bus.unique_name();
-        bool ok = bus.call_method(
-            kRegistryName, kRootPath, kIfaceSocket, "Embed",
-            [&](DBus::Writer& w) {
-                auto s = w.open_struct();
-                DBus::Writer sw = w.sub(s);
-                sw.append_string(my_name);
-                sw.append_object_path(kRootPath);
-                w.close_container(s);
-            },
-            [&](DBus::Reader& r) {
-                DBus::Reader sub;
-                if (r.recurse(sub)) {
-                    std::string name, path;
-                    sub.read_string(name);
-                    sub.read_string(path);
-                    registry_parent_name = name;
-                    registry_parent_path = path;
-                }
-            });
-        return ok;
-    }
 };
 
+// Links the application up to the registry (Socket.Embed (so)->(so)). The
+// registry may ask for the objects at once; what it asks waits on the
+// connection until the host pumps it.
+bool embed_with_registry(AccessibilityConnection& connection, int timeout_ms) {
+    const std::string my_name = connection.bus.unique_name();
+    return connection.bus.call_method(
+        kRegistryName, kRootPath, kIfaceSocket, "Embed",
+        [&](DBus::Writer& w) {
+            auto s = w.open_struct();
+            DBus::Writer sw = w.sub(s);
+            sw.append_string(my_name);
+            sw.append_object_path(kRootPath);
+            w.close_container(s);
+        },
+        [&](DBus::Reader& r) {
+            DBus::Reader sub;
+            if (r.recurse(sub)) {
+                sub.read_string(connection.registry_name);
+                sub.read_string(connection.registry_path);
+            }
+        },
+        timeout_ms);
+}
+
 }  // namespace
+
+std::shared_ptr<AccessibilityConnection> connect_accessibility(int registry_timeout_ms) {
+    auto connection = std::make_shared<AccessibilityConnection>();
+    if (!connection->bus.connect_session() || !connection->bus.connect_a11y_bus()) return nullptr;
+    // A failed Embed (registry absent / slow) is non-fatal: the objects are
+    // exported all the same and the registry can still discover + query them
+    // once it appears.
+    if (!embed_with_registry(*connection, registry_timeout_ms)) {
+        runtime::log_info("Linux AT-SPI: Socket.Embed not completed (registry absent?)");
+    }
+    return connection;
+}
 
 void* init_accessibility(View& root, void* /*native_window*/) {
     // The native window handle is not used: the window's geometry comes from the
     // host through accessibility_set_window_geometry().
-    // Honest-fail ladder: no libdbus, no session bus, or no a11y daemon → return
-    // a benign non-null handle (matching the historic stub) so callers can
+    return init_accessibility_connected(root, connect_accessibility());
+}
+
+void* init_accessibility_connected(View& root,
+                                   std::shared_ptr<AccessibilityConnection> connection) {
+    // Honest-fail: no libdbus, no session bus, or no a11y daemon → return a
+    // benign non-null handle (matching the historic stub) so callers can
     // unconditionally pair it with shutdown_accessibility(), but do no work.
-    if (!DBus::library_available()) {
-        runtime::log_info("Linux AT-SPI: libdbus unavailable; accessibility disabled");
+    if (!connection) {
+        runtime::log_info("Linux AT-SPI: no libdbus or no a11y bus (headless?); "
+                          "accessibility disabled");
         return reinterpret_cast<void*>(static_cast<uintptr_t>(1));
     }
 
-    auto provider = std::make_unique<AtspiProvider>();
+    auto provider = std::make_unique<AtspiProvider>(std::move(connection));
     provider->root = &root;
-
-    if (!provider->bus.connect_session() || !provider->bus.connect_a11y_bus()) {
-        runtime::log_info("Linux AT-SPI: no a11y bus (headless?); accessibility disabled");
-        return reinterpret_cast<void*>(static_cast<uintptr_t>(1));
-    }
-
     provider->rebuild_tree();
     if (!provider->export_all()) {
         runtime::log_warn("Linux AT-SPI: failed to export accessible objects");
         return reinterpret_cast<void*>(static_cast<uintptr_t>(1));
-    }
-
-    // Embed the application root with the registry (Socket.Embed (so)->(so)); a
-    // failed Embed (registry absent / slow) is non-fatal — the objects stay
-    // exported and the registry can still discover + query us once it appears.
-    if (!provider->embed_with_registry()) {
-        runtime::log_info("Linux AT-SPI: Socket.Embed not completed "
-                          "(registry absent?); objects remain exported");
     }
 
     runtime::log_info(
@@ -1203,7 +1215,8 @@ void* init_accessibility_on_session_bus_for_test(View& root,
     if (out_bus_name) out_bus_name->clear();
     if (!DBus::library_available()) return nullptr;
 
-    auto provider = std::make_unique<AtspiProvider>();
+    auto provider = std::make_unique<AtspiProvider>(
+        std::make_shared<AccessibilityConnection>());
     provider->root = &root;
     if (!provider->bus.connect_session()) return nullptr;
     if (out_bus_name) *out_bus_name = provider->bus.unique_name();
