@@ -583,6 +583,47 @@ FRAMEWORK_TEST(x11_typing_reaches_a_focused_text_field_and_only_that) {
     CHECK(editor.focus() == editor.daw);
 }
 
+// The one case with the X server's key repeat on, as a user has it.
+FRAMEWORK_TEST(x11_a_held_key_repeats_in_the_field_or_in_the_daw) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* field = editor.add<TextEditor>({20, 20, 200, 30});
+    XSetInputFocus(display, editor.daw, RevertToParent, CurrentTime);
+    editor.click(100, 35);
+    // The first text is drawn before a key is held: it can take seconds.
+    editor.tap(XK_a);
+    editor.host->present_first_frame();
+    CHECK(field->text() == "a");
+    editor.daw_keys();
+
+    const auto hold = [&](KeySym symbol) {
+        XAutoRepeatOn(display);
+        editor.key(symbol, true);
+        for (int i = 0; i < 40; ++i) editor.settle();  // about a second
+        editor.key(symbol, false);
+        XAutoRepeatOff(display);
+        editor.settle();
+    };
+    hold(XK_b);
+    CHECK(field->text().size() > 3);
+    CHECK(field->text() == "a" + std::string(field->text().size() - 1, 'b'));
+    CHECK(editor.daw_keys().empty());
+
+    // The field has no use for F5: the DAW gets each press and one release.
+    const std::string typed = field->text();
+    hold(XK_F5);
+    CHECK(field->text() == typed);
+    const auto keys = editor.daw_keys();
+    CHECK(keys.size() > 3);
+    for (std::size_t i = 0; i < keys.size(); ++i)
+        CHECK((keys[i] == Editor::Key{XK_F5, i + 1 < keys.size(), true}));
+
+    // The next press is a new one.
+    editor.tap(XK_c);
+    CHECK(field->text() == typed + "c");
+}
+
 FRAMEWORK_TEST(x11_other_layouts_and_dead_keys_type_their_letters) {
     Display* display = open_input_display();
     if (!display) return;
