@@ -57,7 +57,7 @@ ATOM register_popup_class() noexcept {
         cls.hInstance = GetModuleHandleW(nullptr);
         cls.lpfnWndProc = popup_proc;
         cls.lpszClassName = kClassName;
-        cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        cls.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
         return RegisterClassExW(&cls);
     }();
     return atom;
