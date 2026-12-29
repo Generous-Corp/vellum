@@ -1521,7 +1521,9 @@ class Gate(unittest.TestCase):
         waits = [{**row, "status": status} for status in dry.ACTIVE]
         # A renamed workflow and a path with its ref are still this one. A missing field never rules a row out.
         waits += [{**row, "name": "renamed"}, {**row, "path": dry.TAG_WORKFLOW_PATH + "@refs/heads/main"},
-                  *(without(name) for name in ("name", "path", "event", "status")), without("name", "path"), {"id": 7}]
+                  *(without(name) for name in ("name", "path", "event", "status")), without("name", "path"), {"id": 7},
+                  *({**row, "event": value} for value in (7, ["push"], {}, "", "unknown")),
+                  {**row, "path": 7}, {**without("path"), "name": 7}]
         # This run lists itself, a finished push run waits for nothing, and another workflow can have the same name.
         ignored = [{**row, "event": "schedule"}, {**row, "event": "workflow_dispatch"}, {**row, "status": "completed"},
                    {**row, "path": ".github/workflows/other.yml"}, {**without("path"), "name": "Other"}]
@@ -2031,6 +2033,18 @@ class GreenRehearsal(unittest.TestCase):
         message = self.refusal()
         self.assertIn("sdk-intel-release", message)
         self.assertIn("provenance-verify", message)
+
+    def test_a_run_listed_twice_never_counts_as_green(self) -> None:
+        for listing in ("runs", "finalizers"):
+            for change in ({"conclusion": "failure"}, {"status": "in_progress", "conclusion": None}, {"head_branch": "main"}, {}):
+                for first in (True, False):
+                    with self.subTest(listing=listing, change=change, first=first):
+                        self.runs, self.finalizers, self.slept = [], [], 0
+                        self.dry_run()
+                        self.assertEqual(self.require(), DRY_TAG)
+                        rows = getattr(self, listing)
+                        rows.insert(0 if first else len(rows), {**rows[0], **change})
+                        self.assertIn("answer could not be read (ValueError)", self.refusal())
 
     def finalized(self, *args, **conclusions) -> int:
         """A dry run whose GPU and provenance runs are green, with this finalizer run instead of a green one."""
