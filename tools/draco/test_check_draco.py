@@ -2,6 +2,7 @@
 """Negative controls for check_draco.py's source and symbol checks."""
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -231,6 +232,89 @@ class BuildChecks(unittest.TestCase):
         self.assertTrue(any("libvellum-mirror-canvas" in e for e in cd.build_errors(self.build, "off")))
         self.library("libvellum-skia-dawn-provider", self.DRACO)
         self.assertTrue(any("libvellum-skia-dawn-provider" in e for e in cd.build_errors(self.build, "off")))
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("cmake"),
+                         "requires the Linux linker and CMake")
+    def test_linux_enabled_provider_hides_draco_exports(self) -> None:
+        """Link the mirror render archive into providers and inspect ELF exports.
+
+        The source assertion keeps this fixture coupled to the real Linux
+        VellumMirror option. The negative provider omits it, proving that the
+        inspection would catch removal of --exclude-libs.
+        """
+        mirror = (Path(__file__).resolve().parents[1] / "mirror/VellumMirror.cmake").read_text(encoding="utf-8")
+        production_lines = (
+            'target_link_libraries(pulp-render PRIVATE vellum-draco)',
+            'target_link_libraries(vellum-skia-dawn-provider PRIVATE vellum-draco)',
+            'target_link_options(vellum-skia-dawn-provider PRIVATE\n'
+            '            "LINKER:--exclude-libs,$<TARGET_FILE_NAME:draco_static>")',
+        )
+        for line in production_lines:
+            self.assertIn(line, mirror, f"production Draco wiring is missing: {line}")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "CMakeLists.txt").write_text(
+                r"""cmake_minimum_required(VERSION 3.24)
+project(draco_visibility LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+add_library(draco_static STATIC draco.cpp)
+set_target_properties(draco_static PROPERTIES POSITION_INDEPENDENT_CODE ON)
+add_library(vellum-draco INTERFACE)
+target_link_libraries(vellum-draco INTERFACE draco_static)
+add_library(pulp-render STATIC render.cpp)
+target_link_libraries(pulp-render PRIVATE vellum-draco)
+add_library(vellum-skia-dawn-provider SHARED provider.cpp)
+target_link_libraries(vellum-skia-dawn-provider PRIVATE pulp-render)
+target_link_libraries(vellum-skia-dawn-provider PRIVATE vellum-draco)
+target_link_options(vellum-skia-dawn-provider PRIVATE
+    "LINKER:--exclude-libs,$<TARGET_FILE_NAME:draco_static>")
+add_library(vellum-skia-dawn-provider-negative SHARED provider.cpp)
+target_link_libraries(vellum-skia-dawn-provider-negative PRIVATE pulp-render)
+target_link_libraries(vellum-skia-dawn-provider-negative PRIVATE vellum-draco)
+""", encoding="utf-8")
+            (root / "draco.cpp").write_text(
+                r"""namespace draco { int decode() { return 7; } }
+""", encoding="utf-8")
+            (root / "render.cpp").write_text(
+                r"""namespace draco { int decode(); }
+extern "C" int mirror_render_decode() { return draco::decode(); }
+""",
+                encoding="utf-8")
+            (root / "provider.cpp").write_text(
+                r"""extern "C" int mirror_render_decode();
+extern "C" int provider_decode() { return mirror_render_decode(); }
+""",
+                encoding="utf-8")
+            configured = subprocess.run(
+                ["cmake", "-S", str(root), "-B", str(root / "build"), "-G", "Ninja"],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(configured.returncode, 0, configured.stderr)
+            built = subprocess.run(
+                ["cmake", "--build", str(root / "build")],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(built.returncode, 0, built.stderr)
+            provider = root / "build/libvellum-skia-dawn-provider.so"
+            negative = root / "build/libvellum-skia-dawn-provider-negative.so"
+            exported = subprocess.run(
+                ["nm", "-D", "--defined-only", str(provider)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(exported.returncode, 0, exported.stderr)
+            self.assertNotIn("draco", exported.stdout.lower())
+            resolved = subprocess.run(
+                ["nm", "--defined-only", str(provider)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(resolved.returncode, 0, resolved.stderr)
+            self.assertIn("draco", resolved.stdout.lower())
+            negative_exported = subprocess.run(
+                ["nm", "-D", "--defined-only", str(negative)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(negative_exported.returncode, 0, negative_exported.stderr)
+            self.assertIn("draco", negative_exported.stdout.lower())
 
 
 if __name__ == "__main__":

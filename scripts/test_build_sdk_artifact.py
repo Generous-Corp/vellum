@@ -2129,11 +2129,24 @@ class ProfileInstallChecks(unittest.TestCase):
                 provider.parent.mkdir(parents=True, exist_ok=True)
                 provider.write_bytes(b"\x7fELF __dispatch__")
                 if target.startswith("linux-"):
-                    touch(Path(text), "mirror/share/licenses/draco/LICENSE")
-                builder.check_profile_install(Path(text), builder.sdk_profile(target), target)
+                    license_path = touch(Path(text), builder.DRACO_LICENSE_PATH)
+                    with mock.patch.object(
+                        builder, "DRACO_LICENSE_SHA256",
+                        hashlib.sha256(license_path.read_bytes()).hexdigest(),
+                    ):
+                        builder.check_profile_install(Path(text), builder.sdk_profile(target), target)
+                else:
+                    builder.check_profile_install(Path(text), builder.sdk_profile(target), target)
                 provider.write_bytes(b"\x7fELF __dispatch__ PULP_SKP_CAPTURE_DIR")
                 with self.assertRaisesRegex(builder.ArtifactError, "carries the development hook PULP_SKP"):
-                    builder.check_profile_install(Path(text), builder.sdk_profile(target), target)
+                    if target.startswith("linux-"):
+                        with mock.patch.object(
+                            builder, "DRACO_LICENSE_SHA256",
+                            hashlib.sha256(license_path.read_bytes()).hexdigest(),
+                        ):
+                            builder.check_profile_install(Path(text), builder.sdk_profile(target), target)
+                    else:
+                        builder.check_profile_install(Path(text), builder.sdk_profile(target), target)
 
     def test_a_linux_sdk_requires_the_draco_license(self):
         for target in ("linux-x64", "linux-arm64"):
@@ -2145,8 +2158,17 @@ class ProfileInstallChecks(unittest.TestCase):
                 notice = "mirror/share/licenses/draco/LICENSE"
                 with self.assertRaisesRegex(builder.ArtifactError, notice):
                     builder.check_profile_install(tree, builder.sdk_profile(target), target)
-                touch(tree, notice).write_text("Apache License", encoding="utf-8")
-                builder.check_profile_install(tree, builder.sdk_profile(target), target)
+                touch(tree, notice).write_bytes(b"")
+                with self.assertRaisesRegex(builder.ArtifactError, "does not match the pinned"):
+                    builder.check_profile_install(tree, builder.sdk_profile(target), target)
+                (tree / notice).write_text("Apache License", encoding="utf-8")
+                with self.assertRaisesRegex(builder.ArtifactError, "does not match the pinned"):
+                    builder.check_profile_install(tree, builder.sdk_profile(target), target)
+                with mock.patch.object(
+                    builder, "DRACO_LICENSE_SHA256",
+                    hashlib.sha256(b"Apache License").hexdigest(),
+                ):
+                    builder.check_profile_install(tree, builder.sdk_profile(target), target)
 
     def test_a_gpu_mirror_tree_without_a_unit_image_is_refused(self):
         with tempfile.TemporaryDirectory() as text:
