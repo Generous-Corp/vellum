@@ -163,7 +163,7 @@ class SymbolChecks(unittest.TestCase):
 
 
 class PlatformGate(unittest.TestCase):
-    """The universal SDK's two legs each build Draco for one macOS architecture; nothing else may."""
+    """Draco admits only supported native architectures."""
 
     def configure(self, system: str, processor: str, architectures: str = "") -> subprocess.CompletedProcess:
         temporary = tempfile.TemporaryDirectory()
@@ -188,13 +188,20 @@ class PlatformGate(unittest.TestCase):
                 done = self.configure(*arguments)
                 self.assertEqual(done.returncode, 0, done.stderr)
 
+    def test_linux_x64_and_arm64_are_admitted(self) -> None:
+        for processor in ("x86_64", "aarch64", "arm64"):
+            with self.subTest(processor=processor):
+                done = self.configure("Linux", processor)
+                self.assertEqual(done.returncode, 0, done.stderr)
+
     def test_other_platforms_and_a_two_architecture_build_are_refused(self) -> None:
-        for arguments in (("Linux", "x86_64"), ("Windows", "AMD64"), ("iOS", "arm64"), ("Darwin", "i386"),
+        for arguments in (("Linux", "i686"), ("Android", "aarch64"), ("Windows", "AMD64"),
+                          ("iOS", "arm64"), ("Darwin", "i386"),
                           ("Darwin", "arm64", "arm64;x86_64"), ("Darwin", "arm64", "arm64e")):
             with self.subTest(arguments=arguments):
                 done = self.configure(*arguments)
                 self.assertNotEqual(done.returncode, 0)
-                self.assertIn("VELLUM_ENABLE_DRACO is supported only on macOS", " ".join(done.stderr.split()))
+                self.assertIn("VELLUM_ENABLE_DRACO is supported only on macOS and Linux", " ".join(done.stderr.split()))
 
 
 @unittest.skipUnless(shutil.which("c++") and shutil.which("nm"), "requires a C++ compiler and nm")

@@ -459,6 +459,9 @@ def check_profile_install(install_tree: Path, profile: SdkProfile, target: str) 
         raise ArtifactError(
             "--skia-archive build did not export the mirror's " + ", ".join(missing)
         )
+    draco_license = "mirror/share/licenses/draco/LICENSE"
+    if profile.draco and missing_package_files(install_tree, (draco_license,)):
+        raise ArtifactError(f"--skia-archive build did not install {draco_license}")
     if leaks := upstream_rmlui_leaks(install_tree):
         raise ArtifactError("SDK install tree carries RmlUi's own files: " + ", ".join(leaks))
     if profile.application and (missing := missing_package_files(install_tree, RMLUI_PACKAGE_FILES)):

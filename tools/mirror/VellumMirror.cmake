@@ -591,13 +591,8 @@ if(VELLUM_ENABLE_V8)
     set(VELLUM_MIRROR_HAS_V8 ON)
 endif()
 
-# Optional Draco (VELLUM_ENABLE_DRACO). The closures build render-2d without
-# Draco, so framework/core/render/src/draco_decoder.cpp compiles as the stub that
-# reports the decoder unavailable. This is the one native addition to that
-# unit's compile: the decoder's PULP_HAS_DRACO switch and the static Draco
-# library, whose objects live in vellum-skia-dawn-provider with the rest of the
-# unit. The provider's export list keeps every Draco symbol private; only
-# decode_draco and draco_decoder_available leave it.
+# The recorded Pulp closures use the stub. Vellum enables the decoder on
+# the render target and resolves its Draco references in the shared provider.
 if(VELLUM_ENABLE_DRACO)
     if(NOT TARGET pulp-render)
         message(FATAL_ERROR "Vellum: VELLUM_ENABLE_DRACO needs the mirror's render-2d unit")
@@ -605,6 +600,10 @@ if(VELLUM_ENABLE_DRACO)
     target_link_libraries(pulp-render PRIVATE vellum-draco)
     target_compile_definitions(pulp-render PRIVATE PULP_HAS_DRACO=1)
     target_link_libraries(vellum-skia-dawn-provider PRIVATE vellum-draco)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_link_options(vellum-skia-dawn-provider PRIVATE
+            "LINKER:--exclude-libs,$<TARGET_FILE_NAME:draco_static>")
+    endif()
     install(FILES "${vellum_draco_SOURCE_DIR}/LICENSE"
         DESTINATION "mirror/share/licenses/draco")
 endif()
