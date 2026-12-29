@@ -7,10 +7,13 @@ proves the verifier refuses it.
 """
 from __future__ import annotations
 
+import argparse
 import io
 import json
 import os
+import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tarfile
@@ -55,6 +58,23 @@ def fat_library(*slices: tuple[int, bytes]) -> bytes:
 
 
 ARM64, X86_64, AR = 0x0100000C, 0x01000007, b"!<arch>\n"
+
+
+LINUX_TARGETS = (("linux-x64", "x86_64", 62), ("linux-arm64", "aarch64", 183))
+LINUX_VERSION = "0.2.17"
+
+
+def elf_archive(*machines: int) -> bytes:
+    def member(name: bytes, data: bytes) -> bytes:
+        header = name.ljust(16) + b"0".ljust(12) + b"0".ljust(6) * 2
+        header += b"100644".ljust(8) + str(len(data)).encode().ljust(10) + b"`\n"
+        return header + data + b"\n" * (len(data) % 2)
+
+    data = AR + member(b"/", b"symbols") + member(b"//", b"long_name.o/\n")
+    for machine in machines:
+        elf = struct.pack("<7s9xHHI36xH2x", b"\x7fELF\x02\x01\x01", 1, machine, 1, 64)
+        data += member(b"/0", elf)
+    return data
 
 
 class GpuRuntimeArtifactTest(unittest.TestCase):
@@ -171,19 +191,141 @@ class GpuRuntimeArtifactTest(unittest.TestCase):
                             "artifact record target differs from the name")
 
     def test_a_name_for_a_target_without_a_package_is_refused(self) -> None:
-        for target in ("darwin-x86_64", "linux-x64", "darwin-arm64-x64"):
+        for target in ("darwin-x86_64", "linux-riscv64", "darwin-arm64-x64"):
             with self.subTest(target=target):
                 self.assert_refused(self.archive(builder.archive_name(VERSION, target)), "archive name is not")
 
     def test_builder_and_verifier_know_the_same_macs(self) -> None:
-        self.assertEqual(builder.MACOS_ARCHITECTURES, verifier.ARCHITECTURES)
+        self.assertEqual(builder.MACOS_ARCHITECTURES, {
+            target: arch for target, arch in verifier.ARCHITECTURES.items() if target.startswith("darwin-")})
         self.assertEqual(builder.MACOS_LOCK_PLATFORM, verifier.LOCK_PLATFORM)
-        for target, architecture in verifier.ARCHITECTURES.items():
+        for target, architecture in builder.MACOS_ARCHITECTURES.items():
             self.assertEqual(builder.macos_architecture(target, "gpu-runtime"), architecture)
             command = builder.configure_command(ROOT, Path("r.zip"), Path("b"), Path("p"), architecture=architecture)
             self.assertIn(f"-DCMAKE_OSX_ARCHITECTURES={architecture}", command)
         with self.assertRaisesRegex(builder.ArtifactError, "not linux-x64"):
             builder.macos_architecture("linux-x64", "gpu-runtime")
+
+    def test_linux_archive_verifies_only_for_its_elf_objects_and_export(self) -> None:
+        package = self.payload / verifier.PACKAGE_DIR
+        exports = package / "VellumGpuRuntimeTargets.cmake"
+        mac_export = exports.read_text()
+        linux_export = mac_export.replace(";-framework Cocoa;-framework Metal;-framework QuartzCore", "")
+        release = package / "VellumGpuRuntimeTargets-release.cmake"
+        release.write_text(release.read_text().replace("CXX;OBJCXX", "CXX"))
+        initial_lock = self.lock_path.read_text()
+        dawn = self.payload / verifier.DAWN_MEMBER
+        library = self.payload / verifier.LIBRARIES[0]
+        for target, _, machine in LINUX_TARGETS:
+            with self.subTest(target=target):
+                exports.write_text(linux_export)
+                lock = json.loads(initial_lock)
+                lock["platforms"][target]["archives"]["libdawn_combined.a"] = sha256(dawn)
+                self.lock_path.write_text(json.dumps(lock))
+                notice = builder.dawn_notice(ROOT) + "\nLinux release qualification: tested with software graphics.\n"
+                (self.payload / verifier.NOTICE_MEMBER).write_text(notice)
+                for name in verifier.LIBRARIES:
+                    (self.payload / name).write_bytes(elf_archive(machine))
+                name = builder.archive_name(LINUX_VERSION, target)
+
+                def metadata(record):
+                    record.update(version=LINUX_VERSION, target=target, renderer_lock_sha256=sha256(self.lock_path))
+
+                self.assertEqual(verifier.verify(self.archive(name, metadata), None)["target"], target)
+                for invalid, error in (
+                    (elf_archive(), "no ELF objects"),
+                    (elf_archive(machine, 183 if machine == 62 else 62), f"not an ELF object for {target}"),
+                    (elf_archive(machine)[:-1], "truncated ar member"),
+                    (b"!<thin>\n", "not a static ar archive"),
+                ):
+                    library.write_bytes(invalid)
+                    self.assert_refused(self.archive(name, metadata), error)
+                library.write_bytes(elf_archive(machine))
+                exports.write_text(mac_export)
+                self.assert_refused(self.archive(name, metadata), "other interfaces")
+                self.assert_refused(self.archive(builder.archive_name("0.2.16", target)), "unavailable")
+
+    def test_linux_builder_installs_and_verifies_the_package(self) -> None:
+        renderer = self.root / "renderer.zip"
+        renderer.touch()
+        for target, arch, machine in LINUX_TARGETS:
+            with self.subTest(target=target):
+                lock = json.loads((ROOT / builder.LOCK).read_text())
+                lock["platforms"][target]["archives"]["libdawn_combined.a"] = sha256(
+                    self.payload / verifier.DAWN_MEMBER)
+                self.lock_path.write_text(json.dumps(lock))
+                package = self.payload / verifier.PACKAGE_DIR
+                exports = package / "VellumGpuRuntimeTargets.cmake"
+                mac_export = (EXPORTS / exports.name).read_text()
+                exports.write_text(mac_export.replace(";-framework Cocoa;-framework Metal;-framework QuartzCore", ""))
+                release = package / "VellumGpuRuntimeTargets-release.cmake"
+                release.write_text((EXPORTS / release.name).read_text().replace("CXX;OBJCXX", "CXX"))
+                for library in builder.LIBRARIES:
+                    (self.payload / library).write_bytes(elf_archive(machine))
+
+                args = argparse.Namespace(repo=ROOT, renderer_archive=renderer, source_commit=None, allow_dirty=False,
+                                          target=target, output_dir=self.root / target, jobs=2)
+                configure = []
+
+                def run(command, *, env):
+                    if "-S" in command:
+                        configure.extend(command)
+                    if "--install" in command:
+                        prefix = next(arg.split("=", 1)[1] for arg in configure
+                                      if arg.startswith("-DCMAKE_INSTALL_PREFIX="))
+                        shutil.copytree(self.payload, prefix)
+
+                package_files = {name: (self.payload / name).read_bytes() for name in verifier.GENERATED}
+                with mock.patch.object(builder, "LOCK", self.lock_path), \
+                        mock.patch.object(builder, "source_identity", return_value=("a" * 40, True)), \
+                        mock.patch.object(builder, "vellum_version", return_value=LINUX_VERSION), \
+                        mock.patch("platform.system", return_value="Linux"), \
+                        mock.patch("platform.machine", return_value=arch), \
+                        mock.patch.object(builder.pinned_cmake, "provide", return_value=(Path("/cmake"), PIN)) as pin, \
+                        mock.patch.object(builder, "run", side_effect=run), \
+                        mock.patch.object(builder, "toolchain_identity", return_value={"cmake": PIN}), \
+                        mock.patch.object(builder, "require_architecture", side_effect=AssertionError("called lipo")), \
+                        mock.patch.object(builder, "generated_package_files", return_value=package_files):
+                    result = builder.build(args)
+                self.assertEqual(pin.call_args.kwargs, {"platform": target})
+                self.assertEqual(configure[0], "/cmake")
+                self.assertIn("-DCMAKE_INSTALL_LIBDIR=lib", configure)
+                self.assertFalse(any("OSX" in arg or "OBJCXX" in arg for arg in configure))
+                self.assertEqual(verifier.verify(Path(result["archive"]), None)["target"], target)
+
+    def test_linux_configure_regeneration_and_consumer_omit_apple_options(self) -> None:
+        pinned = self.fake_cmake(self.root / "pinned", "pinned")
+        for target, architecture, _ in LINUX_TARGETS:
+            with self.subTest(target=target):
+                command = builder.configure_command(ROOT, Path("r.zip"), Path("b"), Path("p"),
+                                                    "-fdebug-prefix-map=/a=/b", architecture=architecture, linux=True)
+                self.assertIn("-DCMAKE_INSTALL_LIBDIR=lib", command)
+                self.assertIn("-DCMAKE_CXX_FLAGS=-fdebug-prefix-map=/a=/b", command)
+                self.assertFalse(any("OSX" in arg or "OBJCXX" in arg for arg in command))
+
+                with mock.patch.object(verifier.sdk_native_binaries.platform, "system", return_value="Darwin"):
+                    with self.assertRaisesRegex(ValueError, "needs a native Linux"):
+                        verifier.regenerate_package_files(ROOT, Path("r.zip"), target)
+
+                with mock.patch.object(verifier.sdk_native_binaries, "require_native_linux"), \
+                        mock.patch.object(verifier.subprocess, "run", wraps=subprocess.run) as run:
+                    provide = mock.Mock(return_value=(pinned, PIN))
+                    generated, _ = verifier.regenerate_package_files(ROOT, Path("r.zip"), target, provide)
+                    self.assertEqual(provide.call_args.kwargs, {"platform": target})
+                    self.assertEqual(set(generated.values()), {b"# pinned\n"})
+                    args = run.call_args.args[0]
+                    self.assertEqual(args[0], str(pinned))
+                    self.assertIn("-DCMAKE_INSTALL_LIBDIR=lib", args)
+                    self.assertFalse(any("OSX" in arg or "OBJCXX" in arg for arg in args))
+
+                result = subprocess.CompletedProcess([], 0, "consumer", "")
+                with mock.patch.object(verifier.sdk_native_binaries, "require_native_linux"), \
+                        mock.patch.object(verifier.subprocess, "run", return_value=result) as run:
+                    self.assertEqual(verifier.run_consumer(self.archive(), LINUX_VERSION, target, ROOT, True),
+                                     "consumer")
+                    self.assertTrue(all(call.kwargs["env"]["GPU_RUNTIME_REQUIRE_ADAPTER"] == "1"
+                                        for call in run.call_args_list))
+                    self.assertFalse(any("OSX" in arg for arg in run.call_args_list[0].args[0]))
 
     def test_a_one_architecture_package_refuses_a_fat_library(self) -> None:
         (self.payload / "lib/libgpu-runtime-device.a").write_bytes(
@@ -365,7 +507,8 @@ class GpuRuntimeArtifactTest(unittest.TestCase):
 
     def source_record(self) -> dict:
         head = verifier.git_head(ROOT)
-        return {"source_commit": head, "version": VERSION, "toolchain": {"cmake": PIN}}
+        return {"source_commit": head, "version": VERSION, "target": "darwin-arm64",
+                "toolchain": {"cmake": PIN}}
 
     def test_source_comparison_accepts_the_source(self) -> None:
         verifier.verify_against_source(self.source_files(), self.source_record(), ROOT,

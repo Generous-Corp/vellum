@@ -68,7 +68,7 @@ METADATA_NAME = "gpu-runtime-artifact.json"
 PACKAGE_DIR = "lib/cmake/VellumGpuRuntime"
 LOCK_MEMBER = f"{PACKAGE_DIR}/renderer-lock.json"
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sdk_release_matrix import COMPANION_TARGETS
+from sdk_release_matrix import COMPANION_TARGETS, publication_companions
 
 ARCHITECTURES = {target: row[0] for target, row in COMPANION_TARGETS.items()}
 LOCK_PLATFORM = "macos-arm64"
@@ -121,6 +121,7 @@ def _trusted_sibling(name: str):
 
 
 pinned_cmake = _trusted_sibling("pinned_cmake")
+sdk_native_binaries = _trusted_sibling("sdk_native_binaries")
 
 
 # What the package's generated export files may contain. They run at every
@@ -137,6 +138,7 @@ TARGET_KINDS = {
     "VellumGpuRuntime::DeviceApi": "INTERFACE",
     **{name: "STATIC" for name in TARGET_LIBRARIES},
 }
+DEVICE_LINKS = "VellumGpuRuntime::DeviceApi;VellumGpuRuntime::Bootstrap;\\$<LINK_ONLY:>;VellumGpuRuntime::Dawn"
 TARGET_INTERFACES = {
     "VellumGpuRuntime::DeviceApi": {
         "INTERFACE_COMPILE_FEATURES": "cxx_std_20",
@@ -144,9 +146,7 @@ TARGET_INTERFACES = {
     },
     "VellumGpuRuntime::Bootstrap": {"INTERFACE_LINK_LIBRARIES": "VellumGpuRuntime::DeviceApi"},
     "VellumGpuRuntime::Device": {
-        "INTERFACE_LINK_LIBRARIES": "VellumGpuRuntime::DeviceApi;VellumGpuRuntime::Bootstrap;"
-                                    "\\$<LINK_ONLY:>;VellumGpuRuntime::Dawn;-framework Cocoa;"
-                                    "-framework Metal;-framework QuartzCore",
+        "INTERFACE_LINK_LIBRARIES": DEVICE_LINKS + ";-framework Cocoa;-framework Metal;-framework QuartzCore",
     },
     "VellumGpuRuntime::SkiaLogBridge": {"INTERFACE_LINK_LIBRARIES": "VellumGpuRuntime::Device"},
 }
@@ -230,7 +230,7 @@ def check_export_paths(name: str, raw: str, member: str) -> None:
                     f"{member} names a path outside the package: {part}")
 
 
-def check_targets_file(text: str, member: str) -> None:
+def check_targets_file(text: str, member: str, *, linux: bool = False) -> None:
     defined: dict[str, str] = {}
     properties: dict[str, dict[str, str]] = {}
     for name, raw in cmake_commands(text):
@@ -263,11 +263,15 @@ def check_targets_file(text: str, member: str) -> None:
         elif name == "set_property":
             require(False, f"{member} sets a property outside the export template")
     require(defined == TARGET_KINDS, f"{member} defines {sorted(defined)}, not the package's targets")
-    require(properties == TARGET_INTERFACES,
+    expected = TARGET_INTERFACES
+    if linux:
+        expected = {**expected, "VellumGpuRuntime::Device": {"INTERFACE_LINK_LIBRARIES": DEVICE_LINKS}}
+    require(properties == expected,
             f"{member} gives the targets other interfaces than the package declares")
 
 
-def check_targets_release_file(text: str, member: str) -> None:
+def check_targets_release_file(text: str, member: str, *, linux: bool = False) -> None:
+    languages = {"CXX"} if linux else {"CXX", "CXX;OBJCXX"}
     located: dict[str, str] = {}
     for name, raw in cmake_commands(text):
         check_export_paths(name, raw, member)
@@ -282,7 +286,7 @@ def check_targets_release_file(text: str, member: str) -> None:
         elif name == "set_target_properties":
             require(len(values) == 6 and values[0] in TARGET_LIBRARIES and values[1] == "PROPERTIES"
                     and values[2] == "IMPORTED_LINK_INTERFACE_LANGUAGES_RELEASE"
-                    and values[3] in {"CXX", "CXX;OBJCXX"}
+                    and values[3] in languages
                     and values[4] == "IMPORTED_LOCATION_RELEASE"
                     and values[5] == "${_IMPORT_PREFIX}/" + TARGET_LIBRARIES[values[0]]
                     and values[0] not in located,
@@ -390,7 +394,13 @@ def regenerate_package_files(repo: Path, renderer_archive: Path, target: str,
     run by the CMake the source pins, and return the package files that CMake
     generates for it with the pinned version."""
     builder = load_builder(repo)
-    if "architecture" in inspect.signature(builder.configure_command).parameters:
+    linux = target.startswith("linux-")
+    parameters = inspect.signature(builder.configure_command).parameters
+    if linux:
+        require("linux" in parameters, f"the tagged builder does not support {target}")
+        sdk_native_binaries.require_native_linux(target)
+        options = {"architecture": ARCHITECTURES[target], "linux": True}
+    elif "architecture" in parameters:
         options = {"architecture": ARCHITECTURES[target]}
     else:
         require(target == "darwin-arm64", f"the tagged builder does not support {target}")
@@ -398,7 +408,8 @@ def regenerate_package_files(repo: Path, renderer_archive: Path, target: str,
     with tempfile.TemporaryDirectory(prefix="vellum-gpu-runtime-regenerate-") as temporary_text:
         temporary = Path(temporary_text)
         try:
-            cmake, version = provide(repo, temporary / "cmake")
+            pin_options = {"platform": target} if linux else {}
+            cmake, version = provide(repo, temporary / "cmake", **pin_options)
             command = pinned_cmake.use(
                 builder.configure_command(repo, renderer_archive.resolve(),
                                           temporary / "build", temporary / "prefix",
@@ -444,7 +455,9 @@ def verify_against_source(files: dict[str, bytes], metadata: dict, repo: Path,
         require(files[member] == path.read_bytes(), f"shipped {member} differs from the source")
     require(files[LICENSE_MEMBER] == (repo / "LICENSE.md").read_bytes(),
             "shipped license differs from the source")
-    require(files[NOTICE_MEMBER].decode("utf-8") == builder.dawn_notice(repo),
+    target = metadata["target"]
+    notice = builder.artifact_notice(repo, target) if target.startswith("linux-") else builder.dawn_notice(repo)
+    require(files[NOTICE_MEMBER].decode("utf-8") == notice,
             "shipped notice differs from the one the source assembles")
     require(set(generated) == set(GENERATED), "regenerated package files are incomplete")
     toolchain = metadata.get("toolchain")
@@ -469,13 +482,17 @@ def archive_identity(archive: Path) -> tuple[str, str]:
     match = NAME.fullmatch(archive.name)
     require(match is not None, f"archive name is not vellum-gpu-runtime-<version>-<target>.tar.gz: "
                                f"{archive.name}")
-    return match.group(1), match.group(2)
+    version, target = match.groups()
+    if target.startswith("linux-"):
+        require(bool(publication_companions(version, target)), f"gpu-runtime is unavailable for {target} at Vellum {version}")
+    return version, target
 
 
 def verify(archive: Path, repo: Path | None,
            generated: tuple[dict[str, bytes], str] | None = None) -> dict[str, object]:
     """`generated` is regenerate_package_files()'s result for `repo`."""
     version, target = archive_identity(archive)
+    linux = target.startswith("linux-")
     files, directories, raw = read_members(archive)
     require(FIXED_FILES <= set(files),
             "archive lacks package files: " + ", ".join(sorted(FIXED_FILES - set(files))))
@@ -522,13 +539,15 @@ def verify(archive: Path, repo: Path | None,
             "shipped libdawn_combined.a is not the library the renderer lock names")
     for heading in NOTICE_HEADINGS:
         require(heading.encode() in files[NOTICE_MEMBER], f"archive notice lacks {heading}")
+    if linux:
+        require(b"tested with software graphics" in files[NOTICE_MEMBER], "archive notice lacks Linux qualification")
     for library in LIBRARIES:
         check_static_library(files[library], library, target)
     check_targets_file(files[f"{PACKAGE_DIR}/VellumGpuRuntimeTargets.cmake"].decode("utf-8"),
-                       "VellumGpuRuntimeTargets.cmake")
+                       "VellumGpuRuntimeTargets.cmake", linux=linux)
     check_targets_release_file(
         files[f"{PACKAGE_DIR}/VellumGpuRuntimeTargets-release.cmake"].decode("utf-8"),
-        "VellumGpuRuntimeTargets-release.cmake")
+        "VellumGpuRuntimeTargets-release.cmake", linux=linux)
 
     if repo is not None:
         require(generated is not None, "holding an archive to its source needs the "
@@ -550,6 +569,12 @@ def verify(archive: Path, repo: Path | None,
 def check_static_library(data: bytes, name: str, target: str) -> None:
     """One ar archive for a one-architecture target. For a universal target,
     a Mach-O fat file whose slices are ar archives of exactly its architectures."""
+    if target.startswith("linux-"):
+        try:
+            sdk_native_binaries.require_linux_archive(data, name, target)
+        except ValueError as error:
+            raise VerificationError(str(error)) from error
+        return
     wanted = ARCHITECTURES[target].split(";")
     refusal = f"archive does not ship {name} as a static library"
     if len(wanted) == 1:
@@ -569,6 +594,9 @@ def check_static_library(data: bytes, name: str, target: str) -> None:
 
 
 def run_consumer(archive: Path, version: str, target: str, repo: Path, require_adapter: bool) -> str:
+    linux = target.startswith("linux-")
+    if linux:
+        sdk_native_binaries.require_native_linux(target)
     source = repo / "gpu-runtime/tests/artifact-consumer"
     with tempfile.TemporaryDirectory(prefix="vellum-gpu-runtime-consumer-") as temporary_text:
         temporary = Path(temporary_text)
@@ -579,7 +607,7 @@ def run_consumer(archive: Path, version: str, target: str, repo: Path, require_a
         build = temporary / "build"
         configure = ["cmake", "-S", str(source), "-B", str(build),
                      "-DCMAKE_BUILD_TYPE=Release",
-                     f"-DCMAKE_OSX_ARCHITECTURES={ARCHITECTURES[target]}",
+                     *([] if linux else [f"-DCMAKE_OSX_ARCHITECTURES={ARCHITECTURES[target]}"]),
                      f"-DCMAKE_PREFIX_PATH={prefix}",
                      f"-DEXPECTED_VERSION={version}"]
         if shutil.which("ninja"):

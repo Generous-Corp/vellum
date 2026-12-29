@@ -80,21 +80,32 @@ class Validate(Fixture):
     def test_each_companion_target_validates_and_binds_its_own_record(self):
         for target in release.COMPANION_TARGETS:
             with self.subTest(target=target):
-                name = release.archive_name(VERSION, target)
+                version = "0.2.17" if target.startswith("linux-") else VERSION
+                name = release.archive_name(version, target)
                 (self.gpu / name).write_bytes(BYTES)
                 (self.gpu / release.CHECKSUM_NAME).write_text(f"{DIGEST}  {name}\n")
-                source = source_record(archive=name, target=target)
+                source = source_record(archive=name, target=target, version=version)
                 (self.gpu / release.SOURCE_RECORD).write_text(json.dumps(source))
-                record = self.run_validate(platform=target, verify=self.verify(archive=name, target=target))
+                record = self.run_validate(platform=target, version=version, verify=self.verify(archive=name, target=target, version=version))
                 record_path = self.root / "record.json"
                 record_path.write_text(json.dumps(record))
                 output = self.root / "checksum"
-                self.assertEqual(self.finalize(self.gpu, record_path, VERSION, COMMIT, output,
+                self.assertEqual(self.finalize(self.gpu, record_path, version, COMMIT, output,
                                               platform=target), DIGEST)
                 record["target"] = "wrong-target"
                 record_path.write_text(json.dumps(record))
                 with self.assertRaisesRegex(release.ReleaseError, "target differs"):
-                    self.finalize(self.gpu, record_path, VERSION, COMMIT, output, platform=target)
+                    self.finalize(self.gpu, record_path, version, COMMIT, output, platform=target)
+
+    def test_older_linux_release_is_refused_before_reading_artifacts(self):
+        for target in ("linux-x64", "linux-arm64"):
+            with self.subTest(target=target):
+                with self.assertRaisesRegex(release.ReleaseError, "unqualified"):
+                    self.run_validate(version="0.2.16", platform=target)
+                with self.assertRaisesRegex(release.ReleaseError, "unqualified"):
+                    self.finalize(self.gpu, self.root / "absent.json", "0.2.16", COMMIT,
+                                  self.root / "absent.sha256", platform=target)
+        self.assertEqual(self.calls, [])
 
     def test_cli_writes_the_record_without_logging_it(self):
         record = self.run_validate()
