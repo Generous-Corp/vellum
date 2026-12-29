@@ -453,6 +453,35 @@ class BuildChecks(unittest.TestCase):
             negative_exports = nm("-D", "--defined-only", str(negative))
             self.assertIn("draco", negative_exports)
 
+            # The production condition must be causal, rather than merely
+            # present in the copied module.  Disable that exact Linux branch,
+            # rebuild the same provider, and require the private Draco symbol
+            # to become visible as the negative control.
+            module_path = module_dir / "VellumMirror.cmake"
+            module_text = module_path.read_text(encoding="utf-8")
+            linux_option = (
+                'if(CMAKE_SYSTEM_NAME STREQUAL "Linux")\n'
+                '        target_link_options(vellum-skia-dawn-provider PRIVATE\n'
+                '            "LINKER:--exclude-libs,$<TARGET_FILE_NAME:draco_static>")\n'
+                '    endif()'
+            )
+            self.assertEqual(module_text.count(linux_option), 1)
+            module_path.write_text(module_text.replace(linux_option, "if(FALSE)\n    endif()", 1),
+                                   encoding="utf-8")
+            reconfigured = subprocess.run(
+                ["cmake", "-S", str(root), "-B", str(root / "build"), "-G", "Ninja"],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(reconfigured.returncode, 0, reconfigured.stderr)
+            rebuilt = subprocess.run(
+                ["cmake", "--build", str(root / "build"), "--target",
+                 "vellum-skia-dawn-provider"],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(rebuilt.returncode, 0, rebuilt.stdout + rebuilt.stderr)
+            exposed = nm("-D", "--defined-only", str(provider))
+            self.assertIn("draco", exposed)
+
 
 if __name__ == "__main__":
     unittest.main()
