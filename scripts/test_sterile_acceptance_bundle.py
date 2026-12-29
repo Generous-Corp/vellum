@@ -170,8 +170,130 @@ class SterileAcceptanceBundleTest(unittest.TestCase):
         self.assertIn("      RELEASE_TAG: ${{ github.event.workflow_run.head_branch }}", job[:job.index("    steps:")])
         self.assertIn("      SOURCE_COMMIT: ${{ github.event.workflow_run.head_sha }}", job[:job.index("    steps:")])
         rebuild = steps[steps.index("      - name: Rebuild trusted controls") :]
-        self.assertIn("python3 scripts/build_sterile_acceptance_bundle.py", rebuild)
+        self.assertIn('python3 -I "$bundle_source/scripts/build_sterile_acceptance_bundle.py"', rebuild)
         self.assertIn('--output "$RUNNER_TEMP/trusted-sterile-acceptance.tar.gz"', rebuild)
+
+    # -- a tagged release while main moves on: the workflow's own lines, run on a small repository ----------
+
+    def _release_repo(self, root: Path) -> tuple[Path, str]:
+        """(repository, tagged commit): afterwards main changed the bundle and both renderer documents."""
+        repo, _ = self._git_source_repo(root)
+        workflow = repo / ".github/workflows/sdk-release.yml"
+        workflow.parent.mkdir(parents=True)
+        workflow.write_text("run: python3 scripts/install_core.py\n")
+        for name in ("NOTICE.md", "DEPENDENCIES.md"):
+            (repo / name).write_text(f"{name} at the tag\n")
+        tagged = self._commit(repo)
+        for name in ("NOTICE.md", "DEPENDENCIES.md", bundle.bundle_input_paths()[0]):
+            (repo / name).write_text(f"{name} changed on main\n")
+        self._commit(repo)
+        return repo, tagged
+
+    def _commit(self, repo: Path) -> str:
+        for command in (["add", "."], ["commit", "-qm", "change"]):
+            subprocess.run(["git", *command], cwd=repo, check=True)
+        return self._git(repo, "rev-parse", "HEAD")
+
+    def _git(self, repo: Path, *args: str) -> str:
+        return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+
+    def _workflow_lines(self, step: str, first: str, last: str) -> str:
+        """The lines from `first` to the next line equal to `last` in the named step of sdk-release.yml."""
+        text = (SCRIPT_DIR.parent / ".github/workflows/sdk-release.yml").read_text(encoding="utf-8")
+        body = text.split(f"      - name: {step}\n", 1)[1].split("\n      - ", 1)[0]
+        lines = [line[10:] for line in body.splitlines()]
+        start = next(index for index, line in enumerate(lines) if line.startswith(first))
+        return "\n".join(lines[start:lines.index(last, start) + 1]) + "\n"
+
+    def _run(self, script: str, repo: Path, runner: Path, tagged: str) -> subprocess.CompletedProcess[str]:
+        runner.mkdir(exist_ok=True)
+        return subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", script], cwd=repo, capture_output=True, text=True,
+            env={**os.environ, "RUNNER_TEMP": str(runner), "SOURCE_COMMIT": tagged, "RELEASE_TAG": "v1.2.3",
+                 "GITHUB_SHA": self._git(repo, "rev-parse", "HEAD"), "input": str(runner), "lock_root": str(runner)})
+
+    def test_the_release_rebuilds_its_bundle_from_the_tagged_commit(self) -> None:
+        script = self._workflow_lines("Rebuild trusted controls and run the complete installed journey",
+                                      "bundle_source=", "fi")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            repo, tagged = self._release_repo(root)
+            for commit, accepted in ((tagged, True), ("HEAD", False)):
+                with self.subTest(source_run_built=commit):
+                    checkout, runner = root / f"built-{commit}", root / f"runner-{commit}"
+                    self._git(repo, "worktree", "add", "-q", "--detach", str(checkout), commit)
+                    runner.mkdir()
+                    subprocess.run([sys.executable, "-I", str(checkout / "scripts/build_sterile_acceptance_bundle.py"),
+                                    "--output", str(runner / "vellum-sterile-acceptance.tar.gz")],
+                                   check=True, capture_output=True,
+                                   env={k: v for k, v in os.environ.items() if k != "SOURCE_COMMIT"})
+                    done = self._run(script, repo, runner, tagged)
+                    self.assertEqual(done.returncode == 0, accepted, done.stderr)
+                    if not accepted:
+                        self.assertIn("was not built from the tagged commit", done.stdout)
+                    self.assertFalse((runner / "release-source-bundle").exists())
+
+    def test_the_renderer_documents_come_from_the_tagged_commit(self) -> None:
+        step = "Require renderer release eligibility at the release source"
+        script = self._workflow_lines(step, 'mkdir "$lock_root/documents"', "done")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            repo, tagged = self._release_repo(root)
+            done = self._run(script, repo, root / "runner", tagged)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            for name in ("NOTICE.md", "DEPENDENCIES.md"):
+                self.assertEqual((root / "runner/documents" / name).read_text(), f"{name} at the tag\n")
+                self.assertIn("changed on main", (repo / name).read_text())  # control
+        call = self._workflow_lines(step, "python3 -I tools/provenance/verify_renderer_dependency.py",
+                                    '  > "$RUNNER_TEMP/release-renderer-eligibility.json"')
+        self.assertIn('--documents "$lock_root/documents" \\\n', call)
+
+    def test_a_tag_whose_commit_is_not_on_main_is_refused(self) -> None:
+        for step in ("Bind the artifact run to an owner-signed tag before execution",
+                     "Bind the exact successful build run and signed tag"):
+            script = self._workflow_lines(step, "git merge-base --is-ancestor", "}")
+            with self.subTest(step=step), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                repo, tagged = self._release_repo(root)
+                self.assertEqual(self._run(script, repo, root / "runner", tagged).returncode, 0)
+                self.assertEqual(self._run(script, repo, root / "runner",
+                                           self._git(repo, "rev-parse", "HEAD")).returncode, 0)
+                side = self._git(repo, "commit-tree", "-p", tagged, "-m", "side", f"{tagged}^{{tree}}")
+                refused = self._run(script, repo, root / "runner", side)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn("which is not on main", refused.stdout)
+
+    def test_the_first_job_names_the_checks_that_changed_since_the_tag(self) -> None:
+        script = self._workflow_lines("List the release checks that changed on main since the tag",
+                                      "workflow=", "fi")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            repo, tagged = self._release_repo(root)
+            quiet = self._run(script, repo, root / "runner", tagged)
+            self.assertEqual((quiet.returncode, "::notice::" in quiet.stdout), (0, False), quiet.stderr)
+            (repo / "scripts/install_core.py").write_text("changed\n")
+            self._commit(repo)
+            named = self._run(script, repo, root / "runner", tagged)
+            self.assertEqual(named.returncode, 0, named.stderr)
+            self.assertIn("::notice::Release checks changed on main since the tag: scripts/install_core.py", named.stdout)
+
+    def test_the_first_job_names_the_bundle_files_a_release_takes_from_its_tag(self) -> None:
+        script = self._workflow_lines("List the release checks that changed on main since the tag",
+                                      "inputs=", "fi")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            repo, tagged = self._release_repo(root)  # main changed one bundle file since
+            named = self._run(script, repo, root / "runner", tagged)
+            self.assertEqual(named.returncode, 0, named.stderr)
+            (line,) = [line for line in named.stdout.splitlines() if line.startswith("::notice::")]
+            self.assertEqual(line.split("since: ")[1].split(), [bundle.bundle_input_paths()[0]])
+            (repo / "scripts/validate_installed_sdk.py").write_text("changed\n")
+            self._commit(repo)
+            self.assertIn("scripts/validate_installed_sdk.py",
+                          self._run(script, repo, root / "runner", tagged).stdout)
+            # Control: a tag at main's head has nothing to report.
+            head = self._run(script, repo, root / "runner", self._git(repo, "rev-parse", "HEAD"))
+            self.assertEqual((head.returncode, "::notice::" in head.stdout), (0, False), head.stderr)
 
     def test_compare_command_accepts_different_gzip_headers(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

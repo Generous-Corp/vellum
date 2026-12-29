@@ -13,6 +13,7 @@
 #include <vellum/view/hover_cursor.hpp>
 #include <vellum/view/plugin_key_routing.hpp>
 #include <vellum/view/pointer_dispatch.hpp>
+#include <vellum/view/view_lifecycle.hpp>
 #include <vellum/view/ui_components.hpp>
 #ifdef _WIN32
 #include "../platform/win/accessibility_win_internal.hpp"
@@ -38,7 +39,16 @@
 
 // On macOS, use CoreGraphics canvas for rendering into SDL surface
 #ifdef __APPLE__
+#include <TargetConditionals.h>
 #include <vellum/canvas/cg_canvas.hpp>
+#endif
+
+// Whether this platform defines init_accessibility(). Android and iOS do not,
+// so this host holds no provider there.
+#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
+#define VELLUM_SDL_HOST_HAS_ACCESSIBILITY_PROVIDER 0
+#else
+#define VELLUM_SDL_HOST_HAS_ACCESSIBILITY_PROVIDER 1
 #endif
 
 namespace vellum::view {
@@ -128,7 +138,7 @@ class SdlWindowHostImpl : public SdlWindowHost {
 
     ~SdlWindowHostImpl() {
         *alive_ = false;
-#ifndef _WIN32
+#if VELLUM_SDL_HOST_HAS_ACCESSIBILITY_PROVIDER && !defined(_WIN32)
         accessibility_.release();
 #endif
         root_.set_frame_clock(nullptr);
@@ -202,9 +212,10 @@ class SdlWindowHostImpl : public SdlWindowHost {
         SDL_StartTextInput(window_);
         register_dispatcher();
 
-#ifndef _WIN32
+#if VELLUM_SDL_HOST_HAS_ACCESSIBILITY_PROVIDER && !defined(_WIN32)
         // Linux exports the accessible tree over D-Bus for the event loop,
-        // which pumps the provider each iteration.
+        // which pumps the provider each iteration. Neither TalkBack on
+        // Android nor VoiceOver on iOS is wired up for this host.
         accessibility_ = AccessibilityRegistration(init_accessibility(root_, nullptr));
 #endif
 
@@ -369,10 +380,17 @@ class SdlWindowHostImpl : public SdlWindowHost {
                 }
             }
 #endif
+#if VELLUM_SDL_HOST_HAS_ACCESSIBILITY_PROVIDER
             accessibility_pump(accessibility_.get());
+#endif
 
-            if (idle_callback_)
-                idle_callback_();
+            // A callback may destroy this host, and the clock with it.
+            const EditorCallScope call;
+            const auto alive = alive_;
+            if (const auto idle = idle_callback_)
+                idle();
+            if (!*alive)
+                return;
 
             // One measured dt per loop iteration, from SDL's monotonic
             // performance counter — never the 16 ms the delay below ASKS for
@@ -385,8 +403,11 @@ class SdlWindowHostImpl : public SdlWindowHost {
                 static_cast<double>(SDL_GetPerformanceFrequency());
             const auto tick = begin_host_frame(&root_, frame_clock_, frame_pump_,
                                                now, needs_repaint_);
+            if (tick.closed)
+                return;
             if (tick.should_render) {
-                advance_host_frame(&root_, frame_clock_, tick.dt);
+                if (!advance_host_frame(&root_, frame_clock_, tick.dt))
+                    return;
                 render_frame();
                 needs_repaint_ = false;
             }
@@ -396,7 +417,7 @@ class SdlWindowHostImpl : public SdlWindowHost {
 
         if (!cancel_pointer(/*buttons_lost=*/true)) return;
         SDL_StopTextInput(window_);
-#ifndef _WIN32
+#if VELLUM_SDL_HOST_HAS_ACCESSIBILITY_PROVIDER && !defined(_WIN32)
         accessibility_.release();
 #endif
         shutdown_dispatcher();
@@ -462,7 +483,9 @@ private:
 
     // Windows binds the provider to the HWND lifetime. Linux pumps its
     // provider for the event loop and also releases it on early destruction.
+#if VELLUM_SDL_HOST_HAS_ACCESSIBILITY_PROVIDER
     AccessibilityRegistration accessibility_;
+#endif
 
     // Files accumulated across an in-flight native drag-drop sequence
     // (SDL_EVENT_DROP_BEGIN … DROP_FILE* … DROP_COMPLETE) and the last reported

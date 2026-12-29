@@ -296,10 +296,11 @@ Vellum dependencies. Versions and licenses were cross-checked against Pulp's
 |---|---|---|---|---|
 | Abseil | `af5aede14a0b4013be6890148d34e0fd7b1fac69` | Apache-2.0 | not mirrored; no landed unit consumes it yet (planned renderer and V8 units) | MIT-compatible; transitive notice |
 | Brotli | `v1.2.1` (`db24a98a`) | MIT | `canvas` unit external input (`framework/core/canvas/`, WOFF2 decoder); bytes not mirrored | MIT-compatible |
-| CHOC | `pulp-webview-dnd-poc2` (`b586f33d`) | ISC | `foundation`, `state-core`, `view-core`, `design-import` and `view-script` unit external input, patched (JSON exponent, V8 compatibility); bytes not mirrored | MIT-compatible; retain fork attribution |
+| CHOC | `pulp-webview-dnd-poc2` (`b586f33d`) | ISC | `foundation`, `state-core`, `view-core`, `design-import` and `view-script` unit external input, patched (JSON exponent, JSON input length and nesting bounds, V8 compatibility); bytes not mirrored | MIT-compatible; retain fork attribution |
 | cpp-httplib | vendored snapshot | MIT | `framework/external/cpp-httplib/` (`foundation` unit) | MIT-compatible |
 | Dawn and Tint | `34b40be8613254ef6e726db2c1f856707f9fbfb5` | BSD-3-Clause | `canvas` unit external input: headers inside the Skia build tree; bytes not mirrored | MIT-compatible; renderer notice exists |
 | Expat | `6154446fccefbf3ca644894f598969113b0c7bcd` | MIT | not mirrored; no landed unit consumes it yet (planned renderer units) | MIT-compatible; renderer notice exists |
+| Emscripten | `7.0.0` (`777e6e5d`) | MIT OR NCSA (University of Illinois) | not mirrored; runtime in `web/vellum_web_core.js` and `.wasm` | MIT-compatible; text in `NOTICE.md` |
 | HarfBuzz | `9cb1fee51069b206effb4736e443b038d230789d` | Old MIT | `canvas` unit external input through the Skia build (text shaping); bytes not mirrored | MIT-compatible; notice exists |
 | Highway | `1.4.0` (`2607d3b5`) | Apache-2.0 | `foundation` unit external input (`framework/core/simd/`); bytes not mirrored | MIT-compatible |
 | ICU | `d578f2e8b7bd5938e21cfb6bf15c079e0aa5b738` | Unicode-3.0 plus bundled notices | `canvas` unit external input through the Skia build (text shaping); bytes not mirrored | Permissive; notice exists |
@@ -309,6 +310,7 @@ Vellum dependencies. Versions and licenses were cross-checked against Pulp's
 | Jost | `3.710` | SIL OFL 1.1 | `framework/external/fonts/` (`canvas` unit) | Allowed font license |
 | Mbed TLS | `v3.6.2` | Apache-2.0 | `foundation` unit external input (`framework/core/runtime/`); bytes not mirrored | MIT-compatible |
 | miniz | `3.0.2` | MIT | `framework/external/miniz/` (`foundation` unit) | MIT-compatible |
+| musl | `1.2.6`, from Emscripten `7.0.0` | MIT | not mirrored; C library in `web/vellum_web_core.wasm` | MIT-compatible; text in `NOTICE.md` |
 | pugixml | `1.15` | MIT | `framework/external/pugixml/` (`foundation` unit) | MIT-compatible |
 | TweetNaCl | `20140427` | Public domain | `framework/external/tweetnacl/` (`foundation` unit) | Public-domain code |
 | WOFF2 | `fb9c3379f260` | MIT | `canvas` unit external input (`framework/core/canvas/`); bytes not mirrored | MIT-compatible |

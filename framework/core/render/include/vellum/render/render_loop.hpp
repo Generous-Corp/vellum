@@ -57,7 +57,17 @@ enum class RenderLoopBackend {
 };
 
 /// Human-readable name for a backend (for logs / diagnostics).
-const char* render_loop_backend_name(RenderLoopBackend backend);
+inline const char* render_loop_backend_name(RenderLoopBackend backend) {
+    switch (backend) {
+        case RenderLoopBackend::cv_display_link: return "CVDisplayLink";
+        case RenderLoopBackend::ca_display_link: return "CADisplayLink";
+        case RenderLoopBackend::choreographer:   return "AChoreographer";
+        case RenderLoopBackend::dwm_flush:       return "DwmFlush";
+        case RenderLoopBackend::raf:             return "requestAnimationFrame";
+        case RenderLoopBackend::timer:           return "timer";
+    }
+    return "unknown";
+}
 
 /// True if the backend is locked to a real hardware/compositor vblank
 /// signal (as opposed to the conscious timer fallback).

@@ -963,6 +963,13 @@ public:
     /// not painted on the scalar path and is ignored here for the same reason.
     Rect map_rect_through_own_transform(const Rect& local) const;
 
+    /// Where this view is painted, in the root's coordinates: its box carried
+    /// through every render transform and scroll offset up to the root. A
+    /// rotated view reports the axis-aligned bounds of its corners. Clipping is
+    /// not applied, so a row scrolled out of sight lies outside its scroller.
+    /// Accessibility providers report this rect to screen readers.
+    Rect painted_bounds_in_root() const;
+
     static std::uint64_t layout_pass_count() noexcept {
         return layout_pass_count_.load(std::memory_order_relaxed);
     }
@@ -1795,6 +1802,9 @@ public:
     /// before focus is moved off it. Without this, the host's raw View* pointer
     /// dangles and the next keypress segfaults inside dynamic_cast<TextEditor*>.
     static View* focused_input_;
+    /// The same slot, read through the library: a consumer of a Windows DLL
+    /// cannot name the static itself without a dllimport declaration.
+    static View* global_input_focus();
     /// Claim focus / overlay for this view's tree. Writes the root-owned slot
     /// AND the process-global shim mirror. Defined out-of-line (needs tree_root).
     void claim_input_focus();
@@ -3281,6 +3291,9 @@ private:
     /// Scroll offset in px, meaningful only while `overflow_ == scroll` and
     /// clamped into `[0, max_scroll_offset_*]` by set_scroll_offset.
     float scroll_offset_x_ = 0.0f, scroll_offset_y_ = 0.0f;
+
+    /// map_rect_through_own_transform() without its anti-aliasing margin.
+    Rect exact_rect_through_own_transform(const Rect& local) const;
     /// Import-only circle-marker clip tolerance (see set_clip_marker_tolerance).
     /// Default OFF: native trees clip strictly and skip the per-frame scan.
     bool clip_marker_tolerance_ = false;

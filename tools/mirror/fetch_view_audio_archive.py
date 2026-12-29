@@ -24,7 +24,19 @@ same for all of them:
     Sigstore bundle) are each pinned by sha256, and the output directory holds
     exactly those six; SHA256SUMS lists the first four and holds;
   * the floor and the gate output match the manifest, the floor is not empty,
-    and the manifest records an identical separate-build-dir rebuild;
+    and the manifest records an identical rebuild of the pinned archive's own
+    digest. Everywhere but Windows the second build runs in a separate build
+    directory. Windows is the one exception (same-path rebuild, a weaker proof:
+    it shows nothing about another directory), and its descriptor must say so
+    in "rebuild". Measured on both architectures at Pulp
+    45305599a2b5ec02f2199255007e83c9423289ca, not at the pinned commit: two
+    directories differ in each object's S_OBJNAME record in .debug$S, which
+    holds the object's absolute path, in the checksums and offsets that follow
+    from it, and in each object header's TimeDateStamp (probably a -Brepro
+    content hash, not proven); code, data, relocations and symbols are
+    identical.
+    https://github.com/Generous-Corp/vellum/issues/1573 tracks removing the
+    exception;
   * the manifest must name the same platform, commit, archive digest, size and
     run (only a darwin-arm64 manifest may name no platform; Pulp's first
     releases predate the field),
@@ -95,6 +107,11 @@ TAG_PREFIXES = {
     "windows-arm64": "artifact/pulp-view-audio-windows-arm64",
     "windows-x64": "artifact/pulp-view-audio-windows-x64",
 }
+# The rebuild that proves a platform's archive repeats byte for byte (on
+# Windows, only at the same path).
+SEPARATE_DIR, SAME_PATH = "separate-build-dir", "same-path-rebuild"
+REBUILD_KINDS = {platform: SAME_PATH if platform.startswith("windows-") else SEPARATE_DIR
+                 for platform in TAG_PREFIXES}
 SHA40 = re.compile(r"^([0-9a-f]{64}|[0-9a-f]{40})$")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 EXPORT_RECEIPT_PATH = re.compile(r"provenance/mirror/receipts/[A-Za-z0-9._-]+\.json")
@@ -212,6 +229,9 @@ def check_descriptor(root: Path, repository: str,
         problems.append(f"descriptor source_sha {source_sha} != {noun} pulp_sha {source.get('pulp_sha')}")
     if descriptor.get("release_tag") != f"{TAG_PREFIXES[platform]}/{source_sha}":
         problems.append(f"release_tag {descriptor.get('release_tag')!r} is not this commit's {platform} archive release")
+    if descriptor.get("rebuild", SEPARATE_DIR) != REBUILD_KINDS[platform]:
+        problems.append(f"{path} declares a {descriptor.get('rebuild', SEPARATE_DIR)!r} proof; "
+                        f"{platform} requires {REBUILD_KINDS[platform]!r}")
     if problems:
         raise Mismatch("; ".join(problems))
     unpinned = []
@@ -278,7 +298,7 @@ def check_checksums(paths: dict[str, Path]) -> None:
             raise Mismatch(f"SHA256SUMS does not hold for {paths[key].name}")
 
 
-def check_floor(manifest: dict[str, Any], paths: dict[str, Path]) -> None:
+def check_floor(manifest: dict[str, Any], paths: dict[str, Path], platform: str) -> None:
     """The floor and the gate output are the ones the manifest records."""
     floor = manifest.get("symbol_floor") or {}
     if floor.get("sha256") != sha256_file(paths["symbol_floor"]):
@@ -290,8 +310,11 @@ def check_floor(manifest: dict[str, Any], paths: dict[str, Path]) -> None:
     if gate.get("sha256") != sha256_file(paths["symbol_floor_gate"]):
         raise Mismatch("symbol floor gate output sha256 differs from the manifest")
     rebuild = manifest.get("rebuild") or {}
-    if rebuild.get("kind") != "separate-build-dir" or rebuild.get("identical") is not True:
-        raise Mismatch(f"manifest records no identical separate-build-dir rebuild: {rebuild or None}")
+    kind = REBUILD_KINDS[platform]
+    if rebuild.get("kind") != kind or rebuild.get("identical") is not True:
+        raise Mismatch(f"manifest records no identical {kind.removesuffix('-rebuild')} rebuild: {rebuild or None}")
+    if rebuild.get("sha256") != (manifest.get("archive") or {}).get("sha256"):
+        raise Mismatch(f"the rebuild's digest {rebuild.get('sha256')!r} is not the archive's")
 
 
 def check_manifest(manifest: Any, descriptor: dict[str, Any], repository: str) -> None:
@@ -389,7 +412,7 @@ def fetch(root: Path, repository: str, output_dir: Path, gh: str,
     check_checksums(paths)
     manifest = load_json(paths["manifest"])
     check_manifest(manifest, descriptor, repository)
-    check_floor(manifest, paths)
+    check_floor(manifest, paths, platform)
     for asset in ATTESTED:
         attest(gh, paths[asset], paths["attestation_bundle"], descriptor, repository)
     return fetch_receipt(descriptor, descriptor_sha256, output_dir)

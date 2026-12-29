@@ -28,7 +28,10 @@ is the one the next release of that version would carry. The release identity
             release-path file (RELEASE_PATHS), so the dry run tags a commit
             that contains the change; and never while a release tag's GPU
             proof or provenance run, or any SDK finalizer run, is waiting,
-            queued or in progress. A push whose commit release-tag.yml would
+            queued or in progress. A scheduled or manual one also stays away
+            while a push run of release-tag.yml is unfinished: that run may be
+            waiting for its own dry run, which the later one would replace as
+            the newest. A push whose commit release-tag.yml would
             tag starts one, because require_green holds that tag for it, unless
             a dry run of equivalent source is already green.
 
@@ -36,8 +39,8 @@ is the one the next release of that version would carry. The release identity
             lines and the job's URL. release-watchdog.yml puts it in its issue.
 
 pretag_checks.py calls require_green before release-tag.yml may sign a release
-tag: a dry run of equivalent source must have passed every job in REQUIRED_JOBS
-and, in the SDK finalizer run it started, every job in FINALIZER_JOBS.
+tag: a dry run of equivalent source must have passed every job required_jobs names,
+in the tag's own runs and in the SDK finalizer run it started.
 """
 
 from __future__ import annotations
@@ -72,9 +75,24 @@ RELEASE_PATHS = (
     ".github/workflows/gpu-macos.yml",
     ".github/workflows/provenance.yml",
     ".github/workflows/release-tag.yml",
+    ".github/workflows/sdk-desktop-release.yml",
     ".github/workflows/sdk-release.yml",
     "scripts/check_release_policy.py",
     "scripts/collect_release_tag_rulesets.py",
+    "scripts/desktop_sdk_producer.py",
+    "scripts/install_linux_sdk_deps.sh",
+    "scripts/linux_x64_gcc13.sha256",
+    "scripts/select_gcc13.sh",
+    # What the Linux SDK's C++ library is built and checked with.
+    "cmake/VellumLinuxCxxRuntime.cmake",
+    "cmake/VellumLinuxCxxRuntimeCompiler.cmake",
+    "cmake/VellumLinuxCxxRuntimePackage.cmake",
+    "cmake/linux-cxx-runtime/ios_init.cpp",
+    "cmake/linux-cxx-runtime/string_replace.cpp",
+    "cmake/linux-cxx-runtime/to_chars_float128.cpp",
+    "scripts/check_linux_x64_sdk.sh",
+    "scripts/linux_x64_sdk_check.Dockerfile",
+    "tools/mirror/check_elf_cxx_floor.py",
     "scripts/pretag_checks.py",
     "scripts/release_dry_run.py",
     "scripts/release_request.py",
@@ -94,13 +112,21 @@ RELEASE_PATHS = (
     "scripts/assemble_universal_sdk.py",
     "scripts/build-sdk-artifact.sh",
     "scripts/build_sdk_artifact.py",
+    "scripts/build_release_companions.py",
+    "scripts/build_gpu_runtime_artifact.py",
+    "scripts/build_rmlui_sdk_artifact.py",
+    "scripts/verify_gpu_runtime_artifact.py",
+    "scripts/verify_gpu_runtime_release.py",
+    "scripts/verify_rmlui_sdk_artifact.py",
     "scripts/build_sterile_acceptance_bundle.py",
     "scripts/compare_sdk_archives.py",
     "scripts/extract_workflow_step.py",
+    "scripts/renderer_platform_evidence.py",
     "scripts/scan_sdk_builder_paths.py",
     "scripts/sdk_native_binaries.py",
     "scripts/sdk_target_profile.py",
     "scripts/verify_sdk_artifact.py",
+    "scripts/verify_sdk_renderer_platform.sh",
     "tools/mirror/fetch_view_audio_archive.py",
 )
 # The jobs a dry-run tag's own runs must pass before the release tag is made: a
@@ -109,6 +135,7 @@ RELEASE_PATHS = (
 # here and in FINALIZER_JOBS, are never optional. sdk-release.yml's legacy-only
 # mode skips them, for tags made before the Intel job existed;
 # refuse_legacy_source keeps such a commit from getting a new tag.
+# required_jobs adds the Linux and Windows legs the commit enables.
 GPU_PATH = ".github/workflows/gpu-macos.yml"
 REQUIRED_JOBS = {
     GPU_PATH: (
@@ -129,6 +156,8 @@ SOURCE_STEP = "Check out the release matrix controls for source run {} attempt {
 # The step that names the signed tag object its run checked. It outlives the
 # dry run's tag, which clean-dry-run deletes.
 TAG_STEP = re.compile(r"Signed tag object ([0-9a-f]{64}|[0-9a-f]{40})")
+# The step of a validation job that names the producer run and attempt whose SDK it checked.
+PRODUCER_STEP = "SDK of producer run {} attempt {}"
 SIGN_JOB = "sign-dry-run-tag"
 # sdk-release.yml's legacy_boundary: the last commit before the Intel job.
 LEGACY_BOUNDARY = "ba6155af35c659356d557b55a5def33d598f64b6"
@@ -146,6 +175,8 @@ ACTIVE = ("queued", "in_progress", "waiting", "pending", "requested")
 # mean a real release may be in flight; a dry run then waits for next time.
 RELEASE_PIPELINE = ("Locked macOS GPU proof", "Provenance and forbidden dependencies")
 FINALIZER = "Finalize immutable SDK release"
+TAG_WORKFLOW = "Sign the release tag"
+TAG_WORKFLOW_PATH = ".github/workflows/release-tag.yml"
 ZERO = "0" * 40
 # The files the observatory health report is built from.
 OBSERVATORY_INPUTS = (
@@ -243,6 +274,27 @@ def busy(runs: object) -> list[str]:
     return found
 
 
+def tag_runs(runs: list) -> list[str]:
+    """Unfinished push runs of release-tag.yml, from the pages `busy` has checked.
+
+    The path names the workflow, because another one can have the same name. A row
+    without a usable path is judged by its name, and one without either counts. So does
+    a row whose event is not known to be another one, and a malformed page or row.
+    """
+    found = []
+    pages = [page.get("workflow_runs") if isinstance(page, dict) else None for page in runs]
+    for row in (row for page in pages for row in (page if isinstance(page, list) else [None])):
+        if not isinstance(row, dict):
+            found.append("a part of the runs listing that cannot be read")
+            continue
+        path, name = (value.strip() if isinstance(value, str) else "" for value in (row.get("path"), row.get("name")))
+        path = path.split("@")[0].strip()
+        ours = path == TAG_WORKFLOW_PATH if path else name in (TAG_WORKFLOW, "")
+        if ours and row.get("event") not in ("schedule", "workflow_dispatch") and row.get("status") != "completed":
+            found.append(f"{TAG_WORKFLOW} (run {row.get('id')})")
+    return found
+
+
 def waiting_release(root: Path, commit: str) -> str | None:
     """The tag release-tag.yml's select step would give `commit`, or None."""
     version = val.project_version(rr.git(root, "show", f"{commit}:{rr.CMAKELISTS}"))
@@ -266,6 +318,8 @@ def gate(root: Path, event: str, before: str, after: str, runs: object,
     if in_flight:
         return False, "a release run may be in flight: " + "; ".join(in_flight)
     if event in ("schedule", "workflow_dispatch"):
+        if waiting := tag_runs(runs):
+            return False, "a push run may be waiting for its own dry run: " + "; ".join(waiting)
         return True, f"{event} runs a dry run"
     if event != "push":
         return False, f"{event} never runs a dry run"
@@ -330,18 +384,31 @@ def gh_rows(path: str, key: str, timeout: float = READ_SECONDS) -> list[dict]:
     return [row for page in json.loads(done.stdout) for row in page[key]]
 
 
-def newest_dry_run(commits: list[str], version: str, read: Callable[[str, str], list[dict]]) -> tuple[str, list[dict]]:
-    """The newest dry-run tag of `version` on any of `commits`, and its workflow runs."""
+def one_row_per_run(rows: list[dict]) -> list[dict]:
+    """`rows` without repeats; ValueError when two rows of one run differ, since either could be the wrong one."""
+    found: dict[int, dict] = {}
+    for row in rows:
+        if found.setdefault(row["id"], row) != row:
+            raise ValueError(f"two rows of workflow run {row['id']} contradict each other")
+    return list(found.values())
+
+
+def newest_dry_run(commits: list[str], version: str, required: dict[str, tuple[str, ...]],
+                   read: Callable[[str, str], list[dict]]) -> tuple[str, list[dict], list[dict]]:
+    """The newest dry-run tag of `version`, its selected runs and the complete push listing."""
     found: dict[tuple[int, int], tuple[str, list[dict]]] = {}
-    for commit in commits:
-        for run in read(f"runs?head_sha={commit}&event=push&per_page=100", "workflow_runs"):
+    listed = {commit: read(f"runs?head_sha={commit}&event=push&per_page=100", "workflow_runs") for commit in commits}
+    all_runs = one_row_per_run([run for rows in listed.values() for run in rows])
+    for commit, rows in listed.items():
+        for run in one_row_per_run(rows):
             tag = str(run["head_branch"])
             match = DRY_RUN_TAG.fullmatch(tag)
             if (match and match["version"] == version and run["head_sha"] == commit
-                    and run["path"] in REQUIRED_JOBS):
+                    and run["path"] in required):
                 number, attempt = tag.rsplit("/", 1)[1].split("-")
                 found.setdefault((int(number), int(attempt)), (tag, []))[1].append(run)
-    return found[max(found)] if found else ("", [])
+    tag, runs = found[max(found)] if found else ("", [])
+    return tag, runs, all_runs
 
 
 def attempt_jobs(run: dict, read: Callable[[str, str], list[dict]]) -> list[dict]:
@@ -360,12 +427,13 @@ def tag_objects(rows: list[dict]) -> list[str]:
             if step.get("conclusion") == "success" and (match := TAG_STEP.fullmatch(step["name"]))]
 
 
-def finalizer_run(gpu: dict, read: Callable[[str, str], list[dict]]) -> tuple[dict, list[dict]] | None:
-    """The newest SDK finalizer run that this attempt of GPU run `gpu` started, and its jobs."""
+def finalizer_run(gpu: dict, runs: list[dict], read: Callable[[str, str], list[dict]]) -> tuple[dict, list[dict]] | None:
+    """The newest SDK finalizer run that this attempt of GPU run `gpu`, one of the dry run's `runs`, started, and its jobs."""
     name = SOURCE_STEP.format(gpu["id"], gpu["run_attempt"])
     rows = read(f"workflows/{Path(FINALIZER_PATH).name}/runs?event=workflow_run"
                 f"&created=%3E%3D{gpu['created_at']}&per_page=100", "workflow_runs")
-    for run in sorted(rows, key=lambda row: row["id"], reverse=True):
+    one_row_per_run([*runs, *rows])
+    for run in sorted(one_row_per_run(rows), key=lambda row: row["id"], reverse=True):
         if run["conclusion"] != "skipped":
             jobs = attempt_jobs(run, read)
             if any(step["name"] == name for job in jobs if job["name"] == SOURCE_JOB
@@ -390,37 +458,85 @@ def unfinished(run: dict, rows: list[dict], required: tuple[str, ...]) -> tuple[
     return waiting, failed
 
 
-def judge(tag: str, runs: list[dict], legs: tuple[str, ...],
-          read: Callable[[str, str], list[dict]]) -> tuple[str, str]:
+def stale_validations(root: Path, desktop: dict | None, finalizer: dict, rows: list[dict], required: tuple[str, ...],
+                      read: Callable[[str, str], list[dict]]) -> list[str]:
+    """The desktop validation jobs that did not check the SDK `desktop` holds now.
+
+    A partial rerun leaves some legs with the SDK of an earlier attempt, so each leg is held to the attempt that
+    built it, which newest_job finds as it does for the finalizer.
+    """
+    if desktop is None:
+        return []
+    import sdk_release_matrix as sdk  # noqa: PLC0415
+
+    platforms = {name: platform for platform in sdk.DESKTOP_RELEASE_LEGS
+                 if (name := f"{VALIDATE_JOB}{platform})") in required}
+    attempts = [[{"jobs": attempt_jobs({**desktop, "run_attempt": number}, read)}]
+                for number in range(1, desktop["run_attempt"] + 1)]
+    found = []
+    for row in rows:
+        if row["name"] not in platforms:
+            continue
+        built = sdk.newest_job(attempts, platforms[row["name"]], desktop["id"], desktop["head_sha"],
+                               root)["run_attempt"]
+        markers = []
+        for step in row.get("steps") or []:
+            name = step.get("name")
+            if not isinstance(name, str) or not name.startswith("SDK of producer run "):
+                continue
+            match = re.fullmatch(r"SDK of producer run ([1-9][0-9]*) attempt ([1-9][0-9]*)", name)
+            if match is None:
+                markers.append(None)
+            else:
+                markers.append((int(match[1]), int(match[2]), step.get("conclusion")))
+        if markers != [(desktop["id"], built, "success")]:
+            found.append(f"{row['name']} did not check the SDK of desktop producer run {desktop['id']} attempt "
+                         f"{built}: {finalizer['html_url']}. To start a new dry run, re-run all jobs "
+                         "of the Sign the release tag run")
+    return found
+
+
+def judge(root: Path, tag: str, runs: list[dict], required: dict[str, tuple[str, ...]],
+          read: Callable[[str, str], list[dict]], push_listing: list[dict] | None = None) -> tuple[str, str]:
     """`passed`, `failed` or `pending` for one dry run, and the jobs that decided it.
 
-    `legs` are the validation jobs the finalizer selects for the tagged commit.
-    Runs that do not all name one commit and one signed tag object are pending:
-    never green, and still asked for until the deadline.
+    `required` is required_jobs of the tagged commit. Runs that do not all name
+    one commit and one signed tag object are pending: never green, and still
+    asked for until the deadline. The desktop producer checks no tag, so it is
+    held to the tag's name and commit, as the finalizer holds it.
     """
-    waiting, failed, objects = [], [], []
-    for path, required in REQUIRED_JOBS.items():
+    waiting, failed, objects, finalizer = [], [], [], None
+    for path, names in required.items():
+        if path == FINALIZER_PATH:
+            continue  # Judged with the GPU run that starts it.
         run = max((row for row in runs if row["path"] == path), key=lambda row: row["id"], default=None)
         if run is None:
             waiting.append(path)
             continue
         jobs = attempt_jobs(run, read)
-        objects.append(tag_objects(jobs))
-        found = unfinished(run, jobs, required)
+        if path in REQUIRED_JOBS:
+            objects.append(tag_objects(jobs))
+        found = unfinished(run, jobs, names)
         if not any(found) and run["status"] != "completed":
             found = [f"{path} (run {run['id']})"], []
         elif not any(found) and run["conclusion"] != "success":
             found = [], [f"the {path} run concluded {run['conclusion']}: {run['html_url']}"]
         elif not any(found) and path == GPU_PATH:
             # Its finalizer starts when the whole GPU run succeeds, and only then.
-            finalizer = finalizer_run(run, read)
+            finalizer = finalizer_run(run, runs if push_listing is None else push_listing, read)
             if finalizer:
                 objects.append(tag_objects(finalizer[1]))
-                found = unfinished(*finalizer, tuple(dict.fromkeys((*FINALIZER_JOBS, *legs))))
+                found = unfinished(*finalizer, required[FINALIZER_PATH])
             else:
                 found = [f"the SDK finalizer (no run of it names GPU run {run['id']} attempt {run['run_attempt']})"], []
         waiting += found[0]
         failed += found[1]
+    if finalizer and not waiting and not failed:
+        # Every leg succeeded, so each has an attempt that built its SDK.
+        import sdk_release_matrix as sdk  # noqa: PLC0415
+        desktop = max((row for row in runs if row["path"] == sdk.DESKTOP_WORKFLOW
+                       and sdk.DESKTOP_WORKFLOW in required), key=lambda row: row["id"], default=None)
+        failed += stale_validations(root, desktop, *finalizer, required[FINALIZER_PATH], read)
     if failed:
         return "failed", f"{tag}: " + "; ".join(failed)
     if waiting:
@@ -462,12 +578,34 @@ def refuse_legacy_source(root: Path, commit: str, timeout: float = READ_SECONDS)
     return legs
 
 
+def required_jobs(root: Path, commit: str, timeout: float = READ_SECONDS) -> dict[str, tuple[str, ...]]:
+    """The jobs a dry run of `commit` must pass, by workflow; refuses a legacy or unreadable source.
+
+    REQUIRED_JOBS and FINALIZER_JOBS, the job that installs each leg the
+    finalizer selects, and the job that builds each desktop leg.
+
+    The legs come from the table in that commit, which the release itself
+    reads, so enabling a leg makes it required without a second edit here.
+    """
+    import sdk_release_matrix as sdk  # noqa: PLC0415
+
+    selected = refuse_legacy_source(root, commit, timeout)
+    try:
+        platforms = [platform for platform, _ in sdk.desktop_legs(commit, root)]
+    except (subprocess.CalledProcessError, ValueError) as error:
+        raise DryRunError(f"the desktop release legs of {commit} cannot be read: {error}") from error
+    desktop = {sdk.DESKTOP_WORKFLOW: tuple(sdk.desktop_job(platform) for platform in platforms)} if platforms else {}
+    checks = (*FINALIZER_JOBS, *selected, *(f"{VALIDATE_JOB}{platform})" for platform in platforms))
+    return {**REQUIRED_JOBS, **desktop, FINALIZER_PATH: tuple(dict.fromkeys(checks))}
+
+
 def already_green(root: Path, commit: str, version: str,
                   read: Callable[[str, str], list[dict]] = gh_rows) -> str | None:
     """The dry run that already lets `version` be tagged on `commit`, or None when there is none or it is unknown."""
     try:
-        tag, runs = newest_dry_run(equivalent_commits(root, commit), version, read)
-        if runs and judge(tag, runs, refuse_legacy_source(root, runs[0]["head_sha"]), read)[0] == "passed":
+        required = required_jobs(root, commit)
+        tag, runs, push_listing = newest_dry_run(equivalent_commits(root, commit), version, required, read)
+        if runs and judge(root, tag, runs, required_jobs(root, runs[0]["head_sha"]), read, push_listing)[0] == "passed":
             return tag
     except (DryRunError, OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError) as error:
         print(f"the newest dry run could not be read ({type(error).__name__}), so another starts", file=sys.stderr)
@@ -500,15 +638,16 @@ def require_green(root: Path, commit: str, version: str, run_id: int, attempt: i
     def rows(path: str, key: str) -> list[dict]:
         return read(path, key, min(READ_SECONDS, remaining()))
 
-    legs = {commit: refuse_legacy_source(root, commit, min(READ_SECONDS, remaining()))}
+    required = {commit: required_jobs(root, commit, min(READ_SECONDS, remaining()))}
     commits = equivalent_commits(root, commit)
     for source in commits[1:]:
-        legs[source] = refuse_legacy_source(root, source, min(READ_SECONDS, remaining()))
+        required[source] = required_jobs(root, source, min(READ_SECONDS, remaining()))
     own = {"id": run_id, "run_attempt": attempt, "head_sha": commit}
     while True:
         try:
-            tag, runs = newest_dry_run(commits, version, rows)
-            state, reason = judge(tag, runs, legs[runs[0]["head_sha"]], rows) if runs else ("missing", "no dry run of equivalent source exists")
+            tag, runs, push_listing = newest_dry_run(commits, version, required[commit], rows)
+            state, reason = (judge(root, tag, runs, required[runs[0]["head_sha"]], rows, push_listing) if runs
+                             else ("missing", "no dry run of equivalent source exists"))
             if state == "passed":
                 remaining()  # the last read can end after the deadline
                 return tag
@@ -528,9 +667,23 @@ def require_green(root: Path, commit: str, version: str, run_id: int, attempt: i
         sleep(min(POLL_SECONDS, remaining()))
 
 
-def error_lines(log: str) -> list[str]:
-    """Up to three lines from the failed step's first error in a job log, else its last line."""
-    lines = [line.partition(" ")[2] for line in log.splitlines()]
+def step_log(log: str, step: dict) -> list[str] | None:
+    """Isolate one shell step, or return None when the job log cannot identify it."""
+    first, last = str(step.get("started_at") or "")[:19], str(step.get("completed_at") or "")[:19]
+    if not first or not last:
+        return None
+    rows = (line.partition(" ")[::2] for line in log.splitlines())
+    lines = [line for at, line in rows if first <= at[:19] <= last]
+    groups = [index for index, line in enumerate(lines) if line.startswith("##[group]Run ")]
+    exits = [index for index, line in enumerate(lines) if line.startswith("##[error]Process completed")]
+    # Steps can share a whole-second timestamp, including the failing step and its cleanup.
+    if len(groups) != 1 or len(exits) != 1 or groups[0] >= exits[0]:
+        return None
+    return lines[groups[0]:exits[0] + 1]
+
+
+def error_lines(lines: list[str]) -> list[str]:
+    """Up to three lines from the first error in a step's log lines, else its last line."""
     end = next((number for number, line in enumerate(lines) if line.startswith("##[error]")), len(lines))
     start = max((number for number in range(end) if lines[number].startswith("##[endgroup]")), default=-1) + 1
     step = [line for line in lines[start:end + 1]
@@ -547,12 +700,14 @@ def failures(run_id: str, nightly: bool, read: Callable[[str, str], list[dict]],
     for job in read(f"runs/{run_id}/jobs?per_page=100", "jobs"):
         if job["conclusion"] in ("success", "skipped", None):
             continue
-        step = next((row["name"] for row in job.get("steps") or []
-                     if row.get("conclusion") not in ("success", "skipped", None)), "no step")
+        failed = next((row for row in job.get("steps") or []
+                       if row.get("conclusion") not in ("success", "skipped", None)), {})
+        step = failed.get("name", "no step")
         if nightly and not job["name"].startswith("sdk-") and step != REPRODUCIBLE_STEP:
             continue
         try:
-            lines = error_lines(log(job["id"]))
+            excerpt = step_log(log(job["id"]), failed)
+            lines = error_lines(excerpt) if excerpt is not None else ["The job log excerpt is ambiguous."]
         except subprocess.SubprocessError as error:
             lines = [f"the job's log could not be read ({type(error).__name__})"]
         found.append(f"- **{job['name']}** concluded `{job['conclusion']}` at step \"{step}\": {job['html_url']}\n\n"

@@ -26,6 +26,8 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import sdk_native_binaries  # noqa: E402
+
 import build_sdk_artifact as builder  # noqa: E402
 import sdk_installed_consumer as consumer  # noqa: E402
 import sdk_target_profile as builder_profile  # noqa: E402
@@ -41,6 +43,18 @@ def touch(root: Path, relative: str) -> Path:
 
 
 class AndroidToolchainTests(unittest.TestCase):
+    def test_debug_paths_name_neither_the_ndk_nor_the_temporary_directory(self):
+        with tempfile.TemporaryDirectory() as text:
+            root = Path(text).resolve()
+            (root / "real").mkdir()
+            (root / "link").symlink_to("real")
+            flags = builder.deterministic_build_flags(
+                "android-x86_64", root / "link", "/vellum-sdk-artifact", root / "ndk")["CMAKE_CXX_FLAGS"].split()
+        for source, mapped in ((root / "link", "/vellum-sdk-artifact"),
+                               (root / "real", "/vellum-sdk-artifact"), (root / "ndk", "/android-ndk")):
+            for kind in ("file", "macro", "debug"):
+                self.assertIn(f"-f{kind}-prefix-map={source}={mapped}", flags)
+
     def test_build_uses_the_selected_ndk_and_abi(self):
         class Configured(Exception):
             pass
@@ -270,7 +284,298 @@ class StagedNode(unittest.TestCase):
                 builder.verify_staged_node(relocated, "26.12.0")
 
 
+class LinuxCxxFloor(unittest.TestCase):
+    def payload(self, root):
+        touch(root, "sdk/lib/libvellum-linux-cxx-runtime.a")
+        for name, kind in (("sdk/lib/libvellum-a.so", 3), ("sdk/bin/vellum", 2), ("sdk/lib/part.o", 1)):
+            path = touch(root, name)
+            path.write_bytes(b"\x7fELF" + b"\0" * 12 + bytes((kind, 0)))
+        return root
+
+    def test_every_shipped_image_is_checked(self):
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.object(builder, "run") as run:
+            builder.check_linux_cxx_floor(self.payload(Path(temporary)), "linux-x64")
+            checked = [Path(name).name for name in run.call_args.args[0][3:]]
+            self.assertEqual(checked, ["vellum", "libvellum-a.so"])
+
+    def test_a_refused_image_ends_the_build(self):
+        symbols = "DYNAMIC SYMBOL TABLE:\n0000 DF *UND* 0000 (GLIBCXX_3.4.32) _Zneeded\n"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = self.payload(Path(temporary) / "payload")
+            tool = Path(temporary) / "bin" / "objdump"
+            tool.parent.mkdir()
+            tool.write_text(f"#!/bin/sh\nprintf '%s' '{symbols}'\n", encoding="utf-8")
+            tool.chmod(0o755)
+            with mock.patch.dict(builder.os.environ, {"PATH": f"{tool.parent}:{builder.os.environ['PATH']}"}):
+                with self.assertRaisesRegex(builder.ArtifactError, "_Zneeded needs GLIBCXX_3.4.32"):
+                    builder.check_linux_cxx_floor(root, "linux-x64")
+
+    def test_the_floor_holds_glibc_and_both_cxx_libraries(self):
+        sys.path.insert(0, str(Path(builder.__file__).resolve().parents[1] / "tools/mirror"))
+        import check_elf_cxx_floor as floor
+
+        def symbol(version):
+            return f"0000 DF *UND* 0000 ({version}) name\n"
+
+        def reference(version):
+            return f"    0x069691b5 0x00 05 {version}\n"
+        for fine, late in (("GLIBC_2.35", "GLIBC_2.36"), ("GLIBC_2.2.5", "GLIBC_2.38"),
+                           ("GLIBCXX_3.4.30", "GLIBCXX_3.4.31"), ("CXXABI_1.3.13", "CXXABI_1.3.14"),
+                           ("GCC_12.0.0", "GCC_13.0.0"), ("GLIBC_2.4", "GLIBC_ABI_DT_RELR")):
+            for line in (symbol, reference):
+                with self.subTest(late=late, line=line.__name__):
+                    self.assertEqual(floor.too_new(line(fine)), [])
+                    self.assertEqual(len(floor.too_new(line(late))), 1)
+        # A build on a newer system may need that system's glibc, and nothing else newer.
+        self.assertEqual(floor.too_new(symbol("GLIBC_2.38"), any_glibc=True), [])
+        self.assertEqual(len(floor.too_new(symbol("GLIBCXX_3.4.31"), any_glibc=True)), 1)
+
+    def test_a_missing_archive_ends_the_build(self):
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.object(builder, "run"):
+            root = self.payload(Path(temporary))
+            (root / "sdk/lib/libvellum-linux-cxx-runtime.a").unlink()
+            with self.assertRaisesRegex(builder.ArtifactError, "lacks its C\\+\\+ runtime archive"):
+                builder.check_linux_cxx_floor(root, "linux-x64")
+            builder.check_linux_cxx_floor(root, "linux-arm64")
+
+
+class LinuxCxxRuntimePath(unittest.TestCase):
+    """An installed package finds its C++ runtime archive for every CMAKE_INSTALL_LIBDIR."""
+
+    ROOT = Path(builder.__file__).resolve().parents[1]
+
+    def package(self, root, libdir):
+        """Install the archive and the shipped config's own runtime block; return the config's directory."""
+        source, lists = root / "source", (self.ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+        source.mkdir(parents=True)
+        config = (self.ROOT / "cmake/VellumConfig.cmake.in").read_text(encoding="utf-8")
+        start = config.index("if(@VELLUM_PACKAGE_LINUX_CXX_RUNTIME@)")
+        (source / "cmake").mkdir()
+        (source / "cmake/VellumConfig.cmake.in").write_text(
+            "@PACKAGE_INIT@\n" + config[start:config.index("endif()", start)] + "endif()\n", encoding="utf-8")
+        call = lists[lists.index("configure_package_config_file(\n"):]
+        (source / "libvellum-linux-cxx-runtime.a").write_bytes(b"!<arch>\n")
+        (source / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.24)\nproject(runtime_path LANGUAGES NONE)\n"
+            "include(GNUInstallDirs)\ninclude(CMakePackageConfigHelpers)\n"
+            f"set(VELLUM_PACKAGE_LINUX_CXX_RUNTIME ON)\n{call[:call.index(')') + 1]}\n"
+            'install(FILES libvellum-linux-cxx-runtime.a DESTINATION "${CMAKE_INSTALL_LIBDIR}")\n'
+            'install(FILES "${CMAKE_CURRENT_BINARY_DIR}/VellumConfig.cmake" '
+            f'"{self.ROOT}/cmake/VellumLinuxCxxRuntimePackage.cmake" '
+            'DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/Vellum")\n', encoding="utf-8")
+        for command in (["cmake", "-S", source, "-B", root / "build", f"-DCMAKE_INSTALL_LIBDIR={libdir}",
+                         f"-DCMAKE_INSTALL_PREFIX={root / 'sdk'}"], ["cmake", "--install", root / "build"]):
+            subprocess.run(list(map(str, command)), check=True, capture_output=True, text=True)
+        return root / "sdk" / libdir
+
+    def linked(self, root, library_dir):
+        consumer = root / "consumer"
+        consumer.mkdir()
+        (consumer / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.24)\nproject(consumer LANGUAGES NONE)\n"
+            "add_library(Vellum::Foundation INTERFACE IMPORTED)\n"
+            f'include("{library_dir}/cmake/Vellum/VellumConfig.cmake")\n'
+            "get_target_property(archive Vellum::Foundation INTERFACE_LINK_LIBRARIES)\n"
+            'file(WRITE "${CMAKE_BINARY_DIR}/archive" "${archive}")\n', encoding="utf-8")
+        subprocess.run(["cmake", "-S", str(consumer), "-B", str(root / "use")], check=True, capture_output=True, text=True)
+        return Path((root / "use/archive").read_text(encoding="utf-8"))
+
+    def test_relative_moved_and_absolute_library_directories(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            for name, libdir, moved in (("plain", "lib", False), ("multiarch", "lib/x86_64-linux-gnu", False),
+                                        ("moved", "lib", True), ("absolute", str(root / "elsewhere/lib"), False)):
+                with self.subTest(name):
+                    library_dir = self.package(root / name, libdir)
+                    if moved:
+                        library_dir = (root / name / "sdk").rename(root / name / "other") / libdir
+                    archive = self.linked(root / name, library_dir)
+                    self.assertTrue(archive.is_file(), archive)
+                    self.assertTrue(archive.samefile(library_dir / "libvellum-linux-cxx-runtime.a"), archive)
+
+
 class ProviderDsym(unittest.TestCase):
+    def test_bundle_entries_are_validated_before_use(self):
+        for output_index in (1, 2):
+            for kind in ("root-link", "file-link", "directory-link", "relocation-link", "fifo", "root-file"):
+                with self.subTest(output=output_index, kind=kind), tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    install = root / "install"
+                    provider = touch(install, "lib/libvellum-skia-dawn-provider.dylib")
+                    target = touch(root, "target")
+                    calls = 0
+
+                    def generate(arguments):
+                        nonlocal calls
+                        calls += 1
+                        bundle = Path(arguments[-1])
+                        if calls == output_index and kind == "root-file":
+                            bundle.parent.mkdir(parents=True)
+                            bundle.write_bytes(b"invalid")
+                            return
+                        dwarf = touch(bundle, "Contents/Resources/DWARF/" + provider.name)
+                        if calls != output_index:
+                            return
+                        if kind == "root-link":
+                            moved = root / "moved"
+                            bundle.rename(moved)
+                            bundle.symlink_to(moved, target_is_directory=True)
+                        elif kind == "file-link":
+                            dwarf.unlink()
+                            dwarf.symlink_to(target)
+                        elif kind in ("directory-link", "relocation-link"):
+                            name = "extra" if kind == "directory-link" else "Contents/Resources/Relocations"
+                            (bundle / name).symlink_to(root, target_is_directory=True)
+                        else:
+                            os.mkfifo(bundle / "special")
+
+                    with mock.patch.object(builder.shutil, "which", return_value="dsymutil"), \
+                         mock.patch.object(builder, "run", side_effect=generate), \
+                         mock.patch("sdk_release_matrix.validate_provider_dwarf"), \
+                         mock.patch.object(builder, "canonicalize_macho_temp_root") as normalize, \
+                         mock.patch.object(Path, "read_bytes", side_effect=AssertionError("unexpected content read")), \
+                         mock.patch.object(builder.shutil, "rmtree", wraps=shutil.rmtree) as remove:
+                        with self.assertRaisesRegex(builder.ArtifactError, "symlink|unsupported entry|root must"):
+                            builder.emit_provider_dsym(install, root, "0.2.9", "darwin-arm64")
+                        self.assertEqual(normalize.call_count, output_index - 1)
+                        self.assertFalse(any(Path(call.args[0]).name == "Relocations"
+                                             for call in remove.call_args_list))
+
+    def test_repeatability_includes_empty_directories_and_types(self):
+        for extra_in in (1, 2, 0):
+            for replacement in (False, True):
+                with self.subTest(extra_in=extra_in, replacement=replacement), tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    install = root / "install"
+                    provider = touch(install, "lib/libvellum-skia-dawn-provider.dylib")
+                    calls = 0
+
+                    def generate(arguments):
+                        nonlocal calls
+                        calls += 1
+                        bundle = Path(arguments[-1])
+                        touch(bundle, "Contents/Resources/DWARF/" + provider.name)
+                        if calls == extra_in or extra_in == 0:
+                            (bundle / "empty").mkdir()
+                        elif replacement:
+                            (bundle / "empty").write_bytes(b"")
+
+                    with mock.patch.object(builder.shutil, "which", return_value="dsymutil"), \
+                         mock.patch.object(builder, "run", side_effect=generate), \
+                         mock.patch("sdk_release_matrix.validate_provider_dwarf"):
+                        if extra_in:
+                            with self.assertRaisesRegex(builder.ArtifactError, "non-repeatable provider dSYM"):
+                                builder.emit_provider_dsym(install, root, "0.2.9", "darwin-arm64")
+                        else:
+                            archive = builder.emit_provider_dsym(install, root, "0.2.9", "darwin-arm64")
+                            with zipfile.ZipFile(archive) as zipped:
+                                self.assertTrue(any(name.endswith("/empty/") for name in zipped.namelist()))
+
+    def test_both_release_comparisons_run_before_failure(self):
+        workflow = (SCRIPT_DIR.parent / ".github/workflows/gpu-macos.yml").read_text()
+        arm = workflow.split('          if [ "$single_build" != true ]; then', 1)[1]
+        arm = arm.split('          (cd scripts', 1)[0]
+        arm = 'if [ "$single_build" != true ]; then' + arm
+        intel = workflow.split('          test -s "$second/$sidecar"', 1)[1]
+        intel = intel.split('          cmp ', 1)[0]
+        for job, block in (("arm", arm), ("intel", intel)):
+            for sdk_status, dsym_status in ((1, 1), (1, 0), (0, 1), (0, 0)):
+                with self.subTest(job=job, sdk=sdk_status, dsym=dsym_status), tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    for directory in ("first", "second"):
+                        touch(root / directory, "provider.zip")
+                        (root / directory / "SHA256SUMS").write_text("same sdk.tar.gz\n")
+                    shell = 'set -euo pipefail\nsingle_build=false\nsidecar_present=true\nfirst="$RUNNER_TEMP/first"\ninput="$first"\nsecond="$RUNNER_TEMP/second"\narchive=sdk.tar.gz\nsidecar=provider.zip\npython3() {\n  case "$*" in\n    *sdk.tar.gz*) echo sdk >> "$RUNNER_TEMP/calls"; return "$SDK_STATUS" ;;\n    *provider.zip*) echo dsym >> "$RUNNER_TEMP/calls"; echo dsym-diagnostic; return "$DSYM_STATUS" ;;\n    *) return 99 ;;\n  esac\n}\n'
+                    result = subprocess.run(["bash", "-c", shell + block], capture_output=True, text=True,
+                                            env={**os.environ, "RUNNER_TEMP": str(root),
+                                                 "SDK_STATUS": str(sdk_status), "DSYM_STATUS": str(dsym_status)})
+                    self.assertEqual(result.returncode == 0, not (sdk_status or dsym_status), result.stderr)
+                    self.assertEqual((root / "calls").read_text().splitlines(), ["sdk", "dsym"])
+                    self.assertIn("dsym-diagnostic", (root / "provider-dsym-difference.txt").read_text())
+
+    def test_refuses_nonrepeatable_dsymutil_output_before_archiving(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            install = root / "install"
+            provider = touch(install, "lib/libvellum-skia-dawn-provider.dylib")
+            calls = 0
+
+            def fake_dsymutil(arguments):
+                nonlocal calls
+                calls += 1
+                dwarf = Path(arguments[-1]) / "Contents/Resources/DWARF" / provider.name
+                dwarf.parent.mkdir(parents=True, exist_ok=True)
+                dwarf.write_bytes(f"run-{calls}".encode())
+
+            with mock.patch.object(builder.shutil, "which", return_value="dsymutil"), \
+                 mock.patch.object(builder, "run", side_effect=fake_dsymutil), \
+                 mock.patch.object(builder, "run_output", side_effect=lambda arguments: (
+                     "UUID: 01234567-89AB-CDEF-0123-456789ABCDEF (arm64)\n"
+                     if "--uuid" in arguments else "0x00000000: DW_TAG_compile_unit\n")):
+                with self.assertRaisesRegex(builder.ArtifactError, "non-repeatable provider dSYM"):
+                    builder.emit_provider_dsym(install, root, "0.2.9", "darwin-arm64")
+            self.assertEqual(calls, 2)
+
+    def test_refuses_a_dsymutil_warning(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            install = root / "install"
+            touch(install, "lib/libvellum-skia-dawn-provider.dylib")
+            with mock.patch.object(builder.shutil, "which", return_value="dsymutil"), \
+                 mock.patch.object(builder, "run", return_value="warning: skipped object\n"):
+                with self.assertRaisesRegex(builder.ArtifactError, "dsymutil emitted a warning"):
+                    builder.emit_provider_dsym(install, root, "0.2.9", "darwin-arm64")
+
+    @unittest.skipUnless(sys.platform == "darwin" and all(
+        shutil.which(tool) for tool in ("clang", "dsymutil", "dwarfdump")), "needs Apple's debug tools")
+    def test_the_real_dsymutil_accepts_the_options(self):
+        # Apple's dsymutil ignores a spelling it does not know and still
+        # succeeds, so only the real tool can show that the options apply.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source, obj = root / "p.c", root / "p.o"
+            source.write_text("int provider(void) { return 1; }\n", encoding="utf-8")
+            provider = root / "install/lib/libvellum-skia-dawn-provider.dylib"
+            provider.parent.mkdir(parents=True)
+            subprocess.run(["clang", "-g", "-c", str(source), "-o", str(obj)], check=True)
+            subprocess.run(["clang", "-g", "-dynamiclib", str(obj), "-o", str(provider)], check=True)
+            archive = builder.emit_provider_dsym(root / "install", root, "0.2.9", "darwin-arm64")
+            self.assertTrue(archive.is_file())
+
+    def test_dsymutil_is_serialized_for_reproducibility(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            install = root / "install"
+            provider = touch(install, "lib/libvellum-skia-dawn-provider.dylib")
+            outputs = []
+            invocation_count = 0
+
+            def fake_dsymutil(arguments):
+                nonlocal invocation_count
+                serialized = arguments[1:3] == ["--num-threads", "1"]
+                self.assertTrue(serialized, arguments)
+                invocation_count += 1
+                dwarf = Path(arguments[-1]) / "Contents/Resources/DWARF" / provider.name
+                dwarf.parent.mkdir(parents=True, exist_ok=True)
+                if serialized:
+                    dwarf.write_bytes(b"worker-order-1")
+                else:
+                    dwarf.write_bytes(f"worker-order-{invocation_count}".encode())
+
+            def fake_tool_output(arguments):
+                if "--uuid" in arguments:
+                    return "UUID: 01234567-89AB-CDEF-0123-456789ABCDEF (x86_64)\n"
+                return "0x00000000: DW_TAG_compile_unit\n"
+
+            with mock.patch.object(builder.shutil, "which", return_value="dsymutil"), \
+                 mock.patch.object(builder, "run", side_effect=fake_dsymutil), \
+                 mock.patch.object(builder, "run_output", side_effect=fake_tool_output):
+                first = builder.emit_provider_dsym(install, root, "0.2.9", "darwin-x64")
+                second = builder.emit_provider_dsym(install, root, "0.2.9", "darwin-x64")
+
+            outputs.extend((first.read_bytes(), second.read_bytes()))
+            self.assertEqual(outputs[0], outputs[1], "serialized dsymutil output must be reproducible")
+
     def test_dsym_dwarf_paths_are_canonicalized_before_archiving(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -304,6 +609,27 @@ class ProviderDsym(unittest.TestCase):
             self.assertIn(builder.MACHO_TEMP_ROOT + b"/src/provider.cpp\0", dwarf)
             # The release's sidecar check refuses any file but the DWARF and Info.plist.
             self.assertFalse([name for name in names if "Relocations" in name])
+
+    def test_dsym_with_a_symlink_is_refused(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            install = root / "install"
+            provider = touch(install, "lib/libvellum-skia-dawn-provider.dylib")
+            outside = touch(root, "outside.txt")
+
+            def fake_dsymutil(arguments):
+                touch(Path(arguments[-1]), "Contents/Resources/DWARF/" + provider.name)
+                (Path(arguments[-1]) / "Contents/Info.plist").symlink_to(outside)
+
+            def fake_tool_output(arguments):
+                return ("UUID: 01234567-89AB-CDEF-0123-456789ABCDEF (arm64)\n" if "--uuid" in arguments
+                        else "0x00000000: DW_TAG_compile_unit\n")
+
+            with mock.patch.object(builder.shutil, "which", return_value="dsymutil"), \
+                 mock.patch.object(builder, "run", side_effect=fake_dsymutil), \
+                 mock.patch.object(builder, "run_output", side_effect=fake_tool_output), \
+                 self.assertRaisesRegex(builder.ArtifactError, "contains a symlink"):
+                builder.emit_provider_dsym(install, root, "0.2.9", "darwin-arm64")
 
     def test_archive_ignores_dsym_file_mtimes_and_modes(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -1608,7 +1934,7 @@ class NormalizeNativeBinaries(unittest.TestCase):
 
     def test_the_build_normalizes_linux_and_windows_install_trees(self):
         source = inspect.getsource(builder.build)
-        self.assertIn('if target.startswith(("linux-", "windows-")):\n'
+        self.assertIn('if target.startswith(("linux-", "windows-", "android-")):\n'
                       "                normalize_native_binaries(install_tree, commit, target, "
                       "signed_vendor_binaries(target))", source)
         self.assertIn("static_archives(install_tree, target)", source)
@@ -1666,6 +1992,11 @@ class TargetsAndToolchains(unittest.TestCase):
         with mock.patch.object(builder.shutil, "which", return_value=None):
             self.assertEqual(builder.generator_options("darwin-arm64"), [])
 
+    def test_ios_configures_xcode_without_code_signing(self):
+        for target in ("ios-device-arm64", "ios-simulator-arm64"):
+            self.assertEqual(builder.generator_options(target),
+                             ["-G", "Xcode", "-DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO"])
+
     def test_import_libraries_are_static_archives_only_on_windows(self):
         with tempfile.TemporaryDirectory() as text:
             tree = Path(text)
@@ -1697,7 +2028,8 @@ def gpu_mirror_tree(tree: Path, suffix: str = ".so", directory: str = "lib", pre
                  for unit in ("canvas", "foundation", "state-core")}}
     manifest = {**images, "compile_definitions": ["VELLUM_RUNTIME_LOG_SHARED_STATE=1"]}
     touch(tree, builder.RUNTIME_IMAGES_MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
-    for relative in images.values():
+    probe = "bin/vellum-gpu-adapter-probe" + (".exe" if suffix == ".dll" else "")
+    for relative in (*images.values(), probe):
         touch(tree, relative)
 
 
@@ -2060,7 +2392,13 @@ class ProfileInstallChecks(unittest.TestCase):
                                ("windows-arm64", (".dll", "bin", ""))):
             with self.subTest(target=target), tempfile.TemporaryDirectory() as text:
                 gpu_mirror_tree(Path(text), *layout)
+                provider = Path(text) / layout[1] / f"provider{layout[0]}"
+                provider.parent.mkdir(parents=True, exist_ok=True)
+                provider.write_bytes(b"\x7fELF __dispatch__")
                 builder.check_profile_install(Path(text), builder.sdk_profile(target), target)
+                provider.write_bytes(b"\x7fELF __dispatch__ PULP_SKP_CAPTURE_DIR")
+                with self.assertRaisesRegex(builder.ArtifactError, "carries the development hook PULP_SKP"):
+                    builder.check_profile_install(Path(text), builder.sdk_profile(target), target)
 
     def test_a_gpu_mirror_tree_without_a_unit_image_is_refused(self):
         with tempfile.TemporaryDirectory() as text:
@@ -2069,6 +2407,17 @@ class ProfileInstallChecks(unittest.TestCase):
             (tree / "mirror/lib/libvellum-mirror-canvas-abc123.so").unlink()
             with self.assertRaisesRegex(builder.ArtifactError, "landed mirror's units"):
                 builder.check_profile_install(tree, builder.sdk_profile("linux-x64"), "linux-x64")
+
+    def test_a_linux_or_windows_tree_needs_the_gpu_adapter_probe(self):
+        for target, layout in (("linux-x64", ()), ("linux-arm64", ()), ("windows-x64", (".dll", "bin", "")),
+                               ("windows-arm64", (".dll", "bin", ""))):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as text:
+                tree = Path(text)
+                gpu_mirror_tree(tree, *layout)
+                probe = "bin/vellum-gpu-adapter-probe" + (".exe" if target.startswith("windows-") else "")
+                (tree / probe).unlink()
+                with self.assertRaisesRegex(builder.ArtifactError, f"did not install {probe}"):
+                    builder.check_profile_install(tree, builder.sdk_profile(target), target)
 
     def test_a_tree_without_the_gpu_renderer_is_refused(self):
         with tempfile.TemporaryDirectory() as text:
@@ -2134,6 +2483,144 @@ class SignedVendorBinaries(unittest.TestCase):
                 builder.normalize_native_binaries(tree, COMMIT, "windows-x64", {})
             with self.assertRaisesRegex(builder.ArtifactError, "differs from its listed digest"):
                 builder.normalize_native_binaries(tree, COMMIT, "windows-x64", {"bin/vendor.dll": "0" * 64})
+
+    def test_builder_directories_are_replaced_in_every_spelling_without_moving_bytes(self):
+        temp = r"C:\Users\runner\AppData\Local\Temp\vellum-sdk-artifact-windows-build"
+        repo = r"D:\a\vellum\vellum"
+        content = b"\0".join((
+            (temp + r"\build\foundation.dir\Release\status.obj").encode(),
+            temp.replace("\\", "/").lower().encode() + b"/_deps/sdl/src/gpu/SDL_gpu.c",
+            (repo + r"\framework\core\events\src\child_process_manager.cpp").encode(),
+            (repo + r"\wide.cpp").encode("utf-16-le"),
+            (repo + "-other\\kept.cpp").encode()))
+        with tempfile.TemporaryDirectory() as temporary:
+            tree = Path(temporary)
+            (tree / "a.lib").write_bytes(content)
+            replaced = sdk_native_binaries.rewrite_builder_roots(tree, [temp, repo])
+            rewritten = (tree / "a.lib").read_bytes()
+        self.assertEqual(replaced, {"a.lib": 4})
+        self.assertEqual(len(rewritten), len(content))
+        self.assertNotIn(b"runner", rewritten.lower())
+        self.assertIn(b"SDL_gpu.c", rewritten)
+        self.assertIn(rb"V:\vellum-root", rewritten)
+        self.assertNotIn((repo + r"\wide").encode("utf-16-le"), rewritten)
+        self.assertIn((repo + "-other\\kept.cpp").encode(), rewritten)
+        self.assertEqual(rewritten.count((repo + "\\").encode()), 0)
+
+    def test_a_file_that_still_names_a_builder_directory_is_refused(self):
+        root = r"D:\a\vellum\vellum"
+        with tempfile.TemporaryDirectory() as temporary:
+            tree = Path(temporary)
+            (tree / "vendor.exe").write_bytes(root.encode() + b"\\x.cpp\0")
+            # A signed vendor file is not rewritten, so its path stays and is refused.
+            with self.assertRaisesRegex(builder.ArtifactError, "still name a builder directory: vendor.exe"):
+                sdk_native_binaries.rewrite_builder_roots(tree, [root], ["vendor.exe"])
+            sdk_native_binaries.rewrite_builder_roots(tree, [root])
+
+    def test_a_checkout_or_cache_directly_under_a_drive_is_handled(self):
+        repo, deps = r"C:\vellum", r"D:\deps"
+        content = (repo + "\\core\\a.cpp\0" + deps + "\\sdl\\b.c\0" + repo + "-other\\c.cpp\0").encode()
+        with tempfile.TemporaryDirectory() as temporary:
+            tree = Path(temporary)
+            self.assertEqual(sdk_native_binaries.rewrite_builder_roots(tree, [repo, deps]), {})
+            (tree / "a.lib").write_bytes(content)
+            self.assertEqual(sdk_native_binaries.rewrite_builder_roots(tree, [repo, deps]), {"a.lib": 2})
+            rewritten = (tree / "a.lib").read_bytes()
+        self.assertEqual(rewritten, content.replace(b"C:\\vellum\\", b"V:\\vellum\\")
+                         .replace(b"D:\\deps\\", b"V:\\vell\\"))
+
+    def test_a_builder_directory_too_short_to_find_is_refused_before_the_build(self):
+        for root in ("D:\\", r"D:\a", r"D:\ab"):
+            with self.subTest(root=root), self.assertRaisesRegex(builder.ArtifactError, "too short to find safely"):
+                sdk_native_binaries.check_builder_roots([root])
+        sdk_native_binaries.check_builder_roots([r"C:\src"])
+        with self.assertRaisesRegex(builder.ArtifactError, "spellings of a builder directory disagree"):
+            sdk_native_binaries.builder_root_patterns([r"C:\src\one", r"C:\src"])
+        source = inspect.getsource(builder)
+        build = source[source.index("with build_root(target) as temporary:"):]
+        self.assertLess(build.index("check_builder_roots("), build.index("run(configure)"))
+
+    def test_the_build_checks_its_folder_the_checkout_and_the_dependency_cache(self):
+        with mock.patch.dict(os.environ, {"VELLUM_MIRROR_DEPS_DIR": "/deps/cache"}):
+            roots = builder.windows_builder_roots(Path("/build"), Path("/checkout"))
+        self.assertEqual(roots, [str(Path("/build")), str(Path("/build").resolve()), str(Path("/checkout")),
+                                 str(Path("/deps/cache").resolve())])
+        with mock.patch.dict(os.environ):
+            os.environ.pop("VELLUM_MIRROR_DEPS_DIR", None)
+            self.assertEqual(len(builder.windows_builder_roots(Path("/build"), Path("/checkout"))), 3)
+
+    def test_windows_builds_in_one_fixed_directory_and_removes_it(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            with mock.patch.object(builder.tempfile, "gettempdir", return_value=temporary):
+                seen = []
+                for _ in range(2):
+                    with builder.build_root("windows-x64") as root:
+                        seen.append(root)
+                        (root / "object").write_bytes(b"x")
+                        (root / "object").chmod(0o444)
+                        with self.assertRaisesRegex(builder.ArtifactError, "already exists"):
+                            with builder.build_root("windows-arm64"):
+                                pass
+                    self.assertFalse(root.exists())
+        self.assertEqual(seen[0], seen[1])
+        with builder.build_root("linux-x64") as first, builder.build_root("linux-x64") as second:
+            self.assertNotEqual(first, second)
+
+    def test_short_escaped_and_mixed_spellings_are_replaced(self):
+        long = r"C:\Users\runneradmin\AppData\Local\Temp\vellum-sdk-artifact-windows-build"
+        short = long.replace("runneradmin", "RUNNER~1")
+        content = b"\0".join(text.encode() for text in (
+            short + r"\a.cpp", long.replace("Local", "LOCAL") + "/b.cpp",
+            short.replace("\\", "\\\\") + r"\\c.cpp", long))
+        with tempfile.TemporaryDirectory() as temporary:
+            tree = Path(temporary)
+            (tree / "a.dll").write_bytes(content)
+            replaced = sdk_native_binaries.rewrite_builder_roots(tree, [long], forms=lambda _: [long, short])
+            rewritten = (tree / "a.dll").read_bytes()
+        self.assertEqual(replaced, {"a.dll": 4})
+        self.assertEqual(len(rewritten), len(content))
+        self.assertNotIn(b"runner", rewritten.lower())
+
+    def test_a_prefix_that_does_not_end_a_directory_name_is_not_replaced(self):
+        root = r"D:\a\vellum\vellum"
+        content = (root + "-other\\x\0" + root + "2\0" + root + ".old\0").encode()
+        with tempfile.TemporaryDirectory() as temporary:
+            tree = Path(temporary)
+            (tree / "a.lib").write_bytes(content)
+            # ".old" is not replaced by chance, and is refused rather than shipped.
+            with self.assertRaisesRegex(builder.ArtifactError, "still name a builder directory: a.lib"):
+                sdk_native_binaries.rewrite_builder_roots(tree, [root])
+            self.assertEqual((tree / "a.lib").read_bytes(), content)
+
+    def test_a_text_file_naming_a_builder_directory_is_refused_not_rewritten(self):
+        root = r"D:\a\vellum\vellum"
+        content = b'set(DEP_DIR "D:/a/vellum/vellum/deps")\n'
+        with tempfile.TemporaryDirectory() as temporary:
+            tree = Path(temporary)
+            (tree / "VellumConfig.cmake").write_bytes(content)
+            with self.assertRaisesRegex(builder.ArtifactError, "still name a builder directory: VellumConfig"):
+                sdk_native_binaries.rewrite_builder_roots(tree, [root])
+            self.assertEqual((tree / "VellumConfig.cmake").read_bytes(), content)
+
+    def test_no_program_database_path_is_left_and_the_checksum_holds(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            image = Path(temporary) / "a.dll"
+            image.write_bytes(make_pe())
+            builder.normalize_pe_binary(image, "bin/a.dll", COMMIT, "windows-x64")
+            data = image.read_bytes()
+        record = data.index(b"RSDS")
+        self.assertNotIn(b"vellum-sdk-artifact", data[record:record + 200].split(b"\0\0")[0])
+        optional = struct.unpack_from("<I", data, 0x3C)[0] + 24
+        self.assertEqual(struct.unpack_from("<I", data, optional + 64)[0],
+                         builder.pe_checksum(bytearray(data), optional + 64))
+
+    def test_paths_are_replaced_before_anything_is_derived_from_the_bytes(self):
+        source = inspect.getsource(builder)
+        build = source[source.index("with build_root(target) as temporary:"):]
+        order = [build.index(step) for step in (
+            "rewrite_builder_roots(", "normalize_static_archive(", "normalize_native_binaries(",
+            "copy_payload(")]
+        self.assertEqual(order, sorted(order))
 
 
 if __name__ == "__main__":

@@ -160,7 +160,9 @@ bool skp_capture_supported();
 /// variable dumps exactly ONE `.skp` per arming, not one per frame. Re-arms
 /// only when the variable's value changes (point it at a new directory to
 /// capture again). Returns a failed result (with a reason) when the variable is
-/// unset, already fired for this value, or Skia is unavailable.
+/// unset, already fired for this value, or Skia is unavailable. A build without
+/// VELLUM_ENABLE_DEV_HOOKS, such as a release, never reads the variable and
+/// always returns a failed result.
 SkpCaptureResult maybe_capture_skp_from_env(
     int width, int height,
     const std::function<void(canvas::Canvas&)>& paint,

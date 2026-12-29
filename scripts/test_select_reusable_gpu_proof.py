@@ -958,6 +958,8 @@ def assert_reuse_wiring(test: unittest.TestCase, text: str) -> None:
     test.assertEqual([name for name, _ in steps[:len(STERILE_VM_LEADING_STEPS)]],
                      list(STERILE_VM_LEADING_STEPS))
     steps = steps[len(STERILE_VM_LEADING_STEPS):]
+    # Right before the classifier, which turns it into `unaffected`.
+    test.assertEqual(steps.pop(2), ("Leave this pull request's proof to the merge queue", "needs.defer.outputs.deferred == 'true'"))
     names = [name for name, _ in steps]
     names = [name for name in names if name != TELEMETRY_STEP]
     reuse = names.index("Reuse an identical-tree proof")
@@ -990,7 +992,7 @@ def assert_reuse_wiring(test: unittest.TestCase, text: str) -> None:
             continue
         if name == AGREE_STEP:
             # Compares the early decision with this job's; it proves nothing.
-            test.assertEqual(condition, "needs.decide.result == 'success'", name)
+            test.assertEqual(condition, "needs.decide.result == 'success' && needs.defer.outputs.deferred != 'true'", name)
             continue
         if name in SKIP_RECEIPT_STEPS:
             test.assertEqual(condition, SKIP_RECEIPT_IF, name)
@@ -1003,8 +1005,8 @@ def assert_reuse_wiring(test: unittest.TestCase, text: str) -> None:
             test.assertIn(condition, (CHEAP_ONLY_STEPS["Build the cheap pull-request slice"], GPU_GATE), name)
             continue
         if name == CLOCK_STEP:
-            # Pull requests only, cheap lane included, so every one meets the clock policy.
-            test.assertEqual(condition, f"{CHEAP_KEPT_GATE} && github.event_name == 'pull_request'", name)
+            # Cheap lane and queue included, so every change meets the clock policy.
+            test.assertEqual(condition, f"{CHEAP_KEPT_GATE} && (github.event_name == 'pull_request' || github.event_name == 'merge_group')", name)
             continue
         if name in CHEAP_KEPT_STEPS:
             test.assertEqual(condition, CHEAP_KEPT_GATE, name)
@@ -1075,7 +1077,7 @@ def assert_sdk_mismatch_wiring(test: unittest.TestCase, text: str) -> None:
         f"{GPU_GATE} && failure() && steps.sdk-reproducible.outcome == 'failure'",
     )
     test.assertRegex(upload, r"(?m)^        uses: actions/upload-artifact@[0-9a-f]{40}$")
-    test.assertIn("          name: vellum-sdk-reproducibility-mismatch\n", upload)
+    test.assertIn("          name: vellum-sdk-reproducibility-mismatch-attempt-${{ github.run_attempt }}\n", upload)
     paths = re.search(r"(?m)^          path: \|\n((?:            .+\n)+)", upload)
     test.assertIsNotNone(paths)
     test.assertEqual([line.strip() for line in paths.group(1).splitlines()], [
@@ -1083,6 +1085,7 @@ def assert_sdk_mismatch_wiring(test: unittest.TestCase, text: str) -> None:
         "${{ runner.temp }}/sdk-first/*-provider.dSYM.zip",
         "${{ runner.temp }}/sdk-second/*.tar.gz",
         "${{ runner.temp }}/sdk-second/*-provider.dSYM.zip",
+        "${{ runner.temp }}/provider-dsym-difference.txt",
     ])
     for build in ("first", "second"):
         test.assertIn(f'{build}="$RUNNER_TEMP/sdk-{build}"', proof)

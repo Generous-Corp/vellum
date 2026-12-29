@@ -52,6 +52,9 @@ endforeach()
 
 if(VELLUM_BUILD_TESTS)
     find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME vellum.web.bench-unit
+        COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/bench/test_bench.py")
     add_test(NAME vellum.web.layout-contract
         COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_layout_contract.py")
@@ -86,6 +89,12 @@ if(VELLUM_BUILD_TESTS)
         COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_browser_smoke.py"
             --root "$<TARGET_FILE_DIR:vellum-web-core>")
+    add_test(NAME vellum.web.vector-canvas-core-oracle
+        COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_vector_canvas_oracle.py"
+            --core-root "$<TARGET_FILE_DIR:vellum-web-core>"
+            --shell "${CMAKE_CURRENT_SOURCE_DIR}/shell")
+    set_tests_properties(vellum.web.vector-canvas-core-oracle PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME vellum.web.editor-session
         COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_editor_session_browser.py"
