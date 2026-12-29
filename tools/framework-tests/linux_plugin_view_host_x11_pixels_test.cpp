@@ -29,6 +29,7 @@
 namespace {
 
 using vellum::canvas::Color;
+using vellum::render::SkiaSurface;
 using vellum::view::PluginViewHost;
 
 constexpr std::uint32_t kDaw = 0x206040;
@@ -224,7 +225,7 @@ class RejectedFrames {
 public:
     explicit RejectedFrames(PluginViewHost& host) {
         gpu = host.gpu_surface();
-        vellum::render::SkiaSurface::set_insert_outcome_hook_for_testing([](bool accepted) {
+        SkiaSurface::set_insert_outcome_hook_for_testing([](bool accepted) {
             auto* device = static_cast<wgpu::Device*>(gpu->dawn_device_handle());
             auto* instance = static_cast<wgpu::Instance*>(gpu->dawn_instance_handle());
             device->InjectError(wgpu::ErrorType::Validation, "a test rejected this frame");
@@ -233,7 +234,7 @@ public:
         });
     }
     ~RejectedFrames() {
-        vellum::render::SkiaSurface::set_insert_outcome_hook_for_testing(nullptr);
+        SkiaSurface::set_insert_outcome_hook_for_testing(nullptr);
     }
 
 private:
