@@ -250,6 +250,10 @@ def require_linux_archive(data: bytes, name: str, target: str) -> None:
         if (end - start < 64 or data[start:start + 7] != b"\x7fELF\x02\x01\x01"
                 or struct.unpack_from("<HH", data, start + 16) != (1, elf_machine)):
             raise ValueError(f"{name} contains a member that is not an ELF object for {target}")
+        try:
+            check_elf_image(data[start:end], Path(f"{name}:{member.decode('ascii', 'replace')}"), target)
+        except ArtifactError as error:
+            raise ValueError(f"{name} contains a malformed ELF object: {error}") from error
         objects += 1
     if not objects:
         raise ValueError(f"{name} contains no ELF objects")

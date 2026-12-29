@@ -266,7 +266,7 @@ def artifact_notice(repo: Path, target: str) -> str:
     notice = dawn_notice(repo)
     if target.startswith("linux-"):
         title, body = notice.split("\n\n", 1)
-        return f"{title}\n\nLinux release qualification: tested with software graphics.\n\n{body}"
+        return f"{title}\n\nLinux release qualification target: software graphics.\n\n{body}"
     return notice
 
 

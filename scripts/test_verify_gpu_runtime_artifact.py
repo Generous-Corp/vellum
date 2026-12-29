@@ -72,7 +72,10 @@ def elf_archive(*machines: int) -> bytes:
 
     data = AR + member(b"/", b"symbols") + member(b"//", b"long_name.o/\n")
     for machine in machines:
-        elf = struct.pack("<7s9xHHI36xH2x", b"\x7fELF\x02\x01\x01", 1, machine, 1, 64)
+        elf = bytearray(128)
+        struct.pack_into("<7s9xHHI", elf, 0, b"\x7fELF\x02\x01\x01", 1, machine, 1)
+        struct.pack_into("<Q", elf, 0x28, 64)
+        struct.pack_into("<HHH", elf, 0x3A, 64, 1, 0)
         data += member(b"/0", elf)
     return data
 
@@ -222,7 +225,7 @@ class GpuRuntimeArtifactTest(unittest.TestCase):
                 lock = json.loads(initial_lock)
                 lock["platforms"][target]["archives"]["libdawn_combined.a"] = sha256(dawn)
                 self.lock_path.write_text(json.dumps(lock))
-                notice = builder.dawn_notice(ROOT) + "\nLinux release qualification: tested with software graphics.\n"
+                notice = builder.dawn_notice(ROOT) + "\nLinux release qualification target: software graphics.\n"
                 (self.payload / verifier.NOTICE_MEMBER).write_text(notice)
                 for name in verifier.LIBRARIES:
                     (self.payload / name).write_bytes(elf_archive(machine))
@@ -232,10 +235,17 @@ class GpuRuntimeArtifactTest(unittest.TestCase):
                     record.update(version=LINUX_VERSION, target=target, renderer_lock_sha256=sha256(self.lock_path))
 
                 self.assertEqual(verifier.verify(self.archive(name, metadata), None)["target"], target)
+                (self.payload / verifier.NOTICE_MEMBER).write_text(builder.dawn_notice(ROOT))
+                self.assert_refused(self.archive(name, metadata), "archive notice lacks Linux qualification target")
+                (self.payload / verifier.NOTICE_MEMBER).write_text(notice)
+                malformed = bytearray(elf_archive(machine))
+                elf_start = malformed.index(b"\x7fELF")
+                malformed[elf_start + 0x3A:elf_start + 0x3C] = b"\x00\x00"
                 for invalid, error in (
                     (elf_archive(), "no ELF objects"),
                     (elf_archive(machine, 183 if machine == 62 else 62), f"not an ELF object for {target}"),
                     (elf_archive(machine)[:-1], "truncated ar member"),
+                    (bytes(malformed), "malformed ELF object"),
                     (b"!<thin>\n", "not a static ar archive"),
                 ):
                     library.write_bytes(invalid)
@@ -391,8 +401,33 @@ class GpuRuntimeArtifactTest(unittest.TestCase):
                     companions.build(ROOT, output, Path("renderer"), "darwin-x64", "a" * 40, 2)
                     self.assertEqual(len(builds), 4)
                     self.assertTrue((output / "vellum-rmlui-sdk.sha256").is_file())
-        with self.assertRaisesRegex(ValueError, "no companion build"):
+        with mock.patch.object(companions, "vellum_version", return_value="0.2.16"), \
+                self.assertRaisesRegex(ValueError, "no companion build"):
             companions.build(ROOT, self.root / "unknown", Path("renderer"), "linux-x64", "a" * 40, 2)
+
+    def test_linux_017_builds_both_runtime_companions_without_rmlui(self) -> None:
+        import build_release_companions as companions
+        for target in ("linux-x64", "linux-arm64"):
+            output = self.root / target
+            commands = []
+
+            def run(command, **kwargs):
+                commands.append(command)
+                if "--output-dir" in command:
+                    directory = Path(command[command.index("--output-dir") + 1])
+                    directory.mkdir(parents=True, exist_ok=True)
+                    kind = "gpu-runtime" if "build_gpu_runtime" in command[1] else "rmlui-sdk"
+                    name = f"vellum-{kind}-0.2.17-{target}.tar.gz"
+                    (directory / name).write_bytes(kind.encode())
+                return subprocess.CompletedProcess(command, 0)
+
+            with mock.patch.object(companions, "vellum_version", return_value="0.2.17"), \
+                    mock.patch.object(companions.subprocess, "run", side_effect=run):
+                companions.build(ROOT, output, Path("renderer"), target, "a" * 40, 2)
+            scripts = [Path(command[1]).name for command in commands]
+            self.assertEqual(scripts.count("build_gpu_runtime_artifact.py"), 2)
+            self.assertEqual(scripts.count("verify_gpu_runtime_artifact.py"), 1)
+            self.assertNotIn("build_rmlui_sdk_artifact.py", scripts)
 
     def test_a_tampered_file_is_refused(self) -> None:
         archive = self.archive(metadata_edit=lambda m: m["files"][0].update(sha256="0" * 64))

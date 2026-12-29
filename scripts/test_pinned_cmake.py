@@ -118,11 +118,26 @@ class PinnedCMakeTest(unittest.TestCase):
             with self.subTest(fragment=fragment):
                 self.assert_lock_refused(edit, fragment.strip())
 
+    def test_duplicate_keys_at_each_lock_level_are_refused(self) -> None:
+        for raw in (
+                '{"schema":"%s","schema":"other","publisher":"%s","version":"%s","platforms":{}}'
+                % (pinned_cmake.SCHEMA, pinned_cmake.PUBLISHER, VERSION),
+                '{"schema":"%s","publisher":"%s","version":"%s","platforms":{"%s":{"asset":"x","asset":"y","sha256":"%s"}}}'
+                % (pinned_cmake.SCHEMA, pinned_cmake.PUBLISHER, VERSION, pinned_cmake.PLATFORM,
+                   "0" * 64),
+        ):
+            with self.subTest(raw=raw):
+                (self.repo / pinned_cmake.LOCK).write_text(raw, encoding="utf-8")
+                with self.assertRaisesRegex(pinned_cmake.PinnedCMakeError, "duplicate JSON key"):
+                    pinned_cmake.read_lock(self.repo)
+
     def test_linux_pins_select_kitware_asset_and_unpack_bin_cmake(self) -> None:
         rows = {}
+        archives = {}
         for target, machine in (("linux-x64", "x86_64"), ("linux-arm64", "aarch64")):
             asset = f"cmake-{VERSION}-linux-{machine}.tar.gz"
             archive = stand_in_archive(member="bin/cmake", asset=asset)
+            archives[target] = archive
             rows[target] = {"asset": asset, "sha256": hashlib.sha256(archive).hexdigest()}
             with self.subTest(target=target):
                 self.assertEqual(pinned_cmake.read_lock(ROOT, platform=target)["asset"],
@@ -130,7 +145,7 @@ class PinnedCMakeTest(unittest.TestCase):
         self.write_lock(lambda lock: lock["platforms"].update(rows))
         for target, row in rows.items():
             with self.subTest(target=target):
-                opener = Opener(stand_in_archive(member="bin/cmake", asset=row["asset"]))
+                opener = Opener(archives[target])
                 cmake, version = pinned_cmake.provide(self.repo, self.root / target, opener, platform=target)
                 self.assertEqual(version, VERSION)
                 self.assertEqual(cmake.relative_to(self.root / target).parts[-2:], ("bin", "cmake"))

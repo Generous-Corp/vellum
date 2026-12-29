@@ -540,7 +540,8 @@ def verify(archive: Path, repo: Path | None,
     for heading in NOTICE_HEADINGS:
         require(heading.encode() in files[NOTICE_MEMBER], f"archive notice lacks {heading}")
     if linux:
-        require(b"tested with software graphics" in files[NOTICE_MEMBER], "archive notice lacks Linux qualification")
+        require(b"Linux release qualification target: software graphics." in files[NOTICE_MEMBER],
+                "archive notice lacks Linux qualification target")
     for library in LIBRARIES:
         check_static_library(files[library], library, target)
     check_targets_file(files[f"{PACKAGE_DIR}/VellumGpuRuntimeTargets.cmake"].decode("utf-8"),
