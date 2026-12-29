@@ -7567,5 +7567,22 @@ class WebViewLinuxTests(unittest.TestCase):
                 self.assertFalse(self.covered(path, patterns))
 
 
+class ProviderDsymEvidenceWorkflowTests(unittest.TestCase):
+    def test_failed_sidecar_comparisons_keep_both_zips_and_diagnostic(self) -> None:
+        jobs = workflow_jobs((WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8"))
+        for job in ("gpu-macos-arm64", "sdk-intel-release"):
+            with self.subTest(job=job):
+                body = jobs[job]
+                self.assertIn("compare_sdk_archives.py", body)
+                self.assertIn("provider-dsym-difference.txt", body)
+                self.assertIn("actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a", body)
+                self.assertIn("*-provider.dSYM.zip", body)
+        # SHA256SUMS also covers the sidecar, so comparing it first would end
+        # the step before the comparison that names the difference.
+        intel = jobs["sdk-intel-release"]
+        self.assertLess(intel.index('"$input/$sidecar" "$second/$sidecar"'),
+                        intel.index('cmp "$input/SHA256SUMS" "$second/SHA256SUMS"'))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
