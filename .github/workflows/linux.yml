@@ -148,6 +148,17 @@ jobs:
             exit 1
           fi
 
+      - name: First text timing
+        run: |
+          set -euo pipefail
+          lscpu | grep -E 'Model name|^CPU\(s\)'
+          test_program="$(find build-linux -name vellum-framework-linux-plugin-view-host-x11-pixels-test -type f)"
+          for run in cold warm cold2; do
+            if [[ "$run" == cold2 ]]; then export HOME="$RUNNER_TEMP/home2" XDG_CACHE_HOME="$RUNNER_TEMP/home2/c"; mkdir -p "$XDG_CACHE_HOME"; fi
+            echo "== $run"
+            xvfb-run -a "$test_program" 2>/dev/null | grep -E 'TIMING|cases'
+          done
+
       - name: Test Linux hosts
         run: |
           set -euo pipefail
@@ -307,6 +318,17 @@ jobs:
           set -euo pipefail
           ctest --test-dir build-linux-arm64 --output-on-failure --no-tests=error \
             -R '^(vellum\.(foundation|value\..*|runtime|utf8-text|mirror-export-targets|linux-unique-symbols(-control)?|linux-cxx-(compiler|compiler-control|export-control|floor|floor-control|package|runtime|runtime-floor))|gpu-runtime\.(bootstrap|device-api-consumer|renderer-lock-reader))$'
+
+      - name: First text timing
+        run: |
+          set -euo pipefail
+          lscpu | grep -E 'Model name|^CPU\(s\)'
+          test_program="$(find build-linux-arm64 -name vellum-framework-linux-plugin-view-host-x11-pixels-test -type f)"
+          for run in cold warm cold2; do
+            if [[ "$run" == cold2 ]]; then export HOME="$RUNNER_TEMP/home2" XDG_CACHE_HOME="$RUNNER_TEMP/home2/c"; mkdir -p "$XDG_CACHE_HOME"; fi
+            echo "== $run"
+            xvfb-run -a "$test_program" 2>/dev/null | grep -E 'TIMING|cases'
+          done
 
       - name: Test Linux hosts
         run: |
