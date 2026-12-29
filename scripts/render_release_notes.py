@@ -290,7 +290,7 @@ def component_limits(parts: frozenset[str]) -> list[str]:
     first = []
     if "application host" not in parts:
         first.extend(("app host", "JavaScript app runtime", "@vellum/ui"))
-    if "RmlUi editor support" not in parts:
+    if "RmlUi" not in parts:
         first.append("RmlUi package")
     if DESIGN_TOOLS not in parts:
         first.append("design import tools")

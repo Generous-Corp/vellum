@@ -62,6 +62,7 @@ def select_release(
     expected_name: str | None = None,
     expected_body: str | None = None,
     legacy_metadata: tuple[str, str] | None = None,
+    previous_metadata: tuple[str, str] | None = None,
     expected_author: str | None = None,
     expected_target: str | None = None,
     allowed_assets: set[str] | None = None,
@@ -100,6 +101,12 @@ def select_release(
         raise ReleaseSelectionError("GitHub release has a malformed prerelease state")
     if legacy_metadata is not None and (release.get("name"), release.get("body")) == legacy_metadata:
         expected_name, expected_body = legacy_metadata
+    elif (
+        release["draft"] is True
+        and previous_metadata is not None
+        and (release.get("name"), release.get("body")) == previous_metadata
+    ):
+        expected_name, expected_body = previous_metadata
     expected_fields = {
         "name": expected_name,
         "body": expected_body,
@@ -160,6 +167,8 @@ def main(argv: Iterable[str] | None = None) -> int:
     parser.add_argument("--expected-body-file", type=Path)
     parser.add_argument("--legacy-name")
     parser.add_argument("--legacy-body-file", type=Path)
+    parser.add_argument("--previous-name")
+    parser.add_argument("--previous-body-file", type=Path)
     parser.add_argument("--expected-author")
     parser.add_argument("--expected-target")
     parser.add_argument("--allowed-asset", action="append", default=[])
@@ -168,6 +177,9 @@ def main(argv: Iterable[str] | None = None) -> int:
     if args.legacy_name is not None or args.legacy_body_file is not None:
         if None in (args.expected_name, args.expected_body_file, args.legacy_name, args.legacy_body_file):
             parser.error("legacy metadata requires both complete title and body pairs")
+    if args.previous_name is not None or args.previous_body_file is not None:
+        if None in (args.expected_name, args.expected_body_file, args.previous_name, args.previous_body_file):
+            parser.error("previous metadata requires both complete title and body pairs")
     try:
         payload = json.loads(args.releases_json.read_text(encoding="utf-8"))
         expected_body = (
@@ -183,6 +195,10 @@ def main(argv: Iterable[str] | None = None) -> int:
             legacy_metadata=(
                 (args.legacy_name, args.legacy_body_file.read_text(encoding="utf-8"))
                 if args.legacy_body_file is not None else None
+            ),
+            previous_metadata=(
+                (args.previous_name, args.previous_body_file.read_text(encoding="utf-8"))
+                if args.previous_body_file is not None else None
             ),
             expected_author=args.expected_author,
             expected_target=args.expected_target,

@@ -266,6 +266,39 @@ class DraftLookupTest(unittest.TestCase):
                 self.assertEqual(state["releases"], [existing])
                 self.assertNotIn("release create", log)
 
+    def test_previous_renderer_body_is_only_accepted_for_a_draft(self) -> None:
+        previous = subprocess.check_output(
+            [sys.executable, "-I", str(ROOT / "scripts/render_release_notes_previous.py"),
+             "--repository", "o/r", "--tag", TAG,
+             "--allowed-asset", "SHA256SUMS",
+             "--allowed-asset", "release-assets-verification.json"],
+            text=True,
+        )
+        for draft in (True, False):
+            with self.subTest(draft=draft):
+                existing = self.draft_row() | {
+                    "body": previous,
+                    "draft": draft,
+                    "immutable": not draft,
+                    "published_at": None if draft else "2026-12-08T02:44:38Z",
+                }
+                result, state, log = self.run_selection([existing])
+                self.assertEqual(result.returncode, 0 if draft else 1, result.stderr)
+                if draft:
+                    self.assertEqual(json.loads(result.stdout), existing)
+                else:
+                    self.assertIn("body does not match", result.stderr)
+                self.assertEqual(state["releases"], [existing])
+                self.assertNotIn("release create", log)
+
+        changed = previous.replace("Choose the SDK", "Choose a different SDK", 1)
+        existing = self.draft_row() | {"body": changed}
+        result, state, log = self.run_selection([existing])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("body does not match", result.stderr)
+        self.assertEqual(state["releases"], [existing])
+        self.assertNotIn("release create", log)
+
     def test_legacy_metadata_cannot_mix_formats_or_bypass_other_checks(self) -> None:
         legacy = self.draft_row() | {"name": LEGACY_NAME, "body": LEGACY_NOTES}
         for overrides, reason in (
@@ -606,9 +639,22 @@ class ReleaseNotesTest(unittest.TestCase):
             name: self.UNIVERSAL_SDK for name in assets
         })
         self.assertNotIn("The SDK has no app host", notes)
-        for part in ("C interface to the app host", "packaged Node runtime", "design debug runner", "RmlUi package", "design import tools"):
+        for part in ("C interface to the app host", "packaged Node runtime", "design debug runner", "design import tools"):
             self.assertNotIn(part, notes)
+        self.assertIn("RmlUi package", notes)
         self.assertNotIn("The Vellum SDK for Linux also has no design import tools", notes)
+
+    def test_native_only_rmlui_is_not_reported_as_missing(self) -> None:
+        assets = {
+            "vellum-sdk-0.2.15-linux-x64.tar.gz",
+            "vellum-sdk-0.2.15-windows-x64.tar.gz",
+        }
+        notes = self.render_fixture("v0.2.15", assets, {
+            name: (*self.SMALL_SDK, "lib/cmake/VellumRmlUiNativeConfig.cmake")
+            for name in assets
+        })
+        self.assertNotIn("RmlUi package", notes)
+        self.assertIn("RmlUi", notes)
 
     def test_the_written_limits_name_the_missing_parts_where_the_archives_replace_them(self) -> None:
         for limits, lines in ((release_notes.LINUX_LIMITS, 2), *((row, 1) for row in release_notes.WINDOWS_LIMITS.values())):
