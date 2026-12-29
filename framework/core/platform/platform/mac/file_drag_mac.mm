@@ -108,21 +108,6 @@ bool is_drag_event(NSEvent* event) {
     }
 }
 
-// The event's own button, as pressedMouseButtons counts them. The type names
-// the left and right ones; an event made by hand may not carry their number.
-NSUInteger button_bit(NSEvent* event) {
-    switch (event.type) {
-    case NSEventTypeLeftMouseDown:
-    case NSEventTypeLeftMouseDragged:
-        return 1u << 0;
-    case NSEventTypeRightMouseDown:
-    case NSEventTypeRightMouseDragged:
-        return 1u << 1;
-    default:
-        return 1u << event.buttonNumber;
-    }
-}
-
 } // namespace
 
 bool drag_event_anchors(NativeViewHandle view_handle, void* event_handle) {
@@ -223,11 +208,8 @@ FileDragError begin_native_file_drag(MainThreadScope::Handle handle, NativeViewH
                     on_end(end);
             });
         };
-        // A drag started with the button already up drops at once, wherever
-        // the pointer is; one started while another is still ending has two
-        // ends in flight.
-        if ((NSEvent.pressedMouseButtons & button_bit(event)) == 0)
-            return FileDragError::not_in_drag_event;
+        // One system drag at a time: the system may still be ending the last
+        // one when the next is asked for.
         id source = (__bridge id)make_file_drag_source(request.allowed, std::move(report));
         if (source == nil)
             return FileDragError::unavailable;

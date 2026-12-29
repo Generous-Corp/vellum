@@ -1,0 +1,300 @@
+// Dragging a file out of a plug-in editor, on both macOS paths: the platform's
+// begin_file_drag and the view layer's start_file_drag. Mouse events are handed
+// straight to the host view. AppKit's drag session is replaced, so nothing is
+// dragged on screen: the test records what each session would carry and reports
+// its end itself, or leaves it unreported.
+
+#include "framework_test.hpp"
+#include "test_layout.hpp"
+
+#include <vellum/platform/file_drag.hpp>
+#include <vellum/platform/main_thread.hpp>
+#include <vellum/view/drag_drop.hpp>
+#include <vellum/view/plugin_view_host.hpp>
+#include <vellum/view/view.hpp>
+
+#import <AppKit/AppKit.h>
+#include <objc/runtime.h>
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <string>
+#include <thread>
+#include <unistd.h>
+#include <vector>
+
+namespace {
+
+using namespace std::chrono_literals;
+using namespace vellum::view;
+namespace vp = vellum::platform;
+
+struct Session {
+    std::string file;
+    id source;
+};
+std::vector<Session> g_sessions;
+bool g_appkit_refuses = false;
+NSEvent* g_event = nil;
+
+NSDraggingSession* record_session(id, SEL, NSArray<NSDraggingItem*>* items, NSEvent*,
+                                  id<NSDraggingSource> source) {
+    if (g_appkit_refuses) return nil;
+    NSURL* url = static_cast<NSURL*>(items.firstObject.item);
+    g_sessions.push_back({url.path.UTF8String, source});
+    return (NSDraggingSession*)@"a session";
+}
+NSEvent* current_event(id, SEL) { return g_event; }
+
+std::string temporary_file() {
+    char name[] = "/tmp/vellum-file-drag-out-XXXXXX";
+    const int fd = ::mkstemp(name);
+    if (fd >= 0) ::close(fd);
+    return name;
+}
+
+/// A row that drags its own file out, by one path or the other.
+class Row : public View {
+public:
+    std::string file = temporary_file();
+    NSView* host_view = nil;
+    vp::MainThreadScope* scope = nullptr;
+    bool by_view_path = false;
+    bool immediate = true;
+    int attempts = 0;
+    bool started = false;
+
+    ~Row() override { std::remove(file.c_str()); }
+    bool wants_mouse_input() const override { return true; }
+    bool wants_immediate_drag() const override { return immediate; }
+    void on_mouse_drag(vellum::view::Point) override {
+        if (attempts++ > 0) return;
+        if (by_view_path) {
+            FileDragRequest request;
+            request.file_paths = {file};
+            started = start_file_drag(request);
+        } else {
+            vp::FileDragRequest request;
+            request.paths = {file};
+            started = vp::begin_file_drag(*scope, (__bridge void*)host_view, request, {}) ==
+                      vp::FileDragError::none;
+        }
+    }
+};
+
+struct Editor {
+    View root;
+    Row* first = nullptr;
+    Row* second = nullptr;
+    std::unique_ptr<PluginViewHost> host;
+    NSView* view = nil;
+    NSWindow* window = nil;
+    vp::MainThreadScope scope;
+
+    explicit Editor(bool by_view_path) {
+        [NSApplication sharedApplication];
+        static const bool replaced = [] {
+            method_setImplementation(
+                class_getInstanceMethod(NSView.class,
+                                        @selector(beginDraggingSessionWithItems:event:source:)),
+                reinterpret_cast<IMP>(&record_session));
+            method_setImplementation(
+                class_getInstanceMethod(NSApplication.class, @selector(currentEvent)),
+                reinterpret_cast<IMP>(&current_event));
+            return true;
+        }();
+        (void)replaced;
+        g_sessions.clear();
+        g_appkit_refuses = false;
+        auto a = std::make_unique<Row>();
+        auto b = std::make_unique<Row>();
+        first = a.get();
+        second = b.get();
+        root.add_child(std::move(a));
+        root.add_child(std::move(b));
+        PluginViewHost::Options options;
+        options.size = {200, 100};
+        host = PluginViewHost::create(root, options);
+        if (!host) return;
+        root.set_bounds({0, 0, 200, 100});
+        framework_test::place(*first, {0, 0, 200, 50});
+        framework_test::place(*second, {0, 50, 200, 50});
+        view = (__bridge NSView*)host->native_handle();
+        window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 200, 100)
+                                             styleMask:NSWindowStyleMaskBorderless
+                                               backing:NSBackingStoreBuffered
+                                                 defer:YES];
+        window.releasedWhenClosed = NO;
+        window.contentView = view;
+        // As on screen with a display link: drag motion waits for the frame.
+        [view setValue:@YES forKey:@"coalescePointerInput"];
+        for (Row* row : {first, second}) {
+            row->host_view = view;
+            row->scope = &scope;
+            row->by_view_path = by_view_path;
+        }
+    }
+    ~Editor() {
+        if (window) window.contentView = [[NSView alloc] initWithFrame:NSZeroRect];
+        root.set_plugin_view_host(nullptr);
+        host.reset();
+        g_event = nil;
+    }
+
+    void send(NSEventType type, CGFloat x, CGFloat y_from_top) {
+        const NSPoint in_view = NSMakePoint(x, view.bounds.size.height - y_from_top);
+        g_event = [NSEvent mouseEventWithType:type
+                                     location:[view convertPoint:in_view toView:nil]
+                                modifierFlags:0
+                                    timestamp:NSProcessInfo.processInfo.systemUptime
+                                 windowNumber:window.windowNumber
+                                      context:nil
+                                  eventNumber:0
+                                   clickCount:1
+                                     pressure:1];
+        if (type == NSEventTypeLeftMouseDown) [view mouseDown:g_event];
+        else if (type == NSEventTypeLeftMouseDragged) [view mouseDragged:g_event];
+        else [view mouseUp:g_event];
+    }
+    void press_and_move(Row& row) {
+        const CGFloat y = &row == first ? 25 : 75;
+        row.attempts = 0;
+        row.started = false;
+        send(NSEventTypeLeftMouseDown, 50, y);
+        send(NSEventTypeLeftMouseDragged, 70, y);
+    }
+    void release(Row& row) { send(NSEventTypeLeftMouseUp, 70, &row == first ? 25 : 75); }
+    void frame() { [view performSelector:@selector(flushCoalescedPointerInput)]; }
+};
+
+// What AppKit tells a session's source while it moves, and when it is over.
+void move(id source) {
+    [(id<NSDraggingSource>)source draggingSession:(NSDraggingSession* _Nonnull)nil
+                                     movedToPoint:NSZeroPoint];
+}
+void end(id source, NSDragOperation operation = NSDragOperationCopy) {
+    [(id<NSDraggingSource>)source draggingSession:(NSDraggingSession* _Nonnull)nil
+                                     endedAtPoint:NSZeroPoint
+                                        operation:operation];
+}
+
+void both_paths(void (*check)(Editor&)) {
+    for (bool by_view_path : {false, true}) {
+        @autoreleasepool {
+            Editor editor(by_view_path);
+            CHECK(editor.host != nullptr);
+            if (editor.host) check(editor);
+        }
+    }
+}
+
+FRAMEWORK_TEST(the_drag_starts_while_the_mouse_drag_event_is_handled) {
+    both_paths([](Editor& e) {
+        e.press_and_move(*e.first);
+        // No frame has passed and the button has not come up.
+        CHECK(e.first->started);
+        CHECK(g_sessions.size() == 1);
+        if (!g_sessions.empty()) end(g_sessions.back().source);
+    });
+}
+
+FRAMEWORK_TEST(held_motion_delivered_after_the_release_starts_nothing) {
+    both_paths([](Editor& e) {
+        e.first->immediate = false;
+        e.press_and_move(*e.first);
+        CHECK(e.first->attempts == 0); // held for the frame
+        e.release(*e.first);           // which delivers it first
+        CHECK(e.first->attempts == 1);
+        CHECK(!e.first->started);
+        CHECK(g_sessions.empty());
+    });
+}
+
+FRAMEWORK_TEST(two_quick_drags_each_carry_their_own_rows_file) {
+    both_paths([](Editor& e) {
+        e.press_and_move(*e.first);
+        e.release(*e.first);
+        CHECK(g_sessions.size() == 1);
+        if (g_sessions.size() == 1) end(g_sessions[0].source, NSDragOperationNone);
+        // At once, with no frame in between.
+        e.press_and_move(*e.second);
+        e.frame();
+        CHECK(g_sessions.size() == 2);
+        if (g_sessions.size() == 2) {
+            CHECK(g_sessions[0].file == e.first->file);
+            CHECK(g_sessions[1].file == e.second->file);
+            end(g_sessions[1].source);
+        }
+    });
+}
+
+FRAMEWORK_TEST(no_second_drag_while_one_is_ending) {
+    both_paths([](Editor& e) {
+        e.press_and_move(*e.first);
+        e.release(*e.first);
+        e.press_and_move(*e.second);
+        CHECK(!e.second->started);
+        CHECK(g_sessions.size() == 1);
+        if (!g_sessions.empty()) end(g_sessions[0].source);
+        e.release(*e.second);
+        e.press_and_move(*e.second);
+        CHECK(e.second->started);
+        if (g_sessions.size() == 2) end(g_sessions[1].source);
+    });
+}
+
+FRAMEWORK_TEST(a_session_appkit_does_not_start_blocks_nothing) {
+    both_paths([](Editor& e) {
+        g_appkit_refuses = true;
+        e.press_and_move(*e.first);
+        CHECK(!e.first->started);
+        e.release(*e.first);
+        g_appkit_refuses = false;
+        e.press_and_move(*e.first);
+        CHECK(e.first->started);
+        if (!g_sessions.empty()) end(g_sessions.back().source);
+    });
+}
+
+// macOS does not always report a drag's end. The claim counts from the drag's
+// last movement, and a late end from that drag frees nothing of a newer one.
+FRAMEWORK_TEST(a_drag_whose_end_never_arrives_blocks_only_for_a_while) {
+    both_paths([](Editor& e) {
+        e.press_and_move(*e.first);
+        e.release(*e.first);
+        CHECK(g_sessions.size() == 1);
+        if (g_sessions.size() != 1) return;
+        const id lost = g_sessions[0].source;
+        std::this_thread::sleep_for(vp::detail::system_drag_expiry - 1s);
+        move(lost);
+        std::this_thread::sleep_for(2s); // past the expiry, counted from the start
+        e.press_and_move(*e.second);
+        CHECK(!e.second->started);
+        e.release(*e.second);
+        std::this_thread::sleep_for(vp::detail::system_drag_expiry - 2s + 100ms);
+        e.press_and_move(*e.second);
+        CHECK(e.second->started);
+        e.release(*e.second);
+        if (g_sessions.size() != 2) return;
+        end(lost, NSDragOperationNone);
+        e.press_and_move(*e.first);
+        CHECK(!e.first->started);
+        e.release(*e.first);
+        // The newer drag's own movement keeps it guarded as well.
+        std::this_thread::sleep_for(vp::detail::system_drag_expiry - 1s);
+        move(g_sessions[1].source);
+        std::this_thread::sleep_for(2s);
+        e.press_and_move(*e.first);
+        CHECK(!e.first->started);
+        e.release(*e.first);
+        end(g_sessions[1].source);
+    });
+}
+
+}  // namespace
+
+int main() {
+    return framework_test::run_all();
+}

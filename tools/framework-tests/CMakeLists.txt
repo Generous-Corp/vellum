@@ -183,23 +183,8 @@ if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
                           framework/core/platform/src/main_thread.cpp
         LIBS "-framework CoreFoundation"
         TIMEOUT 30)
-    # Which calls reach AppKit's drag session, on the platform path and the view
-    # one. The test's view records the session, so no drag appears on screen.
-    vellum_add_direct_framework_test(file-drag-appkit
-        SOURCE file_drag_appkit_test.mm
-        FRAMEWORK_SOURCES framework/core/platform/src/file_drag.cpp
-                          framework/core/platform/platform/mac/file_drag_mac.mm
-                          framework/core/platform/platform/mac/objc_unique_class_mac.mm
-                          framework/core/platform/src/main_thread.cpp
-                          framework/core/view/platform/mac/drag_drop_mac.mm
-        LIBS "-framework Cocoa"
-        TIMEOUT 60)
-    target_include_directories(vellum-framework-file-drag-appkit-test PRIVATE
-        ${_vellum_mirror_public_includes}
-        "${PROJECT_SOURCE_DIR}/framework/core/view/platform/mac")
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES file_drag_test.mm)
-    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES file_drag_appkit_test.mm)
 endif()
 # MIDI controller decoding, learn classification and takeover: pure functions
 # over raw bytes, from the state headers the foundation unit carries.
@@ -1164,6 +1149,18 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET
         set_tests_properties(vellum.framework.plugin-view-host-file-drop PROPERTIES
             TIMEOUT 60
             ENVIRONMENT "MallocScribble=1")
+
+        # Dragging a file out of a plug-in editor. AppKit's drag session is
+        # replaced, so nothing is dragged on screen.
+        vellum_add_framework_test(plugin-view-host-file-drag-out
+            SOURCES plugin_view_host_file_drag_out_test.mm
+            UNITS Vellum::MirrorView_core Vellum::MirrorRender_2d)
+        target_compile_options(vellum-framework-plugin-view-host-file-drag-out-test PRIVATE -fobjc-arc)
+        target_link_libraries(vellum-framework-plugin-view-host-file-drag-out-test PRIVATE
+            "-framework AppKit")
+        set_tests_properties(vellum.framework.plugin-view-host-file-drag-out PROPERTIES
+            TIMEOUT 120
+            ENVIRONMENT "MallocScribble=1")
     else()
         set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
             "gpu_surface_swapchain_macos_test.mm" "plugin_view_host_offscreen_test.mm"
@@ -1175,7 +1172,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET
             "plugin_view_host_live_resize_test.mm"
             "plugin_view_host_idle_after_click_test.mm" "editor_trace_slices_test.mm"
             "plugin_view_host_frame_driver_test.mm" "plugin_view_host_teardown_test.mm" "plugin_view_host_pointer_move_test.mm"
-            "plugin_view_host_file_drop_test.mm")
+            "plugin_view_host_file_drop_test.mm"
+            "plugin_view_host_file_drag_out_test.mm")
     endif()
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
@@ -1188,7 +1186,8 @@ else()
         "plugin_view_host_live_resize_test.mm"
         "plugin_view_host_idle_after_click_test.mm" "editor_trace_slices_test.mm"
         "plugin_view_host_frame_driver_test.mm" "plugin_view_host_teardown_test.mm" "plugin_view_host_pointer_move_test.mm"
-            "plugin_view_host_file_drop_test.mm")
+            "plugin_view_host_file_drop_test.mm"
+            "plugin_view_host_file_drag_out_test.mm")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         "runtime_effect_names_gpu_test.cpp")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES

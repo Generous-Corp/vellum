@@ -573,7 +573,17 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
     // Fail safe: with no flush driver installed, deliver now. Holding motion
     // that nothing will ever release would not be a slow drag, it would be no
     // drag at all.
-    if (!self.coalescePointerInput) {
+    // A view that starts a system drag needs the event itself, so its samples
+    // are not held either.
+    bool immediate = !self.coalescePointerInput;
+    if (!immediate && self.rootView) {
+        for (auto* view = _dragTargetCapture.live_in(*self.rootView); view != nullptr && !immediate;
+             view = view->parent())
+            immediate = view->wants_immediate_drag();
+        // Anything already held went before this sample.
+        if (immediate) [self flushCoalescedPointerInput];
+    }
+    if (immediate) {
         [self deliverDragAtPoint:pt modifiers:modifiers clickCount:clickCount];
         return;
     }

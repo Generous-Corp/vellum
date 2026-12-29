@@ -223,13 +223,8 @@ bool begin_file_drag(void* native_view, const FileDragRequest& request) {
         }
         if (items.count == 0) return false;  // nothing existed on disk
 
-        // As vellum::platform::begin_file_drag refuses: a button already up,
-        // or an earlier system drag still ending.
-        if ((NSEvent.pressedMouseButtons & (event.type == NSEventTypeLeftMouseDown ||
-                                             event.type == NSEventTypeLeftMouseDragged ? 1u
-             : event.type == NSEventTypeRightMouseDown ||
-                     event.type == NSEventTypeRightMouseDragged ? 2u
-             : 1u << event.buttonNumber)) == 0) return false;
+        // As vellum::platform::begin_file_drag refuses: an earlier system drag
+        // still ending.
         const auto claim =
             vellum::platform::detail::claim_system_drag(std::chrono::steady_clock::now());
         if (claim == 0) return false;
