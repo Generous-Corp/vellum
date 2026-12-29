@@ -90,6 +90,11 @@ window.__editorFixture = {
   force: (on) => { canvas.classList.toggle('forced', on); },
   look: () => getComputedStyle(canvas).display,
   typing: () => document.activeElement.tagName === 'TEXTAREA',
+  // A press that arrives before the browser has told anyone of the canvas's box.
+  showAndPress: (x, y) => {
+    call('host_show', null, 1);
+    canvas.dispatchEvent(new PointerEvent('pointerdown', { clientX: x, clientY: y, isPrimary: true }));
+  },
   loaded: (path) => loaded.includes(path),
   asked: () => asked.sort(),
   waiting: () => waiting.size,

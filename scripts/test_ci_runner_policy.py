@@ -35,6 +35,7 @@ EXPECTED_RUNNERS = {
         "VELLUM_LOCAL_MACOS_RUNS_ON_JSON",
         '["macos-15"]',
     ),
+    "ios-installed-runtime.yml": ("__hosted__", "macos-26"),
     "ios.yml": ("__hosted__", "macos-15"),
     "linux.yml": ("__mixed__", ""),
     "observatory-overdue-issue.yml": ("__hosted__", "ubuntu-latest"),
@@ -92,7 +93,6 @@ EXPECTED_RUNNERS = {
     "web-linux.yml": ("__hosted__", "ubuntu-24.04"),
     "windows.yml": ("__hosted__", "windows-2022"),
     "workflow-lint.yml": ("__hosted__", "ubuntu-latest"),
-    "web-view-linux.yml": ("__hosted__", "ubuntu-24.04"),
 }
 
 HOSTED_LABELS = (
@@ -4508,6 +4508,30 @@ class RunnerPolicyTests(unittest.TestCase):
             changed = text.replace(body, body.replace("    timeout-minutes: 30\n", "", 1))
             self.assertEqual(self.jobs_without_a_time_limit({"provenance.yml": changed}), {("provenance.yml", job)})
 
+    def test_required_provenance_jobs_retry_the_exact_source_checkout(self) -> None:
+        text = (WORKFLOWS / "provenance.yml").read_text(encoding="utf-8")
+        jobs = workflow_jobs(text)
+        required = ("forbidden-deps", "provenance-verify", "observatory-verify")
+        for job_name in required:
+            body = jobs[job_name]
+            steps = [step for step in re.split(r"(?m)^(?=      - name: )", body)
+                     if "uses: actions/checkout@" in step]
+            source = [step for step in steps if "Check out the exact source tree" in step
+                      or "Check out full preserved history" in step]
+            self.assertEqual(len(source), 2, job_name)
+            first, second = source
+            self.assertIn("id: source-checkout", first)
+            self.assertIn("continue-on-error: true", first)
+            self.assertNotIn("continue-on-error: true", second)
+            self.assertIn("if: steps.source-checkout.outcome == 'failure'", second)
+            for step in source:
+                self.assertIn("fetch-depth: 0", step)
+                self.assertIn("persist-credentials: false", step)
+            self.assertEqual(
+                re.search(r"        with:\n(?P<inputs>(?:          .+\n)+)", first).group("inputs"),
+                re.search(r"        with:\n(?P<inputs>(?:          .+\n)+)", second).group("inputs"),
+            )
+
     def test_every_full_history_checkout_of_provenance_is_limited_and_pulps_is_tried_twice(self) -> None:
         text = (WORKFLOWS / "provenance.yml").read_text(encoding="utf-8")
         steps = [step for step in re.split(r"(?m)^(?=      - name: )", text) if "uses: actions/checkout@" in step]
@@ -5329,7 +5353,7 @@ class NonInteractiveGitTests(unittest.TestCase):
     fails within its own timeout rather than the job's."""
 
     BUILD_WORKFLOWS = ("gpu-macos.yml", "rmlui.yml", "linux.yml", "windows.yml", "android.yml",
-                       "sdk-desktop-release.yml", "web-view-linux.yml")
+                       "sdk-desktop-release.yml", "web-linux.yml")
     GIT_ENV = (
         '  GIT_TERMINAL_PROMPT: "0"\n',
         "  GIT_ASKPASS: /usr/bin/false\n",
@@ -5714,9 +5738,10 @@ class ReleaseShapeTests(unittest.TestCase):
         first.mkdir()
         sidecar = f"vellum-sdk-{self.version}-{self.platform}-provider.dSYM.zip"
         (first / sidecar).write_bytes(b"provider dsym")
-        self.manifest = {"schema": "vellum.web-payload.v1", "source_commit": self.commit,
-                         "compiler": "emcc", "backend": "wasm",
-                         "files": {"index.html": {"sha256": "0" * 64, "size": 1}}}
+        import test_build_web_payload
+        # The payload builder's own record, so a field it adds is one the finalizer must know.
+        self.evidence = test_build_web_payload.stand_in_build(self.root.resolve() / "web-payload", self.commit)
+        self.manifest = {key: value for key, value in self.evidence.items() if key != "output"}
         intel = self.platform == "darwin-x64"
         self.write_archive(first / self.ARCHIVE, None if intel else "web/manifest.json", self.manifest)
         self.gpu_output.mkdir()
@@ -5727,7 +5752,7 @@ class ReleaseShapeTests(unittest.TestCase):
                  "sidecar_present": "true"})
         if not intel:
             (self.gpu_output / "web-payload.json").write_text(
-                json.dumps({**self.manifest, "output": "/runner/web-payload"}))
+                json.dumps(self.evidence))
             (self.gpu_output / "pulp-view-audio-archive.json").write_text(json.dumps(self.fetch_receipt))
 
     def write_archive(self, path: Path, member: str | None, manifest: dict[str, object] | bytes) -> None:
@@ -6353,7 +6378,7 @@ class ReleaseShapeTests(unittest.TestCase):
         self.assertEqual((self.runner / "trusted/SHA256SUMS").read_bytes(), source)
         self.assertEqual(
             json.loads((self.runner / "trusted/vellum-trusted-sdk-validation-darwin-arm64/web-payload.json").read_text()),
-            {**self.manifest, "output": "/runner/web-payload"})
+            self.evidence)
 
     def test_validation_materializes_only_a_full_commit_and_a_valid_receipt_path(self) -> None:
         workflow = (WORKFLOWS / "sdk-release.yml").read_text(encoding="utf-8")
@@ -6444,6 +6469,20 @@ class ReleaseShapeTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("published web payload evidence differs from SDK archive", result.stderr)
         self.assertFalse((self.runner / "trusted/vellum-trusted-sdk-validation-darwin-arm64/web-payload.json").exists())
+
+    def test_a_payload_without_the_view_library_is_refused(self) -> None:
+        without = {key: value for key, value in self.manifest.items() if key != "view"}
+        for manifest, message in ((without, "web payload evidence fields differ"),
+                                  ({**without, "view": {}}, "web payload evidence has no View library")):
+            with self.subTest(message):
+                self.rewrite_gpu_archive("web/manifest.json", manifest)
+                (self.gpu_output / "web-payload.json").write_text(
+                    json.dumps({**manifest, "output": self.evidence["output"]}))
+                for leftover in ("runner", "bin"):
+                    shutil.rmtree(self.root / leftover, ignore_errors=True)
+                result = self.run_finalizer()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
 
     def test_a_web_manifest_that_differs_from_the_evidence_is_refused(self) -> None:
         self.rewrite_gpu_archive("web/manifest.json", {**self.manifest, "backend": "other"})
@@ -7459,6 +7498,21 @@ class WebLinuxTests(unittest.TestCase):
         self.assertEqual([str(path.relative_to(ROOT)) for path in sorted(seen)
                           if not any(path == entry or entry in path.parents for entry in listed)], [])
 
+    def test_the_files_the_view_library_is_configured_from_are_inputs(self) -> None:
+        # The build step sees these only after it ran, so a change to one must start it.
+        recipe = (ROOT / "web/host/CMakeLists.txt").read_text(encoding="utf-8")
+        sources = recipe.split("set(_vellum_web_view_sources\n", 1)[1].split("\n)", 1)[0].split()
+        self.assertGreater(len(sources), 100)
+        needed = [f"framework/core/{source}" for source in sources]
+        needed += ["framework/external/fonts/Inter-Regular.ttf", "framework/tools/cmake/PulpEmbedData.cmake",
+                   "gpu-runtime/renderer-lock.json", "gpu-runtime/cmake/GpuRuntimeRendererLock.cmake",
+                   "tools/mirror/mirror_package.py", "scripts/fetch_pinned_renderer.py", "NOTICE.md",
+                   "gpu-runtime/CMakeLists.txt", "tools/gpu-diagnostics/CMakeLists.txt",
+                   "scripts/build_notices_manifest.py", "provenance/third-party-lock.json"]
+        self.assertEqual([path for path in needed if not (ROOT / path).is_file()], [])
+        self.assertEqual([path for path in needed
+                          if not any(path == entry or path.startswith(entry + "/") for entry in self.inputs)], [])
+
     def test_no_browser_test_turns_a_sandbox_off(self) -> None:
         launchers = [path for path in (ROOT / "web/tests").glob("*.py") if "user-data-dir" in path.read_text(encoding="utf-8")]
         self.assertGreaterEqual(len(launchers), 5)
@@ -7602,17 +7656,17 @@ class WebEmsdkPinTests(unittest.TestCase):
                 versions.append(version)
 
         self.assertEqual(len(set(versions)), 1, "locked wasm archives require different Emscripten versions")
-        for name, job in (("gpu-macos.yml", "gpu-macos-arm64"), ("web-view-linux.yml", "web-view-library")):
-            with self.subTest(name):
-                step = extract_workflow_step.step_script(
-                    (WORKFLOWS / name).read_text(encoding="utf-8"), job, "Install the pinned Emscripten SDK")
-                lines = [line.strip() for line in step.splitlines()]
-                fetch = 'git -C "$emsdk" fetch --depth=1 origin \\'
-                self.assertEqual(lines.count(fetch), 1)
-                self.assertEqual(lines[lines.index(fetch) + 1], "1693ce7359fc9694f198694f902a2cc061239b86")
-                self.assertEqual(lines.count('git -C "$emsdk" checkout --detach FETCH_HEAD'), 1)
-                commands = re.findall(r'^\s*"\$emsdk/emsdk" (install|activate) (\S+)$', step, re.MULTILINE)
-                self.assertEqual(commands, [("install", versions[0]), ("activate", versions[0])])
+        step = extract_workflow_step.step_script(
+            (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8"),
+            "gpu-macos-arm64", "Install the pinned Emscripten SDK",
+        )
+        lines = [line.strip() for line in step.splitlines()]
+        fetch = 'git -C "$emsdk" fetch --depth=1 origin \\'
+        self.assertEqual(lines.count(fetch), 1)
+        self.assertEqual(lines[lines.index(fetch) + 1], "1693ce7359fc9694f198694f902a2cc061239b86")
+        self.assertEqual(lines.count('git -C "$emsdk" checkout --detach FETCH_HEAD'), 1)
+        commands = re.findall(r'^\s*"\$emsdk/emsdk" (install|activate) (\S+)$', step, re.MULTILINE)
+        self.assertEqual(commands, [("install", versions[0]), ("activate", versions[0])])
 
 
 class ChocParserStepTests(unittest.TestCase):
@@ -7665,30 +7719,21 @@ class ChocParserStepTests(unittest.TestCase):
                 self.assertNotIn("Ran 1 test", step.stdout)
 
 
-class WebViewLinuxTests(unittest.TestCase):
-    """The advisory check runs for every file the browser View library is built from."""
-
-    @staticmethod
-    def covered(path: str, patterns: list[str]) -> bool:
-        # GitHub's own rules: ** crosses folders and * does not.
-        return any(re.fullmatch(re.escape(p).replace(r"\*\*", ".*").replace(r"\*", "[^/]*"), path) for p in patterns)
-
-    def test_it_runs_when_an_input_of_the_library_changes(self) -> None:
-        text = (WORKFLOWS / "web-view-linux.yml").read_text(encoding="utf-8")
-        patterns = re.findall(r"(?m)^      - '([^']+)'$", text.split("\n    paths:\n", 1)[1].split("\n  workflow_dispatch:", 1)[0])
-        recipe = (ROOT / "web/host/CMakeLists.txt").read_text(encoding="utf-8")
-        listed = recipe.split("set(_vellum_web_view_sources\n", 1)[1].split("\n)", 1)[0].split()
-        self.assertGreater(len(listed), 100)
-        units = recipe.split("foreach(_unit IN ITEMS ", 1)[1].split(")", 1)[0].split()
-        inputs = [f"framework/core/{source}" for source in listed]
-        inputs += [f"framework/core/{unit}/include/vellum/{unit}/a.hpp" for unit in units]
-        inputs += ["framework/external/fonts/Inter-Regular.ttf", "framework/tools/cmake/PulpEmbedData.cmake",
-                   "gpu-runtime/renderer-lock.json", "web/host/CMakeLists.txt", "web/CMakeLists.txt",
-                   "cmake/VellumTestClasses.cmake", "scripts/ctest_classes.json"]
-        self.assertEqual([path for path in inputs if not self.covered(path, patterns)], [])
-        for path in ("framework/core/view/platform/mac/view.mm", "docs/web/browser-wasm-proof.md", "web/hosted.cpp"):
-            with self.subTest(path):
-                self.assertFalse(self.covered(path, patterns))
+class ProviderDsymEvidenceWorkflowTests(unittest.TestCase):
+    def test_failed_sidecar_comparisons_keep_both_zips_and_diagnostic(self) -> None:
+        jobs = workflow_jobs((WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8"))
+        for job in ("gpu-macos-arm64", "sdk-intel-release"):
+            with self.subTest(job=job):
+                body = jobs[job]
+                self.assertIn("compare_sdk_archives.py", body)
+                self.assertIn("provider-dsym-difference.txt", body)
+                self.assertIn("actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a", body)
+                self.assertIn("*-provider.dSYM.zip", body)
+        # SHA256SUMS also covers the sidecar, so comparing it first would end
+        # the step before the comparison that names the difference.
+        intel = jobs["sdk-intel-release"]
+        self.assertLess(intel.index('"$input/$sidecar" "$second/$sidecar"'),
+                        intel.index('cmp "$input/SHA256SUMS" "$second/SHA256SUMS"'))
 
 
 if __name__ == "__main__":

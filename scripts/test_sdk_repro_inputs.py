@@ -94,7 +94,7 @@ class SdkReproInputsTests(unittest.TestCase):
         self.assertIn('git show "$base:scripts/sdk_repro_inputs.py"', arm)
         self.assertIn('[ "$repro_verdict" = not-required ]', arm)
         # The comparison runs whenever the SDK was built twice.
-        self.assertIn('if [ "$single_build" != true ]; then\n            python3 scripts/compare_sdk_archives.py', step)
+        self.assertIn('if [ "$single_build" != true ]; then\n            comparison_failed=0\n            python3 scripts/compare_sdk_archives.py', step)
         for asset in ("sdk", "sidecar"):
             self.assertIn(f'test "$first_{asset}_sum" = "$second_{asset}_sum"', step)
         self.assertIn('test -n "$first_sdk_sum"', step)

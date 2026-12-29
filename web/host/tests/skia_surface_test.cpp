@@ -63,6 +63,28 @@ EMSCRIPTEN_KEEPALIVE int surface_dots(SkiaSurface* surface, int count) {
     return code(surface->end_frame());
 }
 
+// Red shapes on blue: a rounded rectangle, a frame, and a square that is moved
+// and then clipped to its left half.
+EMSCRIPTEN_KEEPALIVE int surface_shapes(SkiaSurface* surface) {
+    auto* canvas = surface->begin_frame();
+    if (!canvas)
+        return -1;
+    const auto red = vellum::canvas::Color::rgba8(200, 0, 0);
+    canvas->set_fill_color(vellum::canvas::Color::rgba8(0, 0, 255));
+    canvas->fill_rect(0, 0, 1000, 1000);
+    canvas->set_fill_color(red);
+    canvas->fill_rounded_rect(0, 0, 20, 20, 8);
+    canvas->set_stroke_color(red);
+    canvas->set_line_width(4);
+    canvas->stroke_rect(26, 2, 16, 16);
+    canvas->save();
+    canvas->translate(48, 0);
+    canvas->clip_rect(0, 0, 10, 20);
+    canvas->fill_rect(0, 0, 20, 20);
+    canvas->restore();
+    return code(surface->end_frame());
+}
+
 EMSCRIPTEN_KEEPALIVE int surface_end(SkiaSurface* surface) { return code(surface->end_frame()); }
 EMSCRIPTEN_KEEPALIVE int surface_outcome(SkiaSurface* surface) {
     return code(surface->last_frame_outcome());

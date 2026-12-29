@@ -1253,8 +1253,11 @@ jobs:
           set -euo pipefail
           export EMSDK_QUIET=1
           source "$VELLUM_EMSDK/emsdk_env.sh"
+          web_skia="$(python3 scripts/fetch_pinned_renderer.py --platform wasm32)"
           python3 scripts/build_web_payload.py \
             --source-commit "$GITHUB_SHA" \
+            --skia-archive "$web_skia" \
+            --build-dir "$RUNNER_TEMP/web-build" \
             --output "$RUNNER_TEMP/web-payload" \
             --json > "$RUNNER_TEMP/web-payload.json"
           python3 web/tests/run_text_semantics_browser.py \
@@ -1271,10 +1274,7 @@ jobs:
           set -euo pipefail
           export EMSDK_QUIET=1
           source "$VELLUM_EMSDK/emsdk_env.sh"
-          web_skia="$(python3 scripts/fetch_pinned_renderer.py --platform wasm32)"
-          emcmake cmake -S . -B "$RUNNER_TEMP/web-build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DVELLUM_ENABLE_WEB=ON -DVELLUM_ENABLE_WEB_VIEW=ON -DVELLUM_SKIA_ARCHIVE="$web_skia" \
-            -DVELLUM_ENABLE_GPU=OFF -DVELLUM_ENABLE_AUTHORING=OFF -DVELLUM_BUILD_SMOKE_NATIVE=OFF
+          cmake -S . -B "$RUNNER_TEMP/web-build" -DVELLUM_BUILD_TESTS=ON
           cmake --build "$RUNNER_TEMP/web-build" --parallel "$VELLUM_BUILD_JOBS" --target vellum-web-view-tests
           ctest --test-dir "$RUNNER_TEMP/web-build/web/host" --output-on-failure --no-tests=error \
             | tee "$RUNNER_TEMP/web-view-tests.txt"
@@ -1372,13 +1372,22 @@ jobs:
             sidecar_present=true
           fi
           if [ "$single_build" != true ]; then
-            python3 scripts/compare_sdk_archives.py "$first/$archive" "$second/$archive"
+            comparison_failed=0
+            python3 scripts/compare_sdk_archives.py "$first/$archive" "$second/$archive" || comparison_failed=1
+            if [ "$sidecar_present" = true ]; then
+              test -f "$second/$sidecar"
+              if ! python3 -I scripts/compare_sdk_archives.py "$first/$sidecar" "$second/$sidecar" \
+                > "$RUNNER_TEMP/provider-dsym-difference.txt" 2>&1; then
+                cat "$RUNNER_TEMP/provider-dsym-difference.txt"
+                comparison_failed=1
+              fi
+            fi
+            test "$comparison_failed" = 0
             first_sdk_sum="$(awk -v name="$archive" '$2 == name {print}' "$first/SHA256SUMS")"
             second_sdk_sum="$(awk -v name="$archive" '$2 == name {print}' "$second/SHA256SUMS")"
             test -n "$first_sdk_sum"
             test "$first_sdk_sum" = "$second_sdk_sum"
             if [ "$sidecar_present" = true ]; then
-              test -f "$second/$sidecar"
               first_sidecar_sum="$(shasum -a 256 "$first/$sidecar" | awk '{print $1}')"
               second_sidecar_sum="$(shasum -a 256 "$second/$sidecar" | awk '{print $1}')"
               test "$first_sidecar_sum" = "$second_sidecar_sum"
@@ -1418,6 +1427,7 @@ jobs:
             ${{ runner.temp }}/sdk-first/*-provider.dSYM.zip
             ${{ runner.temp }}/sdk-second/*.tar.gz
             ${{ runner.temp }}/sdk-second/*-provider.dSYM.zip
+            ${{ runner.temp }}/provider-dsym-difference.txt
           if-no-files-found: ignore
           retention-days: 7
 
@@ -2817,7 +2827,14 @@ jobs:
           sidecar="${archive%.tar.gz}-provider.dSYM.zip"
           test -s "$input/$sidecar"
           test -s "$second/$sidecar"
-          python3 -I scripts/compare_sdk_archives.py "$input/$archive" "$second/$archive"
+          comparison_failed=0
+          python3 -I scripts/compare_sdk_archives.py "$input/$archive" "$second/$archive" || comparison_failed=1
+          if ! python3 -I scripts/compare_sdk_archives.py "$input/$sidecar" "$second/$sidecar" \
+            > "$RUNNER_TEMP/provider-dsym-difference.txt" 2>&1; then
+            cat "$RUNNER_TEMP/provider-dsym-difference.txt"
+            comparison_failed=1
+          fi
+          test "$comparison_failed" = 0
           cmp "$input/SHA256SUMS" "$second/SHA256SUMS"
           (cd scripts && shasum -a 256 -c INSTALLER_SHA256SUMS)
           cp scripts/install.sh scripts/install_core.py "$input/"
@@ -2844,6 +2861,18 @@ jobs:
             --workflow .github/workflows/gpu-macos.yml --job gpu-macos-arm64 \
             --step "Build matching universal application payload" --output "$RUNNER_TEMP/universal-leg.sh"
           bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/universal-leg.sh"
+
+      - name: Keep both Intel provider dSYMs when they differ
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: vellum-sdk-intel-dsym-mismatch-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/sdk-intel/*-provider.dSYM.zip
+            ${{ runner.temp }}/sdk-intel-second/*-provider.dSYM.zip
+            ${{ runner.temp }}/provider-dsym-difference.txt
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Build Intel and universal companion archives
         env:

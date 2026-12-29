@@ -1,6 +1,8 @@
 """Exercise the installed CMake package's iOS SDK family guard without a compiler."""
+import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 import importlib.util
@@ -10,6 +12,78 @@ consumer = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(consumer)
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+class RuntimeRunnerTests(unittest.TestCase):
+    """ios_installed_runtime.py must not take a crash, a hang or a missing test for a pass."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import ios_installed_runtime
+        cls.runtime = ios_installed_runtime
+
+    def test_only_a_reported_pass_counts(self):
+        output = ("Test Case '-[RuntimeTests testA]' passed (1.0 seconds).\n"
+                  "Test Case '-[RuntimeTests testB]' failed (1.0 seconds).\n"
+                  "Test Case '-[RuntimeTests testC]' started.\n")
+        self.assertEqual(self.runtime.unmet(["testA", "testB", "testC", "testD"], output),
+                         ["testB", "testC", "testD"])
+
+    def test_the_whole_suite_must_finish(self):
+        # As XCTest printed it in a run on an iPhone simulator.
+        passed = "Test Case '-[RuntimeTests testA]' passed (1.0 seconds).\r\n"
+        end = ("Test Suite 'All tests' passed at 2026-12-24 20:43:39.085.\r\n"
+               "\t Executed 1 test, with 0 failures (0 unexpected) in 419.203 (419.222) seconds\r\n")
+        self.assertIsNone(self.runtime.unfinished(passed + end, 0))
+        self.assertIn("status 1", self.runtime.unfinished(passed + end, 1))
+        for output in (passed, passed + end.replace("All tests", "RuntimeTests"),
+                       passed + end.replace("passed", "failed").replace("0 failures", "1 failure")):
+            with self.subTest(output=output):
+                self.assertEqual(self.runtime.unfinished(output, 0), "the test suite did not finish")
+
+    def test_the_broken_app_must_fail_at_its_wrong_corner(self):
+        # As XCTest printed it in a run on an iPhone simulator.
+        end = ("Test Suite 'All tests' failed at 2026-12-28 03:42:56.456.\r\n"
+               "\t Executed 1 test, with 1 failure (0 unexpected) in 16.373 (16.379) seconds\r\n")
+
+        def output(result, corner="0,255,255", name="testWindowDrawsAndAnimates"):
+            return (f"ui_tests.m:115: error: -[RuntimeTests {name}] : ((fault) == nil) failed: "
+                    f"\"corner 0 of 1206x2622 is {corner}\" - window-portrait: corner 0 of 1206x2622 is {corner}\r\n"
+                    f"Test Case '-[RuntimeTests {name}]' {result} (16.373 seconds).\r\n")
+        judge = self.runtime.accepted_broken_app
+        self.assertIsNone(judge(output("failed") + end, 0))
+        self.assertIn("status 1", judge(output("failed") + end, 1))
+        for text in ("", output("passed") + end, output("skipped") + end, output("failed", name="testRotation") + end,
+                     output("failed") + output("passed", name="testRotation") + end):
+            with self.subTest(text=text):
+                self.assertIn("not one failure", judge(text, 0))
+        for text in (output("failed", "0,0,0"), output("failed", "255,0,0"),
+                     output("failed").replace("corner 0", "corner 1")):
+            with self.subTest(text=text):
+                self.assertIn("another reason", judge(text + end, 0))
+        # A runner that crashed after the failure was reported.
+        for tail in ("", end.replace("All tests", "RuntimeTests"), end.replace("(0 unexpected)", "(1 unexpected)"),
+                     end.replace("failed at", "passed at")):
+            with self.subTest(tail=tail):
+                self.assertIn("did not finish", judge(output("failed") + tail, 0))
+
+    def test_every_ui_test_is_expected(self):
+        source = (self.runtime.SOURCES / "ui_tests.m").read_text()
+        names = self.runtime.test_names(source)
+        self.assertEqual(len(names), source.count("- (void)test"))
+        for name in ("testTouchReachesTheViewUnderTheFinger", "testRotation", "testWrongColourIsRejected"):
+            self.assertIn(name, names)
+
+    def test_the_newest_available_ios_runtime_is_used(self):
+        def entry(name, version, available=True):
+            return {"identifier": f"com.apple.CoreSimulator.SimRuntime.{name}", "version": version,
+                    "isAvailable": available}
+        listing = json.dumps({"runtimes": [entry("iOS-9-3", "9.3"), entry("iOS-26-5", "26.5"),
+                                           entry("iOS-27-0", "27.0", False), entry("watchOS-28-0", "28.0")]})
+        self.assertTrue(self.runtime.newest_ios_runtime(listing).endswith("iOS-26-5"))
+        with self.assertRaisesRegex(RuntimeError, "no iOS simulator runtime"):
+            self.runtime.newest_ios_runtime('{"runtimes": []}')
 
 
 class InstalledIOSPackageTests(unittest.TestCase):

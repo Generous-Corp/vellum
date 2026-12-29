@@ -188,7 +188,7 @@ void append_node(const ImageAssetIndex& images, const SceneNode& node, float par
         output.push_back({
             .kind = PaintCommand::Kind::text,
             .node_id = node.id,
-            .bounds = absolute,
+            .bounds = node.text_paint_box.value_or(absolute),
             .fill = node.fill,
             .text = node.text,
             .font_size = std::max(1.0F, node.font_size),
