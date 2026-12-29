@@ -150,20 +150,14 @@ jobs:
 
       - name: First text profile
         run: |
-          set -uo pipefail
+          set +e +o pipefail
           lscpu | grep -E 'Model name|^CPU\(s\)|avx512f' | cut -c1-120
           dpkg -l | grep -E 'mesa-vulkan|libllvm|libfontconfig1' || true
           test_program="$(find build-linux -name vellum-framework-linux-plugin-view-host-x11-pixels-test -type f)"
-          one() { echo "== $1"; shift; env "$@" xvfb-run -a "$test_program" 2>/dev/null | grep -E 'TIMING.*text|cases'; }
+          one() { echo "== $1"; shift; env "$@" xvfb-run -a "$test_program" > /tmp/one.txt 2>&1; echo "exit $?"; grep -E 'TIMING.*text|cases' /tmp/one.txt || tail -5 /tmp/one.txt; }
           one plain A=1
           one plain-again A=1
           du -sh ~/.cache/* 2>/dev/null || true
-          one width128 LP_NATIVE_VECTOR_WIDTH=128
-          one width128-again LP_NATIVE_VECTOR_WIDTH=128
-          one width256 LP_NATIVE_VECTOR_WIDTH=256
-          one width256-again LP_NATIVE_VECTOR_WIDTH=256
-          one nocache MESA_SHADER_CACHE_DISABLE=true
-          one threads0 LP_NUM_THREADS=0
           sudo apt-get install -y -q linux-tools-common "linux-tools-$(uname -r)" gdb >/dev/null 2>&1 || echo "no perf package"
           sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0 || true
           echo "== perf"
@@ -173,6 +167,12 @@ jobs:
           perf report -i /tmp/perf.data --no-children -g none --sort dso,symbol --stdio 2>/dev/null | grep -v '^#' | grep '%' | head -45 || true
           echo "== callers"
           perf report -i /tmp/perf.data --children -g none --sort symbol --stdio 2>/dev/null | grep -v '^#' | grep -E 'vellum|skgpu|skia|dawn|Dawn|lvp_|llvmpipe|vk_' | head -45 || true
+          one width128 LP_NATIVE_VECTOR_WIDTH=128
+          one width128-again LP_NATIVE_VECTOR_WIDTH=128
+          one width256 LP_NATIVE_VECTOR_WIDTH=256
+          one width256-again LP_NATIVE_VECTOR_WIDTH=256
+          one nocache MESA_SHADER_CACHE_DISABLE=true
+          one threads0 LP_NUM_THREADS=0
 
       - name: Test Linux hosts
         run: |
