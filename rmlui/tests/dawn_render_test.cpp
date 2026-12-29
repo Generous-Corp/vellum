@@ -9,6 +9,22 @@
 
 using namespace vellum::rmlui;
 void check(bool ok, const char* message) { if (!ok) throw std::runtime_error(message); }
+void validate(wgpu::Device device, wgpu::Instance instance) {
+    struct Result { bool done = false, valid = false; };
+    auto result = std::make_shared<Result>();
+    device.PopErrorScope(wgpu::CallbackMode::AllowProcessEvents,
+        [result](wgpu::PopErrorScopeStatus status, wgpu::ErrorType error, wgpu::StringView message) {
+            result->valid = status == wgpu::PopErrorScopeStatus::Success && error == wgpu::ErrorType::NoError;
+            if (!result->valid) std::fprintf(stderr, "%.*s\n", int(message.length), message.data);
+            result->done = true;
+        });
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!result->done && std::chrono::steady_clock::now() < deadline) {
+        instance.ProcessEvents();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    check(result->done && result->valid, "Dawn validation failed");
+}
 int main(int argc, char**) {
     try {
         auto runtime = gpu_runtime::GpuSurface::create_dawn();
@@ -86,7 +102,20 @@ int main(int argc, char**) {
             renderer.end_frame();
             auto commands = encoder.Finish();
             device.GetQueue().Submit(1, &commands);
-            renderer.restore_device(*runtime);
+            if (iteration == 0) {
+                validate(device, instance);
+                device.Destroy();
+                instance.ProcessEvents();
+                auto replacement = gpu_runtime::GpuSurface::create_dawn();
+                check(replacement->initialize(config), "replacement device failed");
+                auto new_device = *static_cast<wgpu::Device*>(replacement->dawn_device_handle());
+                check(new_device.Get() != device.Get(), "device replacement reused the old device");
+                device = new_device;
+                instance = *static_cast<wgpu::Instance*>(replacement->dawn_instance_handle());
+                device.PushErrorScope(wgpu::ErrorFilter::Validation);
+                renderer.restore_device(*replacement);
+                runtime = std::move(replacement);
+            }
         }
         check(renderer.unsupported_calls() == 0, "supported feature was refused");
         // A validation error must make the same check fail.
@@ -95,19 +124,7 @@ int main(int argc, char**) {
             invalid.usage = wgpu::BufferUsage::None;
             device.CreateBuffer(&invalid);
         }
-        bool done = false, valid = false;
-        device.PopErrorScope(wgpu::CallbackMode::AllowProcessEvents,
-            [&](wgpu::PopErrorScopeStatus status, wgpu::ErrorType error, wgpu::StringView message) {
-                valid = status == wgpu::PopErrorScopeStatus::Success && error == wgpu::ErrorType::NoError;
-                if (!valid) std::fprintf(stderr, "%.*s\n", int(message.length), message.data);
-                done = true;
-            });
-        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-        while (!done && std::chrono::steady_clock::now() < deadline) {
-            instance.ProcessEvents();
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-        check(done && valid, "Dawn validation failed");
+        validate(device, instance);
         std::puts("Dawn Null command validation passed; no pixel claim");
         return 0;
     } catch (const std::exception& error) {
