@@ -742,6 +742,7 @@ class ReleaseNotesTest(unittest.TestCase):
                     self.assertEqual(text in notes, stated)
             self.assertEqual(block in notes, not stated)
             self.assertEqual("Fixed on macOS:" in notes and "no longer gets a solid block behind it" in notes, stated)
+            self.assertEqual("text in an imported browser design stays aligned when it changes. Import the design again" in notes, stated)
 
     def test_a_behavior_change_appears_only_in_the_release_that_has_it(self) -> None:
         change = "`this` in an `on()` handler is now `undefined`"

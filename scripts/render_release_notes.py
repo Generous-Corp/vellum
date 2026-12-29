@@ -67,6 +67,8 @@ MACOS_CHANGES = {
         "An imported view with opacity at a fractional position no longer loses the edge of what it draws.",
         "A knob, fader or scripted shape with a shader no longer gets a solid block behind it on a canvas that cannot run "
         "shaders.",
+        "Centered and right-aligned text in an imported browser design stays aligned when it changes. Import the design "
+        "again to get this.",
         "Plug-ins built with Pulp get these fixes with the Pulp release that contains this version.",
     ),
 }
