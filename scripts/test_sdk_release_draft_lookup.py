@@ -560,12 +560,17 @@ class ReleaseNotesTest(unittest.TestCase):
     def test_v0216_macos_limits_are_current_and_v0215_keeps_its_published_ones(self) -> None:
         old, new = release_notes.MACOS_LIMITS["v0.2.15"], release_notes.MACOS_LIMITS["v0.2.16"]
         self.assertEqual(old, release_notes.MACOS_LIMITS["v0.2.14"])
-        self.assertEqual([i for i, pair in enumerate(zip(old, new, strict=True)) if pair[0] != pair[1]], [0, 1, 4])
+        block = "On a canvas that cannot run shaders, a knob or fader that uses one is drawn on a solid block."
+        self.assertEqual(old.index(block), 8)
+        kept = [limit for limit in old if limit != block]
+        self.assertEqual([i for i, pair in enumerate(zip(kept, new, strict=True)) if pair[0] != pair[1]], [0, 1, 4])
         for tag, stated in (("v0.2.15", False), ("v0.2.16", True)):
             notes = self.render_fixture(tag, {name.replace("0.2.8", tag[1:]) for name in self.DARWIN_ASSETS})
             for text in ("Pulp v1.312.0 and older", "rebuilt with v0.2.13 or later", "use `PluginViewHost::close()`"):
                 with self.subTest(tag=tag, text=text):
                     self.assertEqual(text in notes, stated)
+            self.assertEqual(block in notes, not stated)
+            self.assertEqual("Fixed on macOS:" in notes and "no longer gets a solid block behind it" in notes, stated)
 
     def test_a_behavior_change_appears_only_in_the_release_that_has_it(self) -> None:
         change = "`this` in an `on()` handler is now `undefined`"

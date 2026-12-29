@@ -60,6 +60,13 @@ MACOS_CHANGES = {
         "and a VST3 plug-in in REAPER. A new test covers the cause.",
         "Plug-ins built with Pulp get these fixes with the Pulp release that contains this version.",
     ),
+    "v0.2.16": (
+        "The dot on an imported round knob is drawn again and moves with the value.",
+        "An imported view with opacity at a fractional position no longer loses the edge of what it draws.",
+        "A knob, fader or scripted shape with a shader no longer gets a solid block behind it on a canvas that cannot run "
+        "shaders.",
+        "Plug-ins built with Pulp get these fixes with the Pulp release that contains this version.",
+    ),
 }
 _MACOS_LIMITS = (
     "`pulp ship` in Pulp v1.309.0 still refuses a plug-in with a scripted editor (`UI_SCRIPT`), because of a "
@@ -106,7 +113,9 @@ MACOS_LIMITS = {
         *_MACOS_LIMITS[2:4],
         "To close a plug-in editor from inside one of its own callbacks, use `PluginViewHost::close()`; do not destroy the "
         "host object there. Close a window after its callback has returned.",
-        *_MACOS_LIMITS[5:],
+        # Without the solid block behind a shader: https://github.com/Generous-Corp/vellum/pull/1790 removed it.
+        *_MACOS_LIMITS[5:8],
+        *_MACOS_LIMITS[9:],
     ),
 }
 MACOS_LIMITS["v0.2.15"] = MACOS_LIMITS["v0.2.14"]
