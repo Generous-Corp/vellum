@@ -1163,7 +1163,7 @@ class Cli(unittest.TestCase):
                                                                         "tags": [{"tag": "v0.1.10"}]}))
         repo.git("add", "-A")
         repo.git("commit", "-q", "-m", "retire tag")
-        repo.git("tag", "v0.1.10", repo.tags["v0.1.10"])
+        repo.git("tag", "--force", "v0.1.10", repo.tags["v0.1.10"])
         remote = repo.root.parent / (repo.root.name + "-remote.git")
         self.addCleanup(shutil.rmtree, remote, True)
         subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
