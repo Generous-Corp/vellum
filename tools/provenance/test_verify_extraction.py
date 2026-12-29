@@ -1024,14 +1024,27 @@ class VerifyExtractionTests(unittest.TestCase):
 
             self.assertEqual(sorted({f["path"] for f in findings}), sorted(refused))
 
+    def test_android_installed_consumer_exempts_only_named_files(self) -> None:
+        consumer = Path("tools/mirror/consumer/android-installed")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / consumer).mkdir(parents=True)
+            for name in ("app.cpp", "window_host.cpp", "other.cpp"):
+                (root / consumer / name).write_text("#include <vellum/view/design_import.hpp>\n")
+            findings = verify_extraction.scan_renamed_mirror(root)
+        self.assertEqual({finding["path"] for finding in findings}, {(consumer / "other.cpp").as_posix()})
+
     def test_renamed_mirror_exemptions_are_pinned(self) -> None:
         # Any change to what the rule skips must show up as an edit here.
         self.assertEqual(verify_extraction.RENAMED_MIRROR_EXEMPT_PREFIXES, ("authoring/design_pipeline/", "rmlui/plugin_view/", "web/host/"))
         self.assertEqual(verify_extraction.FRAMEWORK_TEST_ROOT, "tools/framework-tests/")
         self.assertEqual(verify_extraction.RENAMED_MIRROR_EXEMPT_PATHS, {
+            "tools/mirror/consumer/android-installed/app.cpp",
+            "tools/mirror/consumer/android-installed/window_host.cpp",
             "tools/mirror/consumer/cross_image_main.cpp",
             "tools/mirror/consumer/direct_gpu_main.cpp",
             "tools/mirror/consumer/direct_main.cpp",
+            "tools/mirror/consumer/ios-installed-runtime/app.mm",
             "tools/mirror/consumer/main.cpp",
             "tools/mirror/consumer/plugin_view_host_headless_main.cpp",
             "tools/mirror/consumer/plugin_view_host_main.mm",
