@@ -20,6 +20,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from zipfile import ZipFile
 
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -252,18 +253,27 @@ class DraftLookupTest(unittest.TestCase):
                 self.assertEqual(state["releases"], [existing])
 
     def test_retries_accept_the_exact_legacy_pair_without_rewriting_it(self) -> None:
-        for draft in (True, False):
-            with self.subTest(draft=draft):
-                existing = self.draft_row() | {
-                    "name": LEGACY_NAME, "body": LEGACY_NOTES,
-                    "draft": draft, "immutable": not draft,
-                    "published_at": None if draft else "2026-12-08T02:44:38Z",
-                }
-                result, state, log = self.run_selection([existing])
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(json.loads(result.stdout), existing)
-                self.assertEqual(state["releases"], [existing])
-                self.assertNotIn("release create", log)
+        existing = self.draft_row() | {
+            "name": LEGACY_NAME, "body": LEGACY_NOTES,
+            "draft": True, "immutable": False, "published_at": None,
+        }
+        result, state, log = self.run_selection([existing])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), existing)
+        self.assertEqual(state["releases"], [existing])
+        self.assertNotIn("release create", log)
+
+    def test_previous_renderer_body_is_only_accepted_for_a_draft(self) -> None:
+        existing = self.draft_row() | {
+            "name": LEGACY_NAME, "body": LEGACY_NOTES,
+            "draft": False, "immutable": True,
+            "published_at": "2026-12-08T02:44:38Z",
+        }
+        result, state, log = self.run_selection([existing])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("name does not match", result.stderr)
+        self.assertEqual(state["releases"], [existing])
+        self.assertNotIn("release create", log)
 
     def test_legacy_metadata_cannot_mix_formats_or_bypass_other_checks(self) -> None:
         legacy = self.draft_row() | {"name": LEGACY_NAME, "body": LEGACY_NOTES}
@@ -271,7 +281,7 @@ class DraftLookupTest(unittest.TestCase):
             ({"name": NAME}, "body does not match"),
             ({"body": NOTES}, "name does not match"),
             ({"body": LEGACY_NOTES.rstrip("\n")}, "name does not match"),
-            ({"draft": False, "published_at": "2026-12-08T02:44:38Z"}, "invalid immutable state"),
+            ({"draft": False, "published_at": "2026-12-08T02:44:38Z"}, "name does not match"),
             ({"immutable": True}, "invalid publication state"),
             ({"prerelease": True}, "malformed prerelease state"),
             ({"assets": [{"name": "not-staged.zip"}]}, "unexpected resumable assets"),
@@ -451,14 +461,20 @@ class ReleaseNotesTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             paths = {}
             for name in assets:
-                if not name.endswith(".tar.gz"):
+                if not (name.endswith(".tar.gz") or name.endswith(".zip")):
                     continue
                 path = Path(directory) / name
-                with tarfile.open(path, "w:gz") as archive:
-                    for file in (files or {}).get(name, self.package_files(name)):
-                        info = tarfile.TarInfo(file)
-                        info.size = 1
-                        archive.addfile(info, io.BytesIO(b"x"))
+                package_files = (files or {}).get(name, self.package_files(name))
+                if name.endswith(".zip"):
+                    with ZipFile(path, "w") as archive:
+                        for file in package_files:
+                            archive.writestr(file, b"x")
+                else:
+                    with tarfile.open(path, "w:gz") as archive:
+                        for file in package_files:
+                            info = tarfile.TarInfo(file)
+                            info.size = 1
+                            archive.addfile(info, io.BytesIO(b"x"))
                 paths[name] = path
             return release_notes.render(self.REPOSITORY, tag, assets, package_paths=paths)
 
@@ -558,6 +574,40 @@ class ReleaseNotesTest(unittest.TestCase):
         self.assertNotIn("\\*", notes)
         for label in ("GPU runtime", "RmlUi SDK"):
             self.assertNotIn(f"**{label}**", notes)
+
+    def test_different_archives_with_one_row_keep_their_identity(self) -> None:
+        tar_name = "vellum-sdk-0.2.15-darwin-x64.tar.gz"
+        zip_name = "vellum-sdk-0.2.15-darwin-x86_64.zip"
+        notes = self.render_fixture("v0.2.15", {tar_name, zip_name}, {
+            tar_name: self.SMALL_SDK,
+            zip_name: self.UNIVERSAL_SDK,
+        })
+        self.assertIn(f"- **{tar_name}**: only the `vellum` CLI, the GPU renderer and the framework libraries that Pulp uses.", notes)
+        self.assertNotIn(f"- **{zip_name}**:", notes)
+        self.assertNotIn("macOS Intel, macOS Intel", notes)
+
+    def test_windows_executables_are_matched_at_archive_root(self) -> None:
+        name = "vellum-sdk-0.2.15-windows-x64.zip"
+        notes = self.render_fixture("v0.2.15", {name}, {
+            name: ("bin/vellum.exe", "node/bin/node.exe", "bin/vellum-gpu.dll",
+                   "lib/cmake/VellumMirrorTargets.cmake"),
+        })
+        row = next(line for line in notes.splitlines() if "Windows | x64" in line)
+        self.assertIn(f"({self.DOWNLOAD_BASE.replace('0.2.8', '0.2.15')}/{name})", row)
+        self.assertNotIn("The Vellum SDK for Windows contains", notes)
+        self.assertIn("Node", notes)
+
+    def test_limits_follow_full_linux_and_windows_inventories(self) -> None:
+        assets = {
+            "vellum-sdk-0.2.15-linux-x64.tar.gz",
+            "vellum-sdk-0.2.15-windows-x64.tar.gz",
+        }
+        notes = self.render_fixture("v0.2.15", assets, {
+            name: self.UNIVERSAL_SDK for name in assets
+        })
+        self.assertNotIn("The SDK has no app host", notes)
+        self.assertNotIn("C interface to the app host, packaged Node runtime, design debug runner", notes)
+        self.assertNotIn("The Vellum SDK for Linux also has no design import tools", notes)
 
     def test_the_parts_are_read_from_the_archive(self) -> None:
         name = "vellum-sdk-0.2.14-darwin-x64.tar.gz"
@@ -711,10 +761,15 @@ class ReleaseNotesTest(unittest.TestCase):
                 self.assertIn("display scale 1", notes)
                 self.assertIn("libdbus-1.so.3", notes)
                 self.assertIn("contains no color emoji font", notes)
-                self.assertIn(
-                    "The SDK also has no C interface to the app host, packaged Node runtime, design debug runner, "
-                    "service discovery library or timeline editor library, and it cannot decode "
-                    "Draco-compressed meshes.", notes)
+                if version == "0.2.14":
+                    self.assertIn(
+                        "The SDK also has no C interface to the app host, packaged Node runtime, design debug runner, "
+                        "service discovery library or timeline editor library, and it cannot decode "
+                        "Draco-compressed meshes.", notes)
+                else:
+                    self.assertIn("C interface to the app host, packaged Node runtime, design debug runner, "
+                                  "service discovery library or timeline editor library, and it cannot decode "
+                                  "Draco-compressed meshes.", notes)
                 self.assertIn("The Vellum SDK for Linux also has no design import tools", notes)
                 self.assertIn("If it uses RTLD_GLOBAL, one plug-in can end up running the other's copy", notes)
 
@@ -734,7 +789,7 @@ class ReleaseNotesTest(unittest.TestCase):
                     for arch, name in zip(("x64", "arm64"), both):
                         self.assertEqual(notes.count(heading.format(arch)), int(name in shipped))
                     for text in ("takes mouse, wheel and keyboard input and runs animations, but no dropped files", "Build your program with `/MT`",
-                                 "The SDK has no C interface to the app host, packaged Node runtime, design debug runner"):
+                                 "C interface to the app host, packaged Node runtime, design debug runner"):
                         self.assertEqual(notes.count(text), len(shipped), text)
                     self.assertEqual("The GPU and plug-in editor tests did not run on ARM64" in notes, both[1] in shipped)
                     self.assertEqual("Windows Server 2022" in notes, both[0] in shipped)

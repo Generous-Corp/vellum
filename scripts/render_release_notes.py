@@ -108,6 +108,7 @@ LINUX_LIMITS = (
     "The SDK contains no color emoji font. Emoji are drawn with a font installed on the system, Noto Color Emoji first. "
     "Without a font that has them, they are missing. On Ubuntu, install `fonts-noto-color-emoji`.",
 )
+LINUX_INDEPENDENT_LIMITS = (LINUX_LIMITS[0], *LINUX_LIMITS[3:])
 # Limits of one release's Linux SDK. A retry must render v0.2.14's published page
 # without a change, so its page does not name this one.
 LINUX_RELEASE_LIMITS = {
@@ -124,10 +125,12 @@ _WINDOWS_LIMITS = (
     "`WindowHost::set_factory()`, `PopupWindow::open()` always returns null, and `SdlWindowHost` is not in the SDK.",
     "The static libraries use the static release runtime. Build your program with `/MT`; `/MD` and debug builds do not link.",
     "Your program needs the SDK's DLLs, its ICU data file and fonts beside it. `vellum_copy_windows_runtime` copies them.",
-    "The SDK has no C interface to the app host, packaged Node runtime, design debug runner, service discovery library "
-    "or timeline editor library, and it cannot decode Draco-compressed meshes.",
     "Drawing was tested with Microsoft's software graphics adapter, not on graphics hardware. Plug-in editors were not "
     "tested in a DAW.",
+)
+WINDOWS_COMPONENT_LIMIT = (
+    "The SDK has no C interface to the app host, packaged Node runtime, design debug runner, service discovery library "
+    "or timeline editor library, and it cannot decode Draco-compressed meshes."
 )
 # Each Windows SDK states its limits on its own, because the two were tested differently.
 WINDOWS_LIMITS = {
@@ -198,7 +201,7 @@ def package_contents(path: Path) -> frozenset[str]:
     present = frozenset(
         part for part, suffixes in PARTS
         if any(fnmatch.fnmatchcase(name, pattern) for name in names for suffix in suffixes
-               for pattern in (suffix, "*/" + suffix, "*/" + suffix + ".exe")))
+               for pattern in (suffix, suffix + ".exe", "*/" + suffix, "*/" + suffix + ".exe")))
     if not present:
         raise ValueError(f"package contains no recognized components: {path.name}")
     return present
@@ -231,11 +234,11 @@ def describe(parts: frozenset[str]) -> str:
     return listing(phrases)
 
 
-def all_parts(packages: list[tuple[str, frozenset[str]]]) -> frozenset[str]:
-    return frozenset().union(*(parts for _, parts in packages))
+def all_parts(packages: list[tuple[str, str, frozenset[str]]]) -> frozenset[str]:
+    return frozenset().union(*(parts for _, _, parts in packages))
 
 
-def explain_packages(contents: dict[str, list[tuple[str, frozenset[str]]]], *, dash: bool) -> list[str]:
+def explain_packages(contents: dict[str, list[tuple[str, str, frozenset[str]]]], *, dash: bool) -> list[str]:
     """Say what each column contains and which packages have fewer parts, from the archives alone."""
     columns, differences = [], []
     for prefix, label, _ in PACKAGES:
@@ -248,10 +251,14 @@ def explain_packages(contents: dict[str, list[tuple[str, frozenset[str]]]], *, d
             text = text[0].upper() + text[1:] + ", without the rest of Vellum. It is a separate CMake package"
         columns.append(f"- **{label}**: {text}.")
         groups: dict[tuple[frozenset[str], bool], list[str]] = {}
-        for name, parts in packages:
+        labels = {}
+        for name, _, _ in packages:
+            labels[name] = labels.get(name, 0) + 1
+        for name, archive, parts in packages:
             if parts != every:
                 # Windows has its own line even where another platform has the same parts.
-                groups.setdefault((parts, name.startswith("Windows")), []).append(name)
+                entry_label = archive if labels[name] > 1 else name
+                groups.setdefault((parts, name.startswith("Windows")), []).append(entry_label)
         lines = []
         for (parts, _), names in sorted(groups.items(), key=lambda group: -len(group[0][0])):
             missing = every - parts
@@ -263,6 +270,41 @@ def explain_packages(contents: dict[str, list[tuple[str, frozenset[str]]]], *, d
     if columns:
         sections.append("What is in each column:\n\n" + "\n".join(columns))
     return sections + differences
+
+
+def platform_parts(contents: dict[str, list[tuple[str, str, frozenset[str]]]], family: str,
+                  architecture: str | None = None) -> frozenset[str]:
+    prefix = family if architecture is None else f"{family} {architecture}"
+    return all_parts([(name, archive, parts) for name, archive, parts in contents["vellum-sdk"]
+                      if name == prefix or (architecture is None and name.startswith(prefix + " "))])
+
+
+def component_limits(parts: frozenset[str]) -> list[str]:
+    """Describe only components absent from this platform's SDK inventory."""
+    first = []
+    if "application host" not in parts:
+        first.extend(("app host", "JavaScript app runtime", "@vellum/ui"))
+    if "RmlUi editor support" not in parts:
+        first.append("RmlUi package")
+    if DESIGN_TOOLS not in parts:
+        first.append("design import tools")
+    lines = []
+    if first:
+        text = ", ".join(first[:-1]) + (" or " if len(first) > 1 else "") + first[-1]
+        lines.append("The SDK has no " + text + ".")
+        if "application host" not in parts:
+            lines.append("The `vellum` CLI cannot build, run, test, capture or package apps there, and it cannot import HTML or Claude Design files.")
+    second = []
+    if "C host" not in parts:
+        second.append("C interface to the app host")
+    if "Node" not in parts:
+        second.append("packaged Node runtime")
+    if DESIGN_TOOLS not in parts:
+        second.append("design debug runner")
+    second.extend(("service discovery library", "timeline editor library"))
+    text = ", ".join(second[:-1]) + (" or " if len(second) > 1 else "") + second[-1]
+    lines.append("The SDK also has no " + text + ", and it cannot decode Draco-compressed meshes.")
+    return lines
 
 
 def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False, package_paths: dict[str, Path] | None = None) -> str:
@@ -286,7 +328,7 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
     def link(name: str, label: str) -> str:
         return f"[{label}](https://github.com/{repository}/releases/download/{tag}/{name})"
 
-    contents: dict[str, list[tuple[str, frozenset[str]]]] = {prefix: [] for prefix, _, _ in PACKAGES}
+    contents: dict[str, list[tuple[str, str, frozenset[str]]]] = {prefix: [] for prefix, _, _ in PACKAGES}
     found = {}
     if contents_required:
         for prefix, _, _ in PACKAGES:
@@ -298,7 +340,7 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
                     if package_paths is None or name not in package_paths:
                         raise ValueError(f"package contents required for {name}")
                     found[name] = package_contents(package_paths[name])
-                    contents[prefix].append((package_name(platform, architecture), found[name]))
+                    contents[prefix].append((package_name(platform, architecture), name, found[name]))
 
     rows = [
         "| Platform | Architecture | Minimum OS | " + " | ".join(label for _, label, _ in PACKAGES) + " |",
@@ -370,7 +412,7 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
         sections += explain_packages(contents, dash=any("| — |" in row for row in rows))
 
         def every_sdk(family: str, fits) -> bool:
-            return all(fits(parts) for name, parts in contents["vellum-sdk"] if name.startswith(family))
+            return all(fits(parts) for name, _, parts in contents["vellum-sdk"] if name.startswith(family))
 
         smaller = " and ".join(family for family in ("Linux", "Windows")
                                if family in sdk_platforms and every_sdk(family, lambda parts: parts == SMALL_SDK))
@@ -409,11 +451,14 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
             "The CLI packages static web output separately for hosting and use in a browser."
         )
 
+    linux_component_limits = (LINUX_LIMITS if tag == "v0.2.14" else
+                              (*LINUX_INDEPENDENT_LIMITS, *component_limits(platform_parts(contents, "Linux"))))
     platform_notes = (
         ("macOS", "Fixed on macOS:", MACOS_CHANGES.get(tag, ())),
         ("macOS", "Known limits on macOS:", MACOS_LIMITS.get(tag, ())),
         # These limits apply from the first published Linux SDK onward.
-        ("Linux", "Known limits on Linux:", (*LINUX_RELEASE_LIMITS.get(tag, ()), *LINUX_LIMITS) if contents_required else ()),
+        ("Linux", "Known limits on Linux:",
+         (*LINUX_RELEASE_LIMITS.get(tag, ()), *linux_component_limits) if contents_required else ()),
     )
     for platform, heading, items in platform_notes:
         if platform in sdk_platforms and items:
@@ -422,7 +467,9 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
     if contents_required:
         for architecture, limits in WINDOWS_LIMITS.items():
             if any(f"vellum-sdk-{tag[1:]}-windows-{architecture}.{ext}" in assets for ext in ARCHIVE_EXTENSIONS):
-                sections.append(f"Known limits on Windows {architecture}:\n\n" + "\n".join(f"- {limit}" for limit in limits))
+                windows_limits = ((*limits, WINDOWS_COMPONENT_LIMIT) if tag == "v0.2.14" else
+                                  (*limits, *component_limits(platform_parts(contents, "Windows", architecture))))
+                sections.append(f"Known limits on Windows {architecture}:\n\n" + "\n".join(f"- {limit}" for limit in windows_limits))
 
     # gpu-runtime/src/windows_std_exceptions.cpp has the details. Remove this once
     # the Windows Skia and Dawn archives are built with exceptions.
