@@ -310,6 +310,26 @@ class LinuxCxxFloor(unittest.TestCase):
                 with self.assertRaisesRegex(builder.ArtifactError, "_Zneeded needs GLIBCXX_3.4.32"):
                     builder.check_linux_cxx_floor(root, "linux-x64")
 
+    def test_the_floor_holds_glibc_and_both_cxx_libraries(self):
+        sys.path.insert(0, str(Path(builder.__file__).resolve().parents[1] / "tools/mirror"))
+        import check_elf_cxx_floor as floor
+
+        def symbol(version):
+            return f"0000 DF *UND* 0000 ({version}) name\n"
+
+        def reference(version):
+            return f"    0x069691b5 0x00 05 {version}\n"
+        for fine, late in (("GLIBC_2.35", "GLIBC_2.36"), ("GLIBC_2.2.5", "GLIBC_2.38"),
+                           ("GLIBCXX_3.4.30", "GLIBCXX_3.4.31"), ("CXXABI_1.3.13", "CXXABI_1.3.14"),
+                           ("GCC_12.0.0", "GCC_13.0.0"), ("GLIBC_2.4", "GLIBC_ABI_DT_RELR")):
+            for line in (symbol, reference):
+                with self.subTest(late=late, line=line.__name__):
+                    self.assertEqual(floor.too_new(line(fine)), [])
+                    self.assertEqual(len(floor.too_new(line(late))), 1)
+        # A build on a newer system may need that system's glibc, and nothing else newer.
+        self.assertEqual(floor.too_new(symbol("GLIBC_2.38"), any_glibc=True), [])
+        self.assertEqual(len(floor.too_new(symbol("GLIBCXX_3.4.31"), any_glibc=True)), 1)
+
     def test_a_missing_archive_ends_the_build(self):
         with tempfile.TemporaryDirectory() as temporary, mock.patch.object(builder, "run"):
             root = self.payload(Path(temporary))
@@ -317,6 +337,61 @@ class LinuxCxxFloor(unittest.TestCase):
             with self.assertRaisesRegex(builder.ArtifactError, "lacks its C\\+\\+ runtime archive"):
                 builder.check_linux_cxx_floor(root, "linux-x64")
             builder.check_linux_cxx_floor(root, "linux-arm64")
+
+
+class LinuxCxxRuntimePath(unittest.TestCase):
+    """An installed package finds its C++ runtime archive for every CMAKE_INSTALL_LIBDIR."""
+
+    ROOT = Path(builder.__file__).resolve().parents[1]
+
+    def package(self, root, libdir):
+        """Install the archive and the shipped config's own runtime block; return the config's directory."""
+        source, lists = root / "source", (self.ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+        source.mkdir(parents=True)
+        config = (self.ROOT / "cmake/VellumConfig.cmake.in").read_text(encoding="utf-8")
+        start = config.index("if(@VELLUM_PACKAGE_LINUX_CXX_RUNTIME@)")
+        (source / "cmake").mkdir()
+        (source / "cmake/VellumConfig.cmake.in").write_text(
+            "@PACKAGE_INIT@\n" + config[start:config.index("endif()", start)] + "endif()\n", encoding="utf-8")
+        call = lists[lists.index("configure_package_config_file(\n"):]
+        (source / "libvellum-linux-cxx-runtime.a").write_bytes(b"!<arch>\n")
+        (source / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.24)\nproject(runtime_path LANGUAGES NONE)\n"
+            "include(GNUInstallDirs)\ninclude(CMakePackageConfigHelpers)\n"
+            f"set(VELLUM_PACKAGE_LINUX_CXX_RUNTIME ON)\n{call[:call.index(')') + 1]}\n"
+            'install(FILES libvellum-linux-cxx-runtime.a DESTINATION "${CMAKE_INSTALL_LIBDIR}")\n'
+            'install(FILES "${CMAKE_CURRENT_BINARY_DIR}/VellumConfig.cmake" '
+            f'"{self.ROOT}/cmake/VellumLinuxCxxRuntimePackage.cmake" '
+            'DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/Vellum")\n', encoding="utf-8")
+        for command in (["cmake", "-S", source, "-B", root / "build", f"-DCMAKE_INSTALL_LIBDIR={libdir}",
+                         f"-DCMAKE_INSTALL_PREFIX={root / 'sdk'}"], ["cmake", "--install", root / "build"]):
+            subprocess.run(list(map(str, command)), check=True, capture_output=True, text=True)
+        return root / "sdk" / libdir
+
+    def linked(self, root, library_dir):
+        consumer = root / "consumer"
+        consumer.mkdir()
+        (consumer / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.24)\nproject(consumer LANGUAGES NONE)\n"
+            "add_library(Vellum::Foundation INTERFACE IMPORTED)\n"
+            f'include("{library_dir}/cmake/Vellum/VellumConfig.cmake")\n'
+            "get_target_property(archive Vellum::Foundation INTERFACE_LINK_LIBRARIES)\n"
+            'file(WRITE "${CMAKE_BINARY_DIR}/archive" "${archive}")\n', encoding="utf-8")
+        subprocess.run(["cmake", "-S", str(consumer), "-B", str(root / "use")], check=True, capture_output=True, text=True)
+        return Path((root / "use/archive").read_text(encoding="utf-8"))
+
+    def test_relative_moved_and_absolute_library_directories(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            for name, libdir, moved in (("plain", "lib", False), ("multiarch", "lib/x86_64-linux-gnu", False),
+                                        ("moved", "lib", True), ("absolute", str(root / "elsewhere/lib"), False)):
+                with self.subTest(name):
+                    library_dir = self.package(root / name, libdir)
+                    if moved:
+                        library_dir = (root / name / "sdk").rename(root / name / "other") / libdir
+                    archive = self.linked(root / name, library_dir)
+                    self.assertTrue(archive.is_file(), archive)
+                    self.assertTrue(archive.samefile(library_dir / "libvellum-linux-cxx-runtime.a"), archive)
 
 
 class ProviderDsym(unittest.TestCase):

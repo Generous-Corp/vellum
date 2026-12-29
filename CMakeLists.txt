@@ -1214,7 +1214,7 @@ configure_package_config_file(
     cmake/VellumConfig.cmake.in
     "${CMAKE_CURRENT_BINARY_DIR}/VellumConfig.cmake"
     INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/Vellum"
-    PATH_VARS CMAKE_INSTALL_DATADIR CMAKE_INSTALL_BINDIR)
+    PATH_VARS CMAKE_INSTALL_DATADIR CMAKE_INSTALL_BINDIR CMAKE_INSTALL_LIBDIR)
 write_basic_package_version_file(
     "${CMAKE_CURRENT_BINARY_DIR}/VellumConfigVersion.cmake"
     VERSION "${PROJECT_VERSION}"

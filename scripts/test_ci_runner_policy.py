@@ -1109,7 +1109,7 @@ INTEL_CONDITIONAL_RUNS_ON = {
     ("sdk-release.yml", "validate-sdk-artifacts"):
         "${{ fromJSON(startsWith(matrix.platform, 'android-') && '[\"ubuntu-24.04\"]' || "
         "matrix.platform == 'darwin-x64' && '[\"macos-15-intel\"]' || "
-        "matrix.platform == 'linux-x64' && '[\"ubuntu-22.04\"]' || "
+        "matrix.platform == 'linux-x64' && '[\"ubuntu-24.04\"]' || "
         "matrix.platform == 'linux-arm64' && '[\"ubuntu-24.04-arm\"]' || "
         "matrix.platform == 'windows-x64' && '[\"windows-2022\"]' || "
         "matrix.platform == 'windows-arm64' && '[\"windows-11-arm\"]' || "
@@ -3810,7 +3810,7 @@ class RunnerPolicyTests(unittest.TestCase):
         name = "sdk-release.yml"
         workflow = (WORKFLOWS / name).read_text()
         self.assertEqual(intel_runner_scope_errors({name: workflow}), [])
-        for platform, runner in (("linux-x64", "ubuntu-22.04"), ("linux-arm64", "ubuntu-24.04-arm")):
+        for platform, runner in (("linux-x64", "ubuntu-24.04"), ("linux-arm64", "ubuntu-24.04-arm")):
             with self.subTest(platform=platform):
                 clause = f"""matrix.platform == '{platform}' && '["{runner}"]' || """
                 self.assertIn(clause, workflow)
