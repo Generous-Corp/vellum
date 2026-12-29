@@ -265,10 +265,13 @@ accepts exactly one of two closed shapes:
   It states `"parity": "not-proven-deferred-to-matrix-refreeze"`. Parity completion, parity check runs and proof
   receipts are not required. Every other release-readiness check still applies.
 
-  The verifier refuses this shape in three cases:
+  The verifier refuses this shape whenever a binding above or another release-readiness check fails, for example:
   - for any other tag;
   - when a parity completion record exists at the release commit;
-  - when the receipt is not the newest one in the index.
+  - when Git cannot tell whether that record exists;
+  - when the receipt is not the newest one in the index;
+  - when the exact-boundary acknowledgement ID or SHA-256 digest does not match its checked-in artifact;
+  - when `attested_by` is neither the release pipeline identity nor an individual GitHub handle.
 
 ## The open pull request audit
 
@@ -293,7 +296,8 @@ the audit by commenting on it. A pull request the acceptance lists is still chec
 and paths whether or not it is landable.
 
 The parity re-freeze to the mirror is the next milestone. Every release after `v0.2.0` must carry the authority
-promotion attestation and prove full-matrix parity.
+promotion attestation and prove full-matrix parity, except the exact tags in `MIRROR_PROMOTION_RELEASE_TAGS`, the
+last of which is `v0.2.15`. Those carry the mirror-promotion attestation instead and claim no parity.
 
 ## Who can do what
 
