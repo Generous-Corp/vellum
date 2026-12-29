@@ -6,7 +6,7 @@ from `rmlui/` inside a Vellum build (`VELLUM_ENABLE_RMLUI=ON`) or on its own
 
 ## Packages
 
-**VellumRmlUi** ships in the Vellum SDK. `VellumRmlUi::Core` is a shared
+**VellumRmlUi** ships in the Vellum SDK for Apple silicon and Linux. `VellumRmlUi::Core` is a shared
 library with RmlUi linked privately: none of RmlUi's headers or symbols reach
 a consumer. `SoftRenderer`, `DevAssets` and `VellumRenderer` (which draws
 through Vellum's GPU renderer) build on it.

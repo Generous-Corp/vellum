@@ -39,10 +39,12 @@ class ArtifactError(RuntimeError):
 @dataclass(frozen=True)
 class SdkProfile:
     name: str
-    # The native application: Authoring, the app host, @vellum/ui, the RmlUi
-    # editor package and the native commands, which need a packaged Node.
+    # The native application: Authoring, the app host, @vellum/ui and the
+    # native commands, which need a packaged Node.
     application: bool
     draco: bool = False
+    # The VellumRmlUi editor package with its CPU and Vellum renderers.
+    rmlui: bool = False
 
     def configure_options(self, skia_archive: Path) -> list[str]:
         """The CMake options of this profile's build on the pinned Skia/Dawn archive."""
@@ -58,7 +60,7 @@ class SdkProfile:
         ]
         if self.draco:
             options.append("-DVELLUM_ENABLE_DRACO=ON")
-        if self.application:
+        if self.rmlui:
             options += [
                 "-DVELLUM_ENABLE_RMLUI=ON",
                 "-DVELLUM_RMLUI_VELLUM_RENDERER=ON",
@@ -66,9 +68,9 @@ class SdkProfile:
         return options
 
 
-NATIVE_APPLICATION = SdkProfile("native-application", application=True, draco=True)
+NATIVE_APPLICATION = SdkProfile("native-application", application=True, draco=True, rmlui=True)
 GPU_MIRROR = SdkProfile("gpu-mirror", application=False)
-LINUX_GPU_MIRROR = SdkProfile("gpu-mirror", application=False, draco=True)
+LINUX_GPU_MIRROR = SdkProfile("gpu-mirror", application=False, draco=True, rmlui=True)
 PROFILES = {
     "darwin-arm64": NATIVE_APPLICATION,
     "darwin-x64": GPU_MIRROR,

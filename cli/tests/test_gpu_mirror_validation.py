@@ -33,6 +33,8 @@ MIRROR_FILES = {
 PROBE_FILE = {"sdk/bin/vellum-gpu-adapter-probe": b"probe\n",
               "sdk/bin/vellum-gpu-adapter-probe.exe": b"probe\n"}
 MIRROR_FILES |= PROBE_FILE
+RMLUI_FILE = {"sdk/lib/cmake/VellumRmlUi/VellumRmlUiConfig.cmake": b"# VellumRmlUi::Core\n"}
+MIRROR_FILES |= RMLUI_FILE
 # The SDKs that carry the GPU adapter probe. An iOS SDK has no command-line tools.
 PROBED = tuple(target for target in LAYOUTS if target.startswith(("linux-", "windows-")))
 
@@ -48,6 +50,8 @@ class FakeToolchain:
     def __init__(self, package_dir: str | None = None, conflict: str = CONFLICT) -> None:
         self.conflict = conflict
         self.has_adapter = True
+        self.rmlui_output = "installed VellumRmlUi soft render ok; vellum renderer frame ok"
+        self.rmlui_refusal = "Could not find a package configuration file provided by \"VellumRmlUi\""
         self.commands: list[list[str]] = []
         self.environments: dict[str, dict[str, str] | None] = {}
         # Where configure "resolves" Vellum: the SDK on the prefix path unless named.
@@ -71,6 +75,8 @@ class FakeToolchain:
         if Path(arguments[0]).name.startswith("vellum-mirror-consumer"):
             self.environments["consumer"] = env
             return SimpleNamespace(stdout="mirror consumer: ok\n")
+        if Path(arguments[0]).name == "vellum-rmlui-sterile-consumer":
+            return SimpleNamespace(stdout=self.rmlui_output + "\n")
         return SimpleNamespace(stdout="")
 
     def subprocess_run(self, arguments, *, env=None, cwd=None, **_):
@@ -95,6 +101,8 @@ class FakeToolchain:
         if "--output" in arguments:
             Path(arguments[arguments.index("--output") + 1]).write_text('{"inert": true}', encoding="utf-8")
             return subprocess.CompletedProcess(arguments, 0, "", "")
+        if any(argument.endswith("rmlui-consumer-refused-build") for argument in arguments):
+            return subprocess.CompletedProcess(arguments, 1 if self.rmlui_refusal else 0, "", self.rmlui_refusal)
         self.run(arguments)  # configure writes the cache, then generation refuses
         return subprocess.CompletedProcess(arguments, 1, "", self.conflict)
 
@@ -128,6 +136,8 @@ class GpuMirrorValidation(unittest.TestCase):
                 self.assertEqual((evidence["target"], evidence["mirror"]["origin_commit"]), (target, ORIGIN))
                 self.assertEqual(toolchain.mentions("diagnose-gpu"), target in PROBED)
                 self.assertEqual("installed_diagnose_gpu" in evidence["checks"], target in PROBED)
+                for check in ("installed_rmlui_consumer", "installed_rmlui_missing_package_refused"):
+                    self.assertEqual(check in evidence["checks"], target.startswith("linux-"))
                 if target in PROBED:
                     # It must not find a library through the caller's search path or directory.
                     self.assertTrue(toolchain.probe_directory_was_empty)
@@ -159,6 +169,26 @@ class GpuMirrorValidation(unittest.TestCase):
                 (root / "work").mkdir()
                 probe = "vellum-gpu-adapter-probe" + (r"\.exe" if target.startswith("windows-") else "$")
                 with self.assertRaisesRegex(consumer["ValidationError"], "no sdk/bin/" + probe):
+                    consumer["validate_gpu_mirror_sdk"](verification_of(archive), archive, root / "work")
+
+    def test_a_linux_sdk_without_a_working_rmlui_package_is_refused(self):
+        skipped = "installed VellumRmlUi soft render ok; vellum renderer frame skipped: no adapter"
+        for name, change, files, message in (
+                ("no package", {}, {key: data for key, data in MIRROR_FILES.items() if key not in RMLUI_FILE},
+                 "does not carry the VellumRmlUi package"),
+                ("no GPU frame", {"rmlui_output": skipped}, MIRROR_FILES, "drew no GPU frame"),
+                ("the consumer does not need the package", {"rmlui_refusal": ""}, MIRROR_FILES,
+                 "installed_rmlui_missing_package_refused")):
+            with self.subTest(name), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                (root / "archive").mkdir()
+                (root / "work").mkdir()
+                archive = gpu_archive(root / "archive", "linux-x64", files=files)
+                consumer = runpy.run_path(str(CONSUMER))
+                toolchain = FakeToolchain()
+                vars(toolchain).update(change)
+                toolchain.install(consumer["validate_installed_mirror"].__globals__)
+                with self.assertRaisesRegex(consumer["ValidationError"], message):
                     consumer["validate_gpu_mirror_sdk"](verification_of(archive), archive, root / "work")
 
     def test_an_sdk_whose_probe_finds_no_adapter_is_refused(self):
@@ -243,7 +273,7 @@ class GpuMirrorValidation(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, refusal):
                     validate(*arguments)
 
-    def test_a_gpu_mirror_sdk_needs_no_app_host_authoring_ui_or_rmlui(self):
+    def test_a_gpu_mirror_sdk_needs_no_app_host_authoring_or_ui(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / "archive").mkdir()
@@ -254,7 +284,7 @@ class GpuMirrorValidation(unittest.TestCase):
             (root / "work").mkdir()
             consumer["validate_gpu_mirror_sdk"](verification, archive, root / "work")
             sdk = root / "work/extracted/sdk"
-            for absent in ("bin/vellum-app-host", "lib/libvellum-authoring.dylib", "lib/cmake/VellumRmlUi"):
+            for absent in ("bin/vellum-app-host", "lib/libvellum-authoring.dylib"):
                 self.assertFalse((sdk / absent).exists(), absent)
             self.assertFalse((root / "work/extracted/ui").exists())
 
@@ -656,9 +686,12 @@ class GpuMirrorReleaseReceipt(unittest.TestCase):
                 checks.pop("installed_mirror_consumer")
                 unprobed = dict(receipt["checks"])
                 unprobed.pop("installed_diagnose_gpu")
+                without_rmlui = dict(receipt["checks"])
+                without_rmlui.pop("installed_rmlui_consumer")
                 for record, platform, message in (
                         ({**receipt, "checks": checks}, "linux-x64", "incomplete installed checks"),
                         ({**receipt, "checks": unprobed}, "linux-x64", "incomplete installed checks"),
+                        ({**receipt, "checks": without_rmlui}, "linux-x64", "incomplete installed checks"),
                         ({**receipt, "rmlui": {"consumer_ran": True}}, "linux-x64", "fields differ"),
                         ({**receipt, "schema": "vellum.installed-sdk-validation.v1"}, "linux-x64", "differs"),
                         # The native application SDK's verifier never takes the GPU + mirror receipt.

@@ -25,6 +25,7 @@ PLATFORM_MINIMUMS = {
 # From the first release whose x64 SDK is built on Ubuntu 22.04. A retry of an
 # older release must render its published page without a change.
 LINUX_MINIMUM_SINCE = (0, 2, 16)
+LINUX_RMLUI_SINCE = (0, 2, 17)
 LINUX_MINIMUMS = {
     "x64": "Ubuntu 22.04+",
     "arm64": "Ubuntu 24.04+",
@@ -131,6 +132,7 @@ LINUX_LIMITS = (
     "The SDK contains no color emoji font. Emoji are drawn with a font installed on the system, Noto Color Emoji first. "
     "Without a font that has them, they are missing. On Ubuntu, install `fonts-noto-color-emoji`.",
 )
+LINUX_RMLUI_LIMIT = LINUX_LIMITS[1].replace("@vellum/ui, RmlUi package or", "@vellum/ui or")
 # Limits of one release's Linux SDK. A retry must render v0.2.14's published page
 # without a change, so its page does not name this one.
 LINUX_RELEASE_LIMITS = {
@@ -245,7 +247,12 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
 
     version = tuple(map(int, tag[1:].split(".")))
     contents_required = version >= (0, 2, 14)
-    linux_limits = LINUX_LIMITS if version < LINUX_MINIMUM_SINCE else (LINUX_MINIMUM_LIMIT, *LINUX_LIMITS[1:])
+    if version < LINUX_MINIMUM_SINCE:
+        linux_limits = LINUX_LIMITS
+    elif version < LINUX_RMLUI_SINCE:
+        linux_limits = (LINUX_MINIMUM_LIMIT, *LINUX_LIMITS[1:])
+    else:
+        linux_limits = (LINUX_MINIMUM_LIMIT, LINUX_RMLUI_LIMIT, *LINUX_LIMITS[2:])
 
     def link(name: str, label: str) -> str:
         return f"[{label}](https://github.com/{repository}/releases/download/{tag}/{name})"
@@ -323,12 +330,18 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
         "\n".join(rows),
     ]
     if smaller:
+        with_rmlui = "Linux" in sdk_platforms and version >= LINUX_RMLUI_SINCE
+        missing = ("JavaScript app runtime or `@vellum/ui`" if with_rmlui
+                   else "JavaScript app runtime, `@vellum/ui` or RmlUi")
         sections.append(
             f"The Vellum SDK for {smaller} contains the GPU renderer, the framework libraries that Pulp uses "
-            "and the `vellum` CLI. It has no app host, JavaScript app runtime, `@vellum/ui` or RmlUi, "
+            f"and the `vellum` CLI. It has no app host, {missing}, "
             "so the CLI cannot build, run, test, capture or package apps there, "
             "or import HTML or Claude Design files into a project."
         )
+        if with_rmlui:
+            sections.append("The Linux SDK also contains the RmlUi editor package with Vellum's GPU renderer."
+                            + (" The Windows SDK does not." if "Windows" in sdk_platforms else ""))
     without_design_tools = " and ".join(family for family in WITHOUT_DESIGN_TOOLS if family in sdk_platforms)
     if without_design_tools:
         sections.append(

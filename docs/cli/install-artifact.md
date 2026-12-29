@@ -232,8 +232,9 @@ installed where `share/vellum/runtime-images.json` names them (`lib/` on Linux;
 `bin/vellum-gpu-adapter-probe` (`.exe` on Windows), which `vellum diagnose-gpu` runs;
 on Windows the DLLs it loads are installed beside it. The package check needs a
 Vulkan adapter on Linux and a Direct3D 12 adapter on Windows, and a software
-driver is enough. It carries no
-Authoring, app host, `@vellum/ui` or RmlUi package, so it takes no Node runtime:
+driver is enough. On Linux it also carries the VellumRmlUi package; the package
+check builds a consumer of it and requires a frame from its Vellum renderer. It carries no
+Authoring, app host or `@vellum/ui`, so it takes no Node runtime:
 only the macOS application profile, or a `--web-payload`, needs one. Build it
 with the command above, without the `--node-*` options, on a host of that
 target: `--skia-archive` names the verified pinned Skia/Dawn archive built for

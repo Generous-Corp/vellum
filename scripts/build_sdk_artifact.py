@@ -435,8 +435,9 @@ def check_profile_install(install_tree: Path, profile: SdkProfile, target: str) 
     """Refuse a pinned-Skia install tree that lacks what its profile ships.
 
     Every profile installs the GPU renderer and the landed mirror's units and
-    carries none of RmlUi's own files; the native application profile also
-    installs the authoring runtime, the app host and the VellumRmlUi package.
+    carries none of RmlUi's own files. RmlUi profiles also install the
+    VellumRmlUi package; application profiles add the authoring runtime and
+    app host.
     No native file may carry a development hook.
     """
 
@@ -475,7 +476,7 @@ def check_profile_install(install_tree: Path, profile: SdkProfile, target: str) 
             )
     if leaks := upstream_rmlui_leaks(install_tree):
         raise ArtifactError("SDK install tree carries RmlUi's own files: " + ", ".join(leaks))
-    if profile.application and (missing := missing_package_files(install_tree, RMLUI_PACKAGE_FILES)):
+    if profile.rmlui and (missing := missing_package_files(install_tree, RMLUI_PACKAGE_FILES)):
         raise ArtifactError(
             "--skia-archive build did not install the VellumRmlUi package: " + ", ".join(missing)
         )
@@ -1388,7 +1389,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             jobs = os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL", "").strip() or "3"
             run([cmake, "--build", str(build_dir), "--config", "Release", "--parallel", jobs])
             run([cmake, "--install", str(build_dir), "--config", "Release", "--prefix", str(install_tree)])
-            if profile and profile.application:
+            if profile and profile.rmlui:
                 remove_install_component(
                     build_dir, install_tree, RMLUI_UPSTREAM_COMPONENT, temporary / "upstream-install", cmake
                 )

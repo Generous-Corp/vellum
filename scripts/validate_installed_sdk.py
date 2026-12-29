@@ -22,8 +22,8 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from install_core import InstallError
 from sdk_installed_consumer import (
-    CTEST, ValidationError, check_resolved_from, run, validate_diagnose_gpu, validate_gpu_mirror_sdk,
-    validate_installed_mirror, validate_sdk_launcher,
+    CTEST, ValidationError, check_resolved_from, prefix_without_rmlui_package, run, validate_diagnose_gpu,
+    validate_gpu_mirror_sdk, validate_installed_mirror, validate_installed_rmlui, validate_sdk_launcher,
 )
 from sdk_release_matrix import assess_sdk, reject_duplicates, RECEIPTS
 from sdk_target_profile import PROFILES
@@ -779,63 +779,6 @@ def validate_installed_phase3_browser(prefix: Path, root: Path,
             "installed exact Phase 3 browser scenario evidence is incomplete"
         )
     return True
-
-
-def prefix_without_rmlui_package(sdk_prefix: Path, destination: Path) -> Path:
-    """A symlinked view of the SDK prefix whose lib/cmake/VellumRmlUi is absent."""
-    package = Path("lib/cmake/VellumRmlUi")
-    spine = {Path("."), Path("lib"), Path("lib/cmake")}
-
-    def mirror(relative: Path) -> None:
-        (destination / relative).mkdir(parents=True, exist_ok=True)
-        for entry in sorted((sdk_prefix / relative).iterdir()):
-            child = relative / entry.name if relative != Path(".") else Path(entry.name)
-            if child == package:
-                continue
-            if child in spine:
-                mirror(child)
-            else:
-                (destination / child).symlink_to(entry)
-
-    mirror(Path("."))
-    return destination
-
-
-def validate_installed_rmlui(sdk_prefix: Path, root: Path) -> dict[str, object]:
-    """Build and run a consumer of the installed VellumRmlUi package alone.
-
-    The consumer asks for the VellumRenderer component and links the CPU and
-    Vellum renderers. The same configure against a prefix without the package
-    must fail, so a green result cannot come from a consumer that never reached
-    the package.
-    """
-    if not (sdk_prefix / "lib/cmake/VellumRmlUi").is_dir():
-        raise ValidationError("GPU artifact does not carry the VellumRmlUi package")
-    cmake_common = [
-        "-DCMAKE_FIND_USE_PACKAGE_REGISTRY=FALSE",
-        "-DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=FALSE",
-        "-DCMAKE_BUILD_TYPE=Release",
-    ]
-    if shutil.which("ninja"):
-        cmake_common.extend(["-G", "Ninja"])
-    source = root / "rmlui-consumer-source"
-    shutil.copytree(SUPPORT_ROOT / "tools/rmlui/sterile-consumer", source)
-    build = root / "rmlui-consumer-build"
-    run(["cmake", "-S", str(source), "-B", str(build),
-         f"-DCMAKE_PREFIX_PATH={sdk_prefix}", *cmake_common], cwd=root)
-    run(["cmake", "--build", str(build)], cwd=root)
-    output = run([str(build / "vellum-rmlui-sterile-consumer")], cwd=root).stdout.strip()
-
-    stripped = prefix_without_rmlui_package(sdk_prefix, root / "rmlui-prefix-without-package")
-    refused = subprocess.run([
-        "cmake", "-S", str(source), "-B", str(root / "rmlui-consumer-refused-build"),
-        f"-DCMAKE_PREFIX_PATH={stripped}", *cmake_common,
-    ], cwd=root, text=True, capture_output=True, check=False)
-    return {
-        "consumer_ran": output.startswith("installed VellumRmlUi soft render ok"),
-        "consumer_output": output,
-        "missing_package_refused": refused.returncode != 0 and "VellumRmlUi" in refused.stderr,
-    }
 
 
 RELEASE_NATIVE_COMMANDS = ("build", "run", "test", "capture", "package")

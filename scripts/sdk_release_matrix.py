@@ -762,6 +762,8 @@ sterile_consumer_test installed_mirror_consumer installed_mirror_phase6_debts_in
 installed_mirror_single_skia_provider""".split())
 INTEL_GPU_MIRROR_CHECKS = GPU_MIRROR_CHECKS | {"installed_x64_binaries", "installed_cli_identity"}
 PROBED_GPU_MIRROR_CHECKS = GPU_MIRROR_CHECKS | {"installed_diagnose_gpu"}
+LINUX_GPU_MIRROR_CHECKS = PROBED_GPU_MIRROR_CHECKS | {
+    "installed_rmlui_consumer", "installed_rmlui_missing_package_refused"}
 NATIVE_RELEASE_COMMANDS = ("build", "run", "test", "capture", "package")
 INERT_CHECKS = set("""no-widgets-gate-definition no-audio-headers no-audio-symbols
 name-only-forward-declarations no-pulp-kept-references plugin-view-host-exports""".split())
@@ -996,7 +998,8 @@ def assess_sdk(record: dict, schema: str, digest: str, version: str, platform: s
         check_mirror(record["mirror"])
         if not application:
             required = (INTEL_GPU_MIRROR_CHECKS if platform == "darwin-x64"
-                        else PROBED_GPU_MIRROR_CHECKS if platform.startswith(("linux-", "windows-"))
+                        else LINUX_GPU_MIRROR_CHECKS if platform.startswith("linux-")
+                        else PROBED_GPU_MIRROR_CHECKS if platform.startswith("windows-")
                         else GPU_MIRROR_CHECKS)
             if not success_checks(record.get("checks"), required):
                 raise ValueError("SDK receipt has incomplete installed checks")

@@ -5,9 +5,10 @@ Every pinned-Skia SDK carries the GPU renderer and the landed mirror's units,
 installed where its runtime image manifest names them. A macOS SDK is also
 the native application SDK on Apple silicon, which validate_installed_sdk.py installs and
 drives through its whole journey. An Intel Mac, Linux or Windows SDK is the GPU + mirror
-SDK: no app host, authoring runtime, @vellum/ui or RmlUi package, and no
+SDK: no app host, authoring runtime or @vellum/ui, and no
 shell installer or activation on Windows. It is verified and extracted by
-the installer core alone, then judged by the mirror's CMake consumer.
+the installer core alone, then judged by the mirror's CMake consumer. A Linux
+SDK also carries the VellumRmlUi package, which a consumer of its own judges.
 """
 
 from __future__ import annotations
@@ -319,6 +320,72 @@ def validate_installed_mirror(
     }
 
 
+# What the RmlUi consumer prints when both of its renderers drew.
+RMLUI_GPU_FRAME = "installed VellumRmlUi soft render ok; vellum renderer frame ok"
+
+
+def prefix_without_rmlui_package(sdk_prefix: Path, destination: Path) -> Path:
+    """A symlinked view of the SDK prefix whose lib/cmake/VellumRmlUi is absent."""
+    package = Path("lib/cmake/VellumRmlUi")
+    spine = {Path("."), Path("lib"), Path("lib/cmake")}
+
+    def mirror(relative: Path) -> None:
+        (destination / relative).mkdir(parents=True, exist_ok=True)
+        for entry in sorted((sdk_prefix / relative).iterdir()):
+            child = relative / entry.name if relative != Path(".") else Path(entry.name)
+            if child == package:
+                continue
+            if child in spine:
+                mirror(child)
+            else:
+                (destination / child).symlink_to(entry)
+
+    mirror(Path("."))
+    return destination
+
+
+def validate_installed_rmlui(sdk_prefix: Path, root: Path, *, require_gpu: bool = False) -> dict[str, object]:
+    """Build and run a consumer of the installed VellumRmlUi package alone.
+
+    The consumer asks for the VellumRenderer component and links the CPU and
+    Vellum renderers. The same configure against a prefix without the package
+    must fail, so a green result cannot come from a consumer that never reached
+    the package. With require_gpu the Vellum renderer must also have drawn its
+    frame; the consumer otherwise passes on a host without a usable adapter.
+    """
+    if not (sdk_prefix / "lib/cmake/VellumRmlUi").is_dir():
+        raise ValidationError("GPU artifact does not carry the VellumRmlUi package")
+    cmake_common = [
+        "-DCMAKE_FIND_USE_PACKAGE_REGISTRY=FALSE",
+        "-DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=FALSE",
+        "-DCMAKE_BUILD_TYPE=Release",
+    ]
+    if shutil.which("ninja"):
+        cmake_common.extend(["-G", "Ninja"])
+    source = root / "rmlui-consumer-source"
+    shutil.copytree(SUPPORT_ROOT / "tools/rmlui/sterile-consumer", source)
+    build = root / "rmlui-consumer-build"
+    run(["cmake", "-S", str(source), "-B", str(build),
+         f"-DCMAKE_PREFIX_PATH={sdk_prefix}", *cmake_common], cwd=root)
+    check_resolved_from(build, sdk_prefix)
+    run(["cmake", "--build", str(build)], cwd=root)
+    output = run([str(build / "vellum-rmlui-sterile-consumer")], cwd=root).stdout.strip()
+
+    if require_gpu and output != RMLUI_GPU_FRAME:
+        raise ValidationError(f"the installed Vellum renderer for RmlUi drew no GPU frame: {output}")
+
+    stripped = prefix_without_rmlui_package(sdk_prefix, root / "rmlui-prefix-without-package")
+    refused = subprocess.run([
+        "cmake", "-S", str(source), "-B", str(root / "rmlui-consumer-refused-build"),
+        f"-DCMAKE_PREFIX_PATH={stripped}", *cmake_common,
+    ], cwd=root, text=True, capture_output=True, check=False)
+    return {
+        "consumer_ran": output.startswith("installed VellumRmlUi soft render ok"),
+        "consumer_output": output,
+        "missing_package_refused": refused.returncode != 0 and "VellumRmlUi" in refused.stderr,
+    }
+
+
 def validate_gpu_mirror_sdk(verification: dict, archive: Path, root: Path,
                             view_audio_archive: Path | None = None,
                             forbid_path: Path | None = None,
@@ -387,6 +454,8 @@ def validate_gpu_mirror_sdk(verification: dict, archive: Path, root: Path,
     run([*CTEST, "--test-dir", str(consumer_build), "-C", "Release"], cwd=root,
         env=runtime_search_environment(sdk_prefix, images.values()))
     mirror = validate_installed_mirror(sdk_prefix, root, verification["target"], view_audio_archive)
+    linux = verification["target"].startswith("linux-")
+    rmlui = validate_installed_rmlui(sdk_prefix, root, require_gpu=True) if linux else None
     checks = {
         "checksum_and_payload_manifest": True,
         "artifact_contamination_scan": verification["contamination_free"],
@@ -404,6 +473,9 @@ def validate_gpu_mirror_sdk(verification: dict, archive: Path, root: Path,
         checks.update(installed_x64_binaries=True, installed_cli_identity=True)
     if probed:
         checks["installed_diagnose_gpu"] = True
+    if rmlui:
+        checks.update(installed_rmlui_consumer=rmlui["consumer_ran"],
+                      installed_rmlui_missing_package_refused=rmlui["missing_package_refused"])
     if not all(passed is True for passed in checks.values()):
         failed = sorted(name for name, passed in checks.items() if passed is not True)
         raise ValidationError(f"installed GPU + mirror SDK validation checks failed: {failed}")

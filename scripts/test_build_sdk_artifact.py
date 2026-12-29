@@ -1846,7 +1846,7 @@ def signed_pe() -> bytes:
     return bytes(data)
 
 
-def gpu_mirror_tree(tree: Path, suffix: str = ".so", directory: str = "lib", prefix: str = "lib") -> None:
+def gpu_mirror_tree(tree: Path, suffix: str = ".so", directory: str = "lib", prefix: str = "lib", *, rmlui: bool = False) -> None:
     """An install tree holding what every pinned-Skia profile installs."""
     touch(tree, "lib/cmake/Vellum/VellumTargets.cmake").write_text(
         "add_library(Vellum::Gpu SHARED IMPORTED)\n", encoding="utf-8"
@@ -1862,6 +1862,9 @@ def gpu_mirror_tree(tree: Path, suffix: str = ".so", directory: str = "lib", pre
     probe = "bin/vellum-gpu-adapter-probe" + (".exe" if suffix == ".dll" else "")
     for relative in (*images.values(), probe):
         touch(tree, relative)
+    if rmlui:
+        for relative in builder.RMLUI_PACKAGE_FILES:
+            touch(tree, relative)
 
 
 class TargetProfiles(unittest.TestCase):
@@ -1878,13 +1881,14 @@ class TargetProfiles(unittest.TestCase):
             with self.subTest(target=target):
                 profile = builder.sdk_profile(target)
                 self.assertFalse(profile.application)
+                self.assertFalse(profile.rmlui)
                 self.assertEqual(profile.configure_options(Path("/s.tar.gz")), [
                     "-DVELLUM_ENABLE_GPU=ON", "-DVELLUM_REQUIRE_GPU=ON",
                     "-DVELLUM_ENABLE_AUTHORING=OFF", "-DVELLUM_SKIA_ARCHIVE=/s.tar.gz",
                     "-DVELLUM_ENABLE_MIRROR=ON",
                 ])
 
-    def test_linux_sdk_enables_draco_without_the_application_runtime(self):
+    def test_linux_sdk_enables_draco_and_rmlui_without_the_application_runtime(self):
         for target in ("linux-x64", "linux-arm64"):
             with self.subTest(target=target):
                 profile = builder.sdk_profile(target)
@@ -1893,6 +1897,7 @@ class TargetProfiles(unittest.TestCase):
                     "-DVELLUM_ENABLE_GPU=ON", "-DVELLUM_REQUIRE_GPU=ON",
                     "-DVELLUM_ENABLE_AUTHORING=OFF", "-DVELLUM_SKIA_ARCHIVE=/s.tar.gz",
                     "-DVELLUM_ENABLE_MIRROR=ON", "-DVELLUM_ENABLE_DRACO=ON",
+                    "-DVELLUM_ENABLE_RMLUI=ON", "-DVELLUM_RMLUI_VELLUM_RENDERER=ON",
                 ])
 
     def test_a_target_without_a_profile_is_refused(self):
@@ -2228,13 +2233,13 @@ done
 
 
 class ProfileInstallChecks(unittest.TestCase):
-    def test_a_gpu_mirror_tree_is_complete_without_authoring_or_rmlui(self):
+    def test_a_gpu_mirror_tree_is_complete_without_authoring(self):
         for target, layout in (("linux-x64", (".so", "lib", "lib")),
                                ("linux-arm64", (".so", "lib", "lib")),
                                ("windows-x64", (".dll", "bin", "")),
                                ("windows-arm64", (".dll", "bin", ""))):
             with self.subTest(target=target), tempfile.TemporaryDirectory() as text:
-                gpu_mirror_tree(Path(text), *layout)
+                gpu_mirror_tree(Path(text), *layout, rmlui=target.startswith("linux-"))
                 provider = Path(text) / layout[1] / f"provider{layout[0]}"
                 provider.parent.mkdir(parents=True, exist_ok=True)
                 provider.write_bytes(b"\x7fELF __dispatch__")
@@ -2262,7 +2267,7 @@ class ProfileInstallChecks(unittest.TestCase):
         for target in ("linux-x64", "linux-arm64"):
             with self.subTest(target=target), tempfile.TemporaryDirectory() as text:
                 tree = Path(text)
-                gpu_mirror_tree(tree)
+                gpu_mirror_tree(tree, rmlui=True)
                 provider = tree / "lib/libvellum-skia-dawn-provider-abc123.so"
                 provider.write_bytes(b"\x7fELF __dispatch__")
                 notice = "mirror/share/licenses/draco/LICENSE"
@@ -2283,7 +2288,7 @@ class ProfileInstallChecks(unittest.TestCase):
     def test_a_gpu_mirror_tree_without_a_unit_image_is_refused(self):
         with tempfile.TemporaryDirectory() as text:
             tree = Path(text)
-            gpu_mirror_tree(tree)
+            gpu_mirror_tree(tree, rmlui=True)
             (tree / "mirror/lib/libvellum-mirror-canvas-abc123.so").unlink()
             with self.assertRaisesRegex(builder.ArtifactError, "landed mirror's units"):
                 builder.check_profile_install(tree, builder.sdk_profile("linux-x64"), "linux-x64")
@@ -2293,7 +2298,7 @@ class ProfileInstallChecks(unittest.TestCase):
                                ("windows-arm64", (".dll", "bin", ""))):
             with self.subTest(target=target), tempfile.TemporaryDirectory() as text:
                 tree = Path(text)
-                gpu_mirror_tree(tree, *layout)
+                gpu_mirror_tree(tree, *layout, rmlui=target.startswith("linux-"))
                 probe = "bin/vellum-gpu-adapter-probe" + (".exe" if target.startswith("windows-") else "")
                 (tree / probe).unlink()
                 with self.assertRaisesRegex(builder.ArtifactError, f"did not install {probe}"):
@@ -2302,7 +2307,7 @@ class ProfileInstallChecks(unittest.TestCase):
     def test_a_tree_without_the_gpu_renderer_is_refused(self):
         with tempfile.TemporaryDirectory() as text:
             tree = Path(text)
-            gpu_mirror_tree(tree)
+            gpu_mirror_tree(tree, rmlui=True)
             (tree / "lib/cmake/Vellum/VellumTargets.cmake").write_text("\n", encoding="utf-8")
             with self.assertRaisesRegex(builder.ArtifactError, "did not install the GPU renderer"):
                 builder.check_profile_install(tree, builder.sdk_profile("linux-x64"), "linux-x64")
@@ -2313,6 +2318,27 @@ class ProfileInstallChecks(unittest.TestCase):
             gpu_mirror_tree(tree, ".dylib")
             with self.assertRaisesRegex(builder.ArtifactError, "complete native application runtime"):
                 builder.check_profile_install(tree, builder.sdk_profile("darwin-arm64"), "darwin-arm64")
+
+
+    def test_every_profile_that_builds_rmlui_requires_its_package(self):
+        for target, suffix in (("darwin-arm64", ".dylib"), ("linux-x64", ".so"), ("linux-arm64", ".so")):
+            profile = builder.sdk_profile(target)
+            self.assertTrue(profile.rmlui)
+            for missing in builder.RMLUI_PACKAGE_FILES:
+                with self.subTest(target=target, missing=missing), tempfile.TemporaryDirectory() as text:
+                    tree = Path(text)
+                    gpu_mirror_tree(tree, suffix, rmlui=True)
+                    for relative in (*builder.NATIVE_HOST_FILES, builder.DRACO_LICENSE_PATH):
+                        touch(tree, relative)
+                    touch(tree, "lib/libhooks" + suffix).write_bytes(b"\x7fELF __dispatch__")
+                    with (tree / "lib/cmake/Vellum/VellumTargets.cmake").open("a", encoding="utf-8") as exports:
+                        exports.write("add_library(Vellum::Authoring SHARED IMPORTED)\n")
+                    digest = hashlib.sha256((tree / builder.DRACO_LICENSE_PATH).read_bytes()).hexdigest()
+                    with mock.patch.object(builder, "DRACO_LICENSE_SHA256", digest):
+                        builder.check_profile_install(tree, profile, target)
+                        (tree / missing).unlink()
+                        with self.assertRaisesRegex(builder.ArtifactError, "VellumRmlUi package: " + missing):
+                            builder.check_profile_install(tree, profile, target)
 
 
 class SignedVendorBinaries(unittest.TestCase):

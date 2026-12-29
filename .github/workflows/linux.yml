@@ -110,6 +110,8 @@ jobs:
             -DVELLUM_ENABLE_GRAPHICS=ON \
             -DVELLUM_ENABLE_AUTHORING=OFF \
             -DVELLUM_ENABLE_MIRROR=ON \
+            -DVELLUM_ENABLE_RMLUI=ON \
+            -DVELLUM_RMLUI_VELLUM_RENDERER=ON \
             -DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE" \
             -DVELLUM_BUILD_SMOKE_NATIVE=OFF
 
@@ -122,7 +124,7 @@ jobs:
         run: |
           set -euo pipefail
           ctest --test-dir build-linux --output-on-failure --no-tests=error \
-            -R '^(vellum\.(foundation|value\..*|runtime|utf8-text|mirror-export-targets|linux-unique-symbols(-control)?|linux-cxx-(compiler|compiler-control|export-control|floor|floor-control|package|runtime|runtime-floor))|gpu-runtime\.(bootstrap|device-api-consumer|renderer-lock-reader))$'
+            -R '^(vellum\.(foundation|value\..*|runtime|utf8-text|mirror-export-targets|linux-unique-symbols(-control)?|linux-cxx-(compiler|compiler-control|export-control|floor|floor-control|package|runtime|runtime-floor)|rmlui\.(backend|soft-render-golden|vellum-renderer))|gpu-runtime\.(bootstrap|device-api-consumer|renderer-lock-reader))$'
 
       - name: Test GPU pixel readback
         run: |
@@ -294,6 +296,8 @@ jobs:
             -DVELLUM_ENABLE_GRAPHICS=ON \
             -DVELLUM_ENABLE_AUTHORING=OFF \
             -DVELLUM_ENABLE_MIRROR=ON \
+            -DVELLUM_ENABLE_RMLUI=ON \
+            -DVELLUM_RMLUI_VELLUM_RENDERER=ON \
             -DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE" \
             -DVELLUM_BUILD_SMOKE_NATIVE=OFF
 
@@ -306,7 +310,7 @@ jobs:
         run: |
           set -euo pipefail
           ctest --test-dir build-linux-arm64 --output-on-failure --no-tests=error \
-            -R '^(vellum\.(foundation|value\..*|runtime|utf8-text|mirror-export-targets|linux-unique-symbols(-control)?|linux-cxx-(compiler|compiler-control|export-control|floor|floor-control|package|runtime|runtime-floor))|gpu-runtime\.(bootstrap|device-api-consumer|renderer-lock-reader))$'
+            -R '^(vellum\.(foundation|value\..*|runtime|utf8-text|mirror-export-targets|linux-unique-symbols(-control)?|linux-cxx-(compiler|compiler-control|export-control|floor|floor-control|package|runtime|runtime-floor)|rmlui\.(backend|soft-render-golden|vellum-renderer))|gpu-runtime\.(bootstrap|device-api-consumer|renderer-lock-reader))$'
 
       - name: Test Linux hosts
         run: |

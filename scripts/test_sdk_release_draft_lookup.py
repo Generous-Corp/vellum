@@ -557,6 +557,35 @@ class ReleaseNotesTest(unittest.TestCase):
                 assets = {name.replace("0.2.8", tag[1:]) for name in self.DARWIN_ASSETS}
                 self.assertEqual(disclaimer in self.render_fixture(tag, assets), stated)
 
+    def test_the_linux_sdk_has_rmlui_from_v0217_and_the_windows_sdk_has_not(self) -> None:
+        def notes(version: str, *targets: str) -> str:
+            with tempfile.TemporaryDirectory() as directory:
+                paths = {}
+                for target in targets:
+                    name = f"vellum-sdk-{version}-{target}.tar.gz"
+                    paths[name] = Path(directory) / name
+                    with tarfile.open(paths[name], "w:gz") as archive:
+                        archive.addfile(tarfile.TarInfo("bin/vellum"), io.BytesIO())
+                return release_notes.render(self.REPOSITORY, "v" + version, set(paths), package_paths=paths)
+
+        shipped = "The Linux SDK also contains the RmlUi editor package with Vellum's GPU renderer."
+        windows = "The Windows SDK does not."
+        absent = "JavaScript app runtime, `@vellum/ui` or RmlUi, so"
+        limit = "no app host, JavaScript app runtime, @vellum/ui, RmlUi package or design import tools"
+        for version, targets, present, missing in (
+                ("0.2.16", ("linux-x64", "windows-x64"), (absent, limit), (shipped, windows)),
+                ("0.2.17", ("linux-x64",), (shipped,), (absent, limit, windows)),
+                ("0.2.17", ("linux-x64", "windows-x64"), (f"{shipped} {windows}",), (absent, limit)),
+                ("0.2.17", ("windows-x64",), (absent,), (shipped, windows))):
+            with self.subTest(version=version, targets=targets):
+                page = notes(version, *targets)
+                for text in present:
+                    self.assertIn(text, page)
+                for text in missing:
+                    self.assertNotIn(text, page)
+                if targets != ("windows-x64",):
+                    self.assertIn("cannot build, run, test, capture or package apps there, and it cannot import", page)
+
     def test_v0216_macos_limits_are_current_and_v0215_keeps_its_published_ones(self) -> None:
         old, new = release_notes.MACOS_LIMITS["v0.2.15"], release_notes.MACOS_LIMITS["v0.2.16"]
         self.assertEqual(old, release_notes.MACOS_LIMITS["v0.2.14"])
