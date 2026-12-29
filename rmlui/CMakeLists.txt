@@ -398,6 +398,7 @@ if(TARGET vellum-rmlui-native)
     vellum_rmlui_require_nonfinite(vellum-rmlui-native PUBLIC)
 endif()
 
+include(cmake/VellumRmlUiDawn.cmake)
 include(cmake/VellumRmlUiLinkBoundary.cmake)
 get_property(_vellum_rmlui_targets DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" PROPERTY BUILDSYSTEM_TARGETS)
 vellum_rmlui_check_link_boundary(TARGETS ${_vellum_rmlui_targets})

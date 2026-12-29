@@ -263,6 +263,8 @@
       "vellum.rmlui.cpu-raster-equivalence",
       "vellum.rmlui.cpu-raster-equivalence-control",
       "vellum.rmlui.cpu-render",
+      "vellum.rmlui.dawn",
+      "vellum.rmlui.dawn-validation-control",
       "vellum.rmlui.deployment-target-build-27.0",
       "vellum.rmlui.deployment-target-legacy-10.13",
       "vellum.rmlui.deployment-target-legacy-27.0",
