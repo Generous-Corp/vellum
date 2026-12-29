@@ -145,7 +145,12 @@ FRAMEWORK_TEST(one_system_drag_at_a_time_until_it_ends_or_expires) {
     release_system_drag(fourth);
     const auto last = claim_system_drag(start + 2000s, 5);
     CHECK(last != 0);
-    release_system_drag(last);
+    // A reported end keeps the next one back for the settle time.
+    detail::end_system_drag(last, start + 2001s);
+    CHECK(claim_system_drag(start + 2001s + detail::system_drag_settle - 1ms, 6) == 0);
+    const auto after = claim_system_drag(start + 2001s + detail::system_drag_settle, 6);
+    CHECK(after != 0);
+    release_system_drag(after);
 }
 
 FRAMEWORK_TEST(request_validation_refuses_before_any_drag_starts) {

@@ -170,8 +170,13 @@ static std::unordered_map<void*, vellum::view::DropTarget*> g_drop_targets;
     (void)session;
     (void)screenPoint;
     (void)operation;
-    vellum::platform::detail::release_system_drag(self.claim);
-    self.keepAlive = nil;  // release the session-scoped self-reference
+    vellum::platform::detail::end_system_drag(self.claim, std::chrono::steady_clock::now());
+    // AppKit is not done with the session when it reports the end, so the
+    // source outlives the report before dropping its self-reference.
+    VellumMirrorFileDragSource* source = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+      source.keepAlive = nil;
+    });
 }
 @end
 
@@ -233,11 +238,15 @@ bool begin_file_drag(void* native_view, const FileDragRequest& request) {
         VellumMirrorFileDragSource* source = [VellumMirrorFileDragSource new];
         source.claim = claim;
         source.keepAlive = source;  // retained until the session ends
-        if ([view beginDraggingSessionWithItems:items event:event source:source] == nil) {
+        NSDraggingSession* session =
+            [view beginDraggingSessionWithItems:items event:event source:source];
+        if (session == nil) {
             vellum::platform::detail::release_system_drag(claim);
             source.keepAlive = nil;
             return false;
         }
+        // As vellum::platform::begin_file_drag does.
+        session.animatesToStartingPositionsOnCancelOrFail = NO;
         return true;
     }
 }

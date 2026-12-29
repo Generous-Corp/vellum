@@ -36,6 +36,7 @@ struct SystemDrag {
     std::uint64_t claim = 0; // 0: none
     std::chrono::steady_clock::time_point moved;
     std::int64_t press = 0;
+    std::chrono::steady_clock::time_point settled; // no drag starts before this
 } g_system_drag;
 std::uint64_t g_last_claim = 0;
 
@@ -47,19 +48,28 @@ SharedRecorder g_recorder;
 namespace detail {
 
 std::uint64_t claim_system_drag(std::chrono::steady_clock::time_point now, std::int64_t press) {
+    if (now < g_system_drag.settled)
+        return 0;
     if (g_system_drag.claim != 0) {
         const auto still = now - g_system_drag.moved;
         if (still < system_drag_expiry ||
             (press == g_system_drag.press && still < system_drag_press_expiry))
             return 0;
     }
-    g_system_drag = {++g_last_claim, now, press};
+    g_system_drag = {++g_last_claim, now, press, {}};
     return g_system_drag.claim;
 }
 
 void refresh_system_drag(std::uint64_t claim, std::chrono::steady_clock::time_point now) {
     if (claim != 0 && claim == g_system_drag.claim)
         g_system_drag.moved = now;
+}
+
+void end_system_drag(std::uint64_t claim, std::chrono::steady_clock::time_point now) {
+    if (claim != 0 && claim == g_system_drag.claim) {
+        g_system_drag.claim = 0;
+        g_system_drag.settled = now + system_drag_settle;
+    }
 }
 
 void release_system_drag(std::uint64_t claim) {

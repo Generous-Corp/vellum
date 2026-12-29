@@ -127,13 +127,20 @@ inline constexpr std::chrono::seconds system_drag_expiry{3};
 /// The same for a request from the press that started the drag (its events'
 /// eventNumber): that drag is likelier still held than lost.
 inline constexpr std::chrono::seconds system_drag_press_expiry{30};
+/// How long after a drag reports its end the next one still waits. AppKit reports
+/// the end before it has finished with the session; this is a margin, not a
+/// documented figure.
+inline constexpr std::chrono::milliseconds system_drag_settle{250};
 /// Claims this binary's one system drag and returns its number, or 0 while an
-/// earlier one has not reported its end. The system may still be ending a drag
+/// earlier one has not reported its end or is still within the settle time. The system may still be ending a drag
 /// (sliding the image back) when the user starts the next.
 std::uint64_t claim_system_drag(std::chrono::steady_clock::time_point now, std::int64_t press);
 /// Drag `claim` moved. Ignored unless it still holds the claim.
 void refresh_system_drag(std::uint64_t claim, std::chrono::steady_clock::time_point now);
-/// Drag `claim` ended. Ignored unless it still holds the claim.
+/// The system reported that drag `claim` ended: the next one may start after
+/// system_drag_settle. Ignored unless it still holds the claim.
+void end_system_drag(std::uint64_t claim, std::chrono::steady_clock::time_point now);
+/// Drag `claim` never started. Ignored unless it still holds the claim.
 void release_system_drag(std::uint64_t claim);
 /// macOS: whether `event` (an NSEvent*) can anchor a drag from `view`: a
 /// mouse-down or mouse-drag in the view's window.

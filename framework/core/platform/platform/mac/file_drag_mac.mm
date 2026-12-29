@@ -39,13 +39,16 @@ NSDragOperation source_mask(id self, SEL, NSDraggingSession*, NSDraggingContext)
                             : NSDragOperationNone;
 }
 
+// How long a drag source outlives the report that its drag ended.
+constexpr std::int64_t drag_source_linger = 5 * NSEC_PER_SEC;
+
 void session_ended(id self, SEL, NSDraggingSession*, NSPoint screen_point,
                    NSDragOperation operation) {
     SourceState* state = state_of(self);
     if (state == nullptr || state->ended)
         return;
     state->ended = true;
-    release_system_drag(state->claim);
+    end_system_drag(state->claim, std::chrono::steady_clock::now());
     if (state->on_end) {
         const float top = static_cast<float>(NSMaxY(NSScreen.screens.firstObject.frame));
         auto on_end = std::move(state->on_end);
@@ -54,9 +57,14 @@ void session_ended(id self, SEL, NSDraggingSession*, NSPoint screen_point,
                            static_cast<float>(screen_point.x),
                            top - static_cast<float>(screen_point.y)});
     }
-    // AppKit does not keep a drag source alive for its session, so the source
-    // keeps the +1 it was created with and lets go once the session is over.
-    [self release];
+    // AppKit does not keep a drag source alive for its session, and it is not
+    // done with the session when it reports the end, so the source outlives the
+    // report before giving up the +1 it was created with.
+    id source = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, drag_source_linger),
+                   dispatch_get_main_queue(), ^{
+                     [source release];
+                   });
 }
 
 void* source_class();
@@ -219,11 +227,16 @@ FileDragError begin_native_file_drag(MainThreadScope::Handle handle, NativeViewH
             [source release];
             return FileDragError::unavailable;
         }
-        if ([view beginDraggingSessionWithItems:items event:event source:source] == nil) {
+        NSDraggingSession* session =
+            [view beginDraggingSessionWithItems:items event:event source:source];
+        if (session == nil) {
             release_system_drag(state->claim);
             [source release];
             return FileDragError::unavailable;
         }
+        // No slide back after a refused or cancelled drop: it runs in the system
+        // after the drag has been reported over.
+        session.animatesToStartingPositionsOnCancelOrFail = NO;
         return FileDragError::none;
     }
 }

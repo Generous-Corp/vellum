@@ -39,12 +39,31 @@ std::vector<Session> g_sessions;
 bool g_appkit_refuses = false;
 NSEvent* g_event = nil;
 
+}  // namespace
+
+// Stands in for the session AppKit returns: only what the drag code sets.
+@interface FileDragOutTestSession : NSObject
+@property(nonatomic) BOOL animatesToStartingPositionsOnCancelOrFail;
+@end
+@implementation FileDragOutTestSession
+- (instancetype)init {
+    if ((self = [super init])) _animatesToStartingPositionsOnCancelOrFail = YES;
+    return self;
+}
+@end
+
+namespace {
+NSMutableArray<FileDragOutTestSession*>* g_returned = nil;
+
 NSDraggingSession* record_session(id, SEL, NSArray<NSDraggingItem*>* items, NSEvent*,
                                   id<NSDraggingSource> source) {
     if (g_appkit_refuses) return nil;
     NSURL* url = static_cast<NSURL*>(items.firstObject.item);
     g_sessions.push_back({url.path.UTF8String, source});
-    return (NSDraggingSession*)@"a session";
+    FileDragOutTestSession* session = [FileDragOutTestSession new];
+    if (g_returned == nil) g_returned = [NSMutableArray array];
+    [g_returned addObject:session];
+    return (NSDraggingSession*)session;
 }
 NSEvent* current_event(id, SEL) { return g_event; }
 
@@ -110,6 +129,7 @@ struct Editor {
         }();
         (void)replaced;
         g_sessions.clear();
+        [g_returned removeAllObjects];
         g_appkit_refuses = false;
         auto a = std::make_unique<Row>();
         auto b = std::make_unique<Row>();
@@ -182,6 +202,8 @@ void end(id source, NSDragOperation operation = NSDragOperationCopy) {
     [(id<NSDraggingSource>)source draggingSession:(NSDraggingSession* _Nonnull)nil
                                      endedAtPoint:NSZeroPoint
                                         operation:operation];
+    // The next drag waits this long after a reported end.
+    std::this_thread::sleep_for(vp::detail::system_drag_settle + 20ms);
 }
 
 void both_paths(void (*check)(Editor&)) {
@@ -200,6 +222,9 @@ FRAMEWORK_TEST(the_drag_starts_while_the_mouse_drag_event_is_handled) {
         // No frame has passed and the button has not come up.
         CHECK(e.first->started);
         CHECK(g_sessions.size() == 1);
+        // A refused drop leaves nothing sliding back after the drag is over.
+        CHECK(g_returned.count == 1 &&
+              !g_returned.firstObject.animatesToStartingPositionsOnCancelOrFail);
         if (!g_sessions.empty()) end(g_sessions.back().source);
     });
 }
