@@ -46,7 +46,7 @@ PLATFORMS = (
 ARCHIVE_EXTENSIONS = ("tar.gz", "zip")
 # Releases that ship without a parity record. This file runs on its own in the
 # finalizer, so a test holds the list to verify_authority_expansion.py's.
-NO_PARITY_CLAIM = frozenset({"v0.2.13", "v0.2.14", "v0.2.15"})
+NO_PARITY_CLAIM = frozenset({"v0.2.13", "v0.2.14", "v0.2.15", "v0.2.16"})
 # What one release's notes say about its macOS SDK. Exact tags, because a retry
 # must render a published release's notes again without a change.
 MACOS_CHANGES = {
@@ -58,6 +58,13 @@ MACOS_CHANGES = {
         "A GPU plug-in editor no longer has to register Dawn itself.",
         "Resizing a plug-in editor could abort a host that is linked against an older macOS SDK. This was seen with v0.2.12 "
         "and a VST3 plug-in in REAPER. A new test covers the cause.",
+        "Plug-ins built with Pulp get these fixes with the Pulp release that contains this version.",
+    ),
+    "v0.2.16": (
+        "The dot on an imported round knob is drawn again and moves with the value.",
+        "An imported view with opacity at a fractional position no longer loses the edge of what it draws.",
+        "A knob, fader or scripted shape with a shader no longer gets a solid block behind it on a canvas that cannot run "
+        "shaders.",
         "Plug-ins built with Pulp get these fixes with the Pulp release that contains this version.",
     ),
 }
@@ -97,6 +104,18 @@ MACOS_LIMITS = {
         "Two plug-ins that use older, different Vellum versions can mix up each other's graphics code in one host "
         "until they are rebuilt with this release.",
         *_MACOS_LIMITS[2:],
+    ),
+    "v0.2.16": (
+        "`pulp ship` in Pulp v1.312.0 and older refuses a plug-in with a scripted editor (`UI_SCRIPT`). "
+        "This was not tested with a newer Pulp release.",
+        "Plug-ins that use different Vellum versions older than v0.2.13 can mix up each other's graphics code in one host "
+        "until they are rebuilt with v0.2.13 or later.",
+        *_MACOS_LIMITS[2:4],
+        "To close a plug-in editor from inside one of its own callbacks, use `PluginViewHost::close()`; do not destroy the "
+        "host object there. Close a window after its callback has returned.",
+        # Without the solid block behind a shader: https://github.com/Generous-Corp/vellum/pull/1790 removed it.
+        *_MACOS_LIMITS[5:8],
+        *_MACOS_LIMITS[9:],
     ),
 }
 MACOS_LIMITS["v0.2.15"] = MACOS_LIMITS["v0.2.14"]

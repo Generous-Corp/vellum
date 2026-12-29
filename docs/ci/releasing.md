@@ -7,12 +7,18 @@ and release name from it, and a tag that differs from `v<version>` is
 refused. Never hard-code a version in a workflow.
 
 1. **Nothing, usually.** After every landing on `main`, `version-at-land.yml`
-   counts the changes since the newest release tag. When something that ships
-   in the SDK has changed, it opens (or updates) a pull request from
-   `automation/version-bump` that moves every version surface to the next
-   version. It lands through the queue like any other change. To steer the
-   level, put `Version-Bump: vellum=<patch|minor|major>` or
-   `Version-Bump: skip reason="..."` on a commit of the change.
+   counts the changes since the newest release tag. The plan job checks the
+   exact `Generous-Corp/vellum` release endpoint for that tag and reads the
+   remote tags again before returning a bump. It refuses the bump if the tags
+   changed. When something that ships in the SDK has changed, the separate
+   push job opens or updates a pull request from `automation/version-bump`
+   that moves every version surface to the next version. It lands through the
+   queue like any other change. To steer
+   the level, put `Version-Bump: vellum=<patch|minor|major>` or
+   `Version-Bump: skip reason="..."` on a commit of the change. No bump is
+   proposed while the plan job sees an unpublished newest tag. A retired
+   newest tag skips the lookup. The publication check applies when planning
+   a proposal. An open bump follows the normal merge queue checks.
 2. The Pulp observatory receiver reconciles the landing and lands its evidence
    commit; `release-tag.yml` tags that commit, signs it, freezes the tag, and
    the tag push runs `gpu-macos.yml` and then `sdk-release.yml`. See
