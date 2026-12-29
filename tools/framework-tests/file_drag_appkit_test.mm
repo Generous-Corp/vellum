@@ -231,6 +231,11 @@ FRAMEWORK_TEST(a_drag_whose_end_never_arrives_blocks_only_for_a_while) {
         s.view.source = first;
         s.end(NSDragOperationNone); // the first one's end, late
         CHECK(!s.drag_platform());
+        // The view path's own movement reports keep its drag guarded too.
+        std::this_thread::sleep_for(vp::detail::system_drag_expiry - 4s);
+        s.move(second);
+        std::this_thread::sleep_for(5s);
+        CHECK(!s.drag_platform());
         s.view.source = second;
         s.end(NSDragOperationCopy);
         CHECK(s.drag_platform());
