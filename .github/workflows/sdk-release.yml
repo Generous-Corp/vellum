@@ -1397,9 +1397,6 @@ jobs:
           legacy_notes="$RUNNER_TEMP/release-notes-legacy.md"
           python3 -I "$notes_renderer" --repository "$GITHUB_REPOSITORY" \
             --tag "$RELEASE_TAG" --legacy > "$legacy_notes"
-          previous_notes="$RUNNER_TEMP/release-notes-previous.md"
-          python3 -I scripts/render_release_notes_previous.py --repository "$GITHUB_REPOSITORY" \
-            --tag "$RELEASE_TAG" "${select_args[@]}" ${package_args[@]+"${package_args[@]}"} > "$previous_notes"
           # Releases are found through the list endpoint only: the by-tag
           # endpoint returns 404 for a draft, so it can neither confirm a
           # draft just created nor detect one left by an interrupted run.
@@ -1413,7 +1410,6 @@ jobs:
           }
           select_status=0
           select_existing_release --legacy-name "$legacy_name" --legacy-body-file "$legacy_notes" \
-            --previous-name "$RELEASE_NAME" --previous-body-file "$previous_notes" \
             || select_status=$?
           if [ "$select_status" -eq 4 ]; then
             verify_release_guard
