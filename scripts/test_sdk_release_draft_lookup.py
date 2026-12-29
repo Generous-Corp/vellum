@@ -567,6 +567,14 @@ class ReleaseNotesTest(unittest.TestCase):
                 with self.subTest(tag=tag, text=text):
                     self.assertEqual(text in notes, stated)
 
+    def test_v0217_removes_the_fixed_macos_limits_only(self) -> None:
+        sentence = "A hidden editor keeps GPU memory it no longer needs until it is destroyed"
+        old = self.render_fixture("v0.2.16", {name.replace("0.2.8", "0.2.16") for name in self.DARWIN_ASSETS})
+        new = self.render_fixture("v0.2.17", {name.replace("0.2.8", "0.2.17") for name in self.DARWIN_ASSETS})
+        self.assertIn(sentence, old)
+        self.assertNotIn(sentence, new)
+        self.assertIn("issues/1585", new)
+
     def test_a_behavior_change_appears_only_in_the_release_that_has_it(self) -> None:
         change = "`this` in an `on()` handler is now `undefined`"
         self.assertIn(change, self.render_fixture("v0.2.14", {"vellum-sdk-0.2.14-darwin-arm64.tar.gz"}))
