@@ -183,8 +183,23 @@ if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
                           framework/core/platform/src/main_thread.cpp
         LIBS "-framework CoreFoundation"
         TIMEOUT 30)
+    # Which calls reach AppKit's drag session, on the platform path and the view
+    # one. The test's view records the session, so no drag appears on screen.
+    vellum_add_direct_framework_test(file-drag-appkit
+        SOURCE file_drag_appkit_test.mm
+        FRAMEWORK_SOURCES framework/core/platform/src/file_drag.cpp
+                          framework/core/platform/platform/mac/file_drag_mac.mm
+                          framework/core/platform/platform/mac/objc_unique_class_mac.mm
+                          framework/core/platform/src/main_thread.cpp
+                          framework/core/view/platform/mac/drag_drop_mac.mm
+        LIBS "-framework Cocoa"
+        TIMEOUT 60)
+    target_include_directories(vellum-framework-file-drag-appkit-test PRIVATE
+        ${_vellum_mirror_public_includes}
+        "${PROJECT_SOURCE_DIR}/framework/core/view/platform/mac")
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES file_drag_test.mm)
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES file_drag_appkit_test.mm)
 endif()
 # MIDI controller decoding, learn classification and takeover: pure functions
 # over raw bytes, from the state headers the foundation unit carries.

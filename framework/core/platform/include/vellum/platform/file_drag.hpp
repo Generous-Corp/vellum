@@ -6,7 +6,9 @@
 ///
 /// Call begin_file_drag() while handling a pointer-down or pointer-drag
 /// event; the operating system anchors the drag to that event and takes over
-/// from there. The files must already exist (this is a file-URL drag, not a
+/// from there. On macOS none is started once the mouse button is up again,
+/// nor while this binary's earlier drag has not reported its end; an end that
+/// never arrives stops blocking after detail::system_drag_expiry. The files must already exist (this is a file-URL drag, not a
 /// file promise). When the drag ends, `on_end` reports what the destination
 /// did, once, on the main thread, unless the MainThreadScope is gone by then.
 ///
