@@ -83,9 +83,6 @@ struct PopupWindow::Impl : std::enable_shared_from_this<PopupWindow::Impl> {
     }
 
     PopupRect anchor_on_screen() const noexcept {
-        RECT client{};
-        if (!GetClientRect(parent, &client))
-            return {};
         const POINT top_left = screen_point(parent, options.anchor.x, options.anchor.y, scale);
         const POINT bottom_right = screen_point(parent, options.anchor.x + options.anchor.width,
                                                 options.anchor.y + options.anchor.height, scale);
