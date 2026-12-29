@@ -2,6 +2,7 @@
 // per-binary drag-source class that offers the requested operations and
 // reports the destination's choice.
 
+#include <string>
 #include <vellum/platform/file_drag.hpp>
 #include <vellum/platform/objc_unique_class.hpp>
 
@@ -162,12 +163,14 @@ void drop_drag_objects(DragHold* hold) noexcept {
 }
 
 void* shared_drag_storage(std::size_t bytes) {
-    // Hung on a class every copy of this code sees, under a name that carries
-    // the layout's version.
-    const void* key = sel_registerName("PulpSystemDragMarkV1");
+    // Hung on a class every copy of this code sees. The name carries the
+    // layout's version and size, so a copy with another layout takes a mark of
+    // its own and never replaces one that an older copy still points into.
+    const std::string name = "PulpSystemDragMarkV1_" + std::to_string(bytes);
+    const void* key = sel_registerName(name.c_str());
     id owner = [NSObject class];
     NSMutableData* data = objc_getAssociatedObject(owner, key);
-    if (data == nil || data.length != bytes) {
+    if (data == nil) {
         data = [NSMutableData dataWithLength:bytes];
         objc_setAssociatedObject(owner, key, data, OBJC_ASSOCIATION_RETAIN);
     }
@@ -175,6 +178,9 @@ void* shared_drag_storage(std::size_t bytes) {
 }
 
 bool drag_button_down(void* event_handle) {
+    // A harness that posts made-up mouse events never has a real button down.
+    if (drag_test_switch("VELLUM_TEST_DRAG_SKIP_BUTTON"))
+        return true;
     NSEvent* event = (__bridge NSEvent*)event_handle;
     const auto button = event.buttonNumber;
     const bool appkit = ([NSEvent pressedMouseButtons] & (NSUInteger{1} << button)) != 0;

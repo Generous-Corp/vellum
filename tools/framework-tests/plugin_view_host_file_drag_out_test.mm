@@ -486,6 +486,17 @@ FRAMEWORK_TEST(a_drag_whose_end_never_arrives_blocks_only_for_a_while) {
 
 }  // namespace
 
+FRAMEWORK_TEST(a_copy_with_another_mark_layout_never_replaces_the_mark) {
+    @autoreleasepool {
+        auto* mine = static_cast<unsigned char*>(vellum::platform::detail::shared_drag_storage(8));
+        mine[0] = 7;
+        void* other = vellum::platform::detail::shared_drag_storage(16);
+        CHECK(other != static_cast<void*>(mine));
+        CHECK(vellum::platform::detail::shared_drag_storage(8) == static_cast<void*>(mine));
+        CHECK(mine[0] == 7);
+    }
+}
+
 int main() {
     return framework_test::run_all();
 }

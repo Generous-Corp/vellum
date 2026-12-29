@@ -33,7 +33,7 @@ constexpr unsigned kNativeDelete = 32u;
 using SharedRecorder = std::shared_ptr<const FileDragRecorder>;
 
 // Main thread only, as every system drag is. One for the whole process: the
-// layout is part of the shared key in shared_drag_storage().
+// shared key in shared_drag_storage() carries its layout version and size.
 struct SystemDrag {
     std::uint64_t claim = 0; // 0: none
     std::chrono::steady_clock::time_point moved;
