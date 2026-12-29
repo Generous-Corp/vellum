@@ -8,6 +8,7 @@
 
 #include <vellum/render/gpu_loss.hpp>
 #include <vellum/render/gpu_surface.hpp>
+#include <vellum/render/skia_surface.hpp>
 #include <vellum/view/plugin_view_host.hpp>
 #include <vellum/view/view.hpp>
 
@@ -22,13 +23,13 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <functional>
 #include <memory>
 #include <vector>
 
 namespace {
 
 using vellum::canvas::Color;
+using vellum::render::SkiaSurface;
 using vellum::view::PluginViewHost;
 
 constexpr std::uint32_t kDaw = 0x206040;
@@ -39,9 +40,7 @@ constexpr std::uint32_t kYellow = 0xF0D020;
 
 struct Quad : vellum::view::View {
     std::uint32_t color = kRed;
-    std::function<void()> before_paint;
     void paint(vellum::canvas::Canvas& canvas) override {
-        if (before_paint) before_paint();
         canvas.set_fill_color(Color::hex(color));
         canvas.fill_rect(0, 0, bounds().width, bounds().height);
     }
@@ -220,17 +219,28 @@ void lose_gpu(PluginViewHost& host) {
             ->ForceLoss(wgpu::DeviceLostReason::Unknown, "a test lost it");
 }
 
-void inject_failed_frame(PluginViewHost& host) {
-    auto* gpu = host.gpu_surface();
-    CHECK(gpu != nullptr);
-    if (!gpu) return;
-    auto* device = static_cast<wgpu::Device*>(gpu->dawn_device_handle());
-    auto* instance = static_cast<wgpu::Instance*>(gpu->dawn_instance_handle());
-    CHECK(device != nullptr && instance != nullptr);
-    if (!device || !instance) return;
-    device->InjectError(wgpu::ErrorType::Validation, "a test rejected this frame");
-    instance->ProcessEvents();
-}
+// The GPU rejects the work of every frame while this lives. An error raised
+// while the views paint would not do: a frame answers for its own work only.
+class RejectedFrames {
+public:
+    explicit RejectedFrames(PluginViewHost& host) {
+        gpu = host.gpu_surface();
+        const auto reject = [](bool accepted) {
+            auto* device = static_cast<wgpu::Device*>(gpu->dawn_device_handle());
+            auto* instance = static_cast<wgpu::Instance*>(gpu->dawn_instance_handle());
+            device->InjectError(wgpu::ErrorType::Validation, "a test rejected this frame");
+            instance->ProcessEvents();
+            return accepted;
+        };
+        SkiaSurface::set_insert_outcome_hook_for_testing(reject);
+    }
+    ~RejectedFrames() {
+        SkiaSurface::set_insert_outcome_hook_for_testing(nullptr);
+    }
+
+private:
+    static inline vellum::render::GpuSurface* gpu = nullptr;
+};
 
 template <class Done> bool tick_until(Editor& editor, Done done) {
     for (int i = 0; i < 1000; ++i) {
@@ -239,6 +249,123 @@ template <class Done> bool tick_until(Editor& editor, Done done) {
         usleep(5000);
     }
     return done();
+}
+
+// Draws through a blurred layer, whose target the GPU cache keeps between frames.
+struct Glow : vellum::view::View {
+    void paint(vellum::canvas::Canvas& canvas) override {
+        canvas.save_layer(0, 0, bounds().width, bounds().height, 1.0f, 8.0f);
+        canvas.set_fill_color(Color::hex(kYellow));
+        canvas.fill_rect(0, 0, bounds().width, bounds().height);
+        canvas.restore();
+    }
+};
+
+// Shows the glow and returns what the caches hold with it.
+PluginViewHost::GpuCacheUsage fill_caches(Editor& editor) {
+    auto glow = std::make_unique<Glow>();
+    glow->set_bounds({250, 150, 120, 120});
+    editor.root.add_child(std::move(glow));
+    editor.root.request_repaint();
+    editor.tick();
+    CHECK(editor.daw.shows(310, 210, kYellow));
+    const auto usage = editor.host->gpu_cache_usage();
+    CHECK(usage.purgeable > 0);
+    return usage;
+}
+
+FRAMEWORK_TEST(x11_pixels_a_hidden_editor_gives_its_gpu_caches_back) {
+    Editor editor(shared_display);
+    const auto shown = fill_caches(editor);
+    editor.host->release_gpu_caches();
+    const auto hidden = editor.host->gpu_cache_usage();
+    CHECK(hidden.purgeable == 0);
+    CHECK(hidden.budgeted < shown.budgeted);
+
+    // Shown again, it draws from its kept surfaces.
+    editor.quad->color = kBlue;
+    editor.quad->request_repaint();
+    editor.tick();
+    CHECK(editor.daw.shows(150, 110, kBlue));
+    CHECK(editor.daw.shows(310, 210, kYellow));
+}
+
+// The GPU may still be drawing the last frame, so this can take some ticks.
+void check_caches_come_back(Editor& editor, const PluginViewHost::GpuCacheUsage& shown) {
+    CHECK(tick_until(editor, [&] {
+        const auto usage = editor.host->gpu_cache_usage();
+        return usage.purgeable == 0 && usage.budgeted < shown.budgeted;
+    }));
+    for (int i = 0; i < 40; ++i) {
+        editor.tick();
+        usleep(5000);
+    }
+    // By now the last frame is done, and nothing of it may be left to free.
+    const auto left = editor.host->gpu_cache_usage();
+    editor.host->release_gpu_caches();
+    CHECK(left.purgeable == 0);
+    CHECK(editor.host->gpu_cache_usage().budgeted == left.budgeted);
+}
+
+void hide_and_show(Editor& editor, Window hidden) {
+    const auto shown = fill_caches(editor);
+    XUnmapWindow(shared_display, hidden);
+    XSync(shared_display, False);
+    // Its content keeps changing, as an animation's does.
+    for (int i = 0; i < 90; ++i) {
+        editor.quad->color = i % 2 ? kRed : kBlue;
+        editor.quad->request_repaint();
+        editor.tick();
+    }
+    check_caches_come_back(editor, shown);
+    // A plug-in may ask for a frame although nobody sees it.
+    editor.host->present_first_frame();
+    check_caches_come_back(editor, shown);
+
+    editor.quad->color = kBlue;
+    editor.quad->request_repaint();
+    editor.tick();
+    XMapWindow(shared_display, hidden);
+    XSync(shared_display, False);
+    editor.tick();
+    CHECK(editor.daw.shows(150, 110, kBlue));
+    CHECK(editor.daw.shows(310, 210, kYellow));
+}
+
+FRAMEWORK_TEST(x11_pixels_a_daw_that_hides_its_window_gets_the_gpu_caches_back) {
+    Editor editor(shared_display);
+    hide_and_show(editor, editor.daw.window);
+}
+
+FRAMEWORK_TEST(x11_pixels_a_daw_that_hides_the_editor_gets_the_gpu_caches_back) {
+    Editor editor(shared_display);
+    hide_and_show(editor, static_cast<Window>(
+                              reinterpret_cast<uintptr_t>(editor.host->native_handle())));
+}
+
+FRAMEWORK_TEST(x11_pixels_a_detached_editor_gives_its_gpu_caches_back) {
+    Editor editor(shared_display);
+    const auto shown = fill_caches(editor);
+    editor.host->detach();
+    // The plug-in may have stopped its timer, so no tick can be needed.
+    const auto usage = editor.host->gpu_cache_usage();
+    CHECK(usage.purgeable == 0);
+    CHECK(usage.budgeted < shown.budgeted);
+    editor.quad->color = kBlue;
+    editor.host->attach_to_parent(reinterpret_cast<void*>(static_cast<uintptr_t>(editor.daw.frame)));
+    editor.tick();
+    CHECK(editor.daw.shows(150, 110, kBlue));
+    CHECK(editor.daw.shows(310, 210, kYellow));
+}
+
+FRAMEWORK_TEST(x11_pixels_releasing_the_caches_of_a_lost_gpu_does_not_stop_its_replacement) {
+    Editor editor(shared_display);
+    fill_caches(editor);
+    lose_gpu(*editor.host);
+    editor.host->release_gpu_caches();
+    editor.quad->color = kBlue;
+    editor.quad->request_repaint();
+    CHECK(tick_until(editor, [&] { return editor.daw.shows(150, 110, kBlue); }));
 }
 
 FRAMEWORK_TEST(x11_pixels_a_lost_gpu_is_replaced_while_nothing_new_is_shown) {
@@ -270,9 +397,10 @@ FRAMEWORK_TEST(x11_pixels_failed_frames_do_not_reset_gpu_loss_limit) {
     CHECK(editor.host->present_first_frame());
     CHECK(editor.host->is_gpu_backed());
     for (unsigned i = 0; i < vellum::render::GpuLossRecovery::frames_to_trust; ++i) {
-        editor.quad->before_paint = [&] { inject_failed_frame(*editor.host); };
-        CHECK(!editor.host->present_first_frame());
-        editor.quad->before_paint = {};
+        {
+            const RejectedFrames rejected(*editor.host);
+            CHECK(!editor.host->present_first_frame());
+        }
         editor.host->detach();
         editor.host->attach_to_parent(reinterpret_cast<void*>(static_cast<uintptr_t>(parent)));
     }
