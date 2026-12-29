@@ -75,6 +75,13 @@ class TextAnchorTests(unittest.TestCase):
                           text_align="right", padding_right="5px")
         self.assertEqual((found["align"], found["x"], found["width"]), ("end", 0, 91))
 
+    def test_alignment_listed_only_on_the_container_is_inherited(self) -> None:
+        for align, x, expected in (("center", 33, "center"), ("right", 66, "end")):
+            found, _ = anchor(text("Ready", x, 0, 30), text_align=align)
+            self.assertEqual((found or {}).get("align"), expected)
+        # The text's own value wins over its container's.
+        self.assertIsNone(anchor(text("Ready", 0, 0, 30, **{"text-align": "left"}), text_align="center")[0])
+
     def test_a_flex_row_keeps_its_last_value_on_the_right(self) -> None:
         found, _ = anchor(wrapped_label("Bars", 0, 20), wrapped_label("1 : 4 : 10", 46, 50),
                           display="flex", justify_content="space-between")

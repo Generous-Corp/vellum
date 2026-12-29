@@ -1738,7 +1738,6 @@ def _classify(text: dict[str, Any], ancestors: list[dict[str, Any]]) -> tuple[st
     box = _box(text)
     styles = _styles(text)
     width = box["width"]  # type: ignore[index]
-    text_align = styles.get("text-align", "start")
     size = _px(styles, "font-size") or 16.0
     wrapped = box["height"] > size * 1.8  # type: ignore[index]
     offset = box["x"]  # type: ignore[index]
@@ -1769,6 +1768,9 @@ def _classify(text: dict[str, Any], ancestors: list[dict[str, Any]]) -> tuple[st
     left = offset - inset
     right = content - left - width
     style = _styles(container)
+    # Alignment is inherited: a capture that lists no value on the text itself
+    # takes the one of its container.
+    text_align = styles.get("text-align") or style.get("text-align", "start")
     display = style.get("display", "block")
     flex = display in {"flex", "inline-flex"}
     column = flex and style.get("flex-direction", "row").startswith("column")
