@@ -28,12 +28,11 @@ A Vellum release tag is signed by CI, never by a person or an agent's host key.
    other change. While `main` declares a version that is not tagged yet, the workflow
    proposes nothing: that release covers what lands meanwhile.
 
-   Before opening or updating a bump, it reads the newest tag again and asks the exact `Generous-Corp/vellum` release
-   endpoint for that tag. It proposes nothing until that release is published, so main never declares the next version
-   while the one before it still builds. The first landing after the publication, or the six-hourly run, proposes it;
-   a manual run of the workflow does it at once. When a release is given up, retire its tag in
-   `provenance/retired-release-tags.json`: retirement is applied before the release lookup, so a retired tag needs no
-   public release endpoint. To hold back a bump that is already open,
+   The plan job asks the exact `Generous-Corp/vellum` release endpoint whether the newest tag is published. Before
+   returning a bump, it reads the remote tags again and refuses the bump if they changed. The publication check
+   applies when planning a proposal. An open bump follows the normal merge queue checks. The next landing after
+   publication, the six-hourly run, or a manual run can propose the bump. When a release is given up, retire its tag
+   in `provenance/retired-release-tags.json`. A retired newest tag skips the lookup. To hold back an open bump,
    put `shipyard:hold` on its pull request before it is queued.
 
    Only that pull request can release. A version changed any other way is never tagged (see step 3); to release a

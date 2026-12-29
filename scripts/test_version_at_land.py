@@ -3,8 +3,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
-import http.server
+import io
 import json
 import os
 import re
@@ -14,8 +15,8 @@ import subprocess
 import sys
 import tempfile
 import textwrap
-import threading
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
@@ -989,74 +990,28 @@ class VerifyBump(unittest.TestCase):
         self.assertIn("not a merge queue merge", self.verify())
 
 
-class LatestRelease:
-    """A local server that redirects /releases/latest as GitHub does."""
-
-    def __init__(self, case: unittest.TestCase, *answers: tuple[int, str]) -> None:
-        self.answers, self.asked = list(answers), 0
-        outer = self
-
-        class Handler(http.server.BaseHTTPRequestHandler):
-            def do_HEAD(self) -> None:
-                code, location = outer.answers[min(outer.asked, len(outer.answers) - 1)]
-                outer.asked += 1
-                self.send_response(code)
-                if location:
-                    self.send_header("Location", location)
-                self.end_headers()
-
-            def log_message(self, *_: object) -> None:
-                pass
-
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        case.addCleanup(server.server_close)
-        case.addCleanup(server.shutdown)
-        self.link = f"http://127.0.0.1:{server.server_port}/releases/latest"
+# Fields from GitHub's exact-tag response for v0.2.15.
+RELEASE_RESPONSE = {
+    "url": "https://api.github.com/repos/Generous-Corp/vellum/releases/501827379",
+    "id": 501827379,
+    "tag_name": "v0.2.15",
+    "draft": False,
+    "published_at": "2026-12-29T03:55:24Z",
+    "prerelease": False,
+}
+RELEASE_TAG_URL = "https://api.github.com/repos/Generous-Corp/vellum/releases/tags/v0.2.15"
 
 
-class ReleaseApi:
-    """A local exact-tag release endpoint shaped like GitHub's response."""
-
-    def __init__(self, case: unittest.TestCase, response: object, status: int = 200) -> None:
-        outer = self
-
-        class Handler(http.server.BaseHTTPRequestHandler):
-            def do_GET(self) -> None:
-                self.send_response(outer.status)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps(outer.response).encode())
-
-            def log_message(self, *_: object) -> None:
-                pass
-
-        self.response, self.status = response, status
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        case.addCleanup(server.server_close)
-        case.addCleanup(server.shutdown)
-        self.url = f"http://127.0.0.1:{server.server_port}/repos/Generous-Corp/vellum/releases/tags"
-
-
-def released(tag: str) -> tuple[int, str]:
-    return 302, f"https://github.com/Generous-Corp/vellum/releases/tag/{tag}"
+def release_answer(response: object, url: str = RELEASE_TAG_URL) -> mock.MagicMock:
+    answer = mock.MagicMock()
+    answer.__enter__.return_value = answer
+    answer.geturl.return_value = url
+    answer.read.return_value = json.dumps(response).encode()
+    return answer
 
 
 class PublishedFirst(unittest.TestCase):
     """The next version waits until the release before it is published."""
-
-    RETIRED = {"schema": NO_RETIRED["schema"], "tags": [{"tag": "v0.2.14"}]}
-
-    def test_only_an_unpublished_newest_tag_is_waited_for(self) -> None:
-        tags = {"v0.2.9": "a", "v0.2.13": "b", "v0.2.14": "c", "v0.2.7": "d"}
-        self.assertEqual(val.unpublished_release(tags, NO_RETIRED, "v0.2.13"), "v0.2.14")
-        self.assertIsNone(val.unpublished_release(tags, NO_RETIRED, "v0.2.14"))
-        # v0.2.9 was never published; a newer published release ends that wait.
-        self.assertIsNone(val.unpublished_release({"v0.2.9": "a", "v0.2.13": "b"}, NO_RETIRED, "v0.2.13"))
-
-    def test_a_retired_tag_is_not_waited_for(self) -> None:
-        self.assertIsNone(val.unpublished_release({"v0.2.13": "b", "v0.2.14": "c"}, self.RETIRED, "v0.2.13"))
 
     def test_a_tag_arriving_during_planning_is_seen_before_the_bump(self) -> None:
         repo = Repo(self)
@@ -1065,52 +1020,108 @@ class PublishedFirst(unittest.TestCase):
         repo.land("fix: correct the core", {"foundation/src/core.cpp": "int y;\n"})
         snapshots = [{"v0.1.10": root_sha}, {"v0.1.10": root_sha, "v0.1.11": root_sha}]
         with mock.patch.object(val, "remote_release_tags", side_effect=snapshots) as lookup, \
-             mock.patch.object(val, "published_release", return_value=False):
-            result = val.proposal(repo.root, repo.main, "origin", NO_RETIRED, "unused")
+             mock.patch.object(val, "published_release", side_effect=lambda tag: tag == "v0.1.10"):
+            result = val.proposal(repo.root, repo.main, "origin", NO_RETIRED)
         self.assertEqual(result.action, "pending")
         self.assertEqual(lookup.call_count, 2)
 
-    def test_the_redirect_names_the_release(self) -> None:
-        server = LatestRelease(self, released("v0.2.13"))
-        self.assertEqual(val.latest_published(server.link), "v0.2.13")
-        self.assertEqual(server.asked, 1)
+    def test_tag_changes_during_publication_lookup_refuse_the_bump(self) -> None:
+        repo = Repo(self)
+        repo.tag("v0.1.9")
+        repo.tag("v0.1.10")
+        repo.land("fix: correct the core", {"foundation/src/core.cpp": "int y;\n"})
+        original = repo.tags.copy()
+        snapshots = {
+            "new unpublished tag": {**original, "v0.1.11": repo.main},
+            "moved tag": {**original, "v0.1.10": repo.main},
+            "all tags removed": {},
+        }
+        for case, changed in snapshots.items():
+            with self.subTest(case=case):
+                live = original.copy()
 
-    def test_a_failed_read_is_retried(self) -> None:
-        server = LatestRelease(self, (503, ""), released("v0.2.13"))
-        self.assertEqual(val.latest_published(server.link, pause=0), "v0.2.13")
+                def published(tag: str) -> bool:
+                    live.clear()
+                    live.update(changed)
+                    return tag == "v0.1.10"
 
-    def test_an_answer_that_names_no_release_is_an_error(self) -> None:
-        for answer in ((200, ""), (404, ""), (302, "https://github.com/Generous-Corp/vellum/releases"),
-                       (302, "https://github.com/login"), released("nightly"), (200, released("v0.2.13")[1])):
-            with self.subTest(answer=answer):
-                server = LatestRelease(self, answer)
-                with self.assertRaisesRegex(val.VersionError, "newest published release"):
-                    val.latest_published(server.link, pause=0)
-                self.assertEqual(server.asked, 3)
+                with mock.patch.object(val, "remote_release_tags", side_effect=lambda *_: live.copy()), \
+                     mock.patch.object(val, "published_release", side_effect=published) as release:
+                    with self.assertRaisesRegex(val.VersionError, "release tags changed"):
+                        val.proposal(repo.root, repo.main, "origin", NO_RETIRED)
+                    release.assert_called_once_with("v0.1.10")
 
-    def test_exact_release_lookup_requires_the_requested_published_vellum_tag(self) -> None:
-        response = {"tag_name": "v0.2.13", "repository_url": "https://api.github.com/repos/Generous-Corp/vellum",
-                    "draft": False, "published_at": "2026-12-28T00:00:00Z"}
-        server = ReleaseApi(self, response)
-        self.assertTrue(val.published_release("v0.2.13", server.url))
-        for changed in ({**response, "tag_name": "v0.2.14"},
-                        {**response, "repository_url": "https://api.github.com/repos/other/project"},
-                        {**response, "draft": True}, {**response, "published_at": None}):
-            with self.subTest(changed=changed):
-                bad = ReleaseApi(self, changed)
-                if changed["tag_name"] != "v0.2.13" or changed["repository_url"].endswith("other/project"):
+    def test_stable_published_tag_allows_the_bump(self) -> None:
+        repo = Repo(self)
+        repo.tag("v0.1.9")
+        repo.tag("v0.1.10")
+        repo.land("fix: correct the core", {"foundation/src/core.cpp": "int y;\n"})
+        with mock.patch.object(val, "remote_release_tags", return_value=repo.tags), \
+             mock.patch.object(val, "published_release", side_effect=lambda tag: tag == "v0.1.10") as release:
+            result = val.proposal(repo.root, repo.main, "origin", NO_RETIRED)
+        self.assertEqual(result.action, "bump")
+        release.assert_called_once_with("v0.1.10")
+
+    def test_exact_release_lookup_accepts_github_response(self) -> None:
+        with mock.patch.object(val.urllib.request, "urlopen", return_value=release_answer(RELEASE_RESPONSE)) as read:
+            self.assertTrue(val.published_release("v0.2.15"))
+        self.assertEqual(read.call_args.args[0].full_url, RELEASE_TAG_URL)
+
+    def test_exact_release_lookup_rejects_a_different_origin_repository_or_tag(self) -> None:
+        other_repo = RELEASE_RESPONSE["url"].replace("/vellum/", "/other/")
+        cases = (
+            ({**RELEASE_RESPONSE, "tag_name": "v0.2.14"}, RELEASE_TAG_URL),
+            ({**RELEASE_RESPONSE, "url": other_repo}, RELEASE_TAG_URL),
+            ({**RELEASE_RESPONSE, "url": ""}, RELEASE_TAG_URL),
+            ({}, RELEASE_TAG_URL),
+            (RELEASE_RESPONSE, RELEASE_TAG_URL.replace("api.github.com", "example.com")),
+            (RELEASE_RESPONSE, RELEASE_TAG_URL.replace("/vellum/", "/other/")),
+        )
+        for response, url in cases:
+            with self.subTest(response=response, url=url):
+                with mock.patch.object(val.urllib.request, "urlopen", return_value=release_answer(response, url)):
                     with self.assertRaises(val.VersionError):
-                        val.published_release("v0.2.13", bad.url)
-                else:
-                    self.assertFalse(val.published_release("v0.2.13", bad.url))
+                        val.published_release("v0.2.15")
+
+    def test_exact_release_lookup_requires_a_valid_publication_timestamp(self) -> None:
+        for timestamp in ("", "not a date", "2026-02-30T03:55:24Z", "2026-12-29", 0):
+            with self.subTest(timestamp=timestamp):
+                answer = release_answer({**RELEASE_RESPONSE, "published_at": timestamp})
+                with mock.patch.object(val.urllib.request, "urlopen", return_value=answer):
+                    with self.assertRaisesRegex(val.VersionError, "invalid publication timestamp"):
+                        val.published_release("v0.2.15")
+
+    def test_exact_release_lookup_waits_for_a_draft_or_unpublished_tag(self) -> None:
+        for changes in ({"draft": True}, {"published_at": None}):
+            with self.subTest(changes=changes):
+                answer = release_answer({**RELEASE_RESPONSE, **changes})
+                with mock.patch.object(val.urllib.request, "urlopen", return_value=answer):
+                    self.assertFalse(val.published_release("v0.2.15"))
 
     def test_exact_release_lookup_failure_is_an_error(self) -> None:
-        server = ReleaseApi(self, {"message": "rate limited"}, status=503)
-        with self.assertRaisesRegex(val.VersionError, "cannot read release"):
-            val.published_release("v0.2.13", server.url)
+        for url, status in ((RELEASE_TAG_URL, 503), ("https://example.com", 404)):
+            with self.subTest(url=url, status=status):
+                error = urllib.error.HTTPError(url, status, "", {}, None)
+                with mock.patch.object(val.urllib.request, "urlopen", side_effect=error):
+                    with self.assertRaisesRegex(val.VersionError, "cannot read release"):
+                        val.published_release("v0.2.15")
 
 
 class Cli(unittest.TestCase):
+    def run_plan(self, repo: Repo, commit: str) -> subprocess.CompletedProcess[str]:
+        args = ["plan", "--commit", commit]
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch.object(val, "ROOT", repo.root), \
+             contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            code = val.main(args)
+        return subprocess.CompletedProcess(args, code, stdout.getvalue(), stderr.getvalue())
+
+    def test_plan_help_omits_the_latest_release_option(self) -> None:
+        result = subprocess.run([sys.executable, "-I", str(ROOT / "scripts/version_at_land.py"), "plan", "--help"],
+                                capture_output=True, text=True, check=True)
+        self.assertNotIn("--latest-release", result.stdout)
+        self.assertNotIn("--release-api", result.stdout)
+
     def test_plan_prints_its_decision(self) -> None:
         repo = Repo(self)
         remote = repo.root.parent / (repo.root.name + "-remote.git")
@@ -1123,33 +1134,24 @@ class Cli(unittest.TestCase):
         repo.git("commit", "-q", "-m", "retired tags")
         repo.git("remote", "add", "origin", str(remote))
         repo.git("push", "-q", "origin", "HEAD:refs/heads/main", "refs/tags/v0.1.10")
-        script = repo.root / "scripts/version_at_land.py"
-        script.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ROOT / "scripts/version_at_land.py", script)
-        shutil.copy2(ROOT / "scripts/retired_release_tags.py", script.parent / "retired_release_tags.py")
         head = repo.git("rev-parse", "HEAD")
 
-        def run(commit: str, latest: str, release_status: int = 200) -> subprocess.CompletedProcess[str]:
-            link = LatestRelease(self, released(latest)).link
-            release = ReleaseApi(self, {"tag_name": "v0.1.10",
-                                        "repository_url": "https://api.github.com/repos/Generous-Corp/vellum",
-                                        "draft": False, "published_at": "2026-12-28T00:00:00Z"},
-                                 status=release_status)
-            return subprocess.run([sys.executable, "-I", str(script), "plan", "--commit", commit,
-                                   "--latest-release", link, "--release-api", release.url],
-                                  capture_output=True, text=True, check=False)
-
-        done = run(head, "v0.1.10")
+        url = RELEASE_TAG_URL.replace("v0.2.15", "v0.1.10")
+        answer = release_answer({**RELEASE_RESPONSE, "tag_name": "v0.1.10"}, url)
+        with mock.patch.object(val.urllib.request, "urlopen", return_value=answer):
+            done = self.run_plan(repo, head)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(done.stdout.splitlines(), ["action=bump", "version=0.1.11", "level=patch",
                                                     "since=v0.1.10", "current=0.1.10"])
         self.assertIn("bump: patch from 1 landed change(s) since v0.1.10", done.stderr)
         # The workflow accepts `pending` only with an empty version.
-        held = run(head, "v0.1.9", release_status=404)
+        error = urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+        with mock.patch.object(val.urllib.request, "urlopen", side_effect=error):
+            held = self.run_plan(repo, head)
         self.assertEqual(held.returncode, 0, held.stderr)
         self.assertEqual(held.stdout.splitlines()[:2], ["action=pending", "version="])
         self.assertIn("0.1.11 waits until v0.1.10 is published", held.stderr)
-        failed = run("abc", "v0.1.10")
+        failed = self.run_plan(repo, "abc")
         self.assertEqual(failed.returncode, 1)
         self.assertIn("full SHA", failed.stderr)
 
@@ -1167,13 +1169,9 @@ class Cli(unittest.TestCase):
         subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
         repo.git("remote", "add", "origin", str(remote))
         repo.git("push", "-q", "origin", "HEAD:refs/heads/main", "refs/tags/v0.1.10")
-        script = repo.root / "scripts/version_at_land.py"
-        script.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ROOT / "scripts/version_at_land.py", script)
-        shutil.copy2(ROOT / "scripts/retired_release_tags.py", script.parent / "retired_release_tags.py")
-        endpoint = ReleaseApi(self, {"message": "must not be called"}, status=503)
-        result = subprocess.run([sys.executable, "-I", str(script), "plan", "--commit", repo.git("rev-parse", "HEAD"),
-                                 "--release-api", endpoint.url], capture_output=True, text=True, check=False)
+        with mock.patch.object(val.urllib.request, "urlopen") as read:
+            result = self.run_plan(repo, repo.git("rev-parse", "HEAD"))
+        read.assert_not_called()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines()[:2], ["action=bump", "version=0.1.11"])
 
