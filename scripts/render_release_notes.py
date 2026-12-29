@@ -26,7 +26,7 @@ PLATFORM_MINIMUMS = {
 # older release must render its published page without a change.
 LINUX_MINIMUM_SINCE = (0, 2, 16)
 LINUX_MINIMUMS = {
-    "x64": "Ubuntu 22.04+ with GCC 13's C++ library",
+    "x64": "Ubuntu 22.04+",
     "arm64": "Ubuntu 24.04+",
 }
 PLATFORMS = (
@@ -101,9 +101,10 @@ MACOS_LIMITS = {
 }
 MACOS_LIMITS["v0.2.15"] = MACOS_LIMITS["v0.2.14"]
 LINUX_MINIMUM_LIMIT = (
-    "The x64 SDK needs glibc 2.35 and GCC 13's C++ library. Ubuntu 24.04 has that library. On Ubuntu 22.04, install it from "
-    "the `ppa:ubuntu-toolchain-r/test` archive. A plug-in that links the C++ library statically needs it there too, because "
-    "Vellum's shared libraries use the system's. The ARM64 SDK is built and checked on Ubuntu 24.04."
+    "The x64 SDK needs glibc 2.35 and runs with the C++ library of an untouched Ubuntu 22.04. A plug-in built with GCC 13 "
+    "against it does too, unless it uses a part of GCC 13's C++ library that 22.04 lacks, such as the time zone database. "
+    "To build one on Ubuntu 22.04, install GCC 13 from the `ppa:ubuntu-toolchain-r/test` archive. Plug-in editors were "
+    "tested on Ubuntu 22.04 and 24.04 in containers with software graphics. The ARM64 SDK is built and checked on Ubuntu 24.04."
 )
 LINUX_LIMITS = (
     "The Linux SDK does not declare a toolchain floor beyond the tested Ubuntu runner. Check the producer's "
@@ -120,6 +121,14 @@ LINUX_LIMITS = (
     "The SDK contains no color emoji font. Emoji are drawn with a font installed on the system, Noto Color Emoji first. "
     "Without a font that has them, they are missing. On Ubuntu, install `fonts-noto-color-emoji`.",
 )
+# Limits of one release's Linux SDK. A retry must render v0.2.14's published page
+# without a change, so its page does not name this one.
+LINUX_RELEASE_LIMITS = {
+    "v0.2.15": (
+        "A plug-in editor made with `PluginViewHost` takes mouse and wheel input, but you cannot type into its text "
+        "fields. Nothing in it moves by itself, and the mouse cursor does not change shape.",
+    ),
+}
 _WINDOWS_LIMITS = (
     "A plug-in editor made with `PluginViewHost` takes mouse, wheel and keyboard input and runs animations, but no "
     "dropped files. Text from an input method appears once it is committed, without a preview. Frames come from a "
@@ -341,7 +350,7 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
         ("macOS", "Fixed on macOS:", MACOS_CHANGES.get(tag, ())),
         ("macOS", "Known limits on macOS:", MACOS_LIMITS.get(tag, ())),
         # These limits apply from the first published Linux SDK onward.
-        ("Linux", "Known limits on Linux:", linux_limits if contents_required else ()),
+        ("Linux", "Known limits on Linux:", (*LINUX_RELEASE_LIMITS.get(tag, ()), *linux_limits) if contents_required else ()),
     )
     for platform, heading, items in platform_notes:
         if platform in sdk_platforms and items:

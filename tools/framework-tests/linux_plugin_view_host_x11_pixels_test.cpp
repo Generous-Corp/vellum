@@ -6,6 +6,7 @@
 #include "framework_test.hpp"
 #include "gpu_required.hpp"
 
+#include <vellum/render/gpu_loss.hpp>
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/view/plugin_view_host.hpp>
 #include <vellum/view/view.hpp>
@@ -21,6 +22,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -37,7 +39,9 @@ constexpr std::uint32_t kYellow = 0xF0D020;
 
 struct Quad : vellum::view::View {
     std::uint32_t color = kRed;
+    std::function<void()> before_paint;
     void paint(vellum::canvas::Canvas& canvas) override {
+        if (before_paint) before_paint();
         canvas.set_fill_color(Color::hex(color));
         canvas.fill_rect(0, 0, bounds().width, bounds().height);
     }
@@ -216,6 +220,18 @@ void lose_gpu(PluginViewHost& host) {
             ->ForceLoss(wgpu::DeviceLostReason::Unknown, "a test lost it");
 }
 
+void inject_failed_frame(PluginViewHost& host) {
+    auto* gpu = host.gpu_surface();
+    CHECK(gpu != nullptr);
+    if (!gpu) return;
+    auto* device = static_cast<wgpu::Device*>(gpu->dawn_device_handle());
+    auto* instance = static_cast<wgpu::Instance*>(gpu->dawn_instance_handle());
+    CHECK(device != nullptr && instance != nullptr);
+    if (!device || !instance) return;
+    device->InjectError(wgpu::ErrorType::Validation, "a test rejected this frame");
+    instance->ProcessEvents();
+}
+
 template <class Done> bool tick_until(Editor& editor, Done done) {
     for (int i = 0; i < 1000; ++i) {
         if (done()) return true;
@@ -358,6 +374,98 @@ FRAMEWORK_TEST(x11_pixels_a_lost_gpu_is_replaced_while_nothing_new_is_shown) {
     editor.tick();
     CHECK(editor.daw.shows(150, 110, kBlue));
     CHECK(editor.daw.shows(99, 110, kEditor));
+}
+
+FRAMEWORK_TEST(x11_pixels_failed_frames_do_not_reset_gpu_loss_limit) {
+    Editor editor(shared_display);
+    const auto parent = editor.daw.frame;
+
+    // Spend the first restart, then inject failed submissions. They must not
+    // count as trusted output and reset the recovery budget. Reattach between
+    // attempts to cancel the retry timer without creating a successful frame.
+    lose_gpu(*editor.host);
+    CHECK(editor.host->present_first_frame());
+    CHECK(editor.host->is_gpu_backed());
+    for (unsigned i = 0; i < vellum::render::GpuLossRecovery::frames_to_trust; ++i) {
+        editor.quad->before_paint = [&] { inject_failed_frame(*editor.host); };
+        CHECK(!editor.host->present_first_frame());
+        editor.quad->before_paint = {};
+        editor.host->detach();
+        editor.host->attach_to_parent(reinterpret_cast<void*>(static_cast<uintptr_t>(parent)));
+    }
+
+    // With the failed frames ignored, the third subsequent loss reaches the
+    // three-restart limit and leaves the editor unavailable. Without the guard
+    // above, the failed frames reset the counter and all three restarts pass.
+    for (int loss = 0; loss < 3; ++loss) {
+        lose_gpu(*editor.host);
+        editor.host->present_first_frame();
+        if (loss < 2) CHECK(editor.host->is_gpu_backed());
+    }
+    CHECK(!editor.host->is_gpu_backed());
+}
+
+FRAMEWORK_TEST(x11_pixels_resize_during_failed_gpu_replacement_is_deferred) {
+    Editor editor(shared_display);
+    bool resized = false;
+    const auto subscription = editor.host->observe_gpu_surface(
+        [&](const PluginViewHost::GpuSurfaceStatus& status) {
+            if (status.state == State::unavailable && !resized) {
+                resized = true;
+                editor.host->set_size(420, 320);
+            }
+        });
+    // The first replacement fails, then the resize requested by the observer
+    // must retry after the failed release has finished.
+    setenv("VELLUM_TEST_GPU_STARTS_FAIL", "2", 1);
+    lose_gpu(*editor.host);
+    CHECK(editor.host->present_first_frame());
+    unsetenv("VELLUM_TEST_GPU_STARTS_FAIL");
+    CHECK(resized);
+    CHECK(editor.host->is_gpu_backed());
+    CHECK(editor.host->gpu_surface() != nullptr);
+    CHECK(editor.host->present_first_frame());
+}
+
+FRAMEWORK_TEST(x11_pixels_resize_during_restart_limit_is_deferred) {
+    Editor editor(shared_display);
+    bool resized = false;
+    const auto subscription = editor.host->observe_gpu_surface(
+        [&](const PluginViewHost::GpuSurfaceStatus& status) {
+            if (status.state == State::unavailable && !resized) {
+                resized = true;
+                editor.host->set_size(420, 320);
+            }
+        });
+    for (int loss = 0; loss < 4; ++loss) {
+        lose_gpu(*editor.host);
+        CHECK(editor.host->present_first_frame());
+    }
+    CHECK(resized);
+    CHECK(editor.host->is_gpu_backed());
+    CHECK(editor.host->gpu_surface() != nullptr);
+    CHECK(editor.host->present_first_frame());
+}
+
+FRAMEWORK_TEST(x11_pixels_deferred_gpu_recovery_observer_may_close_editor) {
+    Editor editor(shared_display);
+    bool requested = false;
+    const auto subscription = editor.host->observe_gpu_surface(
+        [&](const PluginViewHost::GpuSurfaceStatus& status) {
+            if (status.state == State::unavailable && !requested) {
+                requested = true;
+                editor.host->set_size(420, 320);
+            } else if (status.state == State::ready && requested) {
+                editor.host.reset();
+            }
+        });
+    for (int loss = 0; loss < 4; ++loss) {
+        lose_gpu(*editor.host);
+        editor.host->present_first_frame();
+        if (editor.host == nullptr) break;
+    }
+    CHECK(requested);
+    CHECK(editor.host == nullptr);
 }
 
 FRAMEWORK_TEST(x11_pixels_a_gpu_lost_again_and_again_is_given_up_until_a_resize) {

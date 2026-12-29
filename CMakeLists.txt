@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(Vellum
-    VERSION 0.2.14
+    VERSION 0.2.15
     DESCRIPTION "Experimental audio-free native application kernel"
     LANGUAGES CXX)
 
@@ -972,6 +972,7 @@ if(VELLUM_BUILD_TESTS)
                 "-DVELLUM_BUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}"
                 "-DVELLUM_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
                 "-DVELLUM_INSTALL_LIBDIR=${CMAKE_INSTALL_LIBDIR}"
+                "-DVELLUM_LINUX_CXX_RUNTIME=${VELLUM_PACKAGE_LINUX_CXX_RUNTIME}"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/RunMirrorExportConsumer.cmake")
         set(_vellum_view_audio_archive_arg)
         if(DEFINED VELLUM_VIEW_AUDIO_ARCHIVE AND

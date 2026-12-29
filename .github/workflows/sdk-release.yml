@@ -523,8 +523,9 @@ jobs:
             exit 1
           fi
           mkdir "$RUNNER_TEMP/trusted-sterile"
-          # Read from stdin: GNU tar takes a Windows drive letter for a host name.
-          tar -xzf - -C "$RUNNER_TEMP/trusted-sterile" \
+          # Git Bash's GNU tar takes a Windows drive letter for a host name and a
+          # backslash for an escape, so tar gets no path: neither file nor folder.
+          (cd "$RUNNER_TEMP/trusted-sterile" && tar -xzf -) \
             < "$RUNNER_TEMP/trusted-sterile-acceptance.tar.gz"
           view_audio="$(python3 -I scripts/sdk_release_matrix.py view-audio-archive)"
           test "$VELLUM_VIEW_AUDIO_ARCHIVE" = "$view_audio"

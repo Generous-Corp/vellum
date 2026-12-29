@@ -65,7 +65,7 @@ from sdk_native_binaries import (  # noqa: E402,F401  (re-exported for the tests
 
 
 REPO = SCRIPT_DIR.parent
-FRAMEWORK_VERSION = "0.2.14"
+FRAMEWORK_VERSION = "0.2.15"
 CLI_VERSION = FRAMEWORK_VERSION
 CLI_API = 1
 METADATA_SCHEMA = "vellum.sdk-artifact.v1"
@@ -669,6 +669,26 @@ def normalize_macho_dylibs(
         run([codesign, "--force", "--sign", "-", "--identifier", identifier, str(path)])
         clear_macho_signature_padding(path)
         run([codesign, "--verify", "--strict", str(path)])
+
+
+def check_linux_cxx_floor(payload: Path, target: str) -> None:
+    """Refuse a linux-x64 SDK that Ubuntu 22.04's C++ library cannot load."""
+
+    if target != "linux-x64":
+        return
+    if not any(payload.rglob("libvellum-linux-cxx-runtime.a")):
+        raise ArtifactError("the SDK lacks its C++ runtime archive, libvellum-linux-cxx-runtime.a")
+    # Shared libraries and programs: ELF files of type EXEC (2) or DYN (3).
+    images = []
+    for path in sorted(payload.rglob("*")):
+        if path.is_file() and not path.is_symlink():
+            with path.open("rb") as stream:
+                header = stream.read(18)
+            if header[:4] == b"\x7fELF" and header[16:18] in (b"\x02\0", b"\x03\0"):
+                images.append(str(path))
+    if not images:
+        raise ArtifactError("the SDK has no ELF image to check")
+    run([sys.executable, "-I", str(REPO / "tools" / "mirror" / "check_elf_cxx_floor.py"), *images])
 
 
 def emit_provider_dsym(install_tree: Path, output_dir: Path, version: str, target: str) -> Path:
@@ -1417,6 +1437,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
                 raise ArtifactError(
                     f"--skia-archive payload did not derive the {profile.name} capabilities"
                 )
+            check_linux_cxx_floor(payload, target)
             if web_payload and not all(
                 metadata["capabilities"]["targets"]["web"]["commands"][name]
                 for name in WEB_COMMANDS

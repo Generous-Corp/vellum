@@ -637,6 +637,7 @@ class ReleaseNotesTest(unittest.TestCase):
             with self.subTest(version=version):
                 notes = self.render_fixture(f"v{version}", {f"vellum-sdk-{version}-linux-arm64.tar.gz"})
                 self.assertEqual(notes.count("Known limits on Linux:"), 1)
+                self.assertEqual("you cannot type into its text fields" in notes, version == "0.2.15")
                 self.assertIn("display scale 1", notes)
                 self.assertIn("libdbus-1.so.3", notes)
                 self.assertIn("contains no color emoji font", notes)
@@ -651,9 +652,9 @@ class ReleaseNotesTest(unittest.TestCase):
         for version, declared in (("0.2.14", False), ("0.2.15", False), ("0.2.16", True), ("0.3.0", True)):
             with self.subTest(version=version):
                 notes = self.render_fixture(f"v{version}", {f"vellum-sdk-{version}-linux-x64.tar.gz"})
-                self.assertEqual("| Linux | x64 | Ubuntu 22.04+ with GCC 13's C++ library |" in notes, declared)
+                self.assertEqual("| Linux | x64 | Ubuntu 22.04+ |" in notes, declared)
                 self.assertEqual("| Linux | arm64 | Ubuntu 24.04+ |" in notes, declared)
-                self.assertEqual("links the C++ library statically" in notes, declared)
+                self.assertEqual("runs with the C++ library of an untouched Ubuntu 22.04" in notes, declared)
                 self.assertEqual("does not declare a toolchain floor" in notes, not declared)
                 self.assertEqual("Linux toolchain floor not declared" in notes, not declared)
 

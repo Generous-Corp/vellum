@@ -284,6 +284,41 @@ class StagedNode(unittest.TestCase):
                 builder.verify_staged_node(relocated, "26.12.0")
 
 
+class LinuxCxxFloor(unittest.TestCase):
+    def payload(self, root):
+        touch(root, "sdk/lib/libvellum-linux-cxx-runtime.a")
+        for name, kind in (("sdk/lib/libvellum-a.so", 3), ("sdk/bin/vellum", 2), ("sdk/lib/part.o", 1)):
+            path = touch(root, name)
+            path.write_bytes(b"\x7fELF" + b"\0" * 12 + bytes((kind, 0)))
+        return root
+
+    def test_every_shipped_image_is_checked(self):
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.object(builder, "run") as run:
+            builder.check_linux_cxx_floor(self.payload(Path(temporary)), "linux-x64")
+            checked = [Path(name).name for name in run.call_args.args[0][3:]]
+            self.assertEqual(checked, ["vellum", "libvellum-a.so"])
+
+    def test_a_refused_image_ends_the_build(self):
+        symbols = "DYNAMIC SYMBOL TABLE:\n0000 DF *UND* 0000 (GLIBCXX_3.4.32) _Zneeded\n"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = self.payload(Path(temporary) / "payload")
+            tool = Path(temporary) / "bin" / "objdump"
+            tool.parent.mkdir()
+            tool.write_text(f"#!/bin/sh\nprintf '%s' '{symbols}'\n", encoding="utf-8")
+            tool.chmod(0o755)
+            with mock.patch.dict(builder.os.environ, {"PATH": f"{tool.parent}:{builder.os.environ['PATH']}"}):
+                with self.assertRaisesRegex(builder.ArtifactError, "_Zneeded needs GLIBCXX_3.4.32"):
+                    builder.check_linux_cxx_floor(root, "linux-x64")
+
+    def test_a_missing_archive_ends_the_build(self):
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.object(builder, "run"):
+            root = self.payload(Path(temporary))
+            (root / "sdk/lib/libvellum-linux-cxx-runtime.a").unlink()
+            with self.assertRaisesRegex(builder.ArtifactError, "lacks its C\\+\\+ runtime archive"):
+                builder.check_linux_cxx_floor(root, "linux-x64")
+            builder.check_linux_cxx_floor(root, "linux-arm64")
+
+
 class ProviderDsym(unittest.TestCase):
     def test_dsymutil_is_serialized_for_reproducibility(self):
         with tempfile.TemporaryDirectory() as temporary:
