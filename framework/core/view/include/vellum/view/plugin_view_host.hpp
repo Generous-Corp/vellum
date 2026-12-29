@@ -818,9 +818,11 @@ public:
     // A valid set_scale_factor() overrides desktop detection for that editor's
     // lifetime, even if it equals the detected value.
     //
-    // X11 differences: scales outside [0.25, 8] or non-finite values are invalid;
-    // invalid desktop DPI means 1, and invalid host calls leave policy unchanged.
-    // Sizes clamp to at least one pixel and at most the X11 65535-pixel limit.
+    // X11 differences: desktop scales outside [0.25, 8] mean 1. Host scales
+    // must fit [1/65535, 65535], so native dimensions and logical uint32 sizes
+    // remain representable. Non-finite scales are invalid. Invalid host calls
+    // leave policy unchanged. Sizes clamp to the X11 range of 1 to 65535 pixels.
+    // Wheel deltas stay in lines; their hit positions use the pointer conversion.
     // The default implementation keeps scale 1.
     virtual void set_scale_factor(float scale) { (void)scale; }
     virtual float scale_factor() const { return 1.0f; }

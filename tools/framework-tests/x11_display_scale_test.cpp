@@ -13,6 +13,10 @@ TEST_CASE("Xft DPI is locale independent and rejects invalid values") {
     CHECK(xft_dpi_scale(" 192\n") == 2.0f);
     for (auto value : {"", "0", "-96", "nan", "inf", "1e30", "96garbage", "144,0", "23", "769"})
         CHECK(xft_dpi_scale(value) == 1.0f);
+    CHECK(valid_x11_scale(16.0f));
+    CHECK(valid_x11_scale(0.125f));
+    CHECK(!valid_x11_scale(65536.0f));
+    CHECK(xft_dpi_scale("1536") == 1.0f);
     CHECK(!valid_x11_scale(std::numeric_limits<float>::infinity()));
     CHECK(!valid_x11_scale(std::numeric_limits<float>::quiet_NaN()));
 }

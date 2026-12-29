@@ -1210,9 +1210,12 @@ private:
 
     bool apply_scale(float scale) {
         const IgnoreXErrors ignore(display_);
-        if (!dimensions_.set_scale(scale)) return true;
+        if (scale == dimensions_.scale()) return true;
+        // Clamp before multiplying by the new scale, including a caller moving
+        // between the smallest and largest representable scales.
         dimensions_.set_logical_size(x11_logical_size(dimensions_.width(), scale),
                                      x11_logical_size(dimensions_.height(), scale));
+        dimensions_.set_scale(scale);
         apply_native_size();
         const auto here = still_here();
         if (!try_given_up_gpu_again() || !here()) return false;

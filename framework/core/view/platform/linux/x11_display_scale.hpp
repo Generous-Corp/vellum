@@ -11,7 +11,7 @@ namespace vellum::view::detail {
 // X11 window dimensions are unsigned 16-bit protocol values. Bound sizes
 // before conversion so neither a protocol field nor a floating cast wraps.
 inline bool valid_x11_scale(float scale) {
-    return std::isfinite(scale) && scale >= 0.25f && scale <= 8.0f;
+    return std::isfinite(scale) && scale >= 1.0f / 65535.0f && scale <= 65535.0f;
 }
 inline std::uint32_t x11_logical_size(std::uint32_t size, float scale) {
     return std::clamp(size, 1u, static_cast<std::uint32_t>(65535.0 / scale));
@@ -26,7 +26,7 @@ inline float xft_dpi_scale(std::string_view value) {
     const auto parsed = std::from_chars(value.data(), value.data() + value.size(), dpi);
     const float scale = dpi / 96.0f;
     return parsed.ec == std::errc{} && parsed.ptr == value.data() + value.size() &&
-                   valid_x11_scale(scale) ? scale : 1.0f;
+                   std::isfinite(scale) && scale >= 0.25f && scale <= 8.0f ? scale : 1.0f;
 }
 
 }  // namespace vellum::view::detail
