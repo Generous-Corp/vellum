@@ -48,11 +48,14 @@ static BOOL appIsBroken(void) { return NSProcessInfo.processInfo.environment[@"R
     XCUIDevice.sharedDevice.orientation = UIDeviceOrientationPortrait;
 }
 
-- (void)launch:(NSString *)mode {
+- (void)launch:(NSString *)mode failedGpuStarts:(NSString *)count {
     self.app = [[XCUIApplication alloc] initWithBundleIdentifier:@"org.vellum.installed-ios-runtime"];
-    self.app.launchArguments = @[ appIsBroken() ? @"wrong-colour" : mode ];
+    self.app.launchArguments = [(appIsBroken() ? @"wrong-colour" : mode) componentsSeparatedByString:@" "];
+    self.app.launchEnvironment = @{@"VELLUM_TEST_GPU_STARTS_FAIL" : count};
     [self.app launch];
 }
+
+- (void)launch:(NSString *)mode { [self launch:mode failedGpuStarts:@"0"]; }
 
 // The screen as upright sRGB pixels. A named shot is also kept in Documents.
 - (Shot *)shot:(NSString *)name {
@@ -190,14 +193,44 @@ static CGRect whole(Shot *shot) { return CGRectMake(0, 0, shot.width, shot.heigh
     XCTAssertEqual([self hues:kUnassigned in:shot], 0);
 }
 
-- (void)testTouchReachesTheViewUnderTheFinger {
-    [self launch:@"window"];
+- (void)checkTouches:(NSString *)mode {
+    [self launch:mode];
     [self waitFor:kGrey at:kButton zoom:1 name:@"touch-before"];
     [[self coordinate:kButton zoom:1] tap];
     [self waitFor:kMagenta at:kButton zoom:1 name:@"touch-tapped"];
     XCTAssertTrue(matches([self pixel:kSlider in:[self shot:nil] zoom:1], kGrey), @"the tap also reached the slider");
     [self dragSlider];
     [self waitFor:kCyan at:kSlider zoom:1 name:@"touch-dragged"];
+}
+
+- (void)testTouchReachesTheViewUnderTheFinger { [self checkTouches:@"window"]; }
+- (void)testCpuWindowTouches { [self checkTouches:@"window cpu"]; }
+- (void)testCpuEditorTouches { [self checkTouches:@"editor cpu"]; }
+
+// The strip changes at every 30th call of the editor's idle callback.
+- (void)testCpuEditorRunsItsIdleCallback {
+    [self launch:@"editor cpu"];
+    [self waitForCorners:@"cpu-editor-portrait"];
+    [self requireMovingStrip:@"cpu-editor-strip"];
+}
+
+// The page draws no frames of its own. What changed while the app was away must show.
+- (void)testStillWindowRedrawsWhenActive {
+    [self launch:@"still"];
+    [self waitFor:kGrey at:kSlider zoom:1 name:@"still-before"];
+    [XCUIDevice.sharedDevice pressButton:XCUIDeviceButtonHome];
+    XCTAssertTrue([self.app waitForState:XCUIApplicationStateRunningBackground timeout:20] ||
+                  self.app.state == XCUIApplicationStateRunningBackgroundSuspended);
+    [NSThread sleepForTimeInterval:3];
+    [self.app activate];
+    [self waitFor:kCyan at:kSlider zoom:1 name:@"still-after"];
+}
+
+// An extension hears from the app that hosts it instead of from a scene.
+- (void)testStillEditorRedrawsWhenItsHostIsActive {
+    [self launch:@"still-editor"];
+    [self waitFor:kGrey at:kSlider zoom:1 name:@"still-editor-before"];
+    [self waitFor:kCyan at:kSlider zoom:1 name:@"still-editor-after"];
 }
 
 // The slider has a long-press recognizer. When it claims the touch, the slider's press must end.
@@ -207,6 +240,18 @@ static CGRect whole(Shot *shot) { return CGRectMake(0, 0, shot.width, shot.heigh
     [[self coordinate:kSlider zoom:1] pressForDuration:1.5];
     [self waitFor:kOrange at:kSlider zoom:1 name:@"held-after"];
     [self waitFor:kCyan at:kButton zoom:1 name:@"held-press-ended"];
+}
+
+// VELLUM_TEST_GPU_STARTS_FAIL makes a window's first GPU starts fail. One failure must not
+// leave it blank. With more failures than tries it stays blank, so the setting does work.
+- (void)testWindowDrawsAfterAFailedGpuStart {
+    [self launch:@"window" failedGpuStarts:@"99"];
+    [NSThread sleepForTimeInterval:4];
+    Shot *blank = [self shot:@"never-started"];
+    XCTAssertNotNil(cornersFault(blank, whole(blank)), @"the GPU started although every start should fail");
+    [self launch:@"window" failedGpuStarts:@"1"];
+    [self waitForCorners:@"started-late"];
+    [self requireMovingStrip:@"started-late"];
 }
 
 // UIKit cancels the touch while the finger is still down. That is not a click.
@@ -223,6 +268,25 @@ static CGRect whole(Shot *shot) { return CGRectMake(0, 0, shot.width, shot.heigh
     XCTAssertTrue(matches([self pixel:kButton in:[self shot:@"cancel-button"] zoom:1], kGrey), @"a cancelled touch clicked");
     [[self coordinate:kButton zoom:1] tap];
     [self waitFor:kMagenta at:kButton zoom:1 name:@"cancel-then-tapped"];
+}
+
+// A tap on the button loses the GPU and changes the button's colour, which only a new GPU can show.
+- (void)testWindowReplacesALostGpu { [self checkLostGpu:@"lost" always:@"losing"]; }
+- (void)testEditorReplacesALostGpu { [self checkLostGpu:@"lost-editor" always:@"losing-editor"]; }
+- (void)checkLostGpu:(NSString *)mode always:(NSString *)losing {
+    [self launch:mode];
+    [self waitFor:kGrey at:kButton zoom:1 name:[mode stringByAppendingString:@"-before"]];
+    for (int loss = 1; loss <= 3; ++loss) {
+        [[self coordinate:kButton zoom:1] tap];
+        [self waitFor:loss % 2 ? kMagenta : kGrey at:kButton zoom:1 name:[NSString stringWithFormat:@"%@-%d", mode, loss]];
+    }
+    [self waitForCorners:[mode stringByAppendingString:@"-corners"]];
+    [self requireMovingStrip:[mode stringByAppendingString:@"-strip"]];
+    // When every new GPU is lost too, the host gives up. The app then changes the button, which
+    // must not show, and puts a cyan mark on the strip.
+    [self launch:losing];
+    [self waitFor:kCyan at:kStrip zoom:1 name:[losing stringByAppendingString:@"-given-up"]];
+    XCTAssertTrue(matches([self pixel:kButton in:[self shot:losing] zoom:1], kGrey), @"a GPU was started again after the host gave up");
 }
 
 - (void)testRotation {
@@ -263,8 +327,10 @@ static CGRect whole(Shot *shot) { return CGRectMake(0, 0, shot.width, shot.heigh
 }
 
 // The open list covers the button. A tap on a row must choose it and not press the button.
-- (void)testDropdownCoversTheViewUnderIt {
-    [self launch:@"dropdown"];
+- (void)testDropdownCoversTheViewUnderIt { [self checkDropdown:@"dropdown"]; }
+- (void)testCpuDropdownCoversTheViewUnderIt { [self checkDropdown:@"dropdown cpu"]; }
+- (void)checkDropdown:(NSString *)mode {
+    [self launch:mode];
     const CGPoint field = {0, -45}, second = {60, 11}, third = {60, 35};
     [self waitFor:kGrey at:kButton zoom:1 name:@"dropdown-before"];
     [[self coordinate:field zoom:1] tap];

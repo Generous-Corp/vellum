@@ -68,6 +68,16 @@ class RuntimeRunnerTests(unittest.TestCase):
             with self.subTest(tail=tail):
                 self.assertIn("did not finish", judge(output("failed") + tail, 0))
 
+    def test_a_runner_that_never_started_is_not_a_failed_test(self):
+        refused = ('Failed to initialize for UI testing: Error Domain=x Code=10300 "Failed to background '
+                   'test runner within 30.0s." UserInfo={screenshot-data={length = 1}}\n')
+        self.assertEqual(self.runtime.start_failure(refused),
+                         'Failed to initialize for UI testing: Error Domain=x Code=10300 "Failed to '
+                         'background test runner within 30.0s."')
+        self.assertTrue(self.runtime.start_failure(""))
+        # Once a test began, a crash is a failure and is never tried again.
+        self.assertIsNone(self.runtime.start_failure("Test Case '-[RuntimeTests testA]' started.\n" + refused))
+
     def test_every_ui_test_is_expected(self):
         source = (self.runtime.SOURCES / "ui_tests.m").read_text()
         names = self.runtime.test_names(source)
@@ -75,15 +85,18 @@ class RuntimeRunnerTests(unittest.TestCase):
         for name in ("testTouchReachesTheViewUnderTheFinger", "testRotation", "testWrongColourIsRejected"):
             self.assertIn(name, names)
 
-    def test_the_newest_available_ios_runtime_is_used(self):
-        def entry(name, version, available=True):
+    def test_the_newest_available_ios_runtime_for_the_model_is_used(self):
+        def entry(name, version, available=True, models=("iPhone-17", "iPad-A16")):
             return {"identifier": f"com.apple.CoreSimulator.SimRuntime.{name}", "version": version,
-                    "isAvailable": available}
+                    "isAvailable": available,
+                    "supportedDeviceTypes": [{"identifier": self.runtime.DEVICE_TYPE + model} for model in models]}
         listing = json.dumps({"runtimes": [entry("iOS-9-3", "9.3"), entry("iOS-26-5", "26.5"),
-                                           entry("iOS-27-0", "27.0", False), entry("watchOS-28-0", "28.0")]})
-        self.assertTrue(self.runtime.newest_ios_runtime(listing).endswith("iOS-26-5"))
-        with self.assertRaisesRegex(RuntimeError, "no iOS simulator runtime"):
-            self.runtime.newest_ios_runtime('{"runtimes": []}')
+                                           entry("iOS-27-0", "27.0", False), entry("watchOS-28-0", "28.0"),
+                                           entry("iOS-27-2-iPhone19-4", "27.2", models=("iPhone-17",))]})
+        self.assertTrue(self.runtime.newest_ios_runtime(listing, "iPad-A16").endswith("iOS-26-5"))
+        self.assertTrue(self.runtime.newest_ios_runtime(listing, "iPhone-17").endswith("iOS-27-2-iPhone19-4"))
+        with self.assertRaisesRegex(RuntimeError, "can run iPad-A16"):
+            self.runtime.newest_ios_runtime('{"runtimes": []}', "iPad-A16")
 
 
 class InstalledIOSPackageTests(unittest.TestCase):
@@ -200,8 +213,22 @@ message(STATUS "REASON=${{Vellum_NOT_FOUND_MESSAGE}}")
             (1, "missing Vellum package", False),
             (1, "iOS SDK family mismatch", True),
         ):
-            self.assertEqual(consumer.device_refused(
+            self.assertEqual(consumer.family_refused(
                 subprocess.CompletedProcess([], status, "", text)), expected)
+
+    def test_only_a_skia_collision_with_the_provider_is_a_valid_second_skia_control(self):
+        collision = ("duplicate symbol 'SkCanvas::~SkCanvas()' in:\n  a/libother-skia.a[2](other_skia.o)\n"
+                     "  sdk/lib/libvellum-skia-dawn-provider-ab12.a[2](vellum_skia_dawn_provider.o)\n")
+        for status, text, expected in (
+            (1, collision, True),
+            (0, collision, False),
+            (1, collision.replace("SkCanvas", "deflate"), False),
+            (1, collision.replace("libother-skia.a", "libthird.a"), False),
+            (1, "Undefined symbols for architecture arm64: SkCanvas", False),
+        ):
+            with self.subTest(status=status, text=text):
+                self.assertEqual(consumer.second_skia_refused(
+                    subprocess.CompletedProcess([], status, "", text)), expected)
 
     def test_a_consumer_may_load_only_ios_libraries(self):
         system = "/b/App:\n\t/usr/lib/libobjc.A.dylib (compatibility version 1.0.0)\n"
