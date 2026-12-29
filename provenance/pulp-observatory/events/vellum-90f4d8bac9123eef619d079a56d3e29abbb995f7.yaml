@@ -1,0 +1,54 @@
+{
+  "class": "rendering",
+  "contract_keys": [
+    "canvas-kernel",
+    "render-skia-dawn",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring",
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "direction": "framework-to-Pulp",
+  "discovered_at": "2026-12-29T06:14:22Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "vellum-90f4d8bac9123eef619d079a56d3e29abbb995f7",
+  "include_dependency_deltas": [
+    "graphics/include/vellum/graphics/scene.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "canvas-kernel",
+    "render-skia-dawn",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "authoring/src/rendered_tree_materializer.mm",
+    "authoring/tests/rendered_tree_materializer_test.cpp",
+    "graphics/include/vellum/graphics/scene.hpp",
+    "graphics/src/damage.cpp",
+    "graphics/src/paint_command.cpp",
+    "packages/vellum-ui/src/design.js",
+    "packages/vellum-ui/test/design.test.js"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "9a24459bb0628c43cae65e01342e559672e09139",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "31197478dec2a048d75b82c2d6134d0f0bb631a2",
+    "to_commit": "90f4d8bac9123eef619d079a56d3e29abbb995f7"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "90f4d8bac9123eef619d079a56d3e29abbb995f7",
+  "source_repository": "Generous-Corp/vellum",
+  "transitive_paths": []
+}

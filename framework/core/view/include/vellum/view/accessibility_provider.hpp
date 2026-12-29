@@ -156,6 +156,22 @@ void notify_accessibility_focus_changed(void* handle, View& target);
 void notify_accessibility_name_changed(void* handle, View& target);
 
 #if defined(__linux__) && !defined(__ANDROID__)
+/// Linux AT-SPI: this application's connection to the desktop's screen readers.
+struct AccessibilityConnection;
+
+/// Linux AT-SPI: the part of init_accessibility() that waits for the desktop,
+/// for seconds when it is slow or hangs. It uses no View, so a host may call it
+/// on another thread, and then wait longer for a registry that has yet to start.
+/// Returns nullptr when the desktop has no accessibility bus.
+std::shared_ptr<AccessibilityConnection> connect_accessibility(int registry_timeout_ms = 5000);
+
+/// Linux AT-SPI: the rest of init_accessibility(), which does not wait. Call it
+/// on the root's UI thread, soon after `connection` was made: the screen reader
+/// waits for its answers from then on. The handle is the one init_accessibility()
+/// returns, also for a null `connection`.
+void* init_accessibility_connected(View& root,
+                                   std::shared_ptr<AccessibilityConnection> connection);
+
 /// Linux AT-SPI: tell the provider where the window's top-left sits on screen
 /// and how the root view sits in the window (window position = root position *
 /// `scale` + (`offset_x`, `offset_y`); scale 1 and offset 0 when the root fills
