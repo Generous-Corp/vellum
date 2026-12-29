@@ -226,14 +226,14 @@ class Selection(unittest.TestCase):
                 desktop = [row for row in self.platforms() if row[0] in PRODUCED]
                 self.assertEqual(desktop, [(name, f"vellum-gpu-{name}-evidence") for name in platforms])
 
-    def test_the_checked_in_table_releases_both_linux_and_both_windows_sdks(self) -> None:
+    def test_the_checked_in_tables_release_every_producer_sdk(self) -> None:
         table = (ROOT / release.DESKTOP_TABLE_SOURCE).read_text(encoding="utf-8")
         expected = [(name, f"vellum-gpu-{name}-evidence")
-                    for name in ("linux-x64", "linux-arm64", "windows-x64", "windows-arm64")]
+                    for name in ("linux-x64", "linux-arm64", "windows-x64", "windows-arm64", "web-wasm32")]
         self.assertEqual(release.desktop_legs_from_table(table), expected)
         done = self.select(table=table)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual([row for row in self.platforms() if row[0] in PLATFORMS], expected)
+        self.assertEqual([row for row in self.platforms() if row[0] in PRODUCED], expected)
 
     def test_a_tagged_table_must_name_every_leg_this_workflow_enables(self) -> None:
         with_all = {name: {**row, "enabled": name == "windows-arm64"} for name, row in release.DESKTOP_RELEASE_LEGS.items()}
