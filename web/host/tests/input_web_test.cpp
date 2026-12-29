@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <memory>
 #include <string>
+#include <vector>
 
 using namespace vellum::view;
 using namespace vellum::view::web;
@@ -95,9 +96,19 @@ struct Page {
 
 std::unique_ptr<Page> page;
 
+/// Overwrites what the page leaves in memory, so that a later use shows.
+void drop_page() {
+    static std::vector<std::vector<unsigned char>> rubble;
+    page.reset();
+    rubble.clear();
+    for (std::size_t size = 16; size <= 4096; size += 16)
+        for (int i = 0; i < 4; ++i)
+            rubble.emplace_back(size, 0xFF);
+}
+
 RootPlacement placement() {
     if (calls_to_destroy && --calls_to_destroy == 0)
-        page.reset();
+        drop_page();
     return {2, 0, 0};
 }
 
@@ -111,7 +122,7 @@ const char* hold(std::string text) {
 
 extern "C" {
 
-EMSCRIPTEN_KEEPALIVE void input_stop() { page.reset(); }
+EMSCRIPTEN_KEEPALIVE void input_stop() { drop_page(); }
 
 EMSCRIPTEN_KEEPALIVE void input_start() {
     page.reset();
@@ -119,7 +130,7 @@ EMSCRIPTEN_KEEPALIVE void input_start() {
 }
 
 EMSCRIPTEN_KEEPALIVE void input_destroy_on_press() {
-    page->knob->on_click = [] { page.reset(); };
+    page->knob->on_click = [] { drop_page(); };
 }
 
 EMSCRIPTEN_KEEPALIVE void input_destroy_on_placement(int calls) { calls_to_destroy = calls; }

@@ -17,6 +17,7 @@
 
 #include <emscripten/em_js.h>
 #include <emscripten/emscripten.h>
+#include <emscripten/eventloop.h>
 
 #include "include/core/SkData.h"
 #include "include/core/SkImageInfo.h"
@@ -36,20 +37,15 @@
 // holds the element, which the page may take out before the window is gone, and
 // what the page had on it. The owner also hears when the browser gives a lost
 // context back: what it had drawn is gone, and an idle window would stay blank.
-EM_JS(bool, vellum_canvas_claim, (const char* selector, vellum::view::WindowHost* owner), {
+// Everything else finds the element by `name`: the page may put another one
+// where the selector finds it.
+EM_JS(bool, vellum_canvas_claim, (const char* selector, const char* name, vellum::view::WindowHost* owner), {
     var canvas = document.querySelector(UTF8ToString(selector));
-    if (!canvas) return true;  // Creating the surface reports it.
-    if (canvas.vellumWindow) return false;
+    if (!canvas || canvas.vellumWindow) return false;
     var stop = new AbortController();
-    var claim = { canvas, stop, styles: new Map(), buffer: new Map() };
-    for (var name of ["width", "height"]) claim.buffer.set(name, canvas.getAttribute(name));
-    // Remembers what the page had, and what it reads as now.
-    claim.style = (name, value) => {
-        var known = claim.styles.get(name);
-        var had = known ? known.had : canvas.style[name];
-        canvas.style[name] = value;
-        claim.styles.set(name, { had, ours: canvas.style[name] });
-    };
+    var claim = { canvas, stop, styles: Module["vellumStyles"](canvas), buffer: new Map() };
+    for (var size of ["width", "height"]) claim.buffer.set(size, canvas.getAttribute(size));
+    specialHTMLTargets[claim.name = UTF8ToString(name)] = canvas;
     var claims = Module["vellumWindows"] || (Module["vellumWindows"] = new Map());
     claims.set(owner, claim);
     canvas.vellumWindow = owner;
@@ -58,18 +54,19 @@ EM_JS(bool, vellum_canvas_claim, (const char* selector, vellum::view::WindowHost
     return true;
 });
 
-// The page gets its canvas back empty, with its own size and styles, except for
-// a style it has changed since.
-EM_JS(void, vellum_canvas_release, (vellum::view::WindowHost* owner), {
+// The page gets its canvas back with its own size and styles, except for a style
+// it has changed since, and empty if a window drew there.
+EM_JS(void, vellum_canvas_release, (vellum::view::WindowHost* owner, bool drawn), {
     var claims = Module["vellumWindows"];
     var claim = claims && claims.get(owner);
     if (!claim) return;
     claims.delete(owner);
+    delete specialHTMLTargets[claim.name];
     claim.stop.abort();
     var canvas = claim.canvas;
     delete canvas.vellumWindow;
-    for (var [name, { had, ours }] of claim.styles)
-        if (canvas.style[name] === ours) canvas.style[name] = had;
+    claim.styles.restoreAll();
+    if (drawn) canvas.width = 0;  // Setting the size it has does not empty it.
     for (var [name, had] of claim.buffer) {
         if (canvas.getAttribute(name) === had) continue;
         if (had === null) canvas.removeAttribute(name);
@@ -82,9 +79,7 @@ EM_JS(void, vellum_canvas_release, (vellum::view::WindowHost* owner), {
 // that has only its proportions from the buffer keeps those and still follows
 // the page. Changing the buffer empties it.
 EM_JS(void, vellum_canvas_hold_size, (vellum::view::WindowHost* owner), {
-    var claims = Module["vellumWindows"];
-    var claim = claims && claims.get(owner);
-    if (!claim) return;
+    var claim = Module["vellumWindows"].get(owner);
     var canvas = claim.canvas;
     var size = () => { var s = getComputedStyle(canvas); return [s.width, s.height]; };
     var before = size();
@@ -96,27 +91,24 @@ EM_JS(void, vellum_canvas_hold_size, (vellum::view::WindowHost* owner), {
         return seen;
     };
     var larger = with_buffer(pixels[0] * 2, pixels[1] * 2);
-    if (larger[0] !== before[0]) claim.style("width", before[0]);
-    if (larger[1] !== before[1]) claim.style("height", before[1]);
+    if (larger[0] !== before[0]) claim.styles.set("width", before[0]);
+    if (larger[1] !== before[1]) claim.styles.set("height", before[1]);
     var wider = with_buffer(pixels[0] * 2, pixels[1]);
     if (wider[0] !== before[0] || wider[1] !== before[1])
-        claim.style("aspectRatio", pixels[0] + " / " + pixels[1]);
+        claim.styles.set("aspect-ratio", pixels[0] + " / " + pixels[1]);
 });
 
 EM_JS(void, vellum_canvas_show, (vellum::view::WindowHost* owner, bool visible), {
-    var claims = Module["vellumWindows"];
-    var claim = claims && claims.get(owner);
-    if (!claim) return;
-    var hidden = claim.styles.get("display");
-    if (visible && hidden) {
-        claim.canvas.style.display = hidden.had;
-        claim.styles.delete("display");
-    } else if (!visible && !hidden) {
-        claim.style("display", "none");
-    }
+    var claim = Module["vellumWindows"].get(owner);
+    if (visible) claim.styles.restore("display");
+    else claim.styles.set("display", "none", "important");
 });
 
-EM_JS_DEPS(vellum_window, "$UTF8ToString");
+EM_JS(bool, vellum_canvas_lost, (vellum::view::WindowHost* owner), {
+    return Module["vellumWindows"].get(owner).canvas.getContext("webgl2").isContextLost();
+});
+
+EM_JS_DEPS(vellum_window, "$UTF8ToString,$specialHTMLTargets");
 // clang-format on
 
 extern "C" EMSCRIPTEN_KEEPALIVE void vellum_window_restored(vellum::view::WindowHost* host) {
@@ -130,46 +122,59 @@ namespace {
 /// from a frame, so it also runs while the page is in the background.
 class TaskQueue : public std::enable_shared_from_this<TaskQueue> {
 public:
+    ~TaskQueue() { cancel(); }
+
     bool post(events::Task task, int delay_ms) {
         if (!task || closed_)
             return false;
-        struct Call {
-            std::weak_ptr<TaskQueue> queue;
-            std::uint64_t id;
-        };
-        const std::uint64_t id = next_++;
-        tasks_.emplace_back(id, std::move(task));
-        emscripten_async_call(
+        entries_.push_back(std::make_unique<Entry>(Entry{this, std::move(task)}));
+        Entry* entry = entries_.back().get();
+        entry->timer = emscripten_set_timeout(
             [](void* raw) {
-                const std::unique_ptr<Call> call(static_cast<Call*>(raw));
-                if (const auto queue = call->queue.lock())
-                    queue->run(call->id);
+                auto* due = static_cast<Entry*>(raw);
+                due->queue->run(due);
             },
-            new Call{weak_from_this(), id}, std::max(0, delay_ms));
+            std::max(0, delay_ms), entry);
         return true;
     }
 
-    /// Takes no more work, and runs what was accepted: whoever posted it may
-    /// be waiting for it.
-    void close() {
+    /// Takes no more work, and runs what was accepted, because whoever posted it
+    /// may be waiting for it. Once a task has destroyed the host, the rest is
+    /// dropped: it may be about what went with the host.
+    void close(const bool& host_alive) {
+        const auto self = shared_from_this();
         closed_ = true;
-        while (!tasks_.empty())
-            run(tasks_.front().first);
+        while (host_alive && !entries_.empty())
+            run(entries_.front().get());
+        cancel();
+    }
+
+    /// Takes no more work, and drops what was accepted.
+    void cancel() {
+        closed_ = true;
+        const auto dropped = std::exchange(entries_, {});
+        for (const auto& entry : dropped)
+            emscripten_clear_timeout(entry->timer);
     }
 
 private:
-    void run(std::uint64_t id) {
-        const auto it = std::find_if(tasks_.begin(), tasks_.end(),
-                                     [id](const auto& entry) { return entry.first == id; });
-        if (it == tasks_.end())
-            return;
-        const events::Task task = std::move(it->second);
-        tasks_.erase(it);
-        task();
+    struct Entry {
+        TaskQueue* queue;
+        events::Task task;
+        int timer = 0; ///< Cancelled before the entry goes.
+    };
+
+    void run(Entry* due) {
+        const auto self = shared_from_this();
+        const auto it = std::find_if(entries_.begin(), entries_.end(),
+                                     [due](const auto& entry) { return entry.get() == due; });
+        const std::unique_ptr<Entry> entry = std::move(*it);
+        entries_.erase(it);
+        emscripten_clear_timeout(entry->timer);
+        entry->task();
     }
 
-    std::deque<std::pair<std::uint64_t, events::Task>> tasks_;
-    std::uint64_t next_ = 0;
+    std::deque<std::unique_ptr<Entry>> entries_;
     bool closed_ = false;
 };
 
@@ -181,8 +186,10 @@ public:
 
     ~BrowserWindowHost() override {
         *alive_ = false;
+        closing_ = true; // For a view that asks for it while the window goes.
         loop_->stop();
-        stop_dispatcher();
+        if (const auto tasks = stop_dispatcher())
+            tasks->cancel();
         // Before the router and the tree they report to.
         input_.reset();
         // The tree may outlive its window. A window that was refused never had it.
@@ -190,23 +197,30 @@ public:
             root_.set_frame_clock(nullptr);
             root_.set_window_host(nullptr);
         }
-        vellum_canvas_release(this);
+        vellum_canvas_release(this, surface_ != nullptr);
     }
 
     bool init() {
-        if (!vellum_canvas_claim(selector_.c_str(), this)) {
-            runtime::log_error("WindowHost: the canvas '{}' already has a window", selector_);
+        install_style_claims();
+        static int windows = 0;
+        const std::string name = "vellum-window-" + std::to_string(++windows);
+        if (!vellum_canvas_claim(selector_.c_str(), name.c_str(), this)) {
+            runtime::log_error("WindowHost: '{}' finds no canvas, or one that has a window", selector_);
             return false;
         }
+        const std::string selector = std::exchange(selector_, name);
         box_ = measure_canvas(selector_);
+        displayed_ = has_box();
         render::SkiaSurface::WebGlConfig config;
         config.canvas_selector = selector_.c_str();
         config.width = static_cast<uint32_t>(std::lround(box_.width));
         config.height = static_cast<uint32_t>(std::lround(box_.height));
         config.scale_factor = box_.device_pixel_ratio;
         surface_ = render::SkiaSurface::create_webgl(config);
-        if (!surface_)
+        if (!surface_) {
+            runtime::log_error("WindowHost: no window in the canvas '{}'", selector);
             return false;
+        }
         // Not before: a canvas that cannot take a window keeps what it shows.
         vellum_canvas_hold_size(this);
         root_.set_frame_clock(&clock_);
@@ -224,12 +238,13 @@ public:
     void hide() override {
         visible_ = false;
         vellum_canvas_show(this, false);
+        input_->leave(); // Last: a view that loses the focus may destroy this host.
     }
     bool is_visible() const override { return visible_; }
 
     void repaint() override {
         needs_repaint_ = true;
-        loop_->request_frame();
+        request_frame();
     }
 
     void run_event_loop() override {
@@ -242,20 +257,27 @@ public:
     bool event_loop_blocks_until_close() const override { return false; }
 
     void request_close() override {
-        // A task that closing runs may ask to close as well.
+        // A task that closing runs may ask to close as well, and so may the callback.
         if (std::exchange(closing_, true))
             return;
         const auto alive = alive_;
+        // Runs on every way out.
+        const std::shared_ptr<void> closing(nullptr, [this, alive](void*) {
+            if (*alive)
+                closing_ = false;
+        });
         router_.blur();
         if (!*alive)
             return;
         loop_->stop();
-        // Runs the tasks still posted, and one may destroy this host.
-        stop_dispatcher();
+        // One of the tasks still posted may destroy this host.
+        if (const auto tasks = stop_dispatcher())
+            tasks->close(*alive);
         if (!*alive)
             return;
         hide();
-        closing_ = false;
+        if (!*alive)
+            return;
         // The callback usually destroys this host, and itself with it.
         if (const auto closed = close_callback_)
             closed();
@@ -266,7 +288,7 @@ public:
     }
     void set_idle_callback(std::function<void()> callback) override {
         idle_callback_ = std::move(callback);
-        loop_->request_frame();
+        request_frame();
     }
     void set_resize_callback(ResizeCallback callback) override {
         resize_callback_ = std::move(callback);
@@ -330,12 +352,19 @@ private:
     }
 
     void resized(CanvasBox box) {
-        // Nothing to lay out for while the canvas is not displayed.
-        if (box.width <= 0 || box.height <= 0)
+        const bool was_displayed = std::exchange(displayed_, box.width > 0 && box.height > 0);
+        // Nothing to lay out for while the canvas is not displayed, or to type into.
+        if (!displayed_) {
+            if (was_displayed)
+                input_->leave();
             return;
+        }
         const bool same_size = box.width == box_.width && box.height == box_.height;
-        if (same_size && box.device_pixel_ratio == box_.device_pixel_ratio)
+        if (same_size && box.device_pixel_ratio == box_.device_pixel_ratio) {
+            if (!was_displayed)
+                repaint();
             return;
+        }
         // It had no size to hold when the window opened.
         if (!has_box())
             vellum_canvas_hold_size(this);
@@ -355,12 +384,23 @@ private:
             repaint();
     }
 
+    /// None while nobody sees the canvas or its context is lost. show(), resized()
+    /// and vellum_window_restored() ask again.
+    void request_frame() {
+        if (visible_ && displayed_ && !vellum_canvas_lost(this))
+            loop_->request_frame();
+    }
+
     void frame() {
-        if (!visible_) {
+        const auto alive = alive_;
+        // The page may have hidden the canvas in a way that has no event.
+        input_->measure();
+        if (!*alive)
+            return;
+        if (!visible_ || !displayed_) {
             pump_.note_frame_skipped();
             return;
         }
-        const auto alive = alive_;
         const bool repaint_owed = settle_stationary_hover_for_frame(root_, needs_repaint_);
         if (!*alive)
             return;
@@ -391,7 +431,7 @@ private:
         }
 
         if (needs_repaint_ || tick.continuous || idle_callback_ || retry_.pending())
-            loop_->request_frame();
+            request_frame();
         else
             pump_.note_frame_skipped();
     }
@@ -479,21 +519,21 @@ private:
             {[post](events::Task task) { return post(std::move(task), 0); }, [] { return true; },
              post});
     }
-    void stop_dispatcher() {
-        if (!tasks_)
-            return;
-        events::MainThreadDispatcher::unregister_backend(dispatcher_);
-        const auto tasks = std::move(tasks_);
-        tasks->close();
+    /// The queue, for its caller to close or cancel, or null.
+    std::shared_ptr<TaskQueue> stop_dispatcher() {
+        if (tasks_)
+            events::MainThreadDispatcher::unregister_backend(dispatcher_);
+        return std::exchange(tasks_, nullptr);
     }
 
     View& root_;
     const std::uint32_t background_;
-    const std::string selector_;
+    std::string selector_;
     CanvasBox box_;
     float design_width_ = 0;
     float design_height_ = 0;
-    bool visible_ = false;
+    bool visible_ = false;   ///< Shown by the program.
+    bool displayed_ = false; ///< Given a box by the page, and visible.
     bool needs_repaint_ = true;
     bool painting_ = false;
     bool closing_ = false;
