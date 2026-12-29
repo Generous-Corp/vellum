@@ -250,9 +250,10 @@ EMSCRIPTEN_KEEPALIVE int host_post(const char* name, int delay_ms) {
     return delay_ms ? events::MainThreadDispatcher::call_async_after(task, delay_ms)
                     : events::MainThreadDispatcher::call_async(task);
 }
-/// Closes with a task waiting that drops the window.
+/// Closes with a task waiting that drops the window, and one behind it.
 EMSCRIPTEN_KEEPALIVE void host_close_dropping() {
     events::MainThreadDispatcher::call_async([] { editor.reset(); });
+    events::MainThreadDispatcher::call_async([] { seen += "behind;"; });
     editor->window->request_close();
 }
 /// Closes, with a task waiting that closes too, a window that outlives it.
@@ -260,6 +261,20 @@ EMSCRIPTEN_KEEPALIVE void host_close_twice() {
     editor->window->set_close_callback([] { seen += "closed;"; });
     events::MainThreadDispatcher::call_async([] { editor->window->request_close(); });
     editor->window->request_close();
+}
+/// Closes a window whose close callback closes it as well, a few times at most.
+EMSCRIPTEN_KEEPALIVE void host_close_in_callback() {
+    editor->window->set_close_callback([] {
+        static int depth = 0;
+        seen += "closed;";
+        if (++depth < 4)
+            editor->window->request_close();
+        --depth;
+    });
+    editor->window->request_close();
+}
+EMSCRIPTEN_KEEPALIVE void host_idle(int on) {
+    editor->window->set_idle_callback(on ? [] {} : std::function<void()>());
 }
 EMSCRIPTEN_KEEPALIVE int host_has_dispatcher() { return events::MainThreadDispatcher::has_backend(); }
 EMSCRIPTEN_KEEPALIVE const char* host_seen() {

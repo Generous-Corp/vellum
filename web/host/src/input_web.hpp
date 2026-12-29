@@ -25,6 +25,10 @@ struct CanvasBox {
 };
 CanvasBox measure_canvas(const std::string& selector);
 
+/// Makes Module.vellumStyles(element), which sets inline styles on an element of
+/// the page and gives back what the page had.
+void install_style_claims();
+
 /// Where the root view sits in the canvas: canvas = root * scale + (left, top).
 struct RootPlacement {
     float scale = 1;

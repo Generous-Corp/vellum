@@ -59,6 +59,31 @@ EM_JS(float, vellum_canvas_measure, (const char* selector, int what), {
     return parseFloat(what ? style.height : style.width) || 0;
 });
 
+// Inline styles a host sets on a page's element. Each is remembered as the page
+// had it, with its priority, and given back unless the page has changed it since.
+EM_JS(void, vellum_styles_install, (), {
+    if (Module["vellumStyles"]) return;
+    Module["vellumStyles"] = (element) => {
+        var kept = new Map();
+        var style = element.style;
+        var read = (name) => [style.getPropertyValue(name), style.getPropertyPriority(name)];
+        var ours = (name) => kept.has(name) && String(kept.get(name).ours) === String(read(name));
+        var restore = (name) => {
+            if (ours(name)) style.setProperty(name, ...kept.get(name).had);
+            kept.delete(name);
+        };
+        return {
+            restore,
+            restoreAll: () => { for (var name of [...kept.keys()]) restore(name); },
+            set: (name, value) => {
+                var had = ours(name) ? kept.get(name).had : read(name);
+                style.setProperty(name, value);
+                kept.set(name, { had, ours: read(name) });
+            },
+        };
+    };
+});
+
 EM_JS(void, vellum_input_install, (Listeners* self, const char* selector), {
     var canvas = document.querySelector(UTF8ToString(selector));
     if (!canvas) return;
@@ -66,22 +91,15 @@ EM_JS(void, vellum_input_install, (Listeners* self, const char* selector), {
     var stop = new AbortController();
     var field = document.createElement("textarea");
     var state = { canvas, field, stop, composing: false, moving: false,
-        updating: false, restart: false, styles: new Map() };
+        updating: false, restart: false, styles: Module["vellumStyles"](canvas) };
     all.set(self, state);
-    // Remembers what the page had, and what it reads as now.
-    state.style = (name, value) => {
-        if (!(name in canvas.style)) return;
-        var had = state.styles.has(name) ? state.styles.get(name).had : canvas.style[name];
-        canvas.style[name] = value;
-        state.styles.set(name, { had, ours: canvas.style[name] });
-    };
 
     // A press on a control must not pan the page, select its text or raise a
     // callout. A page that wants touches along one axis to scroll it says so
     // with its own touch-action.
-    if (getComputedStyle(canvas).touchAction === "auto") state.style("touchAction", "none");
-    state.style("userSelect" in canvas.style ? "userSelect" : "webkitUserSelect", "none");
-    state.style("webkitTouchCallout", "none");
+    if (getComputedStyle(canvas).touchAction === "auto") state.styles.set("touch-action", "none");
+    state.styles.set("userSelect" in canvas.style ? "user-select" : "-webkit-user-select", "none");
+    state.styles.set("-webkit-touch-callout", "none");
     state.ownTab = !canvas.hasAttribute("tabindex");
     if (state.ownTab) canvas.tabIndex = 0;
     state.tab = canvas.tabIndex;
@@ -264,8 +282,7 @@ EM_JS(void, vellum_input_remove, (Listeners* self), {
     state.field.remove();
     // The canvas gets back what it had, except where the page changed it since.
     if (state.ownTab) state.canvas.removeAttribute("tabindex");
-    for (var [name, { had, ours }] of state.styles)
-        if (state.canvas.style[name] === ours) state.canvas.style[name] = had;
+    state.styles.restoreAll();
 });
 
 // The field takes the keyboard only from the canvas, never from the page.
@@ -299,7 +316,7 @@ EM_JS(void, vellum_input_field, (Listeners* self, int wanted, int restart, float
 EM_JS(void, vellum_input_cursor, (Listeners* self, const char* name), {
     var all = Module["vellumInput"];
     var state = all && all.get(self);
-    if (state) state.style("cursor", UTF8ToString(name));
+    if (state) state.styles.set("cursor", UTF8ToString(name));
 });
 
 EM_JS_DEPS(vellum_input, "$UTF8ToString,$lengthBytesUTF8,$stringToUTF8");
@@ -362,6 +379,8 @@ CanvasBox measure_canvas(const std::string& selector) {
             vellum_canvas_measure(name, 2)};
 }
 
+void install_style_claims() { vellum_styles_install(); }
+
 void WebInputListeners::State::sync() {
     const auto target = router.text_target();
     float u = 0, v = 0, height = 0;
@@ -394,6 +413,7 @@ WebInputListeners::WebInputListeners(const std::string& selector, View& root,
     : state_(new State{root, router, std::move(placement), std::move(resized)}) {
     state_->box = measure_canvas(selector);
     state_->selector = selector;
+    install_style_claims();
     vellum_input_install(state_.get(), selector.c_str());
 }
 

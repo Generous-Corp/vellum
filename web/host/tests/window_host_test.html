@@ -21,6 +21,15 @@ canvas { position: absolute; left: 0; }
 let frames = 0;
 const nextFrame = window.requestAnimationFrame.bind(window);
 window.requestAnimationFrame = (callback) => { ++frames; return nextFrame(callback); };
+// Long timers that have neither run nor been cancelled.
+const waiting = new Set();
+const { setTimeout: later, clearTimeout: never } = window;
+window.setTimeout = (callback, delay, ...rest) => {
+  const id = later((...args) => { waiting.delete(id); callback(...args); }, delay, ...rest);
+  if (delay >= 5000) waiting.add(id);
+  return id;
+};
+window.clearTimeout = (id) => { waiting.delete(id); never(id); };
 </script>
 <script type="module">
 const errors = [];
@@ -33,7 +42,13 @@ drawn.fillRect(0, 0, 30, 20);
 const after = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const { default: create } = await import('./editor/vellum-web-window-host-test.js');
-const module = await create({ printErr: () => {} });
+const { default: createOther } = await import('./other/vellum-web-window-host-test.js');
+const shared = { printErr: () => {} };
+const module = await create(shared);
+await createOther(shared);
+const loaded = performance.getEntriesByType('resource').map((entry) => new URL(entry.name).pathname);
+const asked = [];
+await createOther({ ...shared, locateFile: (file) => { asked.push(file); return `./editor/${file}`; } });
 const call = (name, result, ...args) => module.ccall(name, result, args.map((a) => typeof a), args);
 let loss;
 // The windows that would still hear a context come back, dropped or not.
@@ -66,7 +81,13 @@ window.__editorFixture = {
   written: (id) => ['style', 'width', 'height'].map((name) => document.getElementById(id).getAttribute(name) || ''),
   frameWidth: (value) => { document.getElementById('frame').style.width = value; },
   style: (name, value) => { canvas.style[name] = value; },
-  reveal: () => { document.getElementById('hidden').hidden = false; },
+  reveal: (shown = true) => { document.getElementById('hidden').hidden = !shown; },
+  loaded: (path) => loaded.includes(path),
+  asked: () => asked.sort(),
+  waiting: () => waiting.size,
+  fit: () => { canvas.width = 300 * devicePixelRatio; canvas.height = 200 * devicePixelRatio; },
+  inline: (value, priority) => canvas.style.setProperty('display', value, priority),
+  priority: () => canvas.style.getPropertyPriority('display'),
   takeOut: () => canvas.remove(),
   putBack: () => document.body.prepend(canvas),
   listeners: () => listening.filter((signal) => !signal.aborted).length,

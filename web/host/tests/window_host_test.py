@@ -41,6 +41,11 @@ def verify(page: Page) -> None:
     size = Path(__file__).with_name("window_host_test.html").stat().st_size
     page.expect("call('host_asset_bytes', 'number', '/window@host.html')", size, "the editor opens its asset")
     page.expect("call('host_asset_bytes', 'number', '/absent')", -1, "and no other")
+    for kind in ("wasm", "data"):
+        page.expect(f"loaded('/other/vellum-web-window-host-test.{kind}')", True,
+                    f"an editor elsewhere, created with the same options, loads its own {kind}")
+    page.expect("asked()", ["vellum-web-window-host-test.data", "vellum-web-window-host-test.wasm"],
+                "a page may say itself where they are")
     page.expect("call('host_stack_bytes', 'number')", 512 * 1024, "the editor has the helper's stack")
     page.expect("call('host_open', 'number', '#absent')", 0, "a missing canvas opens no window")
     page.fixture("style('display', 'block')")
@@ -126,8 +131,10 @@ def verify(page: Page) -> None:
 
     page.fixture("call('host_post', 'number', 'last', 5000)")
     page.expect("shown()", "block", "the canvas is shown until the window closes")
+    page.expect("waiting()", 1, "work for later waits in the browser")
     page.fixture("call('host_close', null)")
     page.expect("call('host_seen', 'string')", "last;closed;", "closing runs what was accepted")
+    page.expect("waiting()", 0, "and the browser no longer waits for it")
     page.expect("call('host_is_open', 'number')", 0, "and the callback may drop the window")
     page.expect("fields()", 0, "which leaves nothing in the page")
     page.expect("call('host_has_dispatcher', 'number')", 0, "or in the dispatcher")
@@ -167,6 +174,18 @@ def verify(page: Page) -> None:
     page.expect("buffer('late')", [240, 120], "shown, it has the screen's density")
     page.expect("laidOut('late')", [120, 60], "and does not grow")
     page.expect("pixel(10, 10, 'late')", BLUE, "and paints")
+    for what in ("animate", "idle"):
+        page.fixture(f"call('host_{what}', null, 1)")
+        page.fixture("call('host_repaint_tree', 'number')")
+        page.check(page.fixture("framesIn(300)") > 5, f"with {what} it asks for frames")
+        page.fixture("reveal(false)")
+        page.expect("framesIn(300)", 0, "but not in a part of the page that is hidden again")
+        page.fixture("call('host_repaint_tree', 'number')")
+        page.expect("framesIn(300)", 0, "whatever a view asks for")
+        page.fixture("reveal()")
+        page.check(page.fixture("framesIn(300)") > 5, "and goes on when it is shown at the same size")
+        page.fixture(f"call('host_{what}', null, 0)")
+        page.expect("framesIn(300)", 0, "until that ends")
 
     page.expect("call('host_open', 'number', '#canvas')", 1, "a canvas is free once its window is gone")
     page.expect("shown()", "block", "and is shown again")
@@ -174,13 +193,37 @@ def verify(page: Page) -> None:
     page.fixture("call('host_seen', 'string')")
     page.fixture("call('host_close_dropping', null)")
     page.expect("call('host_is_open', 'number')", 0, "a posted task may drop the window as it closes")
-    page.expect("call('host_seen', 'string')", "", "which is then not told that it closed")
+    page.expect("call('host_seen', 'string')", "",
+                "which is then not told that it closed, and the task behind does not run")
+
+    page.fixture("fit()")
+    page.expect("call('host_open', 'number', '#canvas')", 1, "a window opens on a buffer of its own size")
+    page.fixture("inline('block', 'important')")
+    page.fixture("call('host_show', null, 0)")
+    page.expect("shown()", "none", "it hides a canvas with an important display")
+    page.fixture("call('host_show', null, 1)")
+    page.expect("shown()", "block", "and gives that back")
+    page.expect("priority()", "important", "with its priority")
+    page.fixture("call('host_show', null, 0)")
+    page.fixture("inline('inline-block', '')")
+    page.fixture("call('host_show', null, 1)")
+    page.expect("shown()", "inline-block", "or leaves what the page set meanwhile")
+    page.fixture("inline('block', '')")
+    page.fixture("call('host_seen', 'string')")
+    page.fixture("call('host_post', 'number', 'dropped', 5000)")
+    page.fixture("call('host_drop', null)")
+    page.expect("call('host_seen', 'string')", "", "a window dropped with work waiting does not run it")
+    page.expect("waiting()", 0, "and leaves no timer")
+    page.expect("pixel(10, 10)", [0, 0, 0], "or picture, though the buffer has its size already")
 
     page.expect("call('host_open', 'number', '#canvas')", 1, "the next window opens")
     page.fixture("framesIn(10)")
     page.fixture("call('host_seen', 'string')")
     page.fixture("call('host_close_twice', null)")
     page.expect("call('host_seen', 'string')", "closed;", "one closed again while it closes is told once")
+    for _ in range(2):
+        page.fixture("call('host_close_in_callback', null)")
+        page.expect("call('host_seen', 'string')", "closed;", "so is one closed again by its close callback, each time")
     page.fixture("call('host_drop', null)")
 
     page.expect("call('host_open', 'number', '#canvas')", 1, "one more window opens")
