@@ -1912,7 +1912,7 @@ def python_reach(entries: list[str]) -> set[str]:
 # The check names of [auto_merge] must_not_be_red, each with the workflow and job that report it.
 # A check whose failure may not block a macOS landing does not belong here.
 MUST_NOT_BE_RED = {
-    "web-view-library": ("web-view-linux.yml", "web-view-library"),
+    "web-linux": ("web-linux.yml", "web-linux"),
     "ios-simulator": ("ios.yml", "ios-simulator"),
 }
 
@@ -1983,7 +1983,7 @@ class MustNotBeRedTests(unittest.TestCase):
         for wait in (1, 20, 30):
             self.assertEqual(must_not_be_red_setting_problems({"must_not_be_red": names, "must_not_be_red_wait_minutes": wait}), [])
         for listed, wait in (
-            (names[0], 20), (names[:1], 20), ([*names, "web-linux"], 20), ([], 20), (None, 20),
+            (names[0], 20), (names[:1], 20), ([*names, "forbidden-deps"], 20), ([], 20), (None, 20),
             (names, None), (names, 0), (names, 31), (names, "20"), (names, True), (names, 20.0),
         ):
             settings = {"must_not_be_red": listed, "must_not_be_red_wait_minutes": wait}
@@ -2027,7 +2027,7 @@ class MustNotBeRedTests(unittest.TestCase):
             for allow_pyyaml in (True, False) if shutil.which("ruby") else (True,):
                 with self.subTest(on, allow_pyyaml=allow_pyyaml):
                     self.assertEqual(
-                        must_not_be_red_problems({"ios.yml": job, "web-view-linux.yml": files["web-view-linux.yml"]},
+                        must_not_be_red_problems({"ios.yml": job, "web-linux.yml": files["web-linux.yml"]},
                                                  allow_pyyaml=allow_pyyaml),
                         [f"ios.yml: {problem}"] if problem else [])
 
