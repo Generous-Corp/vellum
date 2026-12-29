@@ -1,6 +1,8 @@
 // The functions of the private C++ runtime archive, called the way GCC's
 // headers call them. The test itself links that archive.
 #include <charconv>
+#include <cstdlib>
+#include <dlfcn.h>
 #include <format>
 #include <iostream>
 #include <stdexcept>
@@ -10,6 +12,10 @@ std::string vellum_test_throw(std::string text);
 // <format> declares it like this; <charconv> offers it only from C++23 on.
 std::to_chars_result float128_to_chars(char*, char*, _Float128) noexcept
     __asm__("_ZSt8to_charsPcS_DF128_");
+std::to_chars_result float128_to_chars(char*, char*, _Float128, std::chars_format) noexcept
+    __asm__("_ZSt8to_charsPcS_DF128_St12chars_format");
+std::to_chars_result float128_to_chars(char*, char*, _Float128, std::chars_format, int) noexcept
+    __asm__("_ZSt8to_charsPcS_DF128_St12chars_formati");
 
 namespace {
 // Printed before main(), which needs the streams that ios_init.cpp sets up.
@@ -44,6 +50,28 @@ bool replaces_within_itself(std::size_t length, std::size_t room) {
                 }
     return true;
 }
+
+// A third needs every digit of a _Float128. The C++ library's own function
+// prints them all, so with one they must be there. Without one, as on Ubuntu
+// 22.04, they are those of a long double.
+bool prints_float128() {
+    const _Float128 third = static_cast<_Float128>(1) / 3;
+    const bool all = dlvsym(RTLD_DEFAULT, "_ZSt8to_charsPcS_DF128_", "GLIBCXX_3.4.31") != nullptr;
+    std::cout << (all ? "the C++ library prints _Float128\n" : "no _Float128 in the C++ library\n");
+    char text[3][128];
+    const std::to_chars_result ends[] = {
+        float128_to_chars(text[0], text[0] + 127, third),
+        float128_to_chars(text[1], text[1] + 127, third, std::chars_format::scientific),
+        float128_to_chars(text[2], text[2] + 127, third, std::chars_format::fixed, 40)};
+    for (int i = 0; i < 3; ++i) {
+        if (ends[i].ec != std::errc()) return false;
+        *ends[i].ptr = '\0';
+        const _Float128 read = strtof128(text[i], nullptr);
+        std::cout << text[i] << '\n';
+        if (static_cast<long double>(read) != static_cast<long double>(third) || (all && read != third)) return false;
+    }
+    return true;
+}
 }  // namespace
 
 int main() {
@@ -52,7 +80,7 @@ int main() {
     if (std::format("{:.3f} {}", 1.5, 0.1) != "1.500 0.1") return 2;
     char out[64];
     const auto end = float128_to_chars(out, out + sizeof out, static_cast<_Float128>(0.5)).ptr;
-    if (std::string(out, end) != "0.5") return 3;
+    if (std::string(out, end) != "0.5" || !prints_float128()) return 3;
     // Strings and exceptions cross from a library with its own copy of the archive.
     if (vellum_test_throw("ab") != "abab") return 5;
     try {
