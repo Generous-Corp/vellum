@@ -8,7 +8,6 @@
 #include <vellum/view/ui_components.hpp>
 #include <vellum/view/view.hpp>
 
-#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <utility>
@@ -126,12 +125,15 @@ FRAMEWORK_TEST(plain_captured_opacity_layers_use_the_snapped_paint_rectangle) {
     vellum::canvas::RecordingCanvas canvas;
     view.paint_all(canvas);
 
-    const auto layer =
-        std::find_if(canvas.commands().begin(), canvas.commands().end(), [](const auto& command) {
-            return command.type == vellum::canvas::DrawCommand::Type::save_layer;
-        });
-    CHECK(layer != canvas.commands().end());
-    if (layer == canvas.commands().end()) return;
+    const vellum::canvas::DrawCommand* layer = nullptr;
+    for (const auto& command : canvas.commands()) {
+        if (command.type == vellum::canvas::DrawCommand::Type::save_layer) {
+            layer = &command;
+            break;
+        }
+    }
+    CHECK(layer != nullptr);
+    if (layer == nullptr) return;
     CHECK(layer->f[0] == -0.125f);
     CHECK(layer->f[1] == -0.25f);
     CHECK(layer->f[2] == 100.0f);
@@ -150,12 +152,15 @@ FRAMEWORK_TEST(captured_mask_layers_keep_the_logical_rectangle) {
     vellum::canvas::RecordingCanvas canvas;
     view.paint_all(canvas);
 
-    const auto layer =
-        std::find_if(canvas.commands().begin(), canvas.commands().end(), [](const auto& command) {
-            return command.type == vellum::canvas::DrawCommand::Type::save_layer_mask;
-        });
-    CHECK(layer != canvas.commands().end());
-    if (layer == canvas.commands().end()) return;
+    const vellum::canvas::DrawCommand* layer = nullptr;
+    for (const auto& command : canvas.commands()) {
+        if (command.type == vellum::canvas::DrawCommand::Type::save_layer_mask) {
+            layer = &command;
+            break;
+        }
+    }
+    CHECK(layer != nullptr);
+    if (layer == nullptr) return;
     CHECK(layer->f[0] == 0.0f);
     CHECK(layer->f[1] == 0.0f);
     CHECK(layer->f[2] == 100.0f);
