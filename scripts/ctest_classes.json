@@ -1035,7 +1035,8 @@
       "authoring/tests/text_anchor_render.cpp",
       "authoring/tests/text_anchor_tree.mjs",
       "cli/vellum_web_backend.py",
-      "packages/vellum-ui/src/design.js"
+      "packages/vellum-ui/src/design.js",
+      "packages/vellum-ui/src/runtime.js"
     ],
     "vellum.gpu.isolated_overlap_matches_flat": [
       "graphics/tests/gpu_grouping_test.cpp"
