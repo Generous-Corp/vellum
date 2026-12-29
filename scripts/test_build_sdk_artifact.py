@@ -395,6 +395,153 @@ class LinuxCxxRuntimePath(unittest.TestCase):
 
 
 class ProviderDsym(unittest.TestCase):
+    def test_bundle_entries_are_validated_before_use(self):
+        for output_index in (1, 2):
+            for kind in ("root-link", "file-link", "directory-link", "relocation-link", "fifo", "root-file"):
+                with self.subTest(output=output_index, kind=kind), tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    install = root / "install"
+                    provider = touch(install, "lib/libvellum-skia-dawn-provider.dylib")
+                    target = touch(root, "target")
+                    calls = 0
+
+                    def generate(arguments):
+                        nonlocal calls
+                        calls += 1
+                        bundle = Path(arguments[-1])
+                        if calls == output_index and kind == "root-file":
+                            bundle.parent.mkdir(parents=True)
+                            bundle.write_bytes(b"invalid")
+                            return
+                        dwarf = touch(bundle, "Contents/Resources/DWARF/" + provider.name)
+                        if calls != output_index:
+                            return
+                        if kind == "root-link":
+                            moved = root / "moved"
+                            bundle.rename(moved)
+                            bundle.symlink_to(moved, target_is_directory=True)
+                        elif kind == "file-link":
+                            dwarf.unlink()
+                            dwarf.symlink_to(target)
+                        elif kind in ("directory-link", "relocation-link"):
+                            name = "extra" if kind == "directory-link" else "Contents/Resources/Relocations"
+                            (bundle / name).symlink_to(root, target_is_directory=True)
+                        else:
+                            os.mkfifo(bundle / "special")
+
+                    with mock.patch.object(builder.shutil, "which", return_value="dsymutil"), \
+                         mock.patch.object(builder, "run", side_effect=generate), \
+                         mock.patch("sdk_release_matrix.validate_provider_dwarf"), \
+                         mock.patch.object(builder, "canonicalize_macho_temp_root") as normalize, \
+                         mock.patch.object(Path, "read_bytes", side_effect=AssertionError("unexpected content read")), \
+                         mock.patch.object(builder.shutil, "rmtree", wraps=shutil.rmtree) as remove:
+                        with self.assertRaisesRegex(builder.ArtifactError, "symlink|unsupported entry|root must"):
+                            builder.emit_provider_dsym(install, root, "0.2.9", "darwin-arm64")
+                        self.assertEqual(normalize.call_count, output_index - 1)
+                        self.assertFalse(any(Path(call.args[0]).name == "Relocations"
+                                             for call in remove.call_args_list))
+
+    def test_repeatability_includes_empty_directories_and_types(self):
+        for extra_in in (1, 2, 0):
+            for replacement in (False, True):
+                with self.subTest(extra_in=extra_in, replacement=replacement), tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    install = root / "install"
+                    provider = touch(install, "lib/libvellum-skia-dawn-provider.dylib")
+                    calls = 0
+
+                    def generate(arguments):
+                        nonlocal calls
+                        calls += 1
+                        bundle = Path(arguments[-1])
+                        touch(bundle, "Contents/Resources/DWARF/" + provider.name)
+                        if calls == extra_in or extra_in == 0:
+                            (bundle / "empty").mkdir()
+                        elif replacement:
+                            (bundle / "empty").write_bytes(b"")
+
+                    with mock.patch.object(builder.shutil, "which", return_value="dsymutil"), \
+                         mock.patch.object(builder, "run", side_effect=generate), \
+                         mock.patch("sdk_release_matrix.validate_provider_dwarf"):
+                        if extra_in:
+                            with self.assertRaisesRegex(builder.ArtifactError, "non-repeatable provider dSYM"):
+                                builder.emit_provider_dsym(install, root, "0.2.9", "darwin-arm64")
+                        else:
+                            archive = builder.emit_provider_dsym(install, root, "0.2.9", "darwin-arm64")
+                            with zipfile.ZipFile(archive) as zipped:
+                                self.assertTrue(any(name.endswith("/empty/") for name in zipped.namelist()))
+
+    def test_both_release_comparisons_run_before_failure(self):
+        workflow = (SCRIPT_DIR.parent / ".github/workflows/gpu-macos.yml").read_text()
+        arm = workflow.split('          if [ "$single_build" != true ]; then', 1)[1]
+        arm = arm.split('          (cd scripts', 1)[0]
+        arm = 'if [ "$single_build" != true ]; then' + arm
+        intel = workflow.split('          test -s "$second/$sidecar"', 1)[1]
+        intel = intel.split('          cmp ', 1)[0]
+        for job, block in (("arm", arm), ("intel", intel)):
+            for sdk_status, dsym_status in ((1, 1), (1, 0), (0, 1), (0, 0)):
+                with self.subTest(job=job, sdk=sdk_status, dsym=dsym_status), tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    for directory in ("first", "second"):
+                        touch(root / directory, "provider.zip")
+                        (root / directory / "SHA256SUMS").write_text("same sdk.tar.gz\n")
+                    shell = 'set -euo pipefail\nsingle_build=false\nsidecar_present=true\nfirst="$RUNNER_TEMP/first"\ninput="$first"\nsecond="$RUNNER_TEMP/second"\narchive=sdk.tar.gz\nsidecar=provider.zip\npython3() {\n  case "$*" in\n    *sdk.tar.gz*) echo sdk >> "$RUNNER_TEMP/calls"; return "$SDK_STATUS" ;;\n    *provider.zip*) echo dsym >> "$RUNNER_TEMP/calls"; echo dsym-diagnostic; return "$DSYM_STATUS" ;;\n    *) return 99 ;;\n  esac\n}\n'
+                    result = subprocess.run(["bash", "-c", shell + block], capture_output=True, text=True,
+                                            env={**os.environ, "RUNNER_TEMP": str(root),
+                                                 "SDK_STATUS": str(sdk_status), "DSYM_STATUS": str(dsym_status)})
+                    self.assertEqual(result.returncode == 0, not (sdk_status or dsym_status), result.stderr)
+                    self.assertEqual((root / "calls").read_text().splitlines(), ["sdk", "dsym"])
+                    self.assertIn("dsym-diagnostic", (root / "provider-dsym-difference.txt").read_text())
+
+    def test_refuses_nonrepeatable_dsymutil_output_before_archiving(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            install = root / "install"
+            provider = touch(install, "lib/libvellum-skia-dawn-provider.dylib")
+            calls = 0
+
+            def fake_dsymutil(arguments):
+                nonlocal calls
+                calls += 1
+                dwarf = Path(arguments[-1]) / "Contents/Resources/DWARF" / provider.name
+                dwarf.parent.mkdir(parents=True, exist_ok=True)
+                dwarf.write_bytes(f"run-{calls}".encode())
+
+            with mock.patch.object(builder.shutil, "which", return_value="dsymutil"), \
+                 mock.patch.object(builder, "run", side_effect=fake_dsymutil), \
+                 mock.patch.object(builder, "run_output", side_effect=lambda arguments: (
+                     "UUID: 01234567-89AB-CDEF-0123-456789ABCDEF (arm64)\n"
+                     if "--uuid" in arguments else "0x00000000: DW_TAG_compile_unit\n")):
+                with self.assertRaisesRegex(builder.ArtifactError, "non-repeatable provider dSYM"):
+                    builder.emit_provider_dsym(install, root, "0.2.9", "darwin-arm64")
+            self.assertEqual(calls, 2)
+
+    def test_refuses_a_dsymutil_warning(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            install = root / "install"
+            touch(install, "lib/libvellum-skia-dawn-provider.dylib")
+            with mock.patch.object(builder.shutil, "which", return_value="dsymutil"), \
+                 mock.patch.object(builder, "run", return_value="warning: skipped object\n"):
+                with self.assertRaisesRegex(builder.ArtifactError, "dsymutil emitted a warning"):
+                    builder.emit_provider_dsym(install, root, "0.2.9", "darwin-arm64")
+
+    @unittest.skipUnless(sys.platform == "darwin" and all(
+        shutil.which(tool) for tool in ("clang", "dsymutil", "dwarfdump")), "needs Apple's debug tools")
+    def test_the_real_dsymutil_accepts_the_options(self):
+        # Apple's dsymutil ignores a spelling it does not know and still
+        # succeeds, so only the real tool can show that the options apply.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source, obj = root / "p.c", root / "p.o"
+            source.write_text("int provider(void) { return 1; }\n", encoding="utf-8")
+            provider = root / "install/lib/libvellum-skia-dawn-provider.dylib"
+            provider.parent.mkdir(parents=True)
+            subprocess.run(["clang", "-g", "-c", str(source), "-o", str(obj)], check=True)
+            subprocess.run(["clang", "-g", "-dynamiclib", str(obj), "-o", str(provider)], check=True)
+            archive = builder.emit_provider_dsym(root / "install", root, "0.2.9", "darwin-arm64")
+            self.assertTrue(archive.is_file())
+
     def test_dsymutil_is_serialized_for_reproducibility(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -405,11 +552,12 @@ class ProviderDsym(unittest.TestCase):
 
             def fake_dsymutil(arguments):
                 nonlocal invocation_count
-                self.assertIn("--num-threads=1", arguments)
+                serialized = arguments[1:3] == ["--num-threads", "1"]
+                self.assertTrue(serialized, arguments)
                 invocation_count += 1
                 dwarf = Path(arguments[-1]) / "Contents/Resources/DWARF" / provider.name
                 dwarf.parent.mkdir(parents=True, exist_ok=True)
-                if "--num-threads=1" in arguments:
+                if serialized:
                     dwarf.write_bytes(b"worker-order-1")
                 else:
                     dwarf.write_bytes(f"worker-order-{invocation_count}".encode())
@@ -461,6 +609,27 @@ class ProviderDsym(unittest.TestCase):
             self.assertIn(builder.MACHO_TEMP_ROOT + b"/src/provider.cpp\0", dwarf)
             # The release's sidecar check refuses any file but the DWARF and Info.plist.
             self.assertFalse([name for name in names if "Relocations" in name])
+
+    def test_dsym_with_a_symlink_is_refused(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            install = root / "install"
+            provider = touch(install, "lib/libvellum-skia-dawn-provider.dylib")
+            outside = touch(root, "outside.txt")
+
+            def fake_dsymutil(arguments):
+                touch(Path(arguments[-1]), "Contents/Resources/DWARF/" + provider.name)
+                (Path(arguments[-1]) / "Contents/Info.plist").symlink_to(outside)
+
+            def fake_tool_output(arguments):
+                return ("UUID: 01234567-89AB-CDEF-0123-456789ABCDEF (arm64)\n" if "--uuid" in arguments
+                        else "0x00000000: DW_TAG_compile_unit\n")
+
+            with mock.patch.object(builder.shutil, "which", return_value="dsymutil"), \
+                 mock.patch.object(builder, "run", side_effect=fake_dsymutil), \
+                 mock.patch.object(builder, "run_output", side_effect=fake_tool_output), \
+                 self.assertRaisesRegex(builder.ArtifactError, "contains a symlink"):
+                builder.emit_provider_dsym(install, root, "0.2.9", "darwin-arm64")
 
     def test_archive_ignores_dsym_file_mtimes_and_modes(self):
         with tempfile.TemporaryDirectory() as temporary:
