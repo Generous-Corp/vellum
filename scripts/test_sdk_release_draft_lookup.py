@@ -502,6 +502,44 @@ class ReleaseNotesTest(unittest.TestCase):
         page = self.render_fixture("v0.2.15", self.release_assets("0.2.15", ("windows-x64", "windows-arm64")))
         self.assertEqual(hashlib.sha256(page.encode()).hexdigest(), published, page)
 
+    def test_display_scale_change_keeps_older_pages_byte_identical(self) -> None:
+        # Complete fixture pages rendered before the scale change, including
+        # every desktop package, pin the text through v0.2.16.
+        digests = {
+            "v0.2.0": "c932936e143ec83d3e77359e4a6602735e307b2925ef1a9f7144eaa14f085c09",
+            "v0.2.1": "8787e6e608861c888fc913420b16a4c44b7b31d977d5df75b40ffc6ffaf66a6e",
+            "v0.2.2": "9f2baa8ab889493d4cf75c12369378a64d1a842c84f61f576fcd50e9a0fe24c7",
+            "v0.2.3": "f22412ab97ce704645ea5f95d2cf0f31036cb34b3c577cc559fea3d025e60940",
+            "v0.2.4": "3b72068c37d875b1b15275c3e26e8517b82a476ffd0e1b571681a7acade87e9c",
+            "v0.2.5": "47a5a06e45a7269018bb3ab71473254dac6c471b4eca97484671daacb7fc89da",
+            "v0.2.6": "35fb328cbea614f876dead7c092448ab84b5078f66313539be12a53158672212",
+            "v0.2.7": "7bf5e0201255955f8b97123c2a3a48f6b92f017b31e4323a9ff4248c5b256bf8",
+            "v0.2.8": "b0d48a7ca2593d659b4f95ed05881c2259cd7893cf3025ad4d2c0f605497e9e8",
+            "v0.2.9": "e82c0637b72e6d22ee6cffe09dee4fff8f50cf9c85c7e49c99fe32ebc3bc3d9f",
+            "v0.2.10": "43f4ecaa74a2adbf7dc687c08205f391be288b8ab19edf66945b4c637bbadda0",
+            "v0.2.11": "20b607826e15a014b46e9e7c918c528f90aaa5776a3e1f6c2af706beb8ab7efd",
+            "v0.2.12": "dcd0cef127cf1af3ed579f77cc6135703c3f3c5ba0d460df02fb67dc40efa1d7",
+            "v0.2.13": "ae65932894ec7ec8b4abba960110b4b23cf815d3cdc0a21cb4d9acf4aab23b46",
+            "v0.2.14": "879f7111a1a551a007d642953ae8cb30a7a51febb76017b80eded6d8669a0312",
+            "v0.2.15": "13a909c8daca8a199a4d0400fc8e4745e81dc48ec1f5bcb497771bc2c814626b",
+            "v0.2.16": "b6abddbad46e55e45fea90a31d0b334209681a1930e49d20b7a5045e2b331b2e",
+        }
+        for tag, digest in digests.items():
+            with self.subTest(tag=tag):
+                page = self.render_fixture(tag, self.release_assets(tag[1:], ("windows-x64", "windows-arm64")))
+                self.assertEqual(hashlib.sha256(page.encode()).hexdigest(), digest)
+
+    def test_display_scale_limit_changes_only_from_v0217(self) -> None:
+        for version in ("0.2.16", "0.2.17", "0.3.0"):
+            with self.subTest(version=version):
+                notes = self.render_fixture(f"v{version}", {f"vellum-sdk-{version}-linux-x64.tar.gz"})
+                self.assertEqual("Other X11 display scales are not qualified" in notes, version == "0.2.16")
+                self.assertEqual("Scales other than 1, 1.25, 1.5 and 2 remain unqualified" in notes,
+                                 version != "0.2.16")
+                self.assertIn("not tested in a DAW or on graphics hardware", notes)
+                self.assertIn("does not accept dropped files", notes)
+                self.assertIn("without a preview", notes)
+
     def test_the_page_passes_the_text_check(self) -> None:
         import crisp_writing_check
 
@@ -824,7 +862,7 @@ class ReleaseNotesTest(unittest.TestCase):
                 self.assertIn("If it uses RTLD_GLOBAL, one plug-in can end up running the other's copy", notes)
 
     def test_v0216_states_what_its_linux_editor_still_lacks(self) -> None:
-        for version, stated in (("0.2.15", False), ("0.2.16", True), ("0.2.17", False)):
+        for version, stated in (("0.2.15", False), ("0.2.16", True), ("0.2.17", True)):
             with self.subTest(version=version):
                 notes = self.render_fixture(f"v{version}", {f"vellum-sdk-{version}-linux-x64.tar.gz"})
                 self.assertEqual("you cannot type into its text fields" in notes, version == "0.2.15")

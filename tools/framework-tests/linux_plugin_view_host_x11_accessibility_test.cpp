@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -278,8 +279,8 @@ FRAMEWORK_TEST(x11_screen_reader_geometry_includes_display_and_design_scale) {
         editor.host->set_scale_factor(scale);
         editor.tick();
         CHECK((on_screen(editor, name, views[0]) == Extents{
-            90 + static_cast<int>(20 * scale), 60 + static_cast<int>(30 * scale),
-            static_cast<int>(200 * scale), static_cast<int>(24 * scale)}));
+            90 + static_cast<int>(std::lround(20 * scale)), 60 + static_cast<int>(std::lround(30 * scale)),
+            static_cast<int>(std::lround(200 * scale)), static_cast<int>(std::lround(24 * scale))}));
     }
     editor.slider->set_position(View::Position::absolute);
     editor.slider->set_left(20);

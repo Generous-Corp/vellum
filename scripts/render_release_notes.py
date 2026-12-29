@@ -379,6 +379,16 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
     contents_required = version >= (0, 2, 14)
     linux_limits = LINUX_LIMITS if version < LINUX_MINIMUM_SINCE else (LINUX_MINIMUM_LIMIT, *LINUX_LIMITS[1:])
 
+    if version >= (0, 2, 17):
+        linux_limits = tuple(
+            "Linux plug-in editors use the host's display scale, or Xft.dpi when the host supplies none. "
+            "Scales other than 1, 1.25, 1.5 and 2 remain unqualified."
+            if limit == LINUX_LIMITS[3] else limit for limit in linux_limits
+        )
+    linux_editor_limits = LINUX_RELEASE_LIMITS.get(tag, ())
+    if version >= (0, 2, 17):
+        linux_editor_limits = LINUX_RELEASE_LIMITS["v0.2.16"]
+
     def link(name: str, label: str) -> str:
         return f"[{label}](https://github.com/{repository}/releases/download/{tag}/{name})"
 
@@ -513,7 +523,7 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
         ("macOS", "Known limits on macOS:", MACOS_LIMITS.get(tag, ())),
         # These limits apply from the first published Linux SDK onward.
         ("Linux", "Known limits on Linux:",
-         (*LINUX_RELEASE_LIMITS.get(tag, ()), *sdk_limits(linux_limits, platform_parts(contents, "Linux"))) if contents_required else ()),
+         (*linux_editor_limits, *sdk_limits(linux_limits, platform_parts(contents, "Linux"))) if contents_required else ()),
     )
     for platform, heading, items in platform_notes:
         if platform in sdk_platforms and items:
