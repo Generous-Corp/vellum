@@ -110,6 +110,13 @@ MACOS_LIMITS = {
     ),
 }
 MACOS_LIMITS["v0.2.15"] = MACOS_LIMITS["v0.2.14"]
+MACOS_LIMITS["v0.2.17"] = (
+    MACOS_LIMITS["v0.2.16"][0],
+    MACOS_LIMITS["v0.2.16"][1],
+    MACOS_LIMITS["v0.2.16"][2],
+    MACOS_LIMITS["v0.2.16"][3],
+    *MACOS_LIMITS["v0.2.16"][8:],
+)
 LINUX_MINIMUM_LIMIT = (
     "The x64 SDK needs glibc 2.35 and runs with the C++ library of an untouched Ubuntu 22.04. A plug-in built with GCC 13 "
     "against it does too, unless it uses a part of GCC 13's C++ library that 22.04 lacks, such as the time zone database. "

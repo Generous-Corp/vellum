@@ -193,7 +193,7 @@ FRAMEWORK_TEST(a_layout_callback_that_destroys_the_host_ends_the_draw) {
         g_watched_block = dynamic_cast<void*>(host.get());
         g_watched_block_kept = false;
         g_keep_freed_blocks = true;
-        host.reset();
+        WindowHost::close(std::move(host));
         g_keep_freed_blocks = false;
     };
     CHECK(root.move_child_to_index(b, 0));
