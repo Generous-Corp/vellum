@@ -13,8 +13,11 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -461,16 +464,70 @@ FRAMEWORK_TEST(x11_the_daw_keeps_its_keys_under_the_pointer) {
 
 using vellum::view::TextEditor;
 
-// Switches the X server's layout, and back when the case ends.
+// Switches the X server's layout, and back to the map it had when the case ends.
 class Layout {
 public:
-    explicit Layout(const char* name) { set(name); }
-    ~Layout() { set("us"); }
-    void set(const char* name) {
-        ok = std::system((std::string("setxkbmap ") + name).c_str()) == 0;
+    explicit Layout(const char* name) {
+        settings_ = settings();
+        map_ = map();
+        set(name);
     }
+    ~Layout() { CHECK(restore()); }
+    void set(const char* name) {
+        ok = !map_.empty() && std::system((std::string("setxkbmap ") + name).c_str()) == 0;
+    }
+    bool restore() {
+        // An empty option first clears the ones in force.
+        std::string command = "setxkbmap -option ''";
+        std::istringstream lines(settings_);
+        for (std::string name, value; lines >> name >> value;) {
+            name.pop_back();  // the colon
+            command += " -" + (name == "options" ? "option" : name) + " '" + value + "'";
+        }
+        if (std::system(command.c_str()) != 0) return false;
+        if (map() == map_) return true;
+        // The settings did not describe it: someone had loaded or changed a map.
+        FILE* upload = popen("xkbcomp -w 0 - \"$DISPLAY\"", "w");
+        if (!upload) return false;
+        const bool written = std::fwrite(map_.data(), 1, map_.size(), upload) == map_.size();
+        return pclose(upload) == 0 && written;
+    }
+    static std::string settings() { return output_of("setxkbmap -query"); }
+    static std::string map() { return output_of("xkbcomp -w 0 \"$DISPLAY\" -"); }
     bool ok = false;
+
+private:
+    static std::string output_of(const char* command) {
+        std::string output;
+        FILE* stream = popen(command, "r");
+        if (!stream) return output;
+        char part[4096];
+        for (std::size_t size; (size = std::fread(part, 1, sizeof part, stream)) > 0;)
+            output.append(part, size);
+        return pclose(stream) == 0 ? output : std::string();
+    }
+
+    std::string settings_, map_;
 };
+
+FRAMEWORK_TEST(x11_a_layout_case_leaves_the_keyboard_as_it_was) {
+    Display* display = open_input_display();
+    if (!display) return;
+    {
+        Layout original("us");
+        CHECK(std::system("setxkbmap -layout fr -variant bepo -option '' -option ctrl:nocaps") == 0);
+        const auto settings = Layout::settings(), map = Layout::map();
+        CHECK(!map.empty());
+        {
+            Layout other("de");
+            CHECK(other.ok);
+            CHECK(Layout::map() != map);
+        }
+        CHECK(Layout::settings() == settings);
+        CHECK(Layout::map() == map);
+    }
+    XCloseDisplay(display);
+}
 
 FRAMEWORK_TEST(x11_typing_reaches_a_focused_text_field_and_only_that) {
     Display* display = open_input_display();
@@ -593,6 +650,113 @@ FRAMEWORK_TEST(x11_a_tick_inside_a_callback_handles_the_events_that_follow) {
     CHECK(deepest == 2);
     CHECK(inside == "abc");
     CHECK(field->text() == "abc");
+    CHECK(editor.daw_keys().empty());
+    editor.tap(XK_a);  // the first key again, now without a tick inside
+    CHECK(field->text() == "abca");
+    CHECK(editor.daw_keys().empty());
+}
+
+// The same when a view's key handler runs the tick, whichever way it answers.
+FRAMEWORK_TEST(x11_a_tick_inside_a_key_handler_keeps_a_key_whole) {
+    struct Keys : vellum::view::View {
+        std::vector<std::pair<bool, bool>> seen;  // down, repeat
+        std::function<void()> on_press;
+        bool takes = true;
+        Keys() { set_focusable(true); }
+        bool accepts_text_input() const override { return true; }
+        bool on_key_event(const vellum::view::KeyEvent& event) override {
+            seen.emplace_back(event.is_down, event.is_repeat);
+            if (const auto press = event.is_down ? on_press : nullptr) press();
+            return takes;
+        }
+    };
+    for (const bool takes : {true, false}) {
+        Display* display = open_input_display();
+        if (!display) return;
+        Editor editor(display);
+        auto* view = editor.add<Keys>({20, 20, 200, 30});
+        view->takes = takes;
+        XSetInputFocus(display, editor.daw, RevertToParent, CurrentTime);
+        editor.settle();
+        view->claim_input_focus();
+        editor.settle();
+        CHECK(editor.focus() != editor.daw);
+        editor.daw_keys();
+        int ticks = 0;
+        view->on_press = [&] {
+            if (ticks++ == 0) editor.host->advance_frame(20.0);
+        };
+        const auto queue_tap = [&](KeySym symbol) {
+            for (const int down : {True, False})
+                XTestFakeKeyEvent(display, XKeysymToKeycode(display, symbol), down, CurrentTime);
+            XSync(display, False);
+            usleep(20000);
+        };
+        // F5 is no text, so what the view declines is the DAW's.
+        queue_tap(XK_F5);
+        editor.host->advance_frame(19.0);
+        editor.settle();
+        using Seen = std::vector<std::pair<bool, bool>>;
+        using DawKeys = std::vector<Editor::Key>;
+        const Seen whole = takes ? Seen{{true, false}, {false, false}} : Seen{{true, false}};
+        const DawKeys passed = takes ? DawKeys{} : DawKeys{{XK_F5, true, true}, {XK_F5, false, true}};
+        CHECK(view->seen == whole);
+        CHECK(editor.daw_keys() == passed);
+        // The next press of the key is a new one.
+        view->seen.clear();
+        editor.tap(XK_F5);
+        CHECK(view->seen == whole);
+        CHECK(editor.daw_keys() == passed);
+    }
+}
+
+// A close or a detach inside a handler ends the input there, even while the
+// host lives on until the handler returns.
+FRAMEWORK_TEST(x11_nothing_queued_reaches_an_editor_closed_in_a_key_handler) {
+    enum class Ends { closes, detaches, moves };
+    for (const Ends ends : {Ends::closes, Ends::detaches, Ends::moves}) {
+        Display* display = open_input_display();
+        if (!display) return;
+        Editor editor(display);
+        auto* field = editor.add<TextEditor>({20, 20, 200, 30});
+        XSetInputFocus(display, editor.daw, RevertToParent, CurrentTime);
+        editor.click(100, 35);
+        int changes = 0;
+        field->on_change = [&](const std::string&) {
+            ++changes;
+            if (ends == Ends::closes) PluginViewHost::close(std::move(editor.host));
+            else editor.host->detach();
+            if (ends == Ends::moves)
+                editor.host->attach_to_parent(
+                    reinterpret_cast<void*>(static_cast<uintptr_t>(editor.daw)));
+            // A view that still wants keys must not get the ones queued before.
+            field->claim_input_focus();
+        };
+        for (const KeySym symbol : {XK_a, XK_b})
+            for (const int down : {True, False})
+                XTestFakeKeyEvent(display, XKeysymToKeycode(display, symbol), down, CurrentTime);
+        XTestFakeMotionEvent(display, DefaultScreen(display), 200, 200, CurrentTime);
+        XSync(display, False);
+        usleep(20000);
+        {
+            const vellum::view::EditorCallScope call;
+            auto* const host = editor.host.get();
+            host->advance_frame(5.0);
+            // Still inside the call, so a closed host is not destroyed yet.
+            host->pump_x_events();
+        }
+        CHECK(changes == 1);
+        CHECK(field->text() == "a");
+        if (ends == Ends::closes) CHECK(editor.host == nullptr);
+        else CHECK(editor.host->is_attached() == (ends == Ends::moves));
+        if (ends != Ends::moves) CHECK(editor.focus() == editor.daw);
+        field->on_change = nullptr;
+        if (ends == Ends::moves) {
+            editor.settle();
+            editor.tap(XK_c);
+            CHECK(field->text() == "ac");
+        }
+    }
 }
 
 FRAMEWORK_TEST(x11_a_text_callback_may_destroy_the_editor) {
@@ -677,6 +841,130 @@ FRAMEWORK_TEST(x11_an_applications_editor_keeps_the_keyboard) {
     CHECK(editor.focus() == child);
     editor.tap(XK_b);
     CHECK(field->text() == "ab");
+}
+
+// A window of another application, for the keyboard to go to.
+Window other_application(Display* display) {
+    const Window other = XCreateSimpleWindow(display, DefaultRootWindow(display), 700, 20, 50, 50,
+                                             0, 0, 0);
+    XMapWindow(display, other);
+    XSync(display, False);
+    return other;
+}
+
+FRAMEWORK_TEST(x11_an_applications_editor_leaves_another_applications_keyboard_alone) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display, 0, 0, Editor::Keyboard::owned);
+    editor.add<TextEditor>({20, 20, 200, 30});
+    const Window other = other_application(display);
+    const Window child =
+        static_cast<Window>(reinterpret_cast<uintptr_t>(editor.host->native_handle()));
+
+    // The application's window gets the keyboard and loses it before the editor
+    // reads of either.
+    XSetInputFocus(display, editor.frame, RevertToParent, CurrentTime);
+    XSetInputFocus(display, other, RevertToParent, CurrentTime);
+    editor.settle();
+    CHECK(editor.focus() == other);
+
+    // Scrolling does not take it, over the editor's window or a text field.
+    editor.click(200, 150, 5);
+    editor.click(100, 35, 4);
+    CHECK(editor.focus() == other);
+
+    // Neither does the end of a click, when the keyboard went away during it.
+    editor.move(200, 150);
+    editor.button(1, true);
+    CHECK(editor.focus() == child);
+    XSetInputFocus(display, other, RevertToParent, CurrentTime);
+    editor.settle();
+    editor.button(1, false);
+    CHECK(editor.focus() == other);
+    editor.click(200, 150);
+    CHECK(editor.focus() == child);
+
+    // The window it was in before is nothing to the editor any more, whether it
+    // was detached from there or only moved.
+    const Window second = XCreateSimpleWindow(display, editor.daw, 0, 0, 40, 30, 0, 0, 0);
+    XMapWindow(display, second);
+    XSync(display, False);
+    for (const bool detached : {true, false}) {
+        if (detached) editor.host->detach();
+        editor.host->attach_to_parent(reinterpret_cast<void*>(static_cast<uintptr_t>(second)));
+        editor.settle();
+        CHECK(editor.host->is_attached());
+        XSetInputFocus(display, editor.frame, RevertToParent, CurrentTime);
+        editor.settle();
+        CHECK(editor.focus() == editor.frame);
+        XSetInputFocus(display, second, RevertToParent, CurrentTime);
+        editor.settle();
+        CHECK(editor.focus() == child);
+        editor.host->detach();
+        editor.host->attach_to_parent(reinterpret_cast<void*>(static_cast<uintptr_t>(editor.frame)));
+        editor.settle();
+    }
+    XDestroyWindow(display, other);
+}
+
+FRAMEWORK_TEST(x11_an_applications_editor_types_again_after_it_was_hidden) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display, 0, 0, Editor::Keyboard::owned);
+    auto* field = editor.add<TextEditor>({20, 20, 200, 30});
+    const Window child =
+        static_cast<Window>(reinterpret_cast<uintptr_t>(editor.host->native_handle()));
+    XSetInputFocus(display, editor.frame, RevertToParent, CurrentTime);
+    editor.settle();
+    editor.click(100, 35);
+    editor.tap(XK_a);
+
+    // The editor's own window and its parent, each hidden long enough to notice
+    // and only between two ticks.
+    std::string typed = "a";
+    double now = 100.0;
+    for (const Window hidden : {child, editor.frame}) {
+        for (const bool noticed : {true, false}) {
+            XUnmapWindow(display, hidden);
+            if (noticed) {
+                editor.settle();
+                CHECK(editor.focus() != child);
+            }
+            XMapWindow(display, hidden);
+            editor.settle();
+            CHECK(editor.focus() == child);
+            editor.tap(XK_b);
+            typed += 'b';
+            CHECK(field->text() == typed);
+        }
+    }
+
+    // Shown under another window it is sent no Expose; a tick finds out.
+    editor.host->advance_frame(now);
+    XUnmapWindow(display, editor.frame);
+    editor.settle();
+    const Window cover = XCreateSimpleWindow(display, DefaultRootWindow(display), 0, 0, 800, 600,
+                                             0, 0, 0);
+    XMapRaised(display, cover);
+    XMapWindow(display, editor.frame);
+    editor.settle();
+    editor.host->advance_frame(now += 2.0);
+    CHECK(editor.focus() == child);
+    XDestroyWindow(display, cover);
+    editor.settle();
+
+    // The application moved the keyboard meanwhile, and it stays there.
+    const Window sibling = XCreateSimpleWindow(display, editor.daw, 0, 0, 40, 30, 0, 0, 0);
+    XMapWindow(display, sibling);
+    XUnmapWindow(display, editor.frame);
+    editor.settle();
+    XSetInputFocus(display, sibling, RevertToParent, CurrentTime);
+    XMapWindow(display, editor.frame);
+    editor.settle();
+    CHECK(editor.focus() == sibling);
+    XClearArea(display, child, 0, 0, 0, 0, True);
+    editor.settle();
+    CHECK(editor.focus() == sibling);
 }
 
 FRAMEWORK_TEST(x11_a_focus_change_inside_the_daw_does_not_end_a_drag) {
