@@ -4360,6 +4360,30 @@ class RunnerPolicyTests(unittest.TestCase):
             changed = text.replace(body, body.replace("    timeout-minutes: 30\n", "", 1))
             self.assertEqual(self.jobs_without_a_time_limit({"provenance.yml": changed}), {("provenance.yml", job)})
 
+    def test_required_provenance_jobs_retry_the_exact_source_checkout(self) -> None:
+        text = (WORKFLOWS / "provenance.yml").read_text(encoding="utf-8")
+        jobs = workflow_jobs(text)
+        required = ("forbidden-deps", "provenance-verify", "observatory-verify")
+        for job_name in required:
+            body = jobs[job_name]
+            steps = [step for step in re.split(r"(?m)^(?=      - name: )", body)
+                     if "uses: actions/checkout@" in step]
+            source = [step for step in steps if "Check out the exact source tree" in step
+                      or "Check out full preserved history" in step]
+            self.assertEqual(len(source), 2, job_name)
+            first, second = source
+            self.assertIn("id: source-checkout", first)
+            self.assertIn("continue-on-error: true", first)
+            self.assertNotIn("continue-on-error: true", second)
+            self.assertIn("if: steps.source-checkout.outcome == 'failure'", second)
+            for step in source:
+                self.assertIn("fetch-depth: 0", step)
+                self.assertIn("persist-credentials: false", step)
+            self.assertEqual(
+                re.search(r"        with:\n(?P<inputs>(?:          .+\n)+)", first).group("inputs"),
+                re.search(r"        with:\n(?P<inputs>(?:          .+\n)+)", second).group("inputs"),
+            )
+
     def test_every_full_history_checkout_of_provenance_is_limited_and_pulps_is_tried_twice(self) -> None:
         text = (WORKFLOWS / "provenance.yml").read_text(encoding="utf-8")
         steps = [step for step in re.split(r"(?m)^(?=      - name: )", text) if "uses: actions/checkout@" in step]
