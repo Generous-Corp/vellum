@@ -260,9 +260,13 @@ class GpuRuntimeArtifactTest(unittest.TestCase):
         from sdk_native_binaries import require_linux_archive
 
         for target, _, machine in LINUX_TARGETS:
-            for offset, fmt, value in ((0x06, "<B", 0), (0x14, "<I", 0),
-                                       (0x34, "<H", 0), (0x28, "<Q", 0),
-                                       (0x28, "<Q", 32), (0x3e, "<H", 1)):
+            require_linux_archive(elf_archive(machine), "test.a", target)
+            for offset, fmt, value in ((0x06, "<B", 0), (0x06, "<B", 2),
+                                       (0x14, "<I", 0), (0x14, "<I", 2),
+                                       (0x34, "<H", 0), (0x34, "<H", 63), (0x34, "<H", 65),
+                                       (0x28, "<Q", 0), (0x28, "<Q", 32), (0x28, "<Q", 63),
+                                       (0x28, "<Q", 65), (0x3c, "<H", 0),
+                                       (0x3e, "<H", 1), (0x3e, "<H", 65535)):
                 with self.subTest(target=target, offset=offset, value=value):
                     archive = bytearray(elf_archive(machine))
                     start = archive.index(b"\x7fELF")
