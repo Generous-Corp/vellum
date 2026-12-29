@@ -92,7 +92,8 @@ def binary_that_names(commit: str) -> bytes:
 
     2101 bytes that do not compress become a stored deflate stream of 2112
     bytes: 40 lines of 52 and one of 32. The length letter of that last line is
-    f; the 39 after it come from the last 28 bytes and the checksum.
+    f; the 39 after it come from the last 28 bytes and the checksum. The first
+    byte stays NUL: without one, git would show the file as text.
     """
     digits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~"
 
@@ -112,14 +113,15 @@ def binary_that_names(commit: str) -> bytes:
             continue
         data = bytearray(generator.randrange(256) for _ in range(size - len(tail))) + tail
         # Adler-32: `low` is the sum of the bytes, `high` the sum of its prefixes.
+        data[0] = 0
         need = (low - 1 - sum(data) + prime // 2) % prime - prime // 2
-        for at in range(size - len(tail)):
+        for at in range(1, size - len(tail)):
             step = max(-20, -data[at], min(20, 255 - data[at], need))
             data[at] += step
             need -= step
         need = (high - (zlib.adler32(data) >> 16)) % prime
         while need:
-            at = generator.randrange(size - len(tail) - 1)
+            at = generator.randrange(1, size - len(tail) - 1)
             distance = min(need, generator.randrange(1, size - len(tail) - at))
             if data[at] < 255 and data[at + distance] > 0:
                 data[at] += 1
