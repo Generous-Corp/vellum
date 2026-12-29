@@ -119,8 +119,11 @@
       "vellum.framework.linux-atspi-tree",
       "vellum.framework.linux-atspi-tree-hang-control",
       "vellum.framework.linux-plugin-view-host-x11",
+      "vellum.framework.linux-plugin-view-host-x11-no-server-failure",
+      "vellum.framework.linux-plugin-view-host-x11-pixels-no-server-failure",
       "vellum.framework.linux-sdl-window-x11",
       "vellum.framework.linux-sdl-window-x11-control",
+      "vellum.framework.linux-sdl-window-x11-no-server-failure",
       "vellum.framework.mac-window-host-stationary-hover",
       "vellum.framework.macos-accessibility-roles",
       "vellum.framework.macos-text-accessibility",
@@ -170,6 +173,7 @@
       "vellum.framework.selection-delimiter-only-except-list-fails",
       "vellum.framework.selection-empty-except-list-fails",
       "vellum.framework.selection-without-names-fails",
+      "vellum.framework.shader-widget-placeholder",
       "vellum.framework.singleton-across-images",
       "vellum.framework.skp-capture",
       "vellum.framework.stationary-hover",
@@ -215,6 +219,14 @@
       "vellum.legacy-config-caller",
       "vellum.limits-drift",
       "vellum.limits-production-drift",
+      "vellum.linux-cxx-compiler",
+      "vellum.linux-cxx-compiler-control",
+      "vellum.linux-cxx-export-control",
+      "vellum.linux-cxx-floor",
+      "vellum.linux-cxx-floor-control",
+      "vellum.linux-cxx-package",
+      "vellum.linux-cxx-runtime",
+      "vellum.linux-cxx-runtime-floor",
       "vellum.linux-unique-symbols",
       "vellum.linux-unique-symbols-control",
       "vellum.mirror-export-targets",
@@ -532,13 +544,15 @@
       "vellum.web.browser-smoke",
       "vellum.web.editor-session",
       "vellum.web.editor-session-negative-control",
+      "vellum.web.input-web",
       "vellum.web.phase3-exact-browser",
       "vellum.web.skia-surface",
       "vellum.web.superconvolver-view",
       "vellum.web.superconvolver-view-move-control",
       "vellum.web.superconvolver-view-swap-control",
       "vellum.web.text-ime-accessibility",
-      "vellum.web.vector-canvas-core-oracle"
+      "vellum.web.vector-canvas-core-oracle",
+      "vellum.web.window-host"
     ]
   },
   "cheap-lane-extra": [
@@ -1347,6 +1361,17 @@
     "vellum.web.editor-session-negative-control": [
       "web/tests/run_editor_session_browser.py"
     ],
+    "vellum.web.input-web": [
+      "web/host/src/clipboard_web.cpp",
+      "web/host/src/input_router.cpp",
+      "web/host/src/input_router.hpp",
+      "web/host/src/input_web.cpp",
+      "web/host/src/input_web.hpp",
+      "web/host/tests/input_web_test.cpp",
+      "web/host/tests/input_web_test.html",
+      "web/host/tests/input_web_test.py",
+      "web/host/tests/page_driver.py"
+    ],
     "vellum.web.phase3-exact-browser": [
       "web/tests/run_text_semantics_browser.py"
     ],
@@ -1394,6 +1419,9 @@
       "graphics/tests/vector_asset_gpu_test.cpp",
       "web/shell/**",
       "web/tests/run_vector_canvas_oracle.py"
+    ],
+    "vellum.web.window-host": [
+      "web/host/**"
     ]
   },
   "own-source-unresolved": {

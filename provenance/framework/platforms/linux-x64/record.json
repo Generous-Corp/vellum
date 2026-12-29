@@ -19,8 +19,8 @@
     "options_sha256": "8e798fe4cd727236d012b0f9102a3e9c83ffd82cb870ed55580e5cc1092a6507"
   },
   "runner_image": {
-    "name": "ubuntu-24.04",
-    "version": "20261129.29.1"
+    "name": "ubuntu-22.04",
+    "version": "20261213.390.1"
   },
   "renderer_asset": {
     "name": "skia-build-linux-x64-gpu-release.zip",
@@ -30,7 +30,7 @@
     {
       "name": "canvas",
       "closure_manifest": "provenance/framework/platforms/linux-x64/canvas.json",
-      "closure_sha256": "3a02a2b5b2d830bf7047ac5803f4d03a60b3f3be8b857e55cecf1f1e5a681564"
+      "closure_sha256": "b2baa2a77ef66b835ff540160d8066143d16aed7d732354c15b949aa2a83bb67"
     },
     {
       "name": "dataplane",
@@ -40,7 +40,7 @@
     {
       "name": "design-import",
       "closure_manifest": "provenance/framework/platforms/linux-x64/design-import.json",
-      "closure_sha256": "f1ae188c7935d32148a3b23359617f6076522110fe51de81aa59033d5920e360"
+      "closure_sha256": "84258342fcfece225f8539296a31e53d80ed75e1876dc3e3cda5474c75324528"
     },
     {
       "name": "foundation",
@@ -55,7 +55,7 @@
     {
       "name": "render-2d",
       "closure_manifest": "provenance/framework/platforms/linux-x64/render-2d.json",
-      "closure_sha256": "ac8b9a312d7aa0e3d2550065714af4af97251b14febd2dc17c915216228a3ca1"
+      "closure_sha256": "14e62073ee833f2018916f3898dea7bbdc29d760a48747eefd8cbaaaa2670905"
     },
     {
       "name": "state-core",
@@ -65,17 +65,17 @@
     {
       "name": "view-core",
       "closure_manifest": "provenance/framework/platforms/linux-x64/view-core.json",
-      "closure_sha256": "582f1bdb31ff5f613807e41b8412aa1146ca4f04c06a0429ad03e04ec824acf7"
+      "closure_sha256": "794a1765b077b0dca2710e43894621f0b95cc272455af232646b48f89954b16d"
     },
     {
       "name": "view-script",
       "closure_manifest": "provenance/framework/platforms/linux-x64/view-script.json",
-      "closure_sha256": "f18d0910d8ea5c2d7fc6126308abeee0f4a0826c694c4f177932bb0545cd7540"
+      "closure_sha256": "0a0957b540be55571ae4de3150e5085dbe720c8fa75ff890ddd5bd8503335b0f"
     }
   ],
   "export": {
-    "run_url": "https://github.com/Generous-Corp/pulp/actions/runs/51621749845",
-    "artifact_sha256": "e086803c69327e87d4c521885a314b5f527693eb28a3cf7868d74d5a60233f96",
-    "manifest_sha256": "710bfd891411384aaeead5f36a0f2f53aa79324753aa614fcda8145662f4771c"
+    "run_url": "https://github.com/Generous-Corp/pulp/actions/runs/52287825709",
+    "artifact_sha256": "c42304649b316040aeb847cf73b0513c769a06e8d74ea8e72981cb7a1aac8324",
+    "manifest_sha256": "f4fd206ff1b3fe02c81eeae041a118a794707459e0748886f39b8a92b9073b8d"
   }
 }
