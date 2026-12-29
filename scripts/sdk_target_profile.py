@@ -92,7 +92,7 @@ PROFILES = {
 # sdk_release_matrix.py keeps an equal copy, because the release policy lets it
 # import only policy files; cli/tests/test_gpu_mirror_validation.py compares them.
 DESKTOP_RELEASE_LEGS = {
-    "linux-x64": {"enabled": True, "runner": "ubuntu-24.04"},
+    "linux-x64": {"enabled": True, "runner": "ubuntu-22.04"},
     "linux-arm64": {"enabled": True, "runner": "ubuntu-24.04-arm"},
     "windows-x64": {"enabled": True, "runner": "windows-2022"},
     "windows-arm64": {"enabled": True, "runner": "windows-11-arm"},

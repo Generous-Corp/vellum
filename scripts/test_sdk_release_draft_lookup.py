@@ -552,10 +552,20 @@ class ReleaseNotesTest(unittest.TestCase):
         self.assertEqual(release_notes.NO_PARITY_CLAIM,
                          {tag for tag in MIRROR_PROMOTION_RELEASE_TAGS if version(tag) > (0, 2, 12)})
         disclaimer = "This release does not claim that Vellum matches Pulp's own UI"
-        for tag, stated in (("v0.2.13", True), ("v0.2.14", True), ("v0.2.15", True), ("v0.2.16", False)):
+        for tag, stated in (("v0.2.13", True), ("v0.2.14", True), ("v0.2.15", True), ("v0.2.16", True), ("v0.2.17", False)):
             with self.subTest(tag=tag):
                 assets = {name.replace("0.2.8", tag[1:]) for name in self.DARWIN_ASSETS}
                 self.assertEqual(disclaimer in self.render_fixture(tag, assets), stated)
+
+    def test_v0216_macos_limits_are_current_and_v0215_keeps_its_published_ones(self) -> None:
+        old, new = release_notes.MACOS_LIMITS["v0.2.15"], release_notes.MACOS_LIMITS["v0.2.16"]
+        self.assertEqual(old, release_notes.MACOS_LIMITS["v0.2.14"])
+        self.assertEqual([i for i, pair in enumerate(zip(old, new, strict=True)) if pair[0] != pair[1]], [0, 1, 4])
+        for tag, stated in (("v0.2.15", False), ("v0.2.16", True)):
+            notes = self.render_fixture(tag, {name.replace("0.2.8", tag[1:]) for name in self.DARWIN_ASSETS})
+            for text in ("Pulp v1.312.0 and older", "rebuilt with v0.2.13 or later", "use `PluginViewHost::close()`"):
+                with self.subTest(tag=tag, text=text):
+                    self.assertEqual(text in notes, stated)
 
     def test_a_behavior_change_appears_only_in_the_release_that_has_it(self) -> None:
         change = "`this` in an `on()` handler is now `undefined`"
@@ -647,6 +657,16 @@ class ReleaseNotesTest(unittest.TestCase):
                     "Draco-compressed meshes.", notes)
                 self.assertIn("The Vellum SDK for Linux also has no design import tools", notes)
                 self.assertIn("If it uses RTLD_GLOBAL, one plug-in can end up running the other's copy", notes)
+
+    def test_the_linux_minimum_is_named_from_the_first_sdk_built_on_ubuntu_22_04(self) -> None:
+        for version, declared in (("0.2.14", False), ("0.2.15", False), ("0.2.16", True), ("0.3.0", True)):
+            with self.subTest(version=version):
+                notes = self.render_fixture(f"v{version}", {f"vellum-sdk-{version}-linux-x64.tar.gz"})
+                self.assertEqual("| Linux | x64 | Ubuntu 22.04+ |" in notes, declared)
+                self.assertEqual("| Linux | arm64 | Ubuntu 24.04+ |" in notes, declared)
+                self.assertEqual("runs with the C++ library of an untouched Ubuntu 22.04" in notes, declared)
+                self.assertEqual("does not declare a toolchain floor" in notes, not declared)
+                self.assertEqual("Linux toolchain floor not declared" in notes, not declared)
 
     def test_a_release_without_a_parity_record_names_its_limits_on_macos(self) -> None:
         for tag in sorted(release_notes.NO_PARITY_CLAIM):
