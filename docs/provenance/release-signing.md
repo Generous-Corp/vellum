@@ -151,13 +151,16 @@ this job's identity check both moved to that App. That is an owner-run change to
 ## Release dry run
 
 A release cannot be undone, so the whole path is rehearsed on GitHub first. A dry run starts by itself when an observatory
-reconcile on `main` covers a change to a release-path file (`release_dry_run.RELEASE_PATHS`: the release workflows and
-scripts, the renderer lock and the SDK packaging), so the commit it
-tags contains the change; every Monday as a canary; and optionally by hand (Actions > Sign the release tag > Run
+reconcile on `main` gives it a new commit to tag, and a release-path file (`release_dry_run.RELEASE_PATHS`: the release
+workflows and scripts, the renderer lock and the SDK packaging) differs from the commit before; every Monday as a canary; and optionally by hand (Actions > Sign the release tag > Run
 workflow). `dry-run-gate` decides, and refuses while a release tag's GPU proof or provenance run, or any finalizer
 run, is not finished. Push runs keep one concurrency group, so a release's select and sign stay together;
-scheduled and manual dry runs queue in their own group and never displace a pending release run. The reconciled range
-is compared tree to tree, so a release file changed and changed back within it does not start a dry run.
+scheduled and manual dry runs queue in their own group and never displace a pending release run. The two commits
+are compared tree to tree, so a release file changed and changed back between them does not start a dry run.
+
+A reconcile that lands behind other merges gives no new commit, so it starts nothing; the next one that does covers the
+same changes. A dry run refused because a release is running is not made up for later. The run's summary says so and
+names the commit; start one by hand when the release is done.
 
 ### A release tag needs a green dry run
 
