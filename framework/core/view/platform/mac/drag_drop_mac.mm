@@ -226,7 +226,8 @@ bool begin_file_drag(void* native_view, const FileDragRequest& request) {
         // As vellum::platform::begin_file_drag refuses: an earlier system drag
         // still ending.
         const auto claim =
-            vellum::platform::detail::claim_system_drag(std::chrono::steady_clock::now());
+            vellum::platform::detail::claim_system_drag(std::chrono::steady_clock::now(),
+                                                       event.eventNumber);
         if (claim == 0) return false;
 
         VellumMirrorFileDragSource* source = [VellumMirrorFileDragSource new];

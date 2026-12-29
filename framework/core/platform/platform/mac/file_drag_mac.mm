@@ -214,7 +214,7 @@ FileDragError begin_native_file_drag(MainThreadScope::Handle handle, NativeViewH
         if (source == nil)
             return FileDragError::unavailable;
         SourceState* state = state_of(source);
-        state->claim = claim_system_drag(std::chrono::steady_clock::now());
+        state->claim = claim_system_drag(std::chrono::steady_clock::now(), event.eventNumber);
         if (state->claim == 0) {
             [source release];
             return FileDragError::unavailable;

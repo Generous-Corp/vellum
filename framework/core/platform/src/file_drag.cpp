@@ -35,6 +35,7 @@ using SharedRecorder = std::shared_ptr<const FileDragRecorder>;
 struct SystemDrag {
     std::uint64_t claim = 0; // 0: none
     std::chrono::steady_clock::time_point moved;
+    std::int64_t press = 0;
 } g_system_drag;
 std::uint64_t g_last_claim = 0;
 
@@ -45,10 +46,14 @@ SharedRecorder g_recorder;
 
 namespace detail {
 
-std::uint64_t claim_system_drag(std::chrono::steady_clock::time_point now) {
-    if (g_system_drag.claim != 0 && now - g_system_drag.moved < system_drag_expiry)
-        return 0;
-    g_system_drag = {++g_last_claim, now};
+std::uint64_t claim_system_drag(std::chrono::steady_clock::time_point now, std::int64_t press) {
+    if (g_system_drag.claim != 0) {
+        const auto still = now - g_system_drag.moved;
+        if (still < system_drag_expiry ||
+            (press == g_system_drag.press && still < system_drag_press_expiry))
+            return 0;
+    }
+    g_system_drag = {++g_last_claim, now, press};
     return g_system_drag.claim;
 }
 

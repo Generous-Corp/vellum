@@ -65,6 +65,7 @@ public:
     bool immediate = true;
     int attempts = 0;
     bool started = false;
+    int ends = 0;
 
     ~Row() override { std::remove(file.c_str()); }
     bool wants_mouse_input() const override { return true; }
@@ -78,7 +79,8 @@ public:
         } else {
             vp::FileDragRequest request;
             request.paths = {file};
-            started = vp::begin_file_drag(*scope, (__bridge void*)host_view, request, {}) ==
+            started = vp::begin_file_drag(*scope, (__bridge void*)host_view, request,
+                                          [this](vp::FileDragEnd) { ++ends; }) ==
                       vp::FileDragError::none;
         }
     }
@@ -92,6 +94,7 @@ struct Editor {
     NSView* view = nil;
     NSWindow* window = nil;
     vp::MainThreadScope scope;
+    NSInteger press = 0; // the eventNumber one press's events share
 
     explicit Editor(bool by_view_path) {
         [NSApplication sharedApplication];
@@ -151,7 +154,7 @@ struct Editor {
                                     timestamp:NSProcessInfo.processInfo.systemUptime
                                  windowNumber:window.windowNumber
                                       context:nil
-                                  eventNumber:0
+                                  eventNumber:type == NSEventTypeLeftMouseDown ? ++press : press
                                    clickCount:1
                                      pressure:1];
         if (type == NSEventTypeLeftMouseDown) [view mouseDown:g_event];
@@ -255,6 +258,31 @@ FRAMEWORK_TEST(a_session_appkit_does_not_start_blocks_nothing) {
         e.press_and_move(*e.first);
         CHECK(e.first->started);
         if (!g_sessions.empty()) end(g_sessions.back().source);
+    });
+}
+
+FRAMEWORK_TEST(a_drag_held_still_keeps_its_press_and_finishes_when_dropped) {
+    both_paths([](Editor& e) {
+        e.press_and_move(*e.first);
+        CHECK(g_sessions.size() == 1);
+        if (g_sessions.size() != 1) return;
+        const id held = g_sessions[0].source;
+        std::this_thread::sleep_for(10s);
+        // The same press asking again gets nothing.
+        e.first->attempts = 0;
+        e.send(NSEventTypeLeftMouseDragged, 71, 25);
+        CHECK(e.first->attempts == 1);
+        CHECK(!e.first->started);
+        CHECK(g_sessions.size() == 1);
+        move(held);
+        end(held);
+        e.release(*e.first);
+        // The platform path reports the end on the next run loop turn.
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+        if (!e.first->by_view_path) CHECK(e.first->ends == 1);
+        e.press_and_move(*e.second);
+        CHECK(e.second->started);
+        if (g_sessions.size() == 2) end(g_sessions[1].source);
     });
 }
 

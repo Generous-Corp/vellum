@@ -13,7 +13,9 @@
 /// On macOS no drag is started while this binary's earlier drag has not
 /// reported its end. The system sometimes never reports it (a process that could
 /// have received the drag exiting during it is one way), so it stops blocking
-/// detail::system_drag_expiry after the drag last moved. A view that starts a
+/// detail::system_drag_expiry after the drag last moved, or for the press that
+/// started it detail::system_drag_press_expiry, so a drag held still keeps its
+/// own press from starting another. A view that starts a
 /// drag from on_mouse_drag says so with View::wants_immediate_drag(), so that
 /// the drag starts while the button is still held.
 ///
@@ -122,10 +124,13 @@ namespace detail {
 /// How long after its last movement a system drag that never reports its end
 /// blocks the next one.
 inline constexpr std::chrono::seconds system_drag_expiry{3};
+/// The same for a request from the press that started the drag (its events'
+/// eventNumber): that drag is likelier still held than lost.
+inline constexpr std::chrono::seconds system_drag_press_expiry{30};
 /// Claims this binary's one system drag and returns its number, or 0 while an
 /// earlier one has not reported its end. The system may still be ending a drag
 /// (sliding the image back) when the user starts the next.
-std::uint64_t claim_system_drag(std::chrono::steady_clock::time_point now);
+std::uint64_t claim_system_drag(std::chrono::steady_clock::time_point now, std::int64_t press);
 /// Drag `claim` moved. Ignored unless it still holds the claim.
 void refresh_system_drag(std::uint64_t claim, std::chrono::steady_clock::time_point now);
 /// Drag `claim` ended. Ignored unless it still holds the claim.

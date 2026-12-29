@@ -119,24 +119,31 @@ FRAMEWORK_TEST(one_system_drag_at_a_time_until_it_ends_or_expires) {
     using detail::release_system_drag;
     constexpr auto expiry = detail::system_drag_expiry;
     const auto start = std::chrono::steady_clock::time_point{} + std::chrono::hours(1);
-    const auto first = claim_system_drag(start);
+    const auto first = claim_system_drag(start, 1);
     CHECK(first != 0);
-    CHECK(claim_system_drag(start + 100ms) == 0); // still ending
+    CHECK(claim_system_drag(start + 100ms, 2) == 0); // still ending
     release_system_drag(first);
-    const auto second = claim_system_drag(start + 200ms);
+    const auto second = claim_system_drag(start + 200ms, 2);
     CHECK(second != 0);
     // A drag held far past the expiry still blocks while it keeps moving.
     refresh_system_drag(second, start + 60s);
-    CHECK(claim_system_drag(start + 60s + expiry - 1ms) == 0);
+    CHECK(claim_system_drag(start + 60s + expiry - 1ms, 3) == 0);
+    // Held still, its own press cannot start another for much longer.
+    CHECK(claim_system_drag(start + 70s, 2) == 0);
     // A lost end report must not disable dragging for good.
-    const auto third = claim_system_drag(start + 60s + expiry);
+    const auto third = claim_system_drag(start + 60s + expiry, 3);
     CHECK(third != 0);
     // The expired drag's late reports say nothing about the newer one.
     release_system_drag(second);
     refresh_system_drag(second, start + 1000s);
-    CHECK(claim_system_drag(start + 60s + expiry + 1ms) == 0);
+    CHECK(claim_system_drag(start + 60s + expiry + 1ms, 4) == 0);
+    // Nor is one press's long block endless, should every press share a number.
+    const auto fourth = claim_system_drag(start + 60s + expiry + detail::system_drag_press_expiry, 3);
+    CHECK(fourth != 0);
     release_system_drag(third);
-    const auto last = claim_system_drag(start + 2000s);
+    CHECK(claim_system_drag(start + 100s, 5) == 0);
+    release_system_drag(fourth);
+    const auto last = claim_system_drag(start + 2000s, 5);
     CHECK(last != 0);
     release_system_drag(last);
 }
