@@ -7,6 +7,8 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -337,6 +339,8 @@ class OpenPullRequestTests(unittest.TestCase):
         snapshot, cursor = self.snapshot()
         self.assertEqual(snapshot["schema_version"], 3)
         self.assertEqual(snapshot["kind"], "github-open-pull-request-snapshot")
+        # The signed snapshot says which of its rows were compared again.
+        self.assertEqual(snapshot["unrouted_rows"], verifier.UNROUTED_ROWS_NOTE)
         self.assertEqual(
             [row["repository"] for row in snapshot["repositories"]],
             ["Generous-Corp/pulp", "Generous-Corp/vellum"],
@@ -354,8 +358,8 @@ class OpenPullRequestTests(unittest.TestCase):
                 {"repository": "Generous-Corp/vellum", "pulls": []},
             ],
         )
-        # The workflow `cmp`s the snapshot cursor against a fresh live cursor,
-        # so identical PR state must produce identical bytes.
+        # Identical pull requests must give identical cursors, or every
+        # re-check would find a move.
         live_root = self.root / "live"
         write(live_root / "Generous-Corp__pulp.json", pages)
         write(live_root / "Generous-Corp__vellum.json", [])
@@ -640,6 +644,186 @@ class LandabilityTests(unittest.TestCase):
             self.audit([accepted]),
             [f"open PR snapshot: accepted overlap {self.REPOSITORY}#{self.NUMBER} is not currently open"],
         )
+
+
+def live_read_shell() -> str:
+    """The workflow's own live re-check and its retry loop, without the collection and the judgment."""
+    workflow = (ROOT / ".github/workflows/provenance.yml").read_text(encoding="utf-8")
+
+    def part(start: str, end: str) -> str:
+        begin = workflow.index(start)
+        return workflow[begin:workflow.index(end, begin) + len(end)]
+
+    return "\n".join((
+        part("            read_open_pr_paths() {\n", "\n            }\n"),
+        part("            write_live_open_pr_cursor() {\n", "\n            }\n"),
+        part("            compare_live_open_prs() {\n", "\n            }\n"),
+        part("            live_attempts=3\n", "\n            done\n"),
+    ))
+
+
+# Serves recorded responses: $FAKE_API/<call number of the list>/... for the
+# pull request lists, $FAKE_API/<path> for everything else.
+FAKE_GH = r"""#!/bin/bash
+[[ "$1" == api ]] || exit 9
+for argument in "$@"; do case "$argument" in repos/*) path="$argument";; esac; done
+case "$path" in
+  */pulls\?*)
+    echo list >> "$FAKE_API/lists"
+    name="${path%%/pulls*}"; name="${name#repos/}"; name="${name//\//__}"
+    n=$(( ($(wc -l < "$FAKE_API/lists") + 1) / 2 ))
+    while [[ ! -f "$FAKE_API/lists-$n/$name.json" ]]; do n=$((n - 1)); [[ "$n" -gt 0 ]] || exit 8; done
+    cat "$FAKE_API/lists-$n/$name.json";;
+  */git/ref/heads/main) echo main;;
+  *)
+    name="$(printf %s "$path" | tr '/?=.' '____')"
+    [[ -f "$FAKE_API/$name" ]] || { echo '{"message": "Server Error"}'; exit 1; }
+    cat "$FAKE_API/$name";;
+esac
+"""
+
+
+class LiveReadTests(unittest.TestCase):
+    """Which pull request movements restart the live read, run through the workflow's shell."""
+
+    REPOSITORY = "Generous-Corp/pulp"
+
+    def setUp(self) -> None:
+        self.temporary = scratch_dir()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.api = self.root / "api"
+        self.api.mkdir()
+        self.runner = self.root / "runner"
+        self.runner.mkdir()
+        matrix = json.loads((ROOT / verifier.MATRIX_PATH).read_text(encoding="utf-8"))
+        amendment = json.loads((ROOT / verifier.BOUNDARY_AMENDMENT_PATH).read_text(encoding="utf-8"))
+        self.route = min(verifier.routed_open_pr_paths(matrix, amendment)[self.REPOSITORY])
+        self.rows = [self.row(4, sha("4"), ["docs/a.md"]), self.row(7, sha("7"), [self.route])]
+        binaries = self.root / "bin"
+        binaries.mkdir()
+        (binaries / "gh").write_text(FAKE_GH, encoding="utf-8")
+        (binaries / "sleep").write_text("#!/bin/bash\n", encoding="utf-8")
+        for tool in binaries.iterdir():
+            tool.chmod(0o755)
+        self.path = f"{binaries}:{os.environ['PATH']}"
+
+    @staticmethod
+    def row(number: int, head: str, paths: list[str]) -> dict[str, Any]:
+        return {"number": number, "base_commit": sha("a"), "merge_base_commit": sha("a"), "head_commit": head,
+                "paths": paths, "diff_path_count": len(paths), "landability": "not_landable",
+                "landability_reason": "test"}
+
+    def list_at(self, read: int, pulls: list[tuple[int, str]]) -> None:
+        """What the live lists return from the `read`-th re-check on."""
+        root = self.api / f"lists-{read}"
+        write(root / "Generous-Corp__pulp.json", [[pull(number, sha("a"), head) for number, head in pulls]])
+        write(root / "Generous-Corp__vellum.json", [])
+
+    def serve_paths(self, head: str, paths: list[str]) -> None:
+        def serve(path: str, value: Any) -> None:
+            write(self.api / f"repos/{self.REPOSITORY}/{path}".translate(str.maketrans("/?=.", "____")), value)
+        serve(f"compare/{sha('a')}...{head}", {"merge_base_commit": {"sha": sha("a")}})
+        serve(f"git/commits/{sha('a')}", {"sha": sha("a"), "tree": {"sha": sha("1")}})
+        serve(f"git/commits/{head}", {"sha": head, "tree": {"sha": sha("2")}})
+        serve(f"git/trees/{sha('1')}?recursive=1", tree([]))
+        serve(f"git/trees/{sha('2')}?recursive=1", tree([blob(path, sha("3")) for path in paths]))
+
+    def run_live(self) -> tuple[int, int, str]:
+        """Exit code, number of collections, and output. Every attempt collects `self.rows`."""
+        snapshot = write(self.root / "collected.json", {
+            "schema_version": 3, "kind": "github-open-pull-request-snapshot",
+            "unrouted_rows": verifier.UNROUTED_ROWS_NOTE,
+            "repositories": [{"repository": self.REPOSITORY, "pulls": self.rows},
+                             {"repository": "Generous-Corp/vellum", "pulls": []}],
+        })
+        script = f"""set -euo pipefail
+cd "$GITHUB_WORKSPACE"
+open_pr_repositories=(Generous-Corp/pulp Generous-Corp/vellum)
+collect_open_pr_snapshot() {{ cp '{snapshot}' "$RUNNER_TEMP/open-pr-snapshot.json"; echo COLLECTED; }}
+bind_exact_boundary_pulp_to_live_main() {{ live_pulp_main=main; }}
+judge_authority_expansion() {{ echo JUDGED; }}
+{live_read_shell()}
+"""
+        done = subprocess.run(
+            ["bash", "-c", script], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False,
+            env={**os.environ, "PATH": self.path, "FAKE_API": str(self.api), "RUNNER_TEMP": str(self.runner),
+                 "GITHUB_WORKSPACE": str(ROOT)})
+        return done.returncode, done.stdout.count("COLLECTED"), done.stdout
+
+    def assert_reads(self, attempts: int, *, passes: bool = True) -> str:
+        code, collected, output = self.run_live()
+        self.assertEqual((code == 0, collected), (passes, attempts), output)
+        return output
+
+    STILL = [(4, "4"), (7, "7")]
+
+    def still(self, *extra: tuple[int, str], without: int | None = None) -> list[tuple[int, str]]:
+        return [(n, sha(h)) for n, h in self.STILL if n != without] + list(extra)
+
+    def test_pull_requests_that_hold_still_need_one_read(self) -> None:
+        self.list_at(1, self.still())
+        output = self.assert_reads(1)
+        self.assertEqual(output.count("JUDGED"), 1)
+        self.assertNotIn("reading its paths", output)
+
+    def test_movement_without_an_exact_route_does_not_restart(self) -> None:
+        self.serve_paths(sha("5"), ["docs/a.md", "docs/b.md"])
+        cases = {
+            "push": self.still((4, sha("5")), without=4),
+            "opened": self.still((9, sha("5"))),
+            "closed": self.still(without=4),
+        }
+        for read in (1, 2):  # before the judgment, and only after it
+            for name, pulls in cases.items():
+                with self.subTest(name, read=read):
+                    (self.api / "lists").unlink(missing_ok=True)
+                    self.list_at(1, self.still())
+                    self.list_at(2, self.still())
+                    self.list_at(read, pulls)
+                    self.assert_reads(1)
+
+    def test_a_push_or_new_pull_request_that_adds_an_exact_route_restarts(self) -> None:
+        self.serve_paths(sha("5"), ["docs/a.md", self.route])
+        for read in (1, 2):
+            for name, pulls in {
+                "push": self.still((4, sha("5")), without=4), "opened": self.still((9, sha("5"))),
+            }.items():
+                with self.subTest(name, read=read):
+                    (self.api / "lists").unlink(missing_ok=True)
+                    self.list_at(1, self.still())
+                    self.list_at(2, self.still())
+                    self.list_at(read, pulls)
+                    self.list_at(read + 1, self.still())  # the next attempt's snapshot agrees again
+                    output = self.assert_reads(2)
+                    self.assertIn("now changes an exact route", output)
+
+    def test_a_pull_request_with_an_exact_route_restarts_whatever_it_does(self) -> None:
+        self.serve_paths(sha("5"), ["docs/a.md"])  # the push even drops the route
+        for name, pulls in {
+            "push": self.still((7, sha("5")), without=7), "closed": self.still(without=7),
+        }.items():
+            with self.subTest(name):
+                (self.api / "lists").unlink(missing_ok=True)
+                self.list_at(1, pulls)
+                self.list_at(2, self.still())
+                self.assertIn("changes an exact route and", self.assert_reads(2))
+
+    def test_a_failed_path_read_restarts_and_never_passes(self) -> None:
+        self.list_at(1, self.still((4, sha("5")), without=4))  # no paths served: every read fails
+        output = self.assert_reads(3, passes=False)
+        self.assertIn("reading its paths failed; it counts as a move", output)
+        self.assertNotIn("JUDGED", output)
+        self.assertIn("::error::the open PRs changed", output)
+
+    def test_a_partial_path_read_restarts(self) -> None:
+        self.serve_paths(sha("5"), ["docs/a.md"])
+        self.list_at(1, self.still((4, sha("5")), without=4))
+        self.assert_reads(1)  # control: with every read, it passes
+        (self.api / f"repos/{self.REPOSITORY}/git/trees/{sha('2')}?recursive=1".translate(
+            str.maketrans("/?=.", "____"))).unlink()
+        (self.api / "lists").unlink()
+        self.assert_reads(3, passes=False)
 
 
 if __name__ == "__main__":

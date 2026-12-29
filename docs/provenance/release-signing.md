@@ -303,6 +303,14 @@ blocks the tag. A HOLD or any other comment is never consulted, so no author can
 the audit by commenting on it. A pull request the acceptance lists is still checked against its live head, merge base
 and paths whether or not it is landable.
 
+Reading every pull request takes minutes, so `provenance.yml` lists them again before and after the verifier runs. The
+read starts over, at most three times in all, when a pull request that changes an exact route was opened, pushed to
+or closed in between. A pull request that is new or has another head or base has its paths read again for this; if
+they cannot be read, it counts as such a change. Movement of any other pull request does not restart the read. The
+signed snapshot says so in `unrouted_rows`: the row of a pull request without an exact route can be out of date, and
+one can be missing or already closed. An approval or a merge-queue entry that arrives after a pull request was read,
+without a push, is not noticed.
+
 The parity re-freeze to the mirror is the next milestone. Every release after `v0.2.0` must carry the authority
 promotion attestation and prove full-matrix parity, except the exact tags in `MIRROR_PROMOTION_RELEASE_TAGS`, the
 last of which is `v0.2.16`. Those carry the mirror-promotion attestation instead and claim no parity.

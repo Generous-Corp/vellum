@@ -1803,6 +1803,25 @@ def release_bump_problems(
     return problems
 
 
+# Signed with every snapshot whose live re-reads compare only the pull requests
+# that change an exact route. It tells a reader what the other rows are worth.
+UNROUTED_ROWS_NOTE = (
+    "Only pull requests that change an exact route were compared again after they were read. "
+    "The row of any other pull request can be out of date, and one can be missing or already closed."
+)
+
+
+def routed_open_pr_paths(matrix: Any, amendment: Any) -> dict[str, set[str]]:
+    """The exact-route paths of each audited repository. Raises ValueError when they cannot be resolved."""
+    rows = exact_route_rows(matrix, amendment)
+    paths = {
+        repository: {row["path"] for row in rows if row["repository"] == repository}
+        for repository in ("Generous-Corp/pulp", "Generous-Corp/vellum")
+    }
+    # The retired delivery repository carried Vellum's files under the same paths.
+    return paths | {"danielraffel/vellum": paths["Generous-Corp/vellum"]}
+
+
 def validate_open_pr_snapshot(
     snapshot: Any, acceptance: Any, matrix: Any, amendment: Any,
     *, delivery_retired: bool = False, release_tag: str | None = None,
@@ -1833,8 +1852,11 @@ def validate_open_pr_snapshot(
                 bump_evidence.setdefault(row["number"], row)
     snapshot_rows: dict[tuple[str, int], tuple[str, list[str]]] = {}
     snapshot_keys = {"schema_version", "kind", "repositories"}
-    if not isinstance(snapshot, dict) or set(snapshot) not in (snapshot_keys, snapshot_keys | {"captured_at"}):
+    # Releases before the note was signed have no `unrouted_rows`.
+    if not isinstance(snapshot, dict) or set(snapshot) - {"captured_at", "unrouted_rows"} != snapshot_keys:
         return ["open PR snapshot: expected strict snapshot object"]
+    if "unrouted_rows" in snapshot and not exact_scalar(snapshot["unrouted_rows"], UNROUTED_ROWS_NOTE):
+        errors.append("open PR snapshot.unrouted_rows: differs from the rule the live read applies")
     if not exact_scalar(snapshot.get("schema_version"), 3) or not exact_scalar(
         snapshot.get("kind"), "github-open-pull-request-snapshot"
     ):
@@ -1848,23 +1870,9 @@ def validate_open_pr_snapshot(
     seen_repositories: set[str] = set()
     open_overlaps: dict[tuple[str, int], tuple[str, str, list[str], bool]] = {}
     try:
-        exact_routes = exact_route_rows(matrix, amendment)
+        routed_paths = routed_open_pr_paths(matrix, amendment)
     except ValueError as exc:
         return errors + [f"open PR snapshot: cannot resolve exact routes: {exc}"]
-    routed_paths = {
-        "Generous-Corp/pulp": {
-            row["path"] for row in exact_routes
-            if row["repository"] == "Generous-Corp/pulp"
-        },
-        "Generous-Corp/vellum": {
-            row["path"] for row in exact_routes
-            if row["repository"] == "Generous-Corp/vellum"
-        },
-        "danielraffel/vellum": {
-            row["path"] for row in exact_routes
-            if row["repository"] == "Generous-Corp/vellum"
-        },
-    }
     for repository_index, repository_row in enumerate(repositories):
         where = f"open PR snapshot.repositories[{repository_index}]"
         if not isinstance(repository_row, dict) or set(repository_row) != {
