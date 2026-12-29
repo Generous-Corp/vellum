@@ -15,9 +15,9 @@ jobs:
     name: Intel build ${{ matrix.n }}
     strategy:
       fail-fast: false
-      matrix: {n: [1, 2]}
+      matrix: {n: [1, 2, 3]}
     runs-on: macos-15-intel
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: "2"
       CMAKE_OSX_ARCHITECTURES: x86_64
@@ -29,7 +29,12 @@ jobs:
           python3 -I scripts/extract_workflow_step.py --workflow .github/workflows/gpu-macos-intel.yml --job darwin-x64 \
             --step "Verify the locked renderer archive" --output "$RUNNER_TEMP/r.sh"
           bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/r.sh"
-      - run: xcodebuild -version; xcrun dsymutil --version; sysctl -n machdep.cpu.brand_string hw.ncpu; python3 .github/trial/drive.py "$VELLUM_SKIA_ARCHIVE" "$RUNNER_TEMP/out"
+      - run: |
+          xcodebuild -version; sysctl -n machdep.cpu.brand_string
+          for n in 1 2; do python3 .github/trial/twice.py "$VELLUM_SKIA_ARCHIVE" "$RUNNER_TEMP/out/$n"; done
+          cd "$RUNNER_TEMP/out"; diff 1/objects.txt 2/objects.txt | head -40 || true; shasum -a 256 */*.zip */*.tar.gz
+          cmp 1/*-provider.dSYM.zip 2/*-provider.dSYM.zip && echo SAME || echo DIFFERENT
+          rm -f */*.tar.gz
       - if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with: {name: "intel-${{ matrix.n }}", path: "${{ runner.temp }}/out", if-no-files-found: warn, retention-days: 5}
