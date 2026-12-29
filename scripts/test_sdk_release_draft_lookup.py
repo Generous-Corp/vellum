@@ -648,6 +648,17 @@ class ReleaseNotesTest(unittest.TestCase):
                 self.assertIn("The Vellum SDK for Linux also has no design import tools", notes)
                 self.assertIn("If it uses RTLD_GLOBAL, one plug-in can end up running the other's copy", notes)
 
+    def test_v0216_states_what_its_linux_editor_still_lacks(self) -> None:
+        for version, stated in (("0.2.15", False), ("0.2.16", True), ("0.2.17", False)):
+            with self.subTest(version=version):
+                notes = self.render_fixture(f"v{version}", {f"vellum-sdk-{version}-linux-x64.tar.gz"})
+                self.assertEqual("you cannot type into its text fields" in notes, version == "0.2.15")
+                self.assertEqual("the mouse cursor does not change shape" in notes, version == "0.2.15")
+                for text in ("takes mouse, wheel and keyboard input and runs animations, but does not accept dropped files",
+                             "stops for about two seconds when it draws its first text",
+                             "not tested in a DAW or on graphics hardware"):
+                    self.assertEqual(text in notes, stated, text)
+
     def test_the_linux_minimum_is_named_from_the_first_sdk_built_on_ubuntu_22_04(self) -> None:
         for version, declared in (("0.2.14", False), ("0.2.15", False), ("0.2.16", True), ("0.3.0", True)):
             with self.subTest(version=version):
