@@ -78,7 +78,18 @@ RELEASE_PATHS = (
     "scripts/collect_release_tag_rulesets.py",
     "scripts/desktop_sdk_producer.py",
     "scripts/install_linux_sdk_deps.sh",
+    "scripts/linux_x64_gcc13.sha256",
     "scripts/select_gcc13.sh",
+    # What the Linux SDK's C++ library is built and checked with.
+    "cmake/VellumLinuxCxxRuntime.cmake",
+    "cmake/VellumLinuxCxxRuntimeCompiler.cmake",
+    "cmake/VellumLinuxCxxRuntimePackage.cmake",
+    "cmake/linux-cxx-runtime/ios_init.cpp",
+    "cmake/linux-cxx-runtime/string_replace.cpp",
+    "cmake/linux-cxx-runtime/to_chars_float128.cpp",
+    "scripts/check_linux_x64_sdk.sh",
+    "scripts/linux_x64_sdk_check.Dockerfile",
+    "tools/mirror/check_elf_cxx_floor.py",
     "scripts/pretag_checks.py",
     "scripts/release_dry_run.py",
     "scripts/release_request.py",
@@ -425,7 +436,8 @@ def stale_validations(desktop: dict | None, finalizer: dict, rows: list[dict], r
     for row in rows:
         if row["name"] not in platforms:
             continue
-        built = sdk.newest_job(attempts, platforms[row["name"]], desktop["id"], desktop["head_sha"])["run_attempt"]
+        built = sdk.newest_job(attempts, platforms[row["name"]], desktop["id"], desktop["head_sha"],
+                               ROOT)["run_attempt"]
         markers = []
         for step in row.get("steps") or []:
             name = step.get("name")
