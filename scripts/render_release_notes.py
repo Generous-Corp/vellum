@@ -181,7 +181,9 @@ PARTS = (
     ("a Metal renderer", ("VellumRmlUiMetalTargets.cmake",)),
 )
 DESIGN_TOOLS = "the native design tools"
-LIBRARY_PARTS = ("authoring", "application host", "C host")
+LIBRARY_PARTS = ("authoring", "C host")
+# The published pages of these releases call the application host a library. They must render again without a change.
+APP_HOST_AS_LIBRARY = frozenset({"v0.2.14", "v0.2.15"})
 SMALL_SDK = frozenset(name for name, _ in PARTS[:3])
 # How the limits of an SDK begin that say which of the parts above it does not have.
 MISSING_PARTS = ("The SDK has no app host", "The SDK also has no C interface", "The SDK has no C interface")
@@ -216,16 +218,18 @@ def listing(items: list[str]) -> str:
     return " and ".join(filter(None, [", ".join(items[:-1]), items[-1]]))
 
 
-def describe(parts: frozenset[str]) -> str:
+def describe(parts: frozenset[str], library_parts: tuple[str, ...] = LIBRARY_PARTS) -> str:
     """Name the parts in one phrase."""
-    libraries = [part for part, _ in PARTS if part in LIBRARY_PARTS and part in parts]
+    libraries = [part for part, _ in PARTS if part in library_parts and part in parts]
     phrases = []
     for part, _ in PARTS:
         if part not in parts:
             continue
-        if part in LIBRARY_PARTS:
+        if part in library_parts:
             if part == libraries[0]:
                 phrases.append(f"the {listing(libraries)} {'libraries' if len(libraries) > 1 else 'library'}")
+        elif part == "application host":
+            phrases.append(f"the {part}")
         elif part == "a Metal renderer" and "RmlUi" in parts:
             phrases[-1] += f" with {part}"
         else:
@@ -237,7 +241,8 @@ def all_parts(packages: list[tuple[str, str, frozenset[str]]]) -> frozenset[str]
     return frozenset().union(*(parts for _, _, parts in packages))
 
 
-def explain_packages(contents: dict[str, list[tuple[str, str, frozenset[str]]]], *, dash: bool) -> list[str]:
+def explain_packages(contents: dict[str, list[tuple[str, str, frozenset[str]]]], *, dash: bool,
+                     library_parts: tuple[str, ...] = LIBRARY_PARTS) -> list[str]:
     """Say what each column contains and which packages have fewer parts, from the archives alone."""
     columns, differences = [], []
     for prefix, label, _ in PACKAGES:
@@ -245,7 +250,7 @@ def explain_packages(contents: dict[str, list[tuple[str, str, frozenset[str]]]],
         if not packages:
             continue
         every = all_parts(packages)
-        text = describe(every)
+        text = describe(every, library_parts)
         if prefix != "vellum-sdk":
             text = text[0].upper() + text[1:] + ", without the rest of Vellum. It is a separate CMake package"
         columns.append(f"- **{label}**: {text}.")
@@ -261,7 +266,8 @@ def explain_packages(contents: dict[str, list[tuple[str, str, frozenset[str]]]],
         lines = []
         for (parts, _), names in sorted(groups.items(), key=lambda group: -len(group[0][0])):
             missing = every - parts
-            short = f"everything except {describe(missing)}" if len(missing) < len(parts) else f"only {describe(parts)}"
+            short = (f"everything except {describe(missing, library_parts)}" if len(missing) < len(parts)
+                     else f"only {describe(parts, library_parts)}")
             lines.append(f"- **{listing(names)}**: {short}.")
         if lines:
             differences.append(f"\\* This {label} has fewer parts:\n\n" + "\n".join(lines))
@@ -415,7 +421,8 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
         "\n".join(rows),
     ]
     if contents_required:
-        sections += explain_packages(contents, dash=any("| — |" in row for row in rows))
+        sections += explain_packages(contents, dash=any("| — |" in row for row in rows), library_parts=(
+            (*LIBRARY_PARTS, "application host") if tag in APP_HOST_AS_LIBRARY else LIBRARY_PARTS))
 
         def every_sdk(family: str, fits) -> bool:
             return all(fits(parts) for name, _, parts in contents["vellum-sdk"] if name.startswith(family))

@@ -562,13 +562,22 @@ class ReleaseNotesTest(unittest.TestCase):
 
         # A package with other parts than the rest of its platform gets its own line, and the
         # sentences about its platform no longer hold.
-        x64 = "vellum-sdk-0.2.15-windows-x64.tar.gz"
-        more = self.render_fixture("v0.2.15", assets, {x64: (*self.SMALL_SDK, "bin/vellum-app-host.exe", "bin/vellum-design-tool.exe")})
+        x64 = "vellum-sdk-0.2.16-windows-x64.tar.gz"
+        assets = self.release_assets("0.2.16", ("windows-x64", "windows-arm64"))
+        more = self.render_fixture("v0.2.16", assets, {x64: (*self.SMALL_SDK, "bin/vellum-app-host.exe", "bin/vellum-design-tool.exe")})
         self.assertIn("- **Windows x64**: only the `vellum` CLI, the GPU renderer, the framework libraries that Pulp uses, "
-                      "the application host library and the native design tools.\n", more)
+                      "the application host and the native design tools.\n", more)
         self.assertIn(f"- **Windows arm64**: {small}\n", more)
         self.assertIn("The Vellum SDK for Linux contains the GPU renderer", more)
         self.assertIn("The Vellum SDK for Linux also has no design import tools", more)
+
+    def test_the_application_host_is_a_program_and_not_a_library(self) -> None:
+        # The two published pages keep their old words, as the tests of their hashes show.
+        for tag, words in (("v0.2.15", "the authoring, application host and C host libraries, "),
+                           ("v0.2.16", "the authoring and C host libraries, the application host, ")):
+            arm = f"vellum-sdk-{tag[1:]}-darwin-arm64.tar.gz"
+            with self.subTest(tag=tag):
+                self.assertIn(words + "RmlUi editor support, Node", self.render_fixture(tag, {arm}))
 
     def test_a_companion_package_names_only_the_parts_it_has(self) -> None:
         arm, intel = (f"vellum-gpu-runtime-0.2.15-darwin-{arch}.tar.gz" for arch in ("arm64", "x64"))
