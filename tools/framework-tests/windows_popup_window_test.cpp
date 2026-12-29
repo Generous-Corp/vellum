@@ -291,7 +291,7 @@ FRAMEWORK_TEST(placement_uses_each_available_monitor_work_area) {
     CHECK(!monitors.empty());
     for (const auto& work : monitors) {
         Editor e;
-        SetWindowPos(e.owner, nullptr, work.right - 180, work.bottom - 180, 640, 480,
+        SetWindowPos(e.owner, nullptr, work.left + 40, work.top + 40, 640, 480,
                      SWP_NOZORDER | SWP_NOACTIVATE);
         e.open();
         if (!e.popup) return;
