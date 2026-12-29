@@ -1510,29 +1510,44 @@ class Gate(unittest.TestCase):
         self.assertEqual(dry.gate(ROOT, "schedule", "", "a" * 40, self.runs(*idle))[0], True)
 
     def test_no_scheduled_or_manual_dry_run_beside_an_unfinished_push_run(self) -> None:
-        row = {"name": dry.TAG_WORKFLOW, "path": dry.TAG_WORKFLOW_PATH, "head_branch": "main",
-               "event": "push", "status": "in_progress", "id": 7}
+        row = {"name": dry.TAG_WORKFLOW, "path": dry.TAG_WORKFLOW_PATH, "head_branch": "main", "event": "push",
+               "status": "in_progress", "id": 7}
         self.assertIn(f"name: {dry.TAG_WORKFLOW}\n", (WORKFLOWS / "release-tag.yml").read_text())
+        self.assertEqual(ROOT / dry.TAG_WORKFLOW_PATH, WORKFLOWS / "release-tag.yml")
+
+        def without(*fields):
+            return {name: value for name, value in row.items() if name not in fields}
+
+        waits = [{**row, "status": status} for status in dry.ACTIVE]
+        # A renamed workflow and a path with its ref are still this one. A missing field never rules a row out.
+        waits += [{**row, "name": "renamed"}, {**row, "path": dry.TAG_WORKFLOW_PATH + "@refs/heads/main"},
+                  *(without(name) for name in ("name", "path", "event", "status")), without("name", "path"), {"id": 7}]
+        # This run lists itself, a finished push run waits for nothing, and another workflow can have the same name.
+        ignored = [{**row, "event": "schedule"}, {**row, "event": "workflow_dispatch"}, {**row, "status": "completed"},
+                   {**row, "path": ".github/workflows/other.yml"}, {**without("path"), "name": "Other"}]
         for event in ("schedule", "workflow_dispatch"):
-            for status in dry.ACTIVE:
-                with self.subTest(event=event, status=status):
-                    run, reason = dry.gate(ROOT, event, "", "a" * 40, self.runs({**row, "status": status}))
+            for other in waits:
+                with self.subTest(event=event, waits=other):
+                    run, reason = dry.gate(ROOT, event, "", "a" * 40, self.runs(other))
                     self.assertFalse(run)
                     self.assertIn("waiting for its own dry run: Sign the release tag (run 7)", reason)
-            # This run lists itself, and a finished push run waits for nothing.
-            for other in ({"event": event}, {"status": "completed"}):
-                self.assertTrue(dry.gate(ROOT, event, "", "a" * 40, self.runs({**row, **other}))[0])
+            for other in ignored:
+                with self.subTest(event=event, ignored=other):
+                    self.assertTrue(dry.gate(ROOT, event, "", "a" * 40, self.runs(other))[0])
+            for listing in ([None], [{}], [{"workflow_runs": ["x"]}], [{"workflow_runs": []}, 7]):
+                with self.subTest(event=event, listing=listing):
+                    run, reason = dry.gate(ROOT, event, "", "a" * 40, listing)
+                    self.assertFalse(run)
+                    self.assertIn("cannot be read", reason)
+            with self.assertRaises(TypeError):
+                dry.gate(ROOT, event, "", "a" * 40, [{"workflow_runs": None}])
         # A push run lists itself too; it must still start the dry run its change needs.
         self.assertTrue(self.push({"scripts/release_request.py": "x\n"}, self.runs(row))[0])
 
-    def test_schedule_ignores_same_named_unrelated_workflow_but_blocks_incomplete_release_row(self) -> None:
-        unrelated = {"name": dry.TAG_WORKFLOW, "path": ".github/workflows/other.yml", "event": "push",
-                     "status": "in_progress", "id": 8}
-        self.assertTrue(dry.gate(ROOT, "schedule", "", "a" * 40, self.runs(unrelated))[0])
-        incomplete = {"name": dry.TAG_WORKFLOW, "path": dry.TAG_WORKFLOW_PATH, "status": "in_progress", "id": 9}
-        run, reason = dry.gate(ROOT, "schedule", "", "a" * 40, self.runs(incomplete))
-        self.assertFalse(run)
-        self.assertIn("incomplete", reason)
+    def test_push_runs_of_the_tag_workflow_share_one_queue(self) -> None:
+        # So only a scheduled or manual dry run can start beside a waiting push run, and the gate stops those.
+        self.assertIn("\nconcurrency:\n  group: ${{ github.event_name == 'push' && 'release-tag' || 'release-dry-run' }}\n"
+                      "  cancel-in-progress: false\n", (WORKFLOWS / "release-tag.yml").read_text())
 
     def test_a_missing_or_zero_before_falls_back_to_the_first_parent(self) -> None:
         import test_release_request as trr  # noqa: PLC0415
@@ -2067,6 +2082,25 @@ class GreenRehearsal(unittest.TestCase):
         self.assertEqual(self.require(sleep=sleep), DRY_TAG)
         self.assertEqual(self.slept, dry.POLL_SECONDS)
 
+    def test_the_finalizer_run_itself_must_succeed(self) -> None:
+        # Its required jobs passed, but another one, such as the cleanup, did not or still runs.
+        for conclusion in ("failure", "cancelled", "timed_out"):
+            with self.subTest(conclusion=conclusion):
+                number = self.finalized()
+                self.finalizers[0]["conclusion"] = conclusion
+                self.assertIn(f"the {dry.FINALIZER_PATH} run concluded {conclusion}: https://example/runs/{number}", self.refusal())
+                self.assertEqual(self.slept, 0)
+        number = self.finalized("in_progress")
+        self.assertIn(f"has not finished {dry.FINALIZER_PATH} (run {number})", self.refusal())
+
+        def sleep(seconds: float) -> None:
+            self.sleep(seconds)
+            self.finalizers[0].update(status="completed", conclusion="success")
+
+        self.slept = 0
+        self.assertEqual(self.require(sleep=sleep), DRY_TAG)
+        self.assertEqual(self.slept, dry.POLL_SECONDS)
+
     def test_only_a_finalizer_that_names_this_gpu_run_counts(self) -> None:
         # Another run's green finalizer, one without the name, and none at all are never green.
         self.dry_run()
@@ -2252,176 +2286,6 @@ class GreenRehearsal(unittest.TestCase):
         message = self.refusal()
         self.assertIn("dry-run/v0.1.10/41-1: sterile-consumer", message)
         self.assertIn("re-run all jobs of this Sign the release tag run", message)
-
-    def test_what_a_newer_dry_run_lets_the_runs_own_green_one_do(self) -> None:
-        """Every state of a newer dry run: only one with nothing against it leaves the older one in force."""
-        running = {"status": "in_progress", "sdk_intel_release": None}
-        gpu, provenance, desktop, final = 0, 1, 2, 3
-        leg = f"{dry.VALIDATE_JOB}linux-x64)"
-
-        def newer(finalized: bool = False, **conclusions):
-            """Start the newer dry run: its GPU run still runs, or it is green and its finalizer still runs."""
-            first = len(self.runs)
-            self.dry_run("dry-run/v0.1.10/77-1", **(conclusions if finalized else {**running, **conclusions}))
-            rows = self.runs[first:]
-            if finalized:
-                self.finalizers.pop()
-                self.finalizer(rows[gpu]["id"], "in_progress", extra=(leg,), producer=(rows[desktop]["id"], 1),
-                               finalize_sdk_release=None)
-                rows = [*rows, self.finalizers[-1]]
-            else:
-                for row in rows[1:]:
-                    row.update(status="completed", conclusion="success")
-            return rows
-
-        def names(row, *objects):
-            self.name_tag(row["id"], objects)
-
-        def job(row, name, status="completed", conclusion="failure"):
-            self.jobs[row["id"]] = [old for old in self.jobs[row["id"]] if old["name"] != name] + [
-                {"name": name, "status": status, "conclusion": conclusion, "steps": []}]
-
-        def nothing(rows):
-            pass
-
-        def source_failed(rows):
-            self.jobs[rows[final]["id"]] = self.jobs[rows[final]["id"]][:1]
-            self.jobs[rows[final]["id"]][0]["conclusion"] = "failure"
-
-        def failed_whole(rows):
-            rows[final].update(status="completed", conclusion="failure")
-            job(rows[final], "finalize-sdk-release", conclusion="success")
-            job(rows[provenance], "provenance-verify", "in_progress", None)
-            rows[provenance].update(status="in_progress", conclusion=None)
-
-        def finalizers(rows, *older, newest):
-            """The finalizers of the newer dry run: `older` ones and the newest, each failed, green or running."""
-            self.finalizers.pop()
-            for result in (*older, newest):
-                self.finalizer(rows[gpu]["id"], "in_progress" if result is None else "completed", extra=(leg,),
-                               producer=(rows[desktop]["id"], 1), finalize_sdk_release=result)
-            if newest == "success":  # Something else must still run, or the newer one is green itself.
-                job(rows[provenance], "provenance-verify", "in_progress", None)
-                rows[provenance].update(status="in_progress", conclusion=None)
-
-        def wrong_sdk(rows):
-            row = next(row for row in self.jobs[rows[final]["id"]] if row["name"] == leg)
-            row["steps"][-1]["name"] = dry.PRODUCER_STEP.format(1, 1)
-
-        other = "e" * 40
-        # state, whether the finalizer has started, what is changed, and what refuses (None: the older one counts)
-        table = (
-            ("just running", False, nothing, None),
-            ("finalizer running", True, nothing, None),
-            ("no tag named yet by a run with an open job", False, lambda rows: names(rows[gpu]), None),
-            ("no tag named yet by the finalizer", True, lambda rows: names(rows[final]), None),
-            ("another job still waits", False, lambda rows: job(rows[gpu], "decide", "queued", None), None),
-            ("another job was skipped", False, lambda rows: job(rows[gpu], "decide", conclusion="skipped"), None),
-            ("a run has not appeared", False, lambda rows: rows[provenance].update(head_branch="main"), None),
-            ("the finalizer has not appeared", True, lambda rows: self.finalizers.pop(), None),
-            ("required job failed", False, lambda rows: job(rows[gpu], "gpu-macos-arm64"), "gpu-macos-arm64 concluded failure"),
-            ("required job cancelled", False, lambda rows: job(rows[gpu], "gpu-macos-arm64", conclusion="cancelled"),
-             "gpu-macos-arm64 concluded cancelled"),
-            ("required job of another run failed", False, lambda rows: job(rows[provenance], "provenance-verify"),
-             "provenance-verify concluded failure"),
-            ("required finalizer job failed", True, lambda rows: job(rows[final], "validate-universal-sdk"),
-             "validate-universal-sdk concluded failure"),
-            ("the finalizer's first job failed", True, source_failed, "release-platforms concluded failure"),
-            ("a finalizer job checked another SDK", True, wrong_sdk, "did not check the SDK of desktop producer run"),
-            ("another job failed", False, lambda rows: job(rows[gpu], "decide"), "decide concluded failure"),
-            ("another finalizer job failed", True, lambda rows: job(rows[final], "extra"), "extra concluded failure"),
-            ("a run failed as a whole", False, lambda rows: rows[provenance].update(conclusion="failure"), "run concluded failure"),
-            ("the finalizer failed as a whole", True, failed_whole, "run concluded failure"),
-            ("one finalizer, running", True, lambda rows: finalizers(rows, newest=None), None),
-            ("one finalizer, green, and another job waits", True, lambda rows: finalizers(rows, newest="success"), None),
-            ("two finalizers, failed then running", True, lambda rows: finalizers(rows, "failure", newest=None), "was started again after"),
-            ("two finalizers, green then running", True, lambda rows: finalizers(rows, "success", newest=None), "was started again after"),
-            ("two finalizers, both running", True, lambda rows: finalizers(rows, None, newest=None), "was started again after"),
-            ("three finalizers, the first failed", True, lambda rows: finalizers(rows, "failure", "success", newest=None),
-             "was started again after"),
-            ("two finalizers, failed then green, and another job waits", True,
-             lambda rows: finalizers(rows, "failure", newest="success"), None),
-            ("two finalizers, running then failed", True, lambda rows: finalizers(rows, None, newest="failure"),
-             "finalize-sdk-release concluded failure"),
-            ("a run started again", False, lambda rows: rows[gpu].update(run_attempt=2), "was started again"),
-            ("the finalizer started again", True, lambda rows: rows[final].update(run_attempt=2), "was started again"),
-            ("a workflow ran twice", False, lambda rows: self.runs.append({**rows[gpu], "id": rows[gpu]["id"] - 0.5}), "ran twice"),
-            ("a finished run names no tag", False, lambda rows: names(rows[provenance]), "do not each name"),
-            ("a run whose required jobs all ended names no tag", False,
-             lambda rows: (rows[provenance].update(status="in_progress", conclusion=None), names(rows[provenance])), "do not each name"),
-            ("a finished run names its tag twice", False, lambda rows: names(rows[provenance], TAG_OBJECT, TAG_OBJECT),
-             "do not each name"),
-            ("a running run names its tag twice", False, lambda rows: names(rows[gpu], TAG_OBJECT, TAG_OBJECT), "do not each name"),
-            ("two runs name two tags", False, lambda rows: names(rows[gpu], other), "do not each name"),
-            ("one run names two tags", False, lambda rows: names(rows[gpu], TAG_OBJECT, other), "do not each name"),
-            ("the finalizer names another tag", True, lambda rows: names(rows[final], other), "do not each name"),
-            ("two commits", False, lambda rows: rows[gpu].update(head_sha=self.later), "do not each name"),
-        )
-        self.enable_desktop_legs("linux-x64")
-        self.later = self.history.land(self.history.reconcile(self.commit))
-        # The source does not change between the cases, so each commit is read once.
-        read_jobs, commits = dry.required_jobs, dry.equivalent_commits(self.history.root, self.later)
-        jobs = {commit: read_jobs(self.history.root, commit) for commit in commits}
-        for name, answer in (("required_jobs", lambda _, commit, *rest: jobs[commit]), ("equivalent_commits", lambda *_: commits)):
-            patch = mock.patch.object(dry, name, answer)
-            patch.start()
-            self.addCleanup(patch.stop)
-        for state, finalized, change, refused in table:
-            for third in (False, True):  # A third dry run that only runs changes nothing about the second.
-                with self.subTest(state=state, third=third):
-                    self.runs, self.finalizers, self.slept = [], [], 0
-                    self.dry_run()
-                    change(newer(finalized))
-                    if third:
-                        self.dry_run("dry-run/v0.1.10/78-1", **running)
-                    if refused is None:
-                        self.assertEqual(self.require(self.later), DRY_TAG)
-                        self.assertEqual(self.slept, 0)
-                    else:
-                        self.assertIn("78-1 has not finished" if third else refused, self.refusal(self.later))
-                    # The newer one is never green itself.
-                    self.runs = self.runs[len(jobs[self.commit]) - 1:]
-                    self.slept = 0
-                    self.refusal(self.later)
-
-    def test_a_finalizer_whose_first_job_failed_refuses_at_once(self) -> None:
-        self.finalized("in_progress")
-        self.jobs[500] = [{**self.jobs[500][0], "conclusion": "failure"}]
-        self.assertIn("release-platforms concluded failure", self.refusal())
-        self.assertEqual(self.slept, 0)
-
-    def test_finalizer_workflow_failure_overrides_successful_required_jobs(self) -> None:
-        self.finalized()
-        self.finalizers[0]["conclusion"] = "failure"
-        self.assertIn("sdk-release.yml run concluded failure", self.refusal())
-
-    def test_signed_tag_marker_is_required_when_its_verifier_finished(self) -> None:
-        self.dry_run(status="in_progress", sdk_intel_release=None)
-        self.name_tag(101, ())
-        self.assertIn("provenance-verify completed without exactly one signed tag object marker", self.refusal())
-
-    def test_unresolved_finalizer_candidate_blocks_older_green_fallback(self) -> None:
-        self.dry_run()
-        self.finalizers = [{"id": 500, "run_attempt": 1, "head_sha": "d" * 40,
-                           "path": dry.FINALIZER_PATH, "head_branch": "main", "status": "completed",
-                           "conclusion": "failure", "html_url": "https://example/runs/500"}]
-        self.jobs[500] = []
-        self.assertIn("no trustworthy source-attempt marker", self.refusal())
-
-    def test_unknown_workflow_status_is_not_treated_as_pending_progress(self) -> None:
-        self.dry_run(status="in_progress", sdk_intel_release=None)
-        self.runs[1]["status"] = "mystery"
-        self.assertIn("unknown status", self.refusal())
-
-    def test_only_the_runs_own_dry_run_counts_beside_a_newer_one(self) -> None:
-        self.dry_run("dry-run/v0.1.10/40-1")
-        self.dry_run("dry-run/v0.1.10/77-1", status="in_progress", sdk_intel_release=None)
-        self.assertIn("77-1 has not finished sdk-intel-release", self.refusal())
-        # Its own, but not green.
-        self.runs, self.finalizers, self.slept = [], [], 0
-        self.dry_run(status="in_progress", gpu_macos_arm64=None)
-        self.dry_run("dry-run/v0.1.10/77-1", status="in_progress", sdk_intel_release=None)
-        self.assertIn("no green dry run in 5 hours", self.refusal())
 
     def test_only_a_dry_run_tag_of_the_same_version_counts(self) -> None:
         self.sign("completed", "skipped")

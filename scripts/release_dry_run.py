@@ -30,7 +30,8 @@ is the one the next release of that version would carry. The release identity
             proof or provenance run, or any SDK finalizer run, is waiting,
             queued or in progress. A scheduled or manual one also stays away
             while a push run of release-tag.yml is unfinished: that run may be
-            waiting for its own dry run, and both need the same Macs. A push whose commit release-tag.yml would
+            waiting for its own dry run, which the later one would replace as
+            the newest. A push whose commit release-tag.yml would
             tag starts one, because require_green holds that tag for it, unless
             a dry run of equivalent source is already green.
 
@@ -54,7 +55,7 @@ import sys
 import tarfile
 import tempfile
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -143,11 +144,6 @@ SOURCE_STEP = "Check out the release matrix controls for source run {} attempt {
 # The step that names the signed tag object its run checked. It outlives the
 # dry run's tag, which clean-dry-run deletes.
 TAG_STEP = re.compile(r"Signed tag object ([0-9a-f]{64}|[0-9a-f]{40})")
-TAG_JOBS = {
-    GPU_PATH: "gpu-macos-arm64",
-    ".github/workflows/provenance.yml": "provenance-verify",
-    FINALIZER_PATH: "finalize-sdk-release",
-}
 # The step of a validation job that names the producer run and attempt whose SDK it checked.
 PRODUCER_STEP = "SDK of producer run {} attempt {}"
 SIGN_JOB = "sign-dry-run-tag"
@@ -163,9 +159,6 @@ POLL_SECONDS = 300
 READ_SECONDS = 120
 # Run states GitHub reports before a run completes; dry-run-gate reads each.
 ACTIVE = ("queued", "in_progress", "waiting", "pending", "requested")
-VALID_STATUSES = (*ACTIVE, "completed")
-VALID_CONCLUSIONS = ("success", "failure", "cancelled", "timed_out", "skipped", "neutral",
-                     "action_required", "stale", "startup_failure", None)
 # Runs of these, on a release tag (or any finalizer run, whose branch is main),
 # mean a real release may be in flight; a dry run then waits for next time.
 RELEASE_PIPELINE = ("Locked macOS GPU proof", "Provenance and forbidden dependencies")
@@ -270,29 +263,21 @@ def busy(runs: object) -> list[str]:
 
 
 def tag_runs(runs: list) -> list[str]:
-    """Unfinished, positively identified push runs of release-tag.yml.
+    """Unfinished push runs of release-tag.yml, from the pages `busy` has checked.
 
-    A same-named workflow from another path is unrelated. A row claiming the
-    release workflow but omitting fields used by this decision is evidence we
-    cannot trust, so it blocks a scheduled/manual rehearsal instead of being
-    silently ignored.
+    The path names the workflow; another one can have the same name. A row
+    without a field that could rule it out counts, and so does a malformed page or row.
     """
     found = []
-    for page in runs:
-        if not isinstance(page, dict):
+    pages = [page.get("workflow_runs") if isinstance(page, dict) else None for page in runs]
+    for row in (row for page in pages for row in (page if isinstance(page, list) else [None])):
+        if not isinstance(row, dict):
+            found.append("a part of the runs listing that cannot be read")
             continue
-        for row in page.get("workflow_runs", []):
-            if not isinstance(row, dict) or row.get("name") != TAG_WORKFLOW:
-                continue
-            if row.get("path") not in (TAG_WORKFLOW_PATH, None):
-                continue
-            if (row.get("path") != TAG_WORKFLOW_PATH
-                    or row.get("event") not in ("push", "workflow_dispatch", "schedule")
-                    or row.get("status") not in VALID_STATUSES):
-                found.append(f"an incomplete {TAG_WORKFLOW} workflow row (run {row.get('id')})")
-                continue
-            if row.get("event") == "push" and row.get("status") != "completed":
-                found.append(f"{TAG_WORKFLOW} (run {row.get('id')})")
+        path = row.get("path")
+        ours = path.split("@")[0] == TAG_WORKFLOW_PATH if isinstance(path, str) else row.get("name") in (TAG_WORKFLOW, None)
+        if ours and row.get("event") in ("push", None) and row.get("status") != "completed":
+            found.append(f"{TAG_WORKFLOW} (run {row.get('id')})")
     return found
 
 
@@ -385,9 +370,9 @@ def gh_rows(path: str, key: str, timeout: float = READ_SECONDS) -> list[dict]:
     return [row for page in json.loads(done.stdout) for row in page[key]]
 
 
-def dry_runs(commits: list[str], version: str, required: dict[str, tuple[str, ...]],
-                   read: Callable[[str, str], list[dict]]) -> list[tuple[str, list[dict]]]:
-    """The dry-run tags of `version` on any of `commits`, newest first, each with its workflow runs."""
+def newest_dry_run(commits: list[str], version: str, required: dict[str, tuple[str, ...]],
+                   read: Callable[[str, str], list[dict]]) -> tuple[str, list[dict]]:
+    """The newest dry-run tag of `version` on any of `commits`, and its workflow runs."""
     found: dict[tuple[int, int], tuple[str, list[dict]]] = {}
     for commit in commits:
         for run in read(f"runs?head_sha={commit}&event=push&per_page=100", "workflow_runs"):
@@ -397,13 +382,7 @@ def dry_runs(commits: list[str], version: str, required: dict[str, tuple[str, ..
                     and run["path"] in required):
                 number, attempt = tag.rsplit("/", 1)[1].split("-")
                 found.setdefault((int(number), int(attempt)), (tag, []))[1].append(run)
-    return [found[number] for number in sorted(found, reverse=True)]
-
-
-def newest_dry_run(commits: list[str], version: str, required: dict[str, tuple[str, ...]],
-                   read: Callable[[str, str], list[dict]]) -> tuple[str, list[dict]]:
-    """The newest of `dry_runs`, or no tag and no runs."""
-    return next(iter(dry_runs(commits, version, required, read)), ("", []))
+    return found[max(found)] if found else ("", [])
 
 
 def attempt_jobs(run: dict, read: Callable[[str, str], list[dict]]) -> list[dict]:
@@ -422,23 +401,18 @@ def tag_objects(rows: list[dict]) -> list[str]:
             if step.get("conclusion") == "success" and (match := TAG_STEP.fullmatch(step["name"]))]
 
 
-def finalizer_runs(gpu: dict, read: Callable[[str, str], list[dict]]) -> Iterator[tuple[dict, list[dict], bool]]:
-    """SDK finalizer candidates after GPU run `gpu`, newest first.
-
-    The boolean says whether the candidate carries the source-attempt marker.
-    A terminal candidate without jobs or that marker is retained as unresolved
-    evidence; silently dropping it would let an older green rehearsal win.
-    """
+def finalizer_run(gpu: dict, read: Callable[[str, str], list[dict]]) -> tuple[dict, list[dict]] | None:
+    """The newest SDK finalizer run that this attempt of GPU run `gpu` started, and its jobs."""
     name = SOURCE_STEP.format(gpu["id"], gpu["run_attempt"])
     rows = read(f"workflows/{Path(FINALIZER_PATH).name}/runs?event=workflow_run"
                 f"&created=%3E%3D{gpu['created_at']}&per_page=100", "workflow_runs")
     for run in sorted(rows, key=lambda row: row["id"], reverse=True):
-        if run["conclusion"] == "skipped":
-            continue
-        jobs = attempt_jobs(run, read)
-        linked = any(step["name"] == name for job in jobs if job["name"] == SOURCE_JOB
-                     for step in job.get("steps") or [])
-        yield run, jobs, linked
+        if run["conclusion"] != "skipped":
+            jobs = attempt_jobs(run, read)
+            if any(step["name"] == name for job in jobs if job["name"] == SOURCE_JOB
+                   for step in job.get("steps") or []):
+                return run, jobs
+    return None
 
 
 def unfinished(run: dict, rows: list[dict], required: tuple[str, ...]) -> tuple[list[str], list[str]]:
@@ -465,26 +439,18 @@ def stale_validations(desktop: dict | None, finalizer: dict, rows: list[dict], r
     built it, which newest_job finds as it does for the finalizer.
     """
     if desktop is None:
-        return ([f"completed SDK validation cannot be bound to a desktop producer: {finalizer['html_url']}"]
-                if rows else [])
+        return []
     import sdk_release_matrix as sdk  # noqa: PLC0415
 
     platforms = {name: platform for platform in sdk.DESKTOP_RELEASE_LEGS
                  if (name := f"{VALIDATE_JOB}{platform})") in required}
-    try:
-        attempts = [[{"jobs": attempt_jobs({**desktop, "run_attempt": number}, read)}]
-                    for number in range(1, desktop["run_attempt"] + 1)]
-    except (KeyError, TypeError, ValueError) as error:
-        return [f"desktop producer evidence is unresolved ({error}): {finalizer['html_url']}"]
+    attempts = [[{"jobs": attempt_jobs({**desktop, "run_attempt": number}, read)}]
+                for number in range(1, desktop["run_attempt"] + 1)]
     found = []
     for row in rows:
         if row["name"] not in platforms:
             continue
-        try:
-            built = sdk.newest_job(attempts, platforms[row["name"]], desktop["id"], desktop["head_sha"])["run_attempt"]
-        except (KeyError, IndexError, TypeError, ValueError) as error:
-            found.append(f"desktop producer evidence is unresolved ({error}): {finalizer['html_url']}")
-            continue
+        built = sdk.newest_job(attempts, platforms[row["name"]], desktop["id"], desktop["head_sha"])["run_attempt"]
         markers = []
         for step in row.get("steps") or []:
             name = step.get("name")
@@ -502,56 +468,27 @@ def stale_validations(desktop: dict | None, finalizer: dict, rows: list[dict], r
     return found
 
 
-def evidence_problems(runs: list[dict], checked: list[tuple[dict, list[dict], bool, bool]]) -> list[str]:
-    """Reject malformed or contradictory workflow evidence before it can look pending."""
-    found = []
-    by_id: dict[object, dict] = {}
-    paths: dict[object, set[object]] = {}
-    for run in runs:
-        run_id = run.get("id")
-        if run_id in by_id:
-            found.append(f"workflow run {run_id} is repeated")
-        else:
-            by_id[run_id] = run
-        path = run.get("path")
-        paths.setdefault(path, set()).add(run_id)
-        if run.get("status") not in VALID_STATUSES:
-            found.append(f"workflow run {run_id} has unknown status {run.get('status')!r}")
-        if run.get("conclusion") not in VALID_CONCLUSIONS:
-            found.append(f"workflow run {run_id} has unknown conclusion {run.get('conclusion')!r}")
-        if run.get("status") == "completed" and run.get("conclusion") is None:
-            found.append(f"workflow run {run_id} is completed without a conclusion")
-        if run.get("status") in ACTIVE and run.get("conclusion") not in (None, "success"):
-            found.append(f"workflow run {run_id} is active with conclusion {run.get('conclusion')!r}")
-    for path, ids in paths.items():
-        if len(ids) > 1:
-            found.append(f"workflow {path} ran more than once ({sorted(ids, key=str)})")
-    for run, jobs, _, _ in checked:
-        for job in jobs:
-            status, conclusion, name = job.get("status"), job.get("conclusion"), job.get("name")
-            if status not in VALID_STATUSES:
-                found.append(f"job {name} has unknown status {status!r}")
-            if conclusion not in VALID_CONCLUSIONS:
-                found.append(f"job {name} has unknown conclusion {conclusion!r}")
-            if status == "completed" and conclusion is None:
-                found.append(f"job {name} is completed without a conclusion")
-            if status in ACTIVE and conclusion not in (None, "success"):
-                found.append(f"job {name} is active with conclusion {conclusion!r}")
+def whole_run(run: dict, path: str, found: tuple[list[str], list[str]]) -> tuple[list[str], list[str]]:
+    """`found` of unfinished(), or the run itself when its required jobs passed but it has not ended with success."""
+    if any(found):
+        return found
+    if run["status"] != "completed":
+        return [f"{path} (run {run['id']})"], []
+    if run["conclusion"] != "success":
+        return [], [f"the {path} run concluded {run['conclusion']}: {run['html_url']}"]
     return found
 
 
 def judge(tag: str, runs: list[dict], required: dict[str, tuple[str, ...]],
           read: Callable[[str, str], list[dict]]) -> tuple[str, str]:
-    """`passed`, `failed`, `unclear` or `pending` for one dry run, and what decided it.
+    """`passed`, `failed` or `pending` for one dry run, and the jobs that decided it.
 
-    `required` is required_jobs of the tagged commit. A required job that failed
-    decides first, then any fact that does not fit; both also while other jobs
-    still run. Only a dry run with neither is pending. An unclear one is never
-    green and is asked for again until the deadline. The desktop producer checks
-    no tag, so it is held to the tag's name and commit, as the finalizer holds it.
+    `required` is required_jobs of the tagged commit. Runs that do not all name
+    one commit and one signed tag object are pending: never green, and still
+    asked for until the deadline. The desktop producer checks no tag, so it is
+    held to the tag's name and commit, as the finalizer holds it.
     """
-    waiting, failed, checked, tag_checked, finalizer, desktop = [], [], [], [], None, None
-    started, open_finalizer = iter(()), False
+    waiting, failed, objects, finalizer = [], [], [], None
     for path, names in required.items():
         if path == FINALIZER_PATH:
             continue  # Judged with the GPU run that starts it.
@@ -560,93 +497,32 @@ def judge(tag: str, runs: list[dict], required: dict[str, tuple[str, ...]],
             waiting.append(path)
             continue
         jobs = attempt_jobs(run, read)
-        found = unfinished(run, jobs, names)
-        checked.append((run, jobs, path in REQUIRED_JOBS, bool(found[0])))
-        if path in TAG_JOBS:
-            tag_checked.append((run, jobs, TAG_JOBS[path]))
-        if path not in REQUIRED_JOBS:
-            desktop = run
-        if not any(found) and run["status"] != "completed":
-            found = [f"{path} (run {run['id']})"], []
-        elif not any(found) and run["conclusion"] != "success":
-            found = [], [f"the {path} run concluded {run['conclusion']}: {run['html_url']}"]
-        elif not any(found) and path == GPU_PATH:
+        if path in REQUIRED_JOBS:
+            objects.append(tag_objects(jobs))
+        found = whole_run(run, path, unfinished(run, jobs, names))
+        if not any(found) and path == GPU_PATH:
             # Its finalizer starts when the whole GPU run succeeds, and only then.
-            started = finalizer_runs(run, read)
-            candidate = next(started, None)
-            if candidate:
-                finalizer_run_row, finalizer_jobs, linked = candidate
-                if not linked:
-                    finalizer = None
-                    found = [], []
-                    waiting.append(f"the SDK finalizer run {finalizer_run_row['id']} has no trustworthy "
-                                   f"source-attempt marker: {finalizer_run_row['html_url']}")
-                    continue
-                finalizer = (finalizer_run_row, finalizer_jobs)
-                # The other jobs of the finalizer need SOURCE_JOB, so they are missing when it fails.
-                found = unfinished(*finalizer, (SOURCE_JOB, *required[FINALIZER_PATH]))
-                if not any(found) and finalizer_run_row["status"] != "completed":
-                    found = [f"{FINALIZER_PATH} (run {finalizer_run_row['id']})"], []
-                elif not any(found) and finalizer_run_row["conclusion"] != "success":
-                    found = [], [f"the {FINALIZER_PATH} run concluded {finalizer_run_row['conclusion']}: "
-                                 f"{finalizer_run_row['html_url']}"]
-                open_finalizer = bool(found[0])
-                tag_checked.append((finalizer_run_row, finalizer_jobs, TAG_JOBS[FINALIZER_PATH]))
-                checked.append((*finalizer, True, open_finalizer))
+            finalizer = finalizer_run(run, read)
+            if finalizer:
+                objects.append(tag_objects(finalizer[1]))
+                found = whole_run(finalizer[0], FINALIZER_PATH, unfinished(*finalizer, required[FINALIZER_PATH]))
             else:
                 found = [f"the SDK finalizer (no run of it names GPU run {run['id']} attempt {run['run_attempt']})"], []
         waiting += found[0]
         failed += found[1]
-    if finalizer and not failed:
-        # A leg that succeeded has an attempt that built its SDK.
-        done = [row for row in finalizer[1] if row["status"] == "completed"]
-        failed += stale_validations(desktop, finalizer[0], done, required[FINALIZER_PATH], read)
+    if finalizer and not waiting and not failed:
+        # Every leg succeeded, so each has an attempt that built its SDK.
+        import sdk_release_matrix as sdk  # noqa: PLC0415
+        desktop = max((row for row in runs if row["path"] == sdk.DESKTOP_WORKFLOW
+                       and sdk.DESKTOP_WORKFLOW in required), key=lambda row: row["id"], default=None)
+        failed += stale_validations(desktop, *finalizer, required[FINALIZER_PATH], read)
     if failed:
         return "failed", f"{tag}: " + "; ".join(failed)
-    problems = evidence_problems(runs, checked)
-    for run, jobs, name in tag_checked:
-        verifier = next((row for row in jobs if row.get("name") == name), None)
-        if verifier and verifier.get("status") == "completed" and verifier.get("conclusion") == "success":
-            markers = tag_objects([verifier])
-            if len(markers) != 1:
-                problems.append(f"{name} completed without exactly one signed tag object marker")
-    problems += misfits(runs, checked, bool(waiting))
-    # A green newest finalizer replaces an older one, but one that still runs hides how the older one ended.
-    if open_finalizer and (older := next(started, None)):
-        problems.append(f"its finalizer was started again after {older[0]['html_url']}")
-    unfinished_jobs = [f"{tag} has not finished " + ", ".join(waiting)] if waiting else []
-    if problems:
-        return "unclear", "; ".join([f"{tag}: {problems[0]}", *problems[1:], *unfinished_jobs])
     if waiting:
-        return "pending", unfinished_jobs[0]
+        return "pending", f"{tag} has not finished " + ", ".join(waiting)
+    if len({run["head_sha"] for run in runs}) != 1 or len(objects[0]) != 1 or any(row != objects[0] for row in objects):
+        return "pending", f"{tag}: its runs do not each name the same commit and signed tag object ({objects})"
     return "passed", tag
-
-
-def misfits(runs: list[dict], checked: list[tuple[dict, list[dict], bool, bool]], waiting: bool) -> list[str]:
-    """What does not fit in a dry run without a failed required job.
-
-    `checked` holds each judged run, its jobs, whether it names the signed tag
-    object, and whether one of its required jobs is still to finish.
-    """
-    found = []
-    objects = [(tag_objects(jobs), still_open) for _, jobs, names_tag, still_open in checked if names_tag]
-    # The step that names the object is in a required job, so only a run with one still open may name none yet.
-    if (len({run["head_sha"] for run in runs}) != 1 or len({name for row, _ in objects for name in row}) > 1
-            or any(len(row) != 1 and (row or not still_open) for row, still_open in objects)):
-        found.append(f"its runs do not each name the same commit and signed tag object ({[row for row, _ in objects]})")
-    if not waiting:
-        return found
-    # Nothing that has ended may speak against a dry run that is still running.
-    if len({run["id"] for run in runs}) != len({run["path"] for run in runs}):
-        found.append("a workflow ran twice for it")
-    for run, jobs, _, _ in checked:
-        if run["run_attempt"] != 1:
-            found.append(f"a run that did not pass was started again: {run['html_url']}")
-        if run["status"] == "completed" and run["conclusion"] != "success":
-            found.append(f"a run concluded {run['conclusion']}: {run['html_url']}")
-        found += [f"{row['name']} concluded {row['conclusion']}: {run['html_url']}" for row in jobs
-                  if row["status"] == "completed" and row["conclusion"] not in ("success", "skipped")]
-    return found
 
 
 def finalizer_selection(root: Path, commit: str, timeout: float) -> dict[str, str]:
@@ -721,9 +597,7 @@ def require_green(root: Path, commit: str, version: str, run_id: int, attempt: i
                   sleep: Callable[[float], None] = time.sleep) -> str:
     """The green dry run that lets `version` be tagged on `commit`; raises DryRunError without one.
 
-    The newest dry run of equivalent source decides. While it is still running, a
-    green one that this run `run_id` itself started also counts, unless a dry run
-    between the two, or a job of a newer one, has failed. Until one is green, this
+    The newest dry run of equivalent source decides. Until one is green, this
     waits for the one that attempt `attempt` of run `run_id` starts beside this job
     (dry-run-gate, SIGN_JOB), so that run then signs the commit it rehearsed
     and no later reconcile is needed. An answer that cannot be read is asked
@@ -750,29 +624,15 @@ def require_green(root: Path, commit: str, version: str, run_id: int, attempt: i
     own = {"id": run_id, "run_attempt": attempt, "head_sha": commit}
     while True:
         try:
-            found = dry_runs(commits, version, required[commit], rows)
-            tag, runs = found[0] if found else ("", [])
+            tag, runs = newest_dry_run(commits, version, required[commit], rows)
             state, reason = (judge(tag, runs, required[runs[0]["head_sha"]], rows) if runs
                              else ("missing", "no dry run of equivalent source exists"))
-            if state == "pending":
-                own_pass = None
-                blocker = None
-                for older, own_runs in found[1:]:
-                    before, why = judge(older, own_runs, required[own_runs[0]["head_sha"]], rows)
-                    if before == "passed" and older.rsplit("/", 1)[1].split("-")[0] == str(run_id):
-                        own_pass = older
-                    elif before in ("failed", "unclear") and blocker is None:
-                        blocker = (before, why)
-                if blocker:
-                    state, reason = blocker
-                elif own_pass:
-                    state, tag = "passed", own_pass
             if state == "passed":
                 remaining()  # the last read can end after the deadline
                 return tag
             sign = next((row for row in attempt_jobs(own, rows) if row["name"] == SIGN_JOB),
                         {"status": "missing"})
-            if sign["status"] == "completed" and sign["conclusion"] != "success" and state not in ("pending", "unclear"):
+            if sign["status"] == "completed" and sign["conclusion"] != "success" and state != "pending":
                 raise DryRunError(f"{reason}; this run started no dry run ({SIGN_JOB}: {sign['conclusion']}): "
                                   f"https://github.com/{rr.REPOSITORY}/actions/runs/{run_id}")
             # A dry run older than this run's own signing job is one this run is replacing.
