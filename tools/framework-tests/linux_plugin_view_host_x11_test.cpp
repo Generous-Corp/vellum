@@ -477,6 +477,31 @@ FRAMEWORK_TEST(x11_desktop_scale_changes_and_host_override) {
     XCloseDisplay(settings);
 }
 
+FRAMEWORK_TEST(x11_scale_hover_delivery_may_destroy_detach_or_move_the_editor) {
+    for (int action = 0; action < 3; ++action) {
+        Display* display = open_input_display();
+        if (!display) return;
+        Editor editor(display);
+        auto* small = editor.add<Probe>({40, 40, 8, 8});
+        editor.host->set_scale_factor(1);
+        editor.move(40, 40);
+        CHECK(small->is_hovered());
+        bool delivered = false;
+        small->on_hover_leave = [&] {
+            if (std::exchange(delivered, true)) return;
+            if (action == 0) editor.host.reset();
+            else if (action == 1) editor.host->detach();
+            else editor.host->attach_to_parent(
+                reinterpret_cast<void*>(static_cast<uintptr_t>(editor.frame)));
+        };
+        editor.host->set_scale_factor(2);
+        CHECK(delivered);
+        if (action == 0) CHECK(editor.host == nullptr);
+        else CHECK(editor.host->is_attached() == (action == 2));
+        small->on_hover_leave = {};
+    }
+}
+
 FRAMEWORK_TEST(x11_native_resize_reports_view_units_at_fractional_scale) {
     Display* display = open_input_display();
     if (!display) return;
