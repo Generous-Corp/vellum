@@ -235,7 +235,8 @@ public:
         XMapWindow(display_, window_);
         if (owns_keyboard_) {
             attached_parent_ = parent_window;
-            XSelectInput(display_, parent_window, FocusChangeMask | StructureNotifyMask);
+            XSelectInput(display_, parent_window,
+                         desktop_scale_.events_for(parent_window, FocusChangeMask | StructureNotifyMask));
         }
         XFlush(display_);
         attached_ = true;
@@ -287,7 +288,8 @@ public:
         dimensions_.set_logical_size(x11_logical_size(width, dimensions_.scale()),
                                      x11_logical_size(height, dimensions_.scale()));
         apply_native_size();
-        if (!try_given_up_gpu_again()) return;
+        const auto here = still_here();
+        if (!try_given_up_gpu_again() || !here()) return;
         resize_surfaces();
         repaint();
     }
@@ -311,12 +313,12 @@ public:
 
     Point window_to_root_point(Point point) const override {
         return WindowHost::design_viewport_window_to_root(
-            point, dimensions_.exact_width(), dimensions_.exact_height(), design_width_, design_height_, design_top_align_);
+            point, dimensions_.width(), dimensions_.height(), design_width_, design_height_, design_top_align_);
     }
 
     bool design_viewport_transform(float& sx, float& sy, float& tx, float& ty) const override {
         return WindowHost::compute_design_viewport_transform(
-            dimensions_.exact_width(), dimensions_.exact_height(), design_width_, design_height_, sx, sy, tx, ty,
+            dimensions_.width(), dimensions_.height(), design_width_, design_height_, sx, sy, tx, ty,
             design_top_align_);
     }
 
@@ -452,7 +454,7 @@ private:
                 if (change.native) {
                     const auto here = still_here();
                     // Detached, it only keeps the size: nobody listens.
-                    if (attached_ && !try_given_up_gpu_again()) return false;
+                    if (attached_ && (!try_given_up_gpu_again() || !here())) return false;
                     resize_surfaces();
                     // A copy, because the callback may destroy the host.
                     const auto resized = resize_callback_;
@@ -795,7 +797,8 @@ private:
 
     // Before the window goes to another parent, or to none.
     void leave_parent() {
-        if (attached_parent_) XSelectInput(display_, attached_parent_, NoEventMask);
+        if (attached_parent_)
+            XSelectInput(display_, attached_parent_, desktop_scale_.events_for(attached_parent_, NoEventMask));
         attached_parent_ = None;
         unmapped_ = false;
         lost_by_hiding_ = false;

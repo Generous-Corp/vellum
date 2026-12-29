@@ -20,6 +20,7 @@
 #include <X11/extensions/XTest.h>
 #include <unistd.h>
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -206,6 +207,65 @@ FRAMEWORK_TEST(x11_pixels_a_design_viewport_is_drawn_at_the_windows_size) {
     CHECK(editor.daw.shows(196, 146, kRed));
     CHECK(editor.daw.shows(96, 125, kEditor));
     CHECK(editor.daw.shows(204, 125, kEditor));
+}
+
+FRAMEWORK_TEST(x11_pixels_scaled_window_surface_and_edges_agree) {
+    Editor editor(shared_display);
+    for (float scale : {1.0f, 1.25f, 1.5f, 2.0f}) {
+        editor.host->set_size(201, 151);
+        editor.host->set_scale_factor(scale);
+        editor.host->pump_x_events();
+        editor.tick();
+        XWindowAttributes attributes{};
+        CHECK(XGetWindowAttributes(shared_display, static_cast<Window>(
+            reinterpret_cast<uintptr_t>(editor.host->native_handle())), &attributes));
+        const int width = std::lround(201 * scale), height = std::lround(151 * scale);
+        CHECK(attributes.width == width && attributes.height == height);
+        CHECK(editor.host->gpu_surface()->width() == static_cast<unsigned>(width));
+        CHECK(editor.host->gpu_surface()->height() == static_cast<unsigned>(height));
+        CHECK(editor.daw.shows(100 * scale, 100 * scale, kRed));
+        CHECK(editor.daw.shows(100 * scale - 1, 100 * scale, kEditor));
+        CHECK(editor.daw.shows(200 * scale - 1, 100 * scale, kRed));
+        CHECK(editor.daw.shows(200 * scale, 100 * scale, kEditor));
+        CHECK(editor.daw.shows(width - 1, height - 1, kEditor));
+        CHECK(editor.daw.shows(width, height - 1, kDaw));
+    }
+    // A native resize can have no integral logical size. Its last pixel still
+    // belongs to both surfaces and is cleared, including at a half-pixel scale.
+    editor.host->set_scale_factor(1.5f);
+    editor.host->pump_x_events();
+    XResizeWindow(shared_display, static_cast<Window>(
+        reinterpret_cast<uintptr_t>(editor.host->native_handle())), 301, 227);
+    XSync(shared_display, False);
+    for (int i = 0; i < 20; ++i) { editor.host->pump_x_events(); usleep(4000); }
+    editor.tick();
+    CHECK(editor.host->gpu_surface()->width() == 301);
+    CHECK(editor.host->gpu_surface()->height() == 227);
+    CHECK(editor.daw.shows(300, 226, kEditor));
+    CHECK(editor.daw.shows(301, 226, kDaw));
+}
+
+struct FineStripes : vellum::view::View {
+    void paint(vellum::canvas::Canvas& canvas) override {
+        for (int i = 0; i < 8; ++i) {
+            canvas.set_fill_color(Color::hex(i % 2 ? 0xFFFFFF : 0x000000));
+            canvas.fill_rect(i * 0.5f, 0, 0.5f, 8);
+        }
+    }
+};
+
+FRAMEWORK_TEST(x11_pixels_scale_two_resolves_half_unit_stripes) {
+    Editor editor(shared_display);
+    auto stripes = std::make_unique<FineStripes>();
+    stripes->set_bounds({20, 20, 4, 8});
+    editor.root.add_child(std::move(stripes));
+    editor.host->set_size(201, 151);
+    editor.host->set_scale_factor(2);
+    editor.host->pump_x_events();
+    editor.tick();
+    // Eight separate columns cannot come from stretching a four-pixel image.
+    for (int i = 0; i < 8; ++i)
+        CHECK(editor.daw.shows(40 + i, 45, i % 2 ? 0xFFFFFF : 0x000000));
 }
 
 using State = PluginViewHost::GpuSurfaceState;

@@ -1294,6 +1294,56 @@ FRAMEWORK_TEST(x11_each_view_shows_its_own_cursor) {
     CHECK(shown_cursor(display).blank());
 }
 
+FRAMEWORK_TEST(x11_scale_changes_update_hover_and_cursor_under_a_still_pointer) {
+    Display* display = open_cursor_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* small = editor.add<Probe>({40, 40, 8, 8});
+    small->set_cursor(vellum::view::View::CursorStyle::text);
+    const auto beam = font_cursor(editor, XC_xterm);
+    const auto arrow = font_cursor(editor, XC_left_ptr);
+    editor.move(40, 40);
+    CHECK(small->is_hovered());
+    CHECK(shown_cursor(display) == beam);
+    editor.host->set_scale_factor(2);
+    editor.settle();
+    CHECK(!small->is_hovered());
+    CHECK(shown_cursor(display) == arrow);
+    for (float scale : {1.25f, 1.5f, 2.0f}) {
+        editor.host->set_scale_factor(scale);
+        editor.move(40 * scale, 40 * scale);
+        CHECK(small->is_hovered());
+        CHECK(shown_cursor(display) == beam);
+        editor.move(40 * scale - 1, 40 * scale);
+        CHECK(!small->is_hovered());
+        CHECK(shown_cursor(display) == arrow);
+    }
+}
+
+FRAMEWORK_TEST(x11_scaled_design_viewport_clicks_use_view_units) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* small = editor.add<Probe>({20, 20, 8, 8});
+    small->set_position(vellum::view::View::Position::absolute);
+    small->set_left(20);
+    small->set_top(20);
+    small->flex().preferred_width = 8;
+    small->flex().preferred_height = 8;
+    editor.host->set_size(200, 150);
+    editor.host->set_design_viewport(100, 75);
+    for (float scale : {1.0f, 1.25f, 1.5f, 2.0f}) {
+        editor.host->set_scale_factor(scale);
+        int clicks = 0;
+        small->on_click = [&] { ++clicks; };
+        editor.click(40 * scale, 40 * scale);
+        CHECK(clicks == 1);
+        editor.click(40 * scale - 1, 40 * scale);
+        CHECK(clicks == 1);
+        small->on_click = {};
+    }
+}
+
 FRAMEWORK_TEST(x11_the_cursor_follows_a_change_under_a_still_pointer) {
     using Style = vellum::view::View::CursorStyle;
     Display* display = open_cursor_display();

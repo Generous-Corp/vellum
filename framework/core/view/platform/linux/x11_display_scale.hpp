@@ -56,6 +56,9 @@ public:
         if (selected_) XSelectInput(display, root_, previous_mask_);
         selected_ = false;
     }
+    long events_for(Window window, long events) const {
+        return selected_ && window == root_ ? events | previous_mask_ | PropertyChangeMask : events;
+    }
     bool changed(const XEvent& event) const {
         return event.type == PropertyNotify && event.xproperty.window == root_ &&
                event.xproperty.atom == property_;

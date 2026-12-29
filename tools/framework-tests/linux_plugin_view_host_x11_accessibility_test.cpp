@@ -264,6 +264,33 @@ FRAMEWORK_TEST(x11_a_screen_reader_reads_and_moves_an_applications_editor) {
     CHECK(leaves_the_bus(name));
 }
 
+FRAMEWORK_TEST(x11_screen_reader_geometry_includes_display_and_design_scale) {
+    Desktop desktop;
+    CHECK(desktop.ready());
+    Editor editor(Keyboard::owned);
+    const std::string name = connect(editor, desktop);
+    CHECK(!name.empty());
+    if (name.empty()) return;
+    const auto views = children(editor, name);
+    CHECK(views.size() == 1);
+    if (views.size() != 1) return;
+    for (float scale : {1.0f, 1.25f, 1.5f, 2.0f}) {
+        editor.host->set_scale_factor(scale);
+        editor.tick();
+        CHECK((on_screen(editor, name, views[0]) == Extents{
+            90 + static_cast<int>(20 * scale), 60 + static_cast<int>(30 * scale),
+            static_cast<int>(200 * scale), static_cast<int>(24 * scale)}));
+    }
+    editor.slider->set_position(View::Position::absolute);
+    editor.slider->set_left(20);
+    editor.slider->set_top(60);
+    editor.slider->flex().preferred_width = 120;
+    editor.slider->flex().preferred_height = 40;
+    editor.host->set_design_viewport(400, 600);
+    editor.tick();
+    CHECK((on_screen(editor, name, views[0]) == Extents{90 + 220, 60 + 60, 120, 40}));
+}
+
 FRAMEWORK_TEST(x11_a_plugin_editor_does_not_wait_for_the_accessibility_bus) {
     Desktop desktop;
     CHECK(desktop.ready());
