@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 import tomllib
 import unittest
 
@@ -31,10 +32,8 @@ class ShipyardTargetSelectionTest(unittest.TestCase):
         self.repo = root / "work"
         self.repo.mkdir()
         self.state = root / "s"
-        self.global_dir = root / "g"
         self.home = root / "home"
         (self.home / "Library/Application Support/shipyard-dev").mkdir(parents=True)
-        self.global_dir.mkdir()
         self.bin_dir = root / "bin"
         self.bin_dir.mkdir()
         self.gh = self.bin_dir / "gh"
@@ -59,8 +58,9 @@ class ShipyardTargetSelectionTest(unittest.TestCase):
         self.git("config", "user.email", "test@example.invalid")
         (self.repo / ".shipyard").mkdir()
         (self.repo / "scripts").mkdir()
+        self.marker = root / "gate-marker"
         (self.repo / "scripts/gate.sh").write_text(
-            "#!/bin/sh\nprintf 'ran\\n' >> gate-marker\n", encoding="utf-8"
+            f"#!/bin/sh\nprintf 'ran\\n' >> '{self.marker}'\n", encoding="utf-8"
         )
         (self.repo / "scripts/gate.sh").chmod(0o755)
         self.write_config(tomllib.loads(CONFIG)["targets"]["mac"]["default"])
@@ -108,31 +108,6 @@ esac
             encoding="utf-8",
         )
 
-    def run_validation(self, *args):
-        return subprocess.run(
-            [
-                SHIPYARD,
-                "--mode", "isolated",
-                "--state-dir", str(self.state),
-                "run", "--foreground", "--allow-root-mismatch",
-                "--allow-unreachable-targets", "--json", *args,
-            ],
-            cwd=self.repo, env=self.env, capture_output=True, text=True, timeout=60,
-        )
-
-    def run_pr(self, *args):
-        return subprocess.run(
-            [
-                SHIPYARD,
-                "--mode", "isolated", "--global-dir", str(self.global_dir),
-                "--state-dir", str(self.state),
-                "ship", "--pr", "1", "--foreground", "--no-arm",
-                "--allow-unreachable-targets", "--allow-fleet-epoch-drift",
-                "--skip-landability", *args,
-            ],
-            cwd=self.repo, env=self.env, capture_output=True, text=True, timeout=60,
-        )
-
     def run_pr_creation(self, *args):
         return subprocess.run(
             [
@@ -145,19 +120,31 @@ esac
             cwd=self.repo, env=self.env, capture_output=True, text=True, timeout=60,
         )
 
+    def stop_daemon(self):
+        """`shipyard pr` hands a selected target to a daemon of this test's own state directory."""
+        subprocess.run(
+            [SHIPYARD, "--mode", "isolated", "--state-dir", str(self.state), "daemon", "stop"],
+            cwd=self.repo, env=self.env, capture_output=True, timeout=60,
+        )
+
     def test_plain_pr_selection_skips_opt_in_target(self):
         """Plain PR creation does not invoke a default=false local target."""
         result = self.run_pr_creation()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("no Shipyard target runs by default", result.stdout)
         self.assertIn("mac: opt-in, not run", result.stdout)
-        self.assertEqual((self.repo / "gate-marker").exists(), False)
+        self.assertNotIn("Queued", result.stdout)
+        self.assertFalse(self.marker.exists())
 
     def test_explicit_mac_selection_invokes_local_gate(self):
-        result = self.run_pr("--target", "mac")
+        self.addCleanup(self.stop_daemon)
+        result = self.run_pr_creation("--target", "mac")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual((self.repo / "gate-marker").read_text(encoding="utf-8"), "ran\n")
-        self.assertIn("local validation passed", result.stdout)
+        self.assertIn("Queued", result.stdout)
+        deadline = time.monotonic() + 120
+        while not self.marker.exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertTrue(self.marker.exists(), "the daemon did not run the local gate")
 
 
 @unittest.skipUnless(SHIPYARD, "Shipyard CLI is required for the size gate tests")
