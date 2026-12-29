@@ -755,10 +755,10 @@ def emit_provider_dsym(install_tree: Path, output_dir: Path, version: str, targe
         first_types = {name: directory for name, (_, directory) in first_members.items()}
         second_types = {name: directory for name, (_, directory) in second_members.items()}
         if first_types != second_types:
+            changed = sorted(name for name in first_types.keys() | second_types.keys()
+                             if first_types.get(name) != second_types.get(name))
             raise ArtifactError(
-                "dsymutil produced non-repeatable provider dSYM: member sets or types differ "
-                f"({sorted(name for name in first_types.keys() | second_types.keys()
-                           if first_types.get(name) != second_types.get(name))})"
+                f"dsymutil produced non-repeatable provider dSYM: member sets or types differ ({changed})"
             )
         for name, (path, directory) in sorted(first_members.items()):
             if not directory and path.read_bytes() != second_members[name][0].read_bytes():
