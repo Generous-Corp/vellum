@@ -474,6 +474,22 @@ class ReleaseNotesTest(unittest.TestCase):
         platforms = ["darwin-arm64", "darwin-x64", "darwin-universal", "linux-x64", "linux-arm64", *desktop]
         return {*release_matrix.asset_rows(Path("/unused"), version, platforms), "release-assets-verification.json"}
 
+    def test_each_release_has_one_layout(self) -> None:
+        # The pages of v0.2.14 and v0.2.15 are published with the new layout, as the next two tests show, and no
+        # later release existed when it came. So a draft with a page in the older layout is not one of ours.
+        for tag, new in (("v0.2.8", False), ("v0.2.13", False), ("v0.2.14", True), ("v0.2.15", True), ("v0.2.16", True), ("v0.3.0", True)):
+            with self.subTest(tag=tag):
+                page = self.render_fixture(tag, self.release_assets(tag[1:]))
+                self.assertEqual("What is in each column:" in page, new)
+                self.assertEqual("Use the same version of all three." in page, not new)
+
+    def test_the_published_page_of_v0_2_13_renders_again_without_a_change(self) -> None:
+        # The older layout. As below, for https://github.com/Generous-Corp/vellum/releases/tag/v0.2.13.
+        published = "755e02c0f5bf44bed5a88d19e4659b748f7bdd3d54098134e38dda87e11e85af"
+        assets = {name for name in self.release_assets("0.2.13") if "linux" not in name} | {"install.sh", "install_core.py"}
+        page = self.render_fixture("v0.2.13", assets)
+        self.assertEqual(hashlib.sha256(page.encode()).hexdigest(), published, page)
+
     def test_the_published_page_of_v0_2_14_renders_again_without_a_change(self) -> None:
         # SHA-256 of the body GitHub's API returns for https://github.com/Generous-Corp/vellum/releases/tag/v0.2.14.
         published = "aebfcb6f7b425c1c4f5de7e76e5bb9308e68c994e6f5be28469e2564ebe5b82c"
@@ -609,6 +625,15 @@ class ReleaseNotesTest(unittest.TestCase):
         for part in ("C interface to the app host", "packaged Node runtime", "design debug runner", "RmlUi package", "design import tools"):
             self.assertNotIn(part, notes)
         self.assertNotIn("The Vellum SDK for Linux also has no design import tools", notes)
+
+    def test_an_sdk_with_only_the_native_rmlui_lacks_its_editor_support(self) -> None:
+        for platform in ("linux-x64", "windows-x64"):
+            name = f"vellum-sdk-0.2.16-{platform}.tar.gz"
+            for extra, missing in (((), "RmlUi package"), (("lib/cmake/VellumRmlUiNativeConfig.cmake",), "RmlUi editor support")):
+                with self.subTest(platform=platform, missing=missing):
+                    notes = self.render_fixture("v0.2.16", {name}, {name: ("bin/vellum", "node/bin/node", *extra)})
+                    self.assertIn(f"The SDK has no app host, JavaScript app runtime, @vellum/ui, {missing} or design import tools.", notes)
+                    self.assertEqual("RmlUi package" in notes, not extra)
 
     def test_the_written_limits_name_the_missing_parts_where_the_archives_replace_them(self) -> None:
         for limits, lines in ((release_notes.LINUX_LIMITS, 2), *((row, 1) for row in release_notes.WINDOWS_LIMITS.values())):
