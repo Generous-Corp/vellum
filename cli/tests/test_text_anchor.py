@@ -58,7 +58,8 @@ class TextAnchorTests(unittest.TestCase):
 
     def test_nested_padded_alignment_stays_in_the_parent_space(self) -> None:
         for align, align_items, wrapper_x in (("center", "center", 27.0547),
-                                             ("end", "flex-end", 49.1094)):
+                                             ("end", "flex-end", 49.1094),
+                                             ("end", "flow-end", 49.1094)):
             for height in (14, 28):
                 with self.subTest(align=align, height=height):
                     label = text("Value", 0, 0, 41.8906, height)

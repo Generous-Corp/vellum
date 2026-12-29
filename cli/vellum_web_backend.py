@@ -1685,7 +1685,8 @@ def lower_dom_snapshot(
 # Gaps that differ by no more than this, in CSS pixels, are equal.
 TOLERANCE = 2.0
 _CENTRE = {"center", "-webkit-center"}
-_END = {"right", "end", "-webkit-right", "flex-end"}
+# Chrome 159 computes `flex-end` as `flow-end`.
+_END = {"right", "end", "-webkit-right", "flex-end", "flow-end"}
 
 
 def _styles(node: dict[str, Any]) -> dict[str, str]:
