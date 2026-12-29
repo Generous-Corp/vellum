@@ -179,7 +179,7 @@ jobs:
             echo "== container $image"
             docker run --rm --shm-size=1g -v "$PWD:$PWD" -w "$PWD" -e T="$test_program" "$image" bash -c '
               export DEBIAN_FRONTEND=noninteractive
-              apt-get update -qq >/dev/null; apt-get install -y -qq mesa-vulkan-drivers libvulkan1 xvfb xauth dbus libfontconfig1 fonts-dejavu-core libx11-6 libx11-xcb1 libxext6 libxcursor1 libxrandr2 libxi6 libxfixes3 libxtst6 libxkbcommon0 libdbus-1-3 libgl1 libegl1 libasound2* libcurl4* >/dev/null 2>&1
+              apt-get update -qq >/dev/null; apt-get install -y -qq mesa-vulkan-drivers libvulkan1 xvfb xauth dbus libfontconfig1 fonts-dejavu-core libx11-6 libx11-xcb1 libxext6 libxcursor1 libxrandr2 libxi6 libxfixes3 libxtst6 libxkbcommon0 libdbus-1-3 libgl1 libegl1 >/tmp/apt 2>&1 || { tail -8 /tmp/apt; exit 9; }
               dpkg -l | grep -E "mesa-vulkan|libllvm" | cut -c1-110
               ldd "$T" | grep "not found"
               for r in 1 2 3; do xvfb-run -a "$T" >/tmp/o 2>&1; echo "exit $?"; grep -E "TIMING.*text|cases" /tmp/o || tail -5 /tmp/o; done'
