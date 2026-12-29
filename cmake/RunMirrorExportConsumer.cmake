@@ -34,7 +34,8 @@ if(NOT _install_result EQUAL 0)
         "${_install_stdout}\n${_install_stderr}")
 endif()
 
-set(_package_dir "${_prefix}/${VELLUM_INSTALL_LIBDIR}/cmake/Vellum")
+# An absolute library directory is used as it is.
+cmake_path(APPEND _prefix "${VELLUM_INSTALL_LIBDIR}" cmake/Vellum OUTPUT_VARIABLE _package_dir)
 if(NOT EXISTS "${_package_dir}/VellumConfig.cmake" OR
    NOT EXISTS "${_prefix}/mirror/lib/cmake/VellumMirror/VellumMirrorTargets.cmake")
     message(FATAL_ERROR "the installed SDK has no Vellum mirror package")
