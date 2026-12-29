@@ -20,8 +20,12 @@ PLATFORM_MINIMUMS = {
     "iOS device": "iOS 16+",
     "iOS simulator": "iOS 16+",
     "Android": "API 26+",
-    "Web/Wasm": "Tested with Chrome on macOS",
+    "Web/Wasm": "WebAssembly-capable browser",
 }
+# For a release that has the browser SDK. The others keep the line they were
+# published with, because a retry renders their page again.
+WEB_SDK_TARGET = "web-wasm32"
+WEB_SDK_MINIMUM = "Tested with Chrome on macOS"
 # From the first release whose x64 SDK is built on Ubuntu 22.04. A retry of an
 # older release must render its published page without a change.
 LINUX_MINIMUM_SINCE = (0, 2, 16)
@@ -41,7 +45,7 @@ PLATFORMS = (
     ("iOS simulator", "arm64", ("ios-simulator-arm64",)),
     ("Android", "arm64-v8a", ("android-arm64-v8a",)),
     ("Android", "x86_64", ("android-x86_64",)),
-    ("Web/Wasm", "wasm32", ("web-wasm32", "wasm32", "wasm32-simd")),
+    ("Web/Wasm", "wasm32", (WEB_SDK_TARGET, "wasm32", "wasm32-simd")),
 )
 ARCHIVE_EXTENSIONS = ("tar.gz", "zip")
 # Releases that ship without a parity record. This file runs on its own in the
@@ -283,6 +287,8 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
                 minimum = f"{MACOS_SDK_MINIMUM}+ for libraries; {MACOS_CLI_MINIMUM}+ for packaged CLI or apps"
             if platform == "Linux" and version >= LINUX_MINIMUM_SINCE:
                 minimum = LINUX_MINIMUMS[architecture]
+            if platform == "Web/Wasm" and f"vellum-sdk-{tag[1:]}-{WEB_SDK_TARGET}.tar.gz" in assets:
+                minimum = WEB_SDK_MINIMUM
             rows.append("| " + " | ".join([platform, architecture, minimum, *cells]) + " |")
 
     platform_suffix = "|".join(target for _, _, targets in PLATFORMS for target in targets)

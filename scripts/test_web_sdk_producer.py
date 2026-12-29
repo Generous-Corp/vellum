@@ -82,6 +82,16 @@ class Notes(unittest.TestCase):
         self.assertIn("| Tested with Chrome on macOS |", row)
         self.assertIn("Contains: web payload.", row)
 
+    def test_a_release_without_the_web_sdk_keeps_the_row_it_was_published_with(self) -> None:
+        for version in ("0.2.14", "0.2.15"):
+            page = (web.ROOT / f"docs/releases/v{version}.md").read_text().splitlines()
+            published = next(line for line in page if line.startswith("| Web/Wasm |")).split("|")[1:4]
+            text = notes.render("o/r", f"v{version}", set(), package_paths={})
+            row = next(line for line in text.splitlines() if line.startswith("| Web/Wasm |"))
+            self.assertEqual(row.split("|")[1:4], published)
+        older = {"vellum-sdk-0.2.5-wasm32.zip"}
+        self.assertIn("| wasm32 | WebAssembly-capable browser |", notes.render("o/r", "v0.2.5", older))
+
 
 class Evidence(unittest.TestCase):
     """The release's own check of what the producer uploads, on a small stand-in for it."""
