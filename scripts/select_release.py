@@ -98,11 +98,7 @@ def select_release(
         raise ReleaseSelectionError("GitHub release has malformed assets")
     if release.get("prerelease") is not False:
         raise ReleaseSelectionError("GitHub release has a malformed prerelease state")
-    # A retry may find a draft made by the immediately previous renderer.  Keep
-    # that compatibility window narrow: a published release must always match
-    # the current exact body and title.
-    if (legacy_metadata is not None and release["draft"] is True
-            and (release.get("name"), release.get("body")) == legacy_metadata):
+    if legacy_metadata is not None and (release.get("name"), release.get("body")) == legacy_metadata:
         expected_name, expected_body = legacy_metadata
     expected_fields = {
         "name": expected_name,

@@ -253,27 +253,18 @@ class DraftLookupTest(unittest.TestCase):
                 self.assertEqual(state["releases"], [existing])
 
     def test_retries_accept_the_exact_legacy_pair_without_rewriting_it(self) -> None:
-        existing = self.draft_row() | {
-            "name": LEGACY_NAME, "body": LEGACY_NOTES,
-            "draft": True, "immutable": False, "published_at": None,
-        }
-        result, state, log = self.run_selection([existing])
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout), existing)
-        self.assertEqual(state["releases"], [existing])
-        self.assertNotIn("release create", log)
-
-    def test_previous_renderer_body_is_only_accepted_for_a_draft(self) -> None:
-        existing = self.draft_row() | {
-            "name": LEGACY_NAME, "body": LEGACY_NOTES,
-            "draft": False, "immutable": True,
-            "published_at": "2026-12-08T02:44:38Z",
-        }
-        result, state, log = self.run_selection([existing])
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("name does not match", result.stderr)
-        self.assertEqual(state["releases"], [existing])
-        self.assertNotIn("release create", log)
+        for draft in (True, False):
+            with self.subTest(draft=draft):
+                existing = self.draft_row() | {
+                    "name": LEGACY_NAME, "body": LEGACY_NOTES,
+                    "draft": draft, "immutable": not draft,
+                    "published_at": None if draft else "2026-12-08T02:44:38Z",
+                }
+                result, state, log = self.run_selection([existing])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout), existing)
+                self.assertEqual(state["releases"], [existing])
+                self.assertNotIn("release create", log)
 
     def test_legacy_metadata_cannot_mix_formats_or_bypass_other_checks(self) -> None:
         legacy = self.draft_row() | {"name": LEGACY_NAME, "body": LEGACY_NOTES}
@@ -281,7 +272,7 @@ class DraftLookupTest(unittest.TestCase):
             ({"name": NAME}, "body does not match"),
             ({"body": NOTES}, "name does not match"),
             ({"body": LEGACY_NOTES.rstrip("\n")}, "name does not match"),
-            ({"draft": False, "published_at": "2026-12-08T02:44:38Z"}, "name does not match"),
+            ({"draft": False, "published_at": "2026-12-08T02:44:38Z"}, "invalid immutable state"),
             ({"immutable": True}, "invalid publication state"),
             ({"prerelease": True}, "malformed prerelease state"),
             ({"assets": [{"name": "not-staged.zip"}]}, "unexpected resumable assets"),
@@ -489,6 +480,12 @@ class ReleaseNotesTest(unittest.TestCase):
         page = self.render_fixture("v0.2.14", self.release_assets("0.2.14"))
         self.assertEqual(hashlib.sha256(page.encode()).hexdigest(), published, page)
 
+    def test_the_published_page_of_v0_2_15_renders_again_without_a_change(self) -> None:
+        # As above, for https://github.com/Generous-Corp/vellum/releases/tag/v0.2.15.
+        published = "13a909c8daca8a199a4d0400fc8e4745e81dc48ec1f5bcb497771bc2c814626b"
+        page = self.render_fixture("v0.2.15", self.release_assets("0.2.15", ("windows-x64", "windows-arm64")))
+        self.assertEqual(hashlib.sha256(page.encode()).hexdigest(), published, page)
+
     def test_the_page_passes_the_text_check(self) -> None:
         import crisp_writing_check
 
@@ -595,7 +592,10 @@ class ReleaseNotesTest(unittest.TestCase):
         row = next(line for line in notes.splitlines() if "Windows | x64" in line)
         self.assertIn(f"({self.DOWNLOAD_BASE.replace('0.2.8', '0.2.15')}/{name})", row)
         self.assertNotIn("The Vellum SDK for Windows contains", notes)
-        self.assertIn("Node", notes)
+        self.assertIn("- **Vellum SDK**: the `vellum` CLI, the GPU renderer, the framework libraries that Pulp uses and Node.", notes)
+        # The limits agree with it: they still name the C interface, but no longer Node.
+        self.assertIn("The SDK also has no C interface to the app host, design debug runner, service discovery library", notes)
+        self.assertNotIn("packaged Node runtime", notes)
 
     def test_limits_follow_full_linux_and_windows_inventories(self) -> None:
         assets = {
@@ -606,8 +606,14 @@ class ReleaseNotesTest(unittest.TestCase):
             name: self.UNIVERSAL_SDK for name in assets
         })
         self.assertNotIn("The SDK has no app host", notes)
-        self.assertNotIn("C interface to the app host, packaged Node runtime, design debug runner", notes)
+        for part in ("C interface to the app host", "packaged Node runtime", "design debug runner", "RmlUi package", "design import tools"):
+            self.assertNotIn(part, notes)
         self.assertNotIn("The Vellum SDK for Linux also has no design import tools", notes)
+
+    def test_the_written_limits_name_the_missing_parts_where_the_archives_replace_them(self) -> None:
+        for limits, lines in ((release_notes.LINUX_LIMITS, 2), *((row, 1) for row in release_notes.WINDOWS_LIMITS.values())):
+            self.assertEqual(sum(line.startswith(release_notes.MISSING_PARTS) for line in limits), lines)
+            self.assertEqual(release_notes.sdk_limits(limits, release_notes.SMALL_SDK), limits)
 
     def test_the_parts_are_read_from_the_archive(self) -> None:
         name = "vellum-sdk-0.2.14-darwin-x64.tar.gz"
@@ -761,15 +767,10 @@ class ReleaseNotesTest(unittest.TestCase):
                 self.assertIn("display scale 1", notes)
                 self.assertIn("libdbus-1.so.3", notes)
                 self.assertIn("contains no color emoji font", notes)
-                if version == "0.2.14":
-                    self.assertIn(
-                        "The SDK also has no C interface to the app host, packaged Node runtime, design debug runner, "
-                        "service discovery library or timeline editor library, and it cannot decode "
-                        "Draco-compressed meshes.", notes)
-                else:
-                    self.assertIn("C interface to the app host, packaged Node runtime, design debug runner, "
-                                  "service discovery library or timeline editor library, and it cannot decode "
-                                  "Draco-compressed meshes.", notes)
+                self.assertIn(
+                    "The SDK also has no C interface to the app host, packaged Node runtime, design debug runner, "
+                    "service discovery library or timeline editor library, and it cannot decode "
+                    "Draco-compressed meshes.", notes)
                 self.assertIn("The Vellum SDK for Linux also has no design import tools", notes)
                 self.assertIn("If it uses RTLD_GLOBAL, one plug-in can end up running the other's copy", notes)
 
@@ -789,7 +790,7 @@ class ReleaseNotesTest(unittest.TestCase):
                     for arch, name in zip(("x64", "arm64"), both):
                         self.assertEqual(notes.count(heading.format(arch)), int(name in shipped))
                     for text in ("takes mouse, wheel and keyboard input and runs animations, but no dropped files", "Build your program with `/MT`",
-                                 "C interface to the app host, packaged Node runtime, design debug runner"):
+                                 "The SDK has no C interface to the app host, packaged Node runtime, design debug runner"):
                         self.assertEqual(notes.count(text), len(shipped), text)
                     self.assertEqual("The GPU and plug-in editor tests did not run on ARM64" in notes, both[1] in shipped)
                     self.assertEqual("Windows Server 2022" in notes, both[0] in shipped)

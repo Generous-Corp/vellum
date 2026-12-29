@@ -108,7 +108,6 @@ LINUX_LIMITS = (
     "The SDK contains no color emoji font. Emoji are drawn with a font installed on the system, Noto Color Emoji first. "
     "Without a font that has them, they are missing. On Ubuntu, install `fonts-noto-color-emoji`.",
 )
-LINUX_INDEPENDENT_LIMITS = (LINUX_LIMITS[0], *LINUX_LIMITS[3:])
 # Limits of one release's Linux SDK. A retry must render v0.2.14's published page
 # without a change, so its page does not name this one.
 LINUX_RELEASE_LIMITS = {
@@ -125,12 +124,10 @@ _WINDOWS_LIMITS = (
     "`WindowHost::set_factory()`, `PopupWindow::open()` always returns null, and `SdlWindowHost` is not in the SDK.",
     "The static libraries use the static release runtime. Build your program with `/MT`; `/MD` and debug builds do not link.",
     "Your program needs the SDK's DLLs, its ICU data file and fonts beside it. `vellum_copy_windows_runtime` copies them.",
+    "The SDK has no C interface to the app host, packaged Node runtime, design debug runner, service discovery library "
+    "or timeline editor library, and it cannot decode Draco-compressed meshes.",
     "Drawing was tested with Microsoft's software graphics adapter, not on graphics hardware. Plug-in editors were not "
     "tested in a DAW.",
-)
-WINDOWS_COMPONENT_LIMIT = (
-    "The SDK has no C interface to the app host, packaged Node runtime, design debug runner, service discovery library "
-    "or timeline editor library, and it cannot decode Draco-compressed meshes."
 )
 # Each Windows SDK states its limits on its own, because the two were tested differently.
 WINDOWS_LIMITS = {
@@ -186,6 +183,8 @@ PARTS = (
 DESIGN_TOOLS = "the native design tools"
 LIBRARY_PARTS = ("authoring", "application host", "C host")
 SMALL_SDK = frozenset(name for name, _ in PARTS[:3])
+# How the limits of an SDK begin that say which of the parts above it does not have.
+MISSING_PARTS = ("The SDK has no app host", "The SDK also has no C interface", "The SDK has no C interface")
 
 
 def package_contents(path: Path) -> frozenset[str]:
@@ -279,6 +278,13 @@ def platform_parts(contents: dict[str, list[tuple[str, str, frozenset[str]]]], f
                       if name == prefix or (architecture is None and name.startswith(prefix + " "))])
 
 
+def sdk_limits(limits: tuple[str, ...], parts: frozenset[str]) -> tuple[str, ...]:
+    """`limits` as written for SMALL_SDK. For other parts, the lines that name missing ones come from the archives."""
+    if parts == SMALL_SDK:
+        return limits
+    return (*(limit for limit in limits if not limit.startswith(MISSING_PARTS)), *component_limits(parts))
+
+
 def component_limits(parts: frozenset[str]) -> list[str]:
     """Describe only components absent from this platform's SDK inventory."""
     first = []
@@ -303,7 +309,7 @@ def component_limits(parts: frozenset[str]) -> list[str]:
         second.append("design debug runner")
     second.extend(("service discovery library", "timeline editor library"))
     text = ", ".join(second[:-1]) + (" or " if len(second) > 1 else "") + second[-1]
-    lines.append("The SDK also has no " + text + ", and it cannot decode Draco-compressed meshes.")
+    lines.append(f"The SDK {'also ' if first else ''}has no " + text + ", and it cannot decode Draco-compressed meshes.")
     return lines
 
 
@@ -451,14 +457,12 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
             "The CLI packages static web output separately for hosting and use in a browser."
         )
 
-    linux_component_limits = (LINUX_LIMITS if tag == "v0.2.14" else
-                              (*LINUX_INDEPENDENT_LIMITS, *component_limits(platform_parts(contents, "Linux"))))
     platform_notes = (
         ("macOS", "Fixed on macOS:", MACOS_CHANGES.get(tag, ())),
         ("macOS", "Known limits on macOS:", MACOS_LIMITS.get(tag, ())),
         # These limits apply from the first published Linux SDK onward.
         ("Linux", "Known limits on Linux:",
-         (*LINUX_RELEASE_LIMITS.get(tag, ()), *linux_component_limits) if contents_required else ()),
+         (*LINUX_RELEASE_LIMITS.get(tag, ()), *sdk_limits(LINUX_LIMITS, platform_parts(contents, "Linux"))) if contents_required else ()),
     )
     for platform, heading, items in platform_notes:
         if platform in sdk_platforms and items:
@@ -467,8 +471,7 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
     if contents_required:
         for architecture, limits in WINDOWS_LIMITS.items():
             if any(f"vellum-sdk-{tag[1:]}-windows-{architecture}.{ext}" in assets for ext in ARCHIVE_EXTENSIONS):
-                windows_limits = ((*limits, WINDOWS_COMPONENT_LIMIT) if tag == "v0.2.14" else
-                                  (*limits, *component_limits(platform_parts(contents, "Windows", architecture))))
+                windows_limits = sdk_limits(limits, platform_parts(contents, "Windows", architecture))
                 sections.append(f"Known limits on Windows {architecture}:\n\n" + "\n".join(f"- {limit}" for limit in windows_limits))
 
     # gpu-runtime/src/windows_std_exceptions.cpp has the details. Remove this once
