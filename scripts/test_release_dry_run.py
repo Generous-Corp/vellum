@@ -1510,7 +1510,8 @@ class Gate(unittest.TestCase):
         self.assertEqual(dry.gate(ROOT, "schedule", "", "a" * 40, self.runs(*idle))[0], True)
 
     def test_no_scheduled_or_manual_dry_run_beside_an_unfinished_push_run(self) -> None:
-        row = {"name": dry.TAG_WORKFLOW, "head_branch": "main", "event": "push", "status": "in_progress", "id": 7}
+        row = {"name": dry.TAG_WORKFLOW, "path": dry.TAG_WORKFLOW_PATH, "head_branch": "main",
+               "event": "push", "status": "in_progress", "id": 7}
         self.assertIn(f"name: {dry.TAG_WORKFLOW}\n", (WORKFLOWS / "release-tag.yml").read_text())
         for event in ("schedule", "workflow_dispatch"):
             for status in dry.ACTIVE:
@@ -1523,6 +1524,15 @@ class Gate(unittest.TestCase):
                 self.assertTrue(dry.gate(ROOT, event, "", "a" * 40, self.runs({**row, **other}))[0])
         # A push run lists itself too; it must still start the dry run its change needs.
         self.assertTrue(self.push({"scripts/release_request.py": "x\n"}, self.runs(row))[0])
+
+    def test_schedule_ignores_same_named_unrelated_workflow_but_blocks_incomplete_release_row(self) -> None:
+        unrelated = {"name": dry.TAG_WORKFLOW, "path": ".github/workflows/other.yml", "event": "push",
+                     "status": "in_progress", "id": 8}
+        self.assertTrue(dry.gate(ROOT, "schedule", "", "a" * 40, self.runs(unrelated))[0])
+        incomplete = {"name": dry.TAG_WORKFLOW, "path": dry.TAG_WORKFLOW_PATH, "status": "in_progress", "id": 9}
+        run, reason = dry.gate(ROOT, "schedule", "", "a" * 40, self.runs(incomplete))
+        self.assertFalse(run)
+        self.assertIn("incomplete", reason)
 
     def test_a_missing_or_zero_before_falls_back_to_the_first_parent(self) -> None:
         import test_release_request as trr  # noqa: PLC0415
@@ -2379,6 +2389,29 @@ class GreenRehearsal(unittest.TestCase):
         self.jobs[500] = [{**self.jobs[500][0], "conclusion": "failure"}]
         self.assertIn("release-platforms concluded failure", self.refusal())
         self.assertEqual(self.slept, 0)
+
+    def test_finalizer_workflow_failure_overrides_successful_required_jobs(self) -> None:
+        self.finalized()
+        self.finalizers[0]["conclusion"] = "failure"
+        self.assertIn("sdk-release.yml run concluded failure", self.refusal())
+
+    def test_signed_tag_marker_is_required_when_its_verifier_finished(self) -> None:
+        self.dry_run(status="in_progress", sdk_intel_release=None)
+        self.name_tag(101, ())
+        self.assertIn("provenance-verify completed without exactly one signed tag object marker", self.refusal())
+
+    def test_unresolved_finalizer_candidate_blocks_older_green_fallback(self) -> None:
+        self.dry_run()
+        self.finalizers = [{"id": 500, "run_attempt": 1, "head_sha": "d" * 40,
+                           "path": dry.FINALIZER_PATH, "head_branch": "main", "status": "completed",
+                           "conclusion": "failure", "html_url": "https://example/runs/500"}]
+        self.jobs[500] = []
+        self.assertIn("no trustworthy source-attempt marker", self.refusal())
+
+    def test_unknown_workflow_status_is_not_treated_as_pending_progress(self) -> None:
+        self.dry_run(status="in_progress", sdk_intel_release=None)
+        self.runs[1]["status"] = "mystery"
+        self.assertIn("unknown status", self.refusal())
 
     def test_only_the_runs_own_dry_run_counts_beside_a_newer_one(self) -> None:
         self.dry_run("dry-run/v0.1.10/40-1")
