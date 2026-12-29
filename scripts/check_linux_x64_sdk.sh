@@ -35,10 +35,9 @@ verification = json.loads(subprocess.run(
     [sys.executable, str(bundle / "verify_sdk_artifact.py"), "--archive", str(archive), "--checksums", str(checksums),
      "--json"], check=True, stdout=subprocess.PIPE, text=True).stdout)
 root = Path("/work/consumer")
-consumer.validate_gpu_mirror_sdk(verification, archive, root, view_audio_archive=view_audio)
-receipt = consumer.read_json(next((root / "extracted/sdk/mirror/share/provenance").glob("*.json")))
+mirror = consumer.validate_gpu_mirror_sdk(verification, archive, root, view_audio_archive=view_audio)["mirror"]
 (root / "origin").write_text(
-    consumer.mirror_build_origin(root / "extracted/sdk/mirror", verification["target"], receipt["pulp_sha"]))
+    consumer.mirror_build_origin(root / "extracted/sdk/mirror", verification["target"], mirror["origin_commit"]))
 PY
   exit
 fi
