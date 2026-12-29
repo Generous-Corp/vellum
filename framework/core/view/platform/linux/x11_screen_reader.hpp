@@ -4,6 +4,7 @@
 #include <vellum/view/view.hpp>
 
 #include <dlfcn.h>
+#include <link.h>
 
 #include <atomic>
 #include <memory>
@@ -53,20 +54,30 @@ private:
     };
 
     // Keeps the library this code is in loaded until the process ends, because
-    // the thread below may still run when the application is done with it. An
-    // application that has this code in its own program needs no pin.
-    static void stay_loaded() {
+    // the thread below may still run when the application is done with it.
+    // Returns false when it could be unloaded all the same. An application that
+    // has this code in its own program needs no pin.
+    static bool stay_loaded() {
         static const char here = 0;
         Dl_info library{};
-        if (!dladdr(&here, &library) || !library.dli_fname) return;
-        if (void* pinned = dlopen(library.dli_fname, RTLD_LAZY | RTLD_NOLOAD | RTLD_NODELETE))
-            dlclose(pinned);  // the pin stays
+        void* map = nullptr;
+        if (!dladdr1(&here, &library, &map, RTLD_DL_LINKMAP) || !map) return false;
+        const char* const name = static_cast<const link_map*>(map)->l_name;
+        if (!*name) return true;  // the program itself
+        void* const pinned = dlopen(name, RTLD_LAZY | RTLD_NOLOAD | RTLD_NODELETE);
+        if (!pinned) return false;
+        dlclose(pinned);  // the pin stays
+        return true;
     }
 
     // Not joined, so that closing the window never waits for the desktop.
     void ask_desktop() {
-        stay_loaded();
         desktop_ = std::make_shared<Desktop>();
+        if (!stay_loaded()) {
+            runtime::log_error("Linux editor: no screen reader support, because its library cannot be kept loaded");
+            desktop_->answered = true;
+            return;
+        }
         try {
             std::thread([desktop = desktop_] {
                 desktop->connection = connect_accessibility(10000);

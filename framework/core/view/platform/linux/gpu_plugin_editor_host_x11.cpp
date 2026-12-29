@@ -200,6 +200,7 @@ public:
     void attach_to_parent(NativeViewHandle parent) override {
         attached_ = false;
         ++attachment_;
+        screen_reader_.close();  // it connects again in the new place
         const Window parent_window = static_cast<Window>(reinterpret_cast<uintptr_t>(parent));
         const IgnoreXErrors ignore(display_);
         leave_parent();

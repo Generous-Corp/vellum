@@ -1413,7 +1413,7 @@ vellum_add_framework_test(widget-bridge-param-model
 # click left out).
 set(_vellum_linux_host_sources linux_atspi_tree_test.cpp linux_sdl_window_x11_test.cpp
     linux_plugin_view_host_x11_test.cpp linux_plugin_view_host_x11_accessibility_test.cpp
-    linux_plugin_view_host_x11_pixels_test.cpp)
+    linux_plugin_view_host_x11_pixels_test.cpp linux_plugin_view_host_x11_unload_test.cpp)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET Vellum::MirrorView_core)
     find_package(X11 REQUIRED COMPONENTS Xfixes Xtst)
     vellum_add_framework_test(linux-atspi-tree
@@ -1450,6 +1450,20 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET Vellum::MirrorView_core)
         LAUNCHER dbus-run-session "--config-file=${_vellum_test_bus}" --)
     target_link_libraries(vellum-framework-linux-plugin-view-host-x11-accessibility-test PRIVATE
         X11::X11)
+    # Loads the editor's library and lets go of it again, so it links none of it.
+    vellum_add_framework_test(linux-plugin-view-host-x11-unload
+        SOURCES linux_plugin_view_host_x11_unload_test.cpp
+        UNITS Vellum::MirrorFoundation
+        LAUNCHER dbus-run-session "--config-file=${_vellum_test_bus}" --
+            "${CMAKE_COMMAND}" -E env "VELLUM_UNLOAD_LIBRARY=$<TARGET_FILE:vellum-skia-dawn-provider>")
+    target_link_libraries(vellum-framework-linux-plugin-view-host-x11-unload-test PRIVATE
+        X11::X11 ${CMAKE_DL_LIBS})
+    # Its classes must have the library's layout.
+    target_compile_definitions(vellum-framework-linux-plugin-view-host-x11-unload-test PRIVATE
+        "$<TARGET_PROPERTY:Vellum::MirrorView_core,INTERFACE_COMPILE_DEFINITIONS>")
+    # The test's own dlopen() refuses the pin, so the library must find it.
+    set_target_properties(vellum-framework-linux-plugin-view-host-x11-unload-test PROPERTIES
+        ENABLE_EXPORTS ON)
     # Reads the editor back from the DAW's window, so it needs a GPU.
     vellum_add_framework_test(linux-plugin-view-host-x11-pixels
         SOURCES linux_plugin_view_host_x11_pixels_test.cpp
@@ -1470,7 +1484,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET Vellum::MirrorView_core)
         PASS_REGULAR_EXPRESSION "bounded client call expired" LABELS "framework;linux-host" TIMEOUT 90)
     foreach(_linux_host_test IN ITEMS linux-atspi-tree linux-sdl-window-x11
             linux-sdl-window-x11-control linux-plugin-view-host-x11
-            linux-plugin-view-host-x11-accessibility)
+            linux-plugin-view-host-x11-accessibility linux-plugin-view-host-x11-unload)
         set_tests_properties(vellum.framework.${_linux_host_test} PROPERTIES
             SKIP_RETURN_CODE 77 LABELS "framework;linux-host" TIMEOUT 90)
     endforeach()
@@ -1478,7 +1492,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET Vellum::MirrorView_core)
     # test at a time.
     foreach(_linux_display_test IN ITEMS linux-sdl-window-x11 linux-sdl-window-x11-control
             linux-plugin-view-host-x11 linux-plugin-view-host-x11-accessibility
-            linux-plugin-view-host-x11-pixels)
+            linux-plugin-view-host-x11-pixels linux-plugin-view-host-x11-unload)
         set_tests_properties(vellum.framework.${_linux_display_test} PROPERTIES
             RESOURCE_LOCK vellum-x11-display)
     endforeach()
