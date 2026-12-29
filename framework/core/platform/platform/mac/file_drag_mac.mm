@@ -65,6 +65,10 @@ void session_ended(id self, SEL, NSDraggingSession*, NSPoint screen_point,
     // done with the session when it reports the end, so the source outlives the
     // report before giving up the +1 it was created with.
     id source = self;
+    if (drag_test_switch("VELLUM_TEST_DRAG_RELEASE_AT_END")) {
+        [source release];
+        return;
+    }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, drag_source_linger),
                    dispatch_get_main_queue(), ^{
                      [source release];
@@ -124,6 +128,11 @@ bool is_drag_event(NSEvent* event) {
 
 } // namespace
 
+bool drag_button_down(void* event_handle) {
+    NSEvent* event = (__bridge NSEvent*)event_handle;
+    return ([NSEvent pressedMouseButtons] & (NSUInteger{1} << event.buttonNumber)) != 0;
+}
+
 bool drag_event_anchors(NativeViewHandle view_handle, void* event_handle) {
     NSView* view = (__bridge NSView*)view_handle;
     NSEvent* event = (__bridge NSEvent*)event_handle;
@@ -182,6 +191,41 @@ FileDragError begin_native_file_drag(MainThreadScope::Handle handle, NativeViewH
                                                      : [NSApp currentEvent];
         if (!drag_event_anchors(view_handle, (__bridge void*)event))
             return FileDragError::not_in_drag_event;
+        // A drag asked for late, after the release, must not start: the system
+        // would hold a drag nobody is holding.
+        if (!drag_button_down((__bridge void*)event))
+            return FileDragError::none;
+
+        // The last drag is still settling: start this one afterwards, if the
+        // same button is still down then.
+        const auto wait = system_drag_wait(std::chrono::steady_clock::now());
+        const std::uint64_t newest = next_held_drag();
+        if (wait.count() > 0) {
+            std::shared_ptr<void> kept_view([view retain], [](void* p) { [(id)p release]; });
+            std::shared_ptr<void> kept_event([event retain], [](void* p) { [(id)p release]; });
+            std::function<void()> later = [handle, newest, kept_view, kept_event, request,
+                                           on_end = std::move(on_end)] {
+                NSView* from = (NSView*)kept_view.get();
+                NSEvent* pressed = (NSEvent*)kept_event.get();
+                if (!is_newest_held_drag(newest) || from.window == nil ||
+                    !drag_button_down(kept_event.get()))
+                    return;
+                NSEvent* latest = [NSApp currentEvent];
+                if (!drag_event_anchors((__bridge NativeViewHandle)from, (__bridge void*)latest) ||
+                    latest.eventNumber != pressed.eventNumber)
+                    latest = pressed;
+                const auto error = begin_native_file_drag(handle, (__bridge NativeViewHandle)from,
+                                                          request, on_end, (__bridge void*)latest);
+                if (error != FileDragError::none && on_end)
+                    on_end(FileDragEnd{}); // not lost silently: it was dropped nowhere
+            };
+            const auto nanos = std::chrono::duration_cast<std::chrono::nanoseconds>(wait).count();
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, nanos + NSEC_PER_MSEC),
+                           dispatch_get_main_queue(), ^{
+                             handle.post(later);
+                           });
+            return FileDragError::none;
+        }
 
         NSImage* custom = nil;
         if (request.image) {
@@ -246,7 +290,8 @@ FileDragError begin_native_file_drag(MainThreadScope::Handle handle, NativeViewH
         state->held = held;
         // No slide back after a refused or cancelled drop: it runs in the system
         // after the drag has been reported over.
-        session.animatesToStartingPositionsOnCancelOrFail = NO;
+        session.animatesToStartingPositionsOnCancelOrFail =
+            drag_test_switch("VELLUM_TEST_DRAG_SLIDE_BACK");
         return FileDragError::none;
     }
 }

@@ -3,6 +3,7 @@
 
 #include <vellum/platform/file_drag.hpp>
 
+#include <cstdlib>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -39,6 +40,7 @@ struct SystemDrag {
     std::chrono::steady_clock::time_point settled; // no drag starts before this
 } g_system_drag;
 std::uint64_t g_last_claim = 0;
+std::uint64_t g_held_drag = 0;
 
 std::mutex g_recorder_mutex;
 SharedRecorder g_recorder;
@@ -47,10 +49,36 @@ SharedRecorder g_recorder;
 
 namespace detail {
 
+bool drag_test_switch(const char* name) noexcept {
+#if defined(VELLUM_DRAG_TEST_SWITCHES)
+    const char* value = std::getenv(name);
+    return value != nullptr && value[0] == '1';
+#else
+    (void)name;
+    return false;
+#endif
+}
+
+std::uint64_t next_held_drag() {
+    return ++g_held_drag;
+}
+
+bool is_newest_held_drag(std::uint64_t held) {
+    return held == g_held_drag;
+}
+
+std::chrono::steady_clock::duration system_drag_wait(std::chrono::steady_clock::time_point now) {
+    if (drag_test_switch("VELLUM_TEST_DRAG_NO_WAIT") || g_system_drag.claim != 0 ||
+        now >= g_system_drag.settled)
+        return {};
+    return g_system_drag.settled - now;
+}
+
 std::uint64_t claim_system_drag(std::chrono::steady_clock::time_point now, std::int64_t press) {
-    if (now < g_system_drag.settled)
+    const bool unguarded = drag_test_switch("VELLUM_TEST_DRAG_NO_WAIT");
+    if (now < g_system_drag.settled && !unguarded)
         return 0;
-    if (g_system_drag.claim != 0) {
+    if (g_system_drag.claim != 0 && !unguarded) {
         const auto still = now - g_system_drag.moved;
         if (still < system_drag_expiry ||
             (press == g_system_drag.press && still < system_drag_press_expiry))

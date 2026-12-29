@@ -147,6 +147,8 @@ FRAMEWORK_TEST(one_system_drag_at_a_time_until_it_ends_or_expires) {
     CHECK(last != 0);
     // A reported end keeps the next one back for the settle time.
     detail::end_system_drag(last, start + 2001s);
+    CHECK(detail::system_drag_wait(start + 2001s + 50ms) == detail::system_drag_settle - 50ms);
+    CHECK(!detail::drag_test_switch("VELLUM_TEST_DRAG_NO_WAIT")); // not a test-switch build
     CHECK(claim_system_drag(start + 2001s + detail::system_drag_settle - 1ms, 6) == 0);
     const auto after = claim_system_drag(start + 2001s + detail::system_drag_settle, 6);
     CHECK(after != 0);

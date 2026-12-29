@@ -177,6 +177,10 @@ static std::unordered_map<void*, vellum::view::DropTarget*> g_drop_targets;
     // AppKit is not done with the session when it reports the end, so the
     // source outlives the report before dropping its self-reference.
     VellumMirrorFileDragSource* source = self;
+    if (vellum::platform::detail::drag_test_switch("VELLUM_TEST_DRAG_RELEASE_AT_END")) {
+        source.keepAlive = nil;
+        return;
+    }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
       source.keepAlive = nil;
     });
@@ -185,15 +189,12 @@ static std::unordered_map<void*, vellum::view::DropTarget*> g_drop_targets;
 
 namespace vellum::view {
 
-bool begin_file_drag(void* native_view, const FileDragRequest& request) {
+static bool begin_file_drag_with(void* native_view, const FileDragRequest& request,
+                                 NSEvent* event) {
     @autoreleasepool {
         NSView* view = (__bridge NSView*)native_view;
         if (!view || request.file_paths.empty()) return false;
 
-        // NSDraggingSession can only be anchored to the mouse event that
-        // initiated it. start_file_drag() is documented as call-from-a-pointer-
-        // handler, so the initiating event is NSApp.currentEvent.
-        NSEvent* event = [NSApp currentEvent];
         if (!event) return false;
         switch (event.type) {
             case NSEventTypeLeftMouseDown:
@@ -205,6 +206,29 @@ bool begin_file_drag(void* native_view, const FileDragRequest& request) {
                 break;
             default:
                 return false;  // no mouse context → can't start a drag
+        }
+
+        // As vellum::platform::begin_file_drag: nothing after the release, and
+        // a request made while the last drag settles starts afterwards.
+        namespace drag = vellum::platform::detail;
+        if (!drag::drag_button_down((__bridge void*)event)) return true;
+        const auto wait = drag::system_drag_wait(std::chrono::steady_clock::now());
+        const auto newest = drag::next_held_drag();
+        if (wait.count() > 0) {
+            const FileDragRequest later = request;
+            const auto nanos = std::chrono::duration_cast<std::chrono::nanoseconds>(wait).count();
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, nanos + NSEC_PER_MSEC),
+                           dispatch_get_main_queue(), ^{
+                             if (!drag::is_newest_held_drag(newest) || view.window == nil ||
+                                 !drag::drag_button_down((__bridge void*)event))
+                                 return;
+                             NSEvent* latest = [NSApp currentEvent];
+                             if (latest.eventNumber != event.eventNumber ||
+                                 latest.window != view.window)
+                                 latest = event;
+                             (void)begin_file_drag_with((__bridge void*)view, later, latest);
+                           });
+            return true;
         }
 
         // Anchor the drag image at the current mouse location in the view.
@@ -251,9 +275,17 @@ bool begin_file_drag(void* native_view, const FileDragRequest& request) {
         source.held = [@[ session, view, view.window ?: (id)NSNull.null ]
             arrayByAddingObjectsFromArray:items];
         // As vellum::platform::begin_file_drag does.
-        session.animatesToStartingPositionsOnCancelOrFail = NO;
+        session.animatesToStartingPositionsOnCancelOrFail =
+            vellum::platform::detail::drag_test_switch("VELLUM_TEST_DRAG_SLIDE_BACK");
         return true;
     }
+}
+
+bool begin_file_drag(void* native_view, const FileDragRequest& request) {
+    // NSDraggingSession can only be anchored to the mouse event that initiated
+    // it. start_file_drag() is documented as call-from-a-pointer-handler, so the
+    // initiating event is NSApp.currentEvent.
+    return begin_file_drag_with(native_view, request, [NSApp currentEvent]);
 }
 
 bool register_drop_target(void* native_view, DropTarget& target) {

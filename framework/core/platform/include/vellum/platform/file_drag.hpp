@@ -101,6 +101,11 @@ struct FileDragEnd {
 /// NSView* on macOS). `triggering_event` is the NSEvent* being handled, or
 /// nullptr for the application's current event. Returns none when the drag
 /// started (or was recorded). Main thread only.
+///
+/// Returns none and does nothing, `on_end` included, when the mouse button is
+/// already up. A request made while the previous drag settles also returns none:
+/// it starts after the settle time if the button is still down, and is dropped
+/// if not.
 FileDragError begin_file_drag(MainThreadScope& scope, NativeViewHandle view,
                               const FileDragRequest& request,
                               std::function<void(FileDragEnd)> on_end,
@@ -135,6 +140,16 @@ inline constexpr std::chrono::milliseconds system_drag_settle{250};
 /// earlier one has not reported its end or is still within the settle time. The system may still be ending a drag
 /// (sliding the image back) when the user starts the next.
 std::uint64_t claim_system_drag(std::chrono::steady_clock::time_point now, std::int64_t press);
+/// How much of the settle time is left, or zero. A request inside it is held
+/// back and started afterwards, not refused.
+std::chrono::steady_clock::duration system_drag_wait(std::chrono::steady_clock::time_point now);
+/// Numbers a held-back request; only the newest one may still start.
+std::uint64_t next_held_drag();
+bool is_newest_held_drag(std::uint64_t held);
+/// Whether a test build turned one of the drag safeguards off by setting the
+/// named environment variable. Always false unless compiled with
+/// VELLUM_DRAG_TEST_SWITCHES, which no release is.
+bool drag_test_switch(const char* name) noexcept;
 /// Drag `claim` moved. Ignored unless it still holds the claim.
 void refresh_system_drag(std::uint64_t claim, std::chrono::steady_clock::time_point now);
 /// The system reported that drag `claim` ended: the next one may start after
@@ -145,6 +160,8 @@ void release_system_drag(std::uint64_t claim);
 /// macOS: whether `event` (an NSEvent*) can anchor a drag from `view`: a
 /// mouse-down or mouse-drag in the view's window.
 bool drag_event_anchors(NativeViewHandle view, void* event);
+/// macOS: whether the mouse button of `event` is still down.
+bool drag_button_down(void* event);
 /// macOS: an NSImage (autoreleased) for `image`, sized in points; nullptr when
 /// the pixel buffer does not match its size.
 void* make_drag_image(const DragImage& image);

@@ -38,6 +38,7 @@ struct Session {
 std::vector<Session> g_sessions;
 bool g_appkit_refuses = false;
 NSEvent* g_event = nil;
+NSUInteger g_buttons = 0; // what +[NSEvent pressedMouseButtons] answers
 
 }  // namespace
 
@@ -66,6 +67,7 @@ NSDraggingSession* record_session(id, SEL, NSArray<NSDraggingItem*>* items, NSEv
     return (NSDraggingSession*)session;
 }
 NSEvent* current_event(id, SEL) { return g_event; }
+NSUInteger pressed_buttons(id, SEL) { return g_buttons; }
 
 std::string temporary_file() {
     char name[] = "/tmp/vellum-file-drag-out-XXXXXX";
@@ -125,6 +127,9 @@ struct Editor {
             method_setImplementation(
                 class_getInstanceMethod(NSApplication.class, @selector(currentEvent)),
                 reinterpret_cast<IMP>(&current_event));
+            method_setImplementation(
+                class_getClassMethod(NSEvent.class, @selector(pressedMouseButtons)),
+                reinterpret_cast<IMP>(&pressed_buttons));
             return true;
         }();
         (void)replaced;
@@ -178,6 +183,7 @@ struct Editor {
                                   eventNumber:type == NSEventTypeLeftMouseDown ? ++press : press
                                    clickCount:1
                                      pressure:1];
+        g_buttons = type == NSEventTypeLeftMouseUp ? 0 : 1;
         if (type == NSEventTypeLeftMouseDown) [view mouseDown:g_event];
         else if (type == NSEventTypeLeftMouseDragged) [view mouseDragged:g_event];
         else [view mouseUp:g_event];
@@ -193,15 +199,21 @@ struct Editor {
     void frame() { [view performSelector:@selector(flushCoalescedPointerInput)]; }
 };
 
+// Lets delayed main-queue work run.
+void run_main_loop(double seconds) { CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, false); }
+
 // What AppKit tells a session's source while it moves, and when it is over.
 void move(id source) {
     [(id<NSDraggingSource>)source draggingSession:(NSDraggingSession* _Nonnull)nil
                                      movedToPoint:NSZeroPoint];
 }
-void end(id source, NSDragOperation operation = NSDragOperationCopy) {
+void end_now(id source, NSDragOperation operation = NSDragOperationCopy) {
     [(id<NSDraggingSource>)source draggingSession:(NSDraggingSession* _Nonnull)nil
                                      endedAtPoint:NSZeroPoint
                                         operation:operation];
+}
+void end(id source, NSDragOperation operation = NSDragOperationCopy) {
+    end_now(source, operation);
     // The next drag waits this long after a reported end.
     std::this_thread::sleep_for(vp::detail::system_drag_settle + 20ms);
 }
@@ -244,6 +256,49 @@ FRAMEWORK_TEST(what_the_system_may_still_message_outlives_the_reported_end) {
         }
         CHECK(source != nil);
         CHECK(session != nil);
+    });
+}
+
+FRAMEWORK_TEST(no_drag_starts_once_the_button_is_up) {
+    both_paths([](Editor& e) {
+        e.first->immediate = false; // motion waits for the frame
+        e.press_and_move(*e.first);
+        g_buttons = 0; // released; the release event is still queued
+        e.frame();
+        CHECK(e.first->started); // nothing for the caller to report
+        CHECK(g_sessions.empty());
+    });
+}
+
+FRAMEWORK_TEST(a_drag_asked_for_while_one_settles_starts_afterwards_if_still_held) {
+    both_paths([](Editor& e) {
+        e.press_and_move(*e.first);
+        CHECK(g_sessions.size() == 1);
+        if (g_sessions.empty()) return;
+        end_now(g_sessions.back().source);
+        e.release(*e.first);
+        e.press_and_move(*e.second);
+        CHECK(e.second->started);
+        CHECK(g_sessions.size() == 1); // not yet
+        run_main_loop(0.5);
+        CHECK(g_sessions.size() == 2);
+        if (g_sessions.size() == 2) {
+            CHECK(g_sessions.back().file.find(e.second->file.substr(5)) != std::string::npos);
+            end(g_sessions.back().source);
+        }
+    });
+}
+
+FRAMEWORK_TEST(a_held_back_drag_is_dropped_if_the_button_comes_up_first) {
+    both_paths([](Editor& e) {
+        e.press_and_move(*e.first);
+        if (g_sessions.empty()) return;
+        end_now(g_sessions.back().source);
+        e.release(*e.first);
+        e.press_and_move(*e.second);
+        e.release(*e.second);
+        run_main_loop(0.5);
+        CHECK(g_sessions.size() == 1);
     });
 }
 
