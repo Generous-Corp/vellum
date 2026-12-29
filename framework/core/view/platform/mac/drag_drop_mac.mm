@@ -147,6 +147,9 @@ static std::unordered_map<void*, vellum::view::DropTarget*> g_drop_targets;
 // with no leak and without having to make every host NSView a dragging source.
 @interface VellumMirrorFileDragSource : NSObject <NSDraggingSource>
 @property (nonatomic, strong) VellumMirrorFileDragSource* keepAlive;
+/// What the system may still message after it reports the end: the session,
+/// the view and window it started from and the dragged items.
+@property (nonatomic, strong) NSArray* held;
 @property (nonatomic) unsigned long long claim;
 @end
 
@@ -245,6 +248,8 @@ bool begin_file_drag(void* native_view, const FileDragRequest& request) {
             source.keepAlive = nil;
             return false;
         }
+        source.held = [@[ session, view, view.window ?: (id)NSNull.null ]
+            arrayByAddingObjectsFromArray:items];
         // As vellum::platform::begin_file_drag does.
         session.animatesToStartingPositionsOnCancelOrFail = NO;
         return true;

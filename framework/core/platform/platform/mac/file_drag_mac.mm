@@ -27,6 +27,10 @@ struct SourceState {
     std::function<void(FileDragEnd)> on_end;
     bool ended = false;
     std::uint64_t claim = 0;
+    // What the system may still message after it reports the end: the
+    // session, the view and window it started from and the dragged items.
+    // Released with the source.
+    id held = nil;
 };
 
 SourceState* state_of(id source) {
@@ -75,6 +79,8 @@ void session_moved(id self, SEL, NSDraggingSession*, NSPoint) {
 }
 
 void source_dealloc(id self, SEL cmd) {
+    if (SourceState* state = state_of(self))
+        [state->held release];
     delete state_of(self);
     mac::set_instance_context((__bridge void*)self, nullptr);
     // Super of the source class itself, not of the object's class, so a
@@ -234,6 +240,10 @@ FileDragError begin_native_file_drag(MainThreadScope::Handle handle, NativeViewH
             [source release];
             return FileDragError::unavailable;
         }
+        NSMutableArray* held =
+            [[NSMutableArray alloc] initWithObjects:session, view, view.window, nil];
+        [held addObjectsFromArray:items];
+        state->held = held;
         // No slide back after a refused or cancelled drop: it runs in the system
         // after the drag has been reported over.
         session.animatesToStartingPositionsOnCancelOrFail = NO;

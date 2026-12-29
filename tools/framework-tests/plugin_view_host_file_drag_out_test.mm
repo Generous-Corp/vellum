@@ -229,6 +229,24 @@ FRAMEWORK_TEST(the_drag_starts_while_the_mouse_drag_event_is_handled) {
     });
 }
 
+FRAMEWORK_TEST(what_the_system_may_still_message_outlives_the_reported_end) {
+    both_paths([](Editor& e) {
+        __weak id source = nil;
+        __weak id session = nil;
+        @autoreleasepool {
+            e.press_and_move(*e.first);
+            if (g_sessions.empty() || g_returned.count == 0) return;
+            source = g_sessions.back().source;
+            session = g_returned.lastObject;
+            end(source);
+            g_sessions.clear();
+            [g_returned removeAllObjects];
+        }
+        CHECK(source != nil);
+        CHECK(session != nil);
+    });
+}
+
 FRAMEWORK_TEST(held_motion_delivered_after_the_release_starts_nothing) {
     both_paths([](Editor& e) {
         e.first->immediate = false;
