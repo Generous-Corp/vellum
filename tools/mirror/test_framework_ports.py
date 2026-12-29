@@ -722,6 +722,36 @@ class PlatformScopeTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(scopes.get(path), expected)
 
+    def test_windows_popup_backend_is_native_and_scoped(self) -> None:
+        rows, errors = fp.load(HERE.parents[1])
+        self.assertEqual(errors, [])
+        path = "framework/core/platform/platform/win/popup_window_win.cpp"
+        entry = next(row for row in rows if row["framework_path"] == path)
+        self.assertEqual(entry["origin"], "native")
+        self.assertEqual(entry["target"], "pulp-platform")
+        scopes, scope_errors = fp.scopes(HERE.parents[1], set())
+        self.assertEqual(scope_errors, [])
+        self.assertEqual(scopes[path], frozenset({"windows-arm64", "windows-x64"}))
+        source = (HERE.parents[1] / path).read_text(encoding="utf-8")
+        for rule in (
+            "WS_EX_NOACTIVATE",
+            "WM_MOUSEACTIVATE",
+            "MA_NOACTIVATE",
+            "VK_ESCAPE",
+            "MonitorFromRect",
+            "GetDpiForWindow",
+            "scope->remove_teardown",
+            "std::weak_ptr<Impl>",
+        ):
+            with self.subTest(rule=rule):
+                self.assertIn(rule, source)
+
+    def test_windows_popup_replaces_the_null_backend(self) -> None:
+        text = (HERE.parents[1] / "tools/mirror/mirror_package.py").read_text(encoding="utf-8")
+        self.assertIn('platform.startswith("windows-")', text)
+        self.assertIn("platform/win/popup_window_win.cpp", text)
+        self.assertIn('src/popup_window_stub.cpp', text)
+
     def test_windows_main_thread_fallback_is_pinned_and_scoped(self) -> None:
         rows, errors = fp.load(HERE.parents[1])
         self.assertEqual(errors, [])
