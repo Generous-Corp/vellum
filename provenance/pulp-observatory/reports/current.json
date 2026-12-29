@@ -15501,6 +15501,18 @@
       "deadline": "2026-12-29T17:00:00Z",
       "direction": "framework-to-Pulp",
       "disposition": "framework-only",
+      "event_id": "vellum-dec882eef8e732b4f3b18950df7c2f4024b6aaa8",
+      "mapped_contracts": [
+        "canvas-kernel"
+      ],
+      "source_commit": "dec882eef8e732b4f3b18950df7c2f4024b6aaa8",
+      "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "rendering",
+      "deadline": "2026-12-29T17:00:00Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "framework-only",
       "event_id": "vellum-f5bdc3f7ae0587d100de2a2787f0a284224f06b6",
       "mapped_contracts": [
         "canvas-kernel"
@@ -16004,14 +16016,26 @@
       ],
       "source_commit": "6c78d3dbca357902518de245942ecbf79ee1b700",
       "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "rendering",
+      "deadline": "2026-12-31T08:44:53Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "pending",
+      "event_id": "vellum-bea2427c522b3ba211db9b0e0fa6647c7462afa6",
+      "mapped_contracts": [
+        "canvas-kernel"
+      ],
+      "source_commit": "bea2427c522b3ba211db9b0e0fa6647c7462afa6",
+      "source_repository": "Generous-Corp/vellum"
     }
   ],
-  "generated_at": "2026-12-28T17:30:13Z",
+  "generated_at": "2026-12-29T08:51:24Z",
   "health": "pass",
-  "maximum_pending_age_days": 1.795,
+  "maximum_pending_age_days": 2.435,
   "observatory_effort_percent": 0.0,
   "overdue": 0,
-  "pending": 7,
+  "pending": 8,
   "release_blockers": [],
   "repeated_generic_fixes": {},
   "schema_version": 2,

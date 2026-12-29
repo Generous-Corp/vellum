@@ -98,6 +98,7 @@ EXPECTED_RUNNERS = {
 HOSTED_LABELS = (
     "ubuntu-latest",
     "ubuntu-24.04",
+    "ubuntu-22.04",
     "windows-latest",
     "windows-2022",
     "windows-11-arm",
@@ -1118,7 +1119,7 @@ INTEL_CONDITIONAL_RUNS_ON = {
 
 
 DESKTOP_RUNS_ON = (
-        "${{ fromJSON(matrix.platform == 'linux-x64' && '[\"ubuntu-24.04\"]' || "
+        "${{ fromJSON(matrix.platform == 'linux-x64' && '[\"ubuntu-22.04\"]' || "
         "matrix.platform == 'linux-arm64' && '[\"ubuntu-24.04-arm\"]' || "
         "matrix.platform == 'windows-x64' && '[\"windows-2022\"]' || '[\"windows-11-arm\"]') }}")
 
@@ -2117,7 +2118,8 @@ class LinuxPinnedImagesTest(unittest.TestCase):
             image = jobs[job]["runs-on"].removesuffix("-arm")
             suffix = "-arm" if platform == "linux-arm64" else ""
             other = image if suffix else image + "-arm"
-            for selector in ("ubuntu-latest" + suffix, "ubuntu-22.04" + suffix, other,
+            another = "ubuntu-24.04" if image == "ubuntu-22.04" else "ubuntu-22.04"
+            for selector in ("ubuntu-latest" + suffix, another + suffix, other,
                              "${{ matrix.runner }}", "${{ fromJSON(vars.VELLUM_LINUX_RUNS_ON_JSON) }}"):
                 with self.subTest(workflow=workflow, job=job, selector=selector):
                     with self.assertRaisesRegex(AssertionError, "wrong hosted runner"):
@@ -2976,7 +2978,7 @@ class RunnerPolicyTests(unittest.TestCase):
             self.assertTrue(runs_on_lines, path.name)
             if path.name == "linux.yml":
                 self.assertEqual(set(runs_on_lines), {
-                    "runs-on: ubuntu-24.04",
+                    "runs-on: ubuntu-22.04",
                     "runs-on: ubuntu-24.04-arm",
                 })
                 continue
@@ -4358,6 +4360,30 @@ class RunnerPolicyTests(unittest.TestCase):
             body = workflow_jobs(text)[job]
             changed = text.replace(body, body.replace("    timeout-minutes: 30\n", "", 1))
             self.assertEqual(self.jobs_without_a_time_limit({"provenance.yml": changed}), {("provenance.yml", job)})
+
+    def test_required_provenance_jobs_retry_the_exact_source_checkout(self) -> None:
+        text = (WORKFLOWS / "provenance.yml").read_text(encoding="utf-8")
+        jobs = workflow_jobs(text)
+        required = ("forbidden-deps", "provenance-verify", "observatory-verify")
+        for job_name in required:
+            body = jobs[job_name]
+            steps = [step for step in re.split(r"(?m)^(?=      - name: )", body)
+                     if "uses: actions/checkout@" in step]
+            source = [step for step in steps if "Check out the exact source tree" in step
+                      or "Check out full preserved history" in step]
+            self.assertEqual(len(source), 2, job_name)
+            first, second = source
+            self.assertIn("id: source-checkout", first)
+            self.assertIn("continue-on-error: true", first)
+            self.assertNotIn("continue-on-error: true", second)
+            self.assertIn("if: steps.source-checkout.outcome == 'failure'", second)
+            for step in source:
+                self.assertIn("fetch-depth: 0", step)
+                self.assertIn("persist-credentials: false", step)
+            self.assertEqual(
+                re.search(r"        with:\n(?P<inputs>(?:          .+\n)+)", first).group("inputs"),
+                re.search(r"        with:\n(?P<inputs>(?:          .+\n)+)", second).group("inputs"),
+            )
 
     def test_every_full_history_checkout_of_provenance_is_limited_and_pulps_is_tried_twice(self) -> None:
         text = (WORKFLOWS / "provenance.yml").read_text(encoding="utf-8")
@@ -7540,6 +7566,23 @@ class WebViewLinuxTests(unittest.TestCase):
         for path in ("framework/core/view/platform/mac/view.mm", "docs/web/browser-wasm-proof.md", "web/hosted.cpp"):
             with self.subTest(path):
                 self.assertFalse(self.covered(path, patterns))
+
+
+class ProviderDsymEvidenceWorkflowTests(unittest.TestCase):
+    def test_failed_sidecar_comparisons_keep_both_zips_and_diagnostic(self) -> None:
+        jobs = workflow_jobs((WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8"))
+        for job in ("gpu-macos-arm64", "sdk-intel-release"):
+            with self.subTest(job=job):
+                body = jobs[job]
+                self.assertIn("compare_sdk_archives.py", body)
+                self.assertIn("provider-dsym-difference.txt", body)
+                self.assertIn("actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a", body)
+                self.assertIn("*-provider.dSYM.zip", body)
+        # SHA256SUMS also covers the sidecar, so comparing it first would end
+        # the step before the comparison that names the difference.
+        intel = jobs["sdk-intel-release"]
+        self.assertLess(intel.index('"$input/$sidecar" "$second/$sidecar"'),
+                        intel.index('cmp "$input/SHA256SUMS" "$second/SHA256SUMS"'))
 
 
 if __name__ == "__main__":

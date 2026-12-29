@@ -27,9 +27,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # A checkout of Pulp's full history takes about a minute, but its fetch has
-# hung for 45 minutes and more, with the merge queue waiting behind it. So each
-# checkout may take 5 minutes, and one of Pulp is tried once more: the first
-# try's failure counts only through the second. The jobs take up to 17 minutes.
+# hung for 45 minutes and more, with the merge queue waiting behind it. A fetch
+# of this repository has hung too. So each checkout may take 5 minutes and is
+# tried once more: the first try's failure counts only through the second.
+# The jobs take up to 17 minutes.
 jobs:
   forbidden-deps:
     name: forbidden-deps
@@ -37,6 +38,16 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Check out the exact source tree
+        id: source-checkout
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out the exact source tree, second try
+        if: steps.source-checkout.outcome == 'failure'
         timeout-minutes: 5
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -261,6 +272,16 @@ jobs:
       VELLUM_GIT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
     steps:
       - name: Check out full preserved history
+        id: source-checkout
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out full preserved history, second try
+        if: steps.source-checkout.outcome == 'failure'
         timeout-minutes: 5
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -1183,6 +1204,16 @@ jobs:
       VELLUM_GIT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
     steps:
       - name: Check out full preserved history
+        id: source-checkout
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out full preserved history, second try
+        if: steps.source-checkout.outcome == 'failure'
         timeout-minutes: 5
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
