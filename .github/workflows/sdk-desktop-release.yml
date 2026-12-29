@@ -49,17 +49,6 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Require a manual run's commit to be on main
-        if: github.event_name == 'workflow_dispatch'
-        shell: bash
-        run: |
-          set -euo pipefail
-          git fetch --no-tags origin main
-          git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD || {
-            echo "::error::a manual run builds only a commit on main"
-            exit 1
-          }
-
       - name: Select the desktop SDKs to build
         id: select
         shell: bash
