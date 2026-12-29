@@ -493,7 +493,8 @@ if(TARGET pulp-view-core AND APPLE)
             "${PROJECT_SOURCE_DIR}/framework/core/view/platform/mac/window_host_mac_metal_view.mm")
     endif()
     target_include_directories(pulp-view-core PRIVATE
-        "${PROJECT_SOURCE_DIR}/framework/core/view/include")
+        "${PROJECT_SOURCE_DIR}/framework/core/view/include"
+        "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
 endif()
 
 if(TARGET pulp-view-core AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -502,8 +503,27 @@ if(TARGET pulp-view-core AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         "${PROJECT_SOURCE_DIR}/framework/core/view/src/plugin_view_host.cpp"
         "${PROJECT_SOURCE_DIR}/framework/core/view/platform/linux/gpu_plugin_editor_host_x11.cpp")
     target_include_directories(pulp-view-core PRIVATE
-        "${PROJECT_SOURCE_DIR}/framework/core/view/include")
+        "${PROJECT_SOURCE_DIR}/framework/core/view/include"
+        "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
     target_link_libraries(pulp-view-core PRIVATE X11::X11)
+endif()
+
+# The com.vellum names an app declares for the platform library.
+if(TARGET pulp-platform AND CMAKE_SYSTEM_NAME STREQUAL "Android")
+    target_sources(pulp-platform PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/platform/platform/android/vellum_java_names.cpp")
+endif()
+
+# Android draws into the app's own surface. It has no editor host, so
+# PluginViewHost::create refuses there.
+if(TARGET pulp-view-core AND CMAKE_SYSTEM_NAME STREQUAL "Android")
+    target_sources(pulp-view-core PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/view/src/plugin_view_host.cpp"
+        "${PROJECT_SOURCE_DIR}/framework/core/view/platform/android/plugin_view_host_android.cpp"
+        "${PROJECT_SOURCE_DIR}/framework/core/view/platform/android/window_host_android.cpp")
+    target_include_directories(pulp-view-core PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/view/include"
+        "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
 endif()
 
 # Windows owns the HWND child editor host. Its Dawn surface is created after
@@ -513,7 +533,8 @@ if(TARGET pulp-view-core AND WIN32)
         "${PROJECT_SOURCE_DIR}/framework/core/view/src/plugin_view_host.cpp"
         "${PROJECT_SOURCE_DIR}/framework/core/view/platform/win/gpu_plugin_editor_host_win.cpp")
     target_include_directories(pulp-view-core PRIVATE
-        "${PROJECT_SOURCE_DIR}/framework/core/view/include")
+        "${PROJECT_SOURCE_DIR}/framework/core/view/include"
+        "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
     target_link_libraries(pulp-view-core PRIVATE comctl32 uiautomationcore oleaut32)
 endif()
 
