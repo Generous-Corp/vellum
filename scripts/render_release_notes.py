@@ -101,9 +101,10 @@ MACOS_LIMITS = {
 }
 MACOS_LIMITS["v0.2.15"] = MACOS_LIMITS["v0.2.14"]
 LINUX_MINIMUM_LIMIT = (
-    "The x64 SDK needs glibc 2.35 and runs with the C++ library of an untouched Ubuntu 22.04. So does a plug-in built with "
-    "GCC 13. To build one on Ubuntu 22.04, install GCC 13 from the `ppa:ubuntu-toolchain-r/test` archive. A program built "
-    "with a newer GCC can need a newer C++ library. The ARM64 SDK is built and checked on Ubuntu 24.04."
+    "The x64 SDK needs glibc 2.35 and runs with the C++ library of an untouched Ubuntu 22.04. A plug-in built with GCC 13 "
+    "against it does too, unless it uses a part of GCC 13's C++ library that 22.04 lacks, such as the time zone database. "
+    "To build one on Ubuntu 22.04, install GCC 13 from the `ppa:ubuntu-toolchain-r/test` archive. Plug-in editors were "
+    "tested on Ubuntu 22.04 and 24.04 in containers with software graphics. The ARM64 SDK is built and checked on Ubuntu 24.04."
 )
 LINUX_LIMITS = (
     "The Linux SDK does not declare a toolchain floor beyond the tested Ubuntu runner. Check the producer's "
