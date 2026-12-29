@@ -37,13 +37,15 @@
 // holds the element, which the page may take out before the window is gone, and
 // what the page had on it. The owner also hears when the browser gives a lost
 // context back: what it had drawn is gone, and an idle window would stay blank.
-EM_JS(bool, vellum_canvas_claim, (const char* selector, vellum::view::WindowHost* owner), {
+// Everything else finds the element by `name`: the page may put another one
+// where the selector finds it.
+EM_JS(bool, vellum_canvas_claim, (const char* selector, const char* name, vellum::view::WindowHost* owner), {
     var canvas = document.querySelector(UTF8ToString(selector));
-    if (!canvas) return true;  // Creating the surface reports it.
-    if (canvas.vellumWindow) return false;
+    if (!canvas || canvas.vellumWindow) return false;
     var stop = new AbortController();
     var claim = { canvas, stop, styles: Module["vellumStyles"](canvas), buffer: new Map() };
-    for (var name of ["width", "height"]) claim.buffer.set(name, canvas.getAttribute(name));
+    for (var size of ["width", "height"]) claim.buffer.set(size, canvas.getAttribute(size));
+    specialHTMLTargets[claim.name = UTF8ToString(name)] = canvas;
     var claims = Module["vellumWindows"] || (Module["vellumWindows"] = new Map());
     claims.set(owner, claim);
     canvas.vellumWindow = owner;
@@ -59,11 +61,12 @@ EM_JS(void, vellum_canvas_release, (vellum::view::WindowHost* owner, bool drawn)
     var claim = claims && claims.get(owner);
     if (!claim) return;
     claims.delete(owner);
+    delete specialHTMLTargets[claim.name];
     claim.stop.abort();
     var canvas = claim.canvas;
     delete canvas.vellumWindow;
     claim.styles.restoreAll();
-    if (drawn) canvas.width = canvas.width;
+    if (drawn) canvas.width = 0;  // Setting the size it has does not empty it.
     for (var [name, had] of claim.buffer) {
         if (canvas.getAttribute(name) === had) continue;
         if (had === null) canvas.removeAttribute(name);
@@ -76,9 +79,7 @@ EM_JS(void, vellum_canvas_release, (vellum::view::WindowHost* owner, bool drawn)
 // that has only its proportions from the buffer keeps those and still follows
 // the page. Changing the buffer empties it.
 EM_JS(void, vellum_canvas_hold_size, (vellum::view::WindowHost* owner), {
-    var claims = Module["vellumWindows"];
-    var claim = claims && claims.get(owner);
-    if (!claim) return;
+    var claim = Module["vellumWindows"].get(owner);
     var canvas = claim.canvas;
     var size = () => { var s = getComputedStyle(canvas); return [s.width, s.height]; };
     var before = size();
@@ -98,14 +99,16 @@ EM_JS(void, vellum_canvas_hold_size, (vellum::view::WindowHost* owner), {
 });
 
 EM_JS(void, vellum_canvas_show, (vellum::view::WindowHost* owner, bool visible), {
-    var claims = Module["vellumWindows"];
-    var claim = claims && claims.get(owner);
-    if (!claim) return;
+    var claim = Module["vellumWindows"].get(owner);
     if (visible) claim.styles.restore("display");
-    else claim.styles.set("display", "none");
+    else claim.styles.set("display", "none", "important");
 });
 
-EM_JS_DEPS(vellum_window, "$UTF8ToString");
+EM_JS(bool, vellum_canvas_lost, (vellum::view::WindowHost* owner), {
+    return Module["vellumWindows"].get(owner).canvas.getContext("webgl2").isContextLost();
+});
+
+EM_JS_DEPS(vellum_window, "$UTF8ToString,$specialHTMLTargets");
 // clang-format on
 
 extern "C" EMSCRIPTEN_KEEPALIVE void vellum_window_restored(vellum::view::WindowHost* host) {
@@ -199,10 +202,13 @@ public:
 
     bool init() {
         install_style_claims();
-        if (!vellum_canvas_claim(selector_.c_str(), this)) {
-            runtime::log_error("WindowHost: the canvas '{}' already has a window", selector_);
+        static int windows = 0;
+        const std::string name = "vellum-window-" + std::to_string(++windows);
+        if (!vellum_canvas_claim(selector_.c_str(), name.c_str(), this)) {
+            runtime::log_error("WindowHost: '{}' finds no canvas, or one that has a window", selector_);
             return false;
         }
+        const std::string selector = std::exchange(selector_, name);
         box_ = measure_canvas(selector_);
         displayed_ = has_box();
         render::SkiaSurface::WebGlConfig config;
@@ -211,8 +217,10 @@ public:
         config.height = static_cast<uint32_t>(std::lround(box_.height));
         config.scale_factor = box_.device_pixel_ratio;
         surface_ = render::SkiaSurface::create_webgl(config);
-        if (!surface_)
+        if (!surface_) {
+            runtime::log_error("WindowHost: no window in the canvas '{}'", selector);
             return false;
+        }
         // Not before: a canvas that cannot take a window keeps what it shows.
         vellum_canvas_hold_size(this);
         root_.set_frame_clock(&clock_);
@@ -230,6 +238,7 @@ public:
     void hide() override {
         visible_ = false;
         vellum_canvas_show(this, false);
+        input_->leave(); // Last: a view that loses the focus may destroy this host.
     }
     bool is_visible() const override { return visible_; }
 
@@ -270,6 +279,8 @@ public:
         if (!*alive)
             return;
         hide();
+        if (!*alive)
+            return;
         // The callback usually destroys this host, and itself with it.
         if (const auto closed = close_callback_)
             closed();
@@ -373,18 +384,23 @@ private:
             repaint();
     }
 
-    /// None while nobody sees the canvas. show() and resized() ask again.
+    /// None while nobody sees the canvas or its context is lost. show(), resized()
+    /// and vellum_window_restored() ask again.
     void request_frame() {
-        if (visible_ && displayed_)
+        if (visible_ && displayed_ && !vellum_canvas_lost(this))
             loop_->request_frame();
     }
 
     void frame() {
+        const auto alive = alive_;
+        // The page may have hidden the canvas in a way that has no event.
+        input_->measure();
+        if (!*alive)
+            return;
         if (!visible_ || !displayed_) {
             pump_.note_frame_skipped();
             return;
         }
-        const auto alive = alive_;
         const bool repaint_owed = settle_stationary_hover_for_frame(root_, needs_repaint_);
         if (!*alive)
             return;
@@ -512,12 +528,12 @@ private:
 
     View& root_;
     const std::uint32_t background_;
-    const std::string selector_;
+    std::string selector_;
     CanvasBox box_;
     float design_width_ = 0;
     float design_height_ = 0;
     bool visible_ = false;   ///< Shown by the program.
-    bool displayed_ = false; ///< Given a box by the page.
+    bool displayed_ = false; ///< Given a box by the page, and visible.
     bool needs_repaint_ = true;
     bool painting_ = false;
     bool closing_ = false;

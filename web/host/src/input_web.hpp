@@ -16,7 +16,7 @@
 namespace vellum::view::web {
 
 /// The canvas as the page lays it out. Width and height are CSS pixels, and
-/// zero when there is no such canvas or it is not displayed. The canvas must
+/// zero when there is no such canvas or it is not visible. The canvas must
 /// have no border or padding: input is placed as if its content filled its box.
 struct CanvasBox {
     float width = 0;
@@ -53,6 +53,10 @@ public:
     /// event. The host also calls it once per frame, because the tree can
     /// change either without one.
     void sync();
+    /// Calls `resized` with the canvas as it is now.
+    void measure();
+    /// Takes the keyboard from the text field.
+    void leave();
 
     struct State;
 
