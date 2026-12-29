@@ -405,6 +405,17 @@ FRAMEWORK_TEST(a_hidden_editor_releases_purgeable_gpu_memory) {
     host.reset();
 }
 
+FRAMEWORK_TEST(a_closed_window_is_released_with_its_host) {
+    [NSApplication sharedApplication];
+    Animator root;
+    auto host = make_hidden_host(root);
+    CHECK(host != nullptr);
+    if (!host) return;
+    __weak NSWindow* window = (__bridge NSWindow*)host->native_window_handle();
+    host.reset();
+    CHECK(window == nil);
+}
+
 // Every submission runs out of GPU memory while `outages_left` lasts, so each of
 // those frames ends in `recreate`, as it does while a lost device is not back.
 WindowHost* outage_host = nullptr;

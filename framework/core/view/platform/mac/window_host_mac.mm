@@ -1660,6 +1660,14 @@ public:
         detach_and_close_window(window_);
         root_.set_window_host(nullptr);
         root_.set_frame_clock(nullptr);
+#if !__has_feature(objc_arc)
+        [delegate_ release];
+        delegate_ = nil;
+        [view_ release];
+        view_ = nil;
+        [window_ release];
+        window_ = nil;
+#endif
     }
 
     void show() override { [window_ makeKeyAndOrderFront:nil]; }
@@ -1975,6 +1983,14 @@ public:
         metal_view_.rootView = nullptr;
         root_.set_window_host(nullptr);
         root_.set_frame_clock(nullptr);
+#if !__has_feature(objc_arc)
+        [delegate_ release];
+        delegate_ = nil;
+        [metal_view_ release];
+        metal_view_ = nil;
+        [window_ release];
+        window_ = nil;
+#endif
     }
 
     // Promote the process to a regular foreground app exactly once. Ordering a
