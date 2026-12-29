@@ -52,6 +52,10 @@ public:
     }
 };
 
+/// Calls of the placement callback left before it takes the page down.
+int calls_to_destroy = 0;
+RootPlacement placement();
+
 struct Page {
     View root;
     TextEditor* fields[2];
@@ -81,7 +85,7 @@ struct Page {
         };
         router = std::make_unique<WebInputRouter>(root, [] {});
         listeners = std::make_unique<WebInputListeners>(
-            "#canvas", root, *router, [] { return RootPlacement{2, 0, 0}; },
+            "#canvas", root, *router, placement,
             [](CanvasBox box) {
                 note("size", box.width, box.height);
                 note("ratio", box.device_pixel_ratio, 0);
@@ -90,6 +94,12 @@ struct Page {
 };
 
 std::unique_ptr<Page> page;
+
+RootPlacement placement() {
+    if (calls_to_destroy && --calls_to_destroy == 0)
+        page.reset();
+    return {2, 0, 0};
+}
 
 const char* hold(std::string text) {
     static std::string held;
@@ -112,6 +122,8 @@ EMSCRIPTEN_KEEPALIVE void input_destroy_on_press() {
     page->knob->on_click = [] { page.reset(); };
 }
 
+EMSCRIPTEN_KEEPALIVE void input_destroy_on_placement(int calls) { calls_to_destroy = calls; }
+
 EMSCRIPTEN_KEEPALIVE int input_running() { return page != nullptr; }
 
 /// What happened since the last call.
@@ -126,9 +138,14 @@ EMSCRIPTEN_KEEPALIVE const char* input_text(int field) {
     return hold(editor.text() + (editor.has_marked_text() ? "*" : ""));
 }
 
-/// Focus given by the program rather than by a press.
+/// Focus given by the program rather than by a press. 2 is the knob.
+EMSCRIPTEN_KEEPALIVE void input_focus_before_frame(int field) {
+    View* const views[] = {page->fields[0], page->fields[1], page->knob};
+    transfer_input_focus(page->root, views[field]);
+}
+
 EMSCRIPTEN_KEEPALIVE void input_focus(int field) {
-    transfer_input_focus(page->root, page->fields[field]);
+    input_focus_before_frame(field);
     page->listeners->sync();
 }
 

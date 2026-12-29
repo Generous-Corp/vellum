@@ -226,6 +226,15 @@ class Selection(unittest.TestCase):
                 desktop = [row for row in self.platforms() if row[0] in PRODUCED]
                 self.assertEqual(desktop, [(name, f"vellum-gpu-{name}-evidence") for name in platforms])
 
+    def test_the_checked_in_table_releases_both_linux_and_both_windows_sdks(self) -> None:
+        table = (ROOT / release.DESKTOP_TABLE_SOURCE).read_text(encoding="utf-8")
+        expected = [(name, f"vellum-gpu-{name}-evidence")
+                    for name in ("linux-x64", "linux-arm64", "windows-x64", "windows-arm64")]
+        self.assertEqual(release.desktop_legs_from_table(table), expected)
+        done = self.select(table=table)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([row for row in self.platforms() if row[0] in PLATFORMS], expected)
+
     def test_a_tagged_table_must_name_every_leg_this_workflow_enables(self) -> None:
         with_all = {name: {**row, "enabled": name == "windows-arm64"} for name, row in release.DESKTOP_RELEASE_LEGS.items()}
         web_off = {name: {**row, "enabled": False} for name, row in release.WEB_RELEASE_LEGS.items()}
@@ -1091,6 +1100,26 @@ class Workflows(unittest.TestCase):
             if re.search(r"(?m)^        run:", step) and "Export the pinned Chrome" not in step:
                 with self.subTest(step=step.splitlines()[0]):
                     self.assertIn("\n        shell: bash\n", step)
+
+    def test_the_validator_unpacks_the_sterile_bundle_below_a_windows_path(self) -> None:
+        script = step_script(FINALIZER, "Rebuild trusted controls and run the complete installed journey")
+        start = script.index('mkdir "$RUNNER_TEMP/trusted-sterile"\n')
+        unpack = script[start:script.index("view_audio=", start)]
+        with tempfile.TemporaryDirectory() as directory:
+            temp, commands = Path(directory) / r"D:\a\_temp", Path(directory) / "bin"
+            temp.mkdir()
+            commands.mkdir()
+            with tarfile.open(temp / "trusted-sterile-acceptance.tar.gz", "w:gz") as bundle:
+                bundle.addfile(tarfile.TarInfo("vellum-sterile-acceptance/validate.py"), io.BytesIO())
+            # GNU tar reads a drive letter as a host name and a backslash as an escape.
+            fake = commands / "tar"
+            fake.write_text("#!/bin/sh\ncase \"$*\" in *:*|*\\\\*) echo \"tar: $*: Cannot open\" >&2; exit 2;; esac\n"
+                            "PATH=${PATH#*:} exec tar \"$@\"\n")
+            fake.chmod(0o755)
+            done = subprocess.run(["bash", "-euo", "pipefail", "-c", unpack], capture_output=True, text=True,
+                                  env={**os.environ, "RUNNER_TEMP": str(temp), "PATH": f"{commands}:{os.environ['PATH']}"})
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertTrue((temp / "trusted-sterile/vellum-sterile-acceptance/validate.py").is_file())
 
     def test_the_finalizer_verifies_every_desktop_renderer_signature(self) -> None:
         script = step_script(FINALIZER, "Require renderer release eligibility at the release source")
