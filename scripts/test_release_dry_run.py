@@ -2068,6 +2068,22 @@ class GreenRehearsal(unittest.TestCase):
         self.finalizers.append({**self.finalizers[0], "id": self.runs[0]["id"]})
         self.assertIn("answer could not be read (ValueError)", self.refusal())
 
+    def test_a_push_run_excluded_by_tag_selection_cannot_match_finalizer(self) -> None:
+        self.dry_run()
+        self.runs.append({**self.finalizers[0], "head_sha": self.commit,
+                          "path": ".github/workflows/other.yml", "head_branch": "other"})
+        required = dry.required_jobs(self.history.root, self.commit)
+        tag, selected, push_listing = dry.newest_dry_run([self.commit], "0.1.10", required, self.read)
+
+        def read(path: str, key: str, timeout: float = 1) -> list[dict]:
+            if path.startswith("runs/500/attempts/"):
+                return [{"run_id": 500, "run_attempt": 1, "head_sha": self.finalizers[0]["head_sha"], **row}
+                        for row in self.jobs[500]]
+            return self.read(path, key, timeout)
+
+        with self.assertRaises(ValueError):
+            dry.judge(self.history.root, tag, selected, required, read, push_listing)
+
     def finalized(self, *args, **conclusions) -> int:
         """A dry run whose GPU and provenance runs are green, with this finalizer run instead of a green one."""
         self.runs, self.finalizers, self.slept = [], [], 0

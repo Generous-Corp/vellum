@@ -394,11 +394,11 @@ def one_row_per_run(rows: list[dict]) -> list[dict]:
 
 
 def newest_dry_run(commits: list[str], version: str, required: dict[str, tuple[str, ...]],
-                   read: Callable[[str, str], list[dict]]) -> tuple[str, list[dict]]:
-    """The newest dry-run tag of `version` on any of `commits`, and its workflow runs."""
+                   read: Callable[[str, str], list[dict]]) -> tuple[str, list[dict], list[dict]]:
+    """The newest dry-run tag of `version`, its selected runs and the complete push listing."""
     found: dict[tuple[int, int], tuple[str, list[dict]]] = {}
     listed = {commit: read(f"runs?head_sha={commit}&event=push&per_page=100", "workflow_runs") for commit in commits}
-    one_row_per_run([run for rows in listed.values() for run in rows])  # before a row is left out below
+    all_runs = one_row_per_run([run for rows in listed.values() for run in rows])
     for commit, rows in listed.items():
         for run in one_row_per_run(rows):
             tag = str(run["head_branch"])
@@ -407,7 +407,8 @@ def newest_dry_run(commits: list[str], version: str, required: dict[str, tuple[s
                     and run["path"] in required):
                 number, attempt = tag.rsplit("/", 1)[1].split("-")
                 found.setdefault((int(number), int(attempt)), (tag, []))[1].append(run)
-    return found[max(found)] if found else ("", [])
+    tag, runs = found[max(found)] if found else ("", [])
+    return tag, runs, all_runs
 
 
 def attempt_jobs(run: dict, read: Callable[[str, str], list[dict]]) -> list[dict]:
@@ -496,7 +497,7 @@ def stale_validations(root: Path, desktop: dict | None, finalizer: dict, rows: l
 
 
 def judge(root: Path, tag: str, runs: list[dict], required: dict[str, tuple[str, ...]],
-          read: Callable[[str, str], list[dict]]) -> tuple[str, str]:
+          read: Callable[[str, str], list[dict]], push_listing: list[dict] | None = None) -> tuple[str, str]:
     """`passed`, `failed` or `pending` for one dry run, and the jobs that decided it.
 
     `required` is required_jobs of the tagged commit. Runs that do not all name
@@ -522,7 +523,7 @@ def judge(root: Path, tag: str, runs: list[dict], required: dict[str, tuple[str,
             found = [], [f"the {path} run concluded {run['conclusion']}: {run['html_url']}"]
         elif not any(found) and path == GPU_PATH:
             # Its finalizer starts when the whole GPU run succeeds, and only then.
-            finalizer = finalizer_run(run, runs, read)
+            finalizer = finalizer_run(run, runs if push_listing is None else push_listing, read)
             if finalizer:
                 objects.append(tag_objects(finalizer[1]))
                 found = unfinished(*finalizer, required[FINALIZER_PATH])
@@ -603,8 +604,8 @@ def already_green(root: Path, commit: str, version: str,
     """The dry run that already lets `version` be tagged on `commit`, or None when there is none or it is unknown."""
     try:
         required = required_jobs(root, commit)
-        tag, runs = newest_dry_run(equivalent_commits(root, commit), version, required, read)
-        if runs and judge(root, tag, runs, required_jobs(root, runs[0]["head_sha"]), read)[0] == "passed":
+        tag, runs, push_listing = newest_dry_run(equivalent_commits(root, commit), version, required, read)
+        if runs and judge(root, tag, runs, required_jobs(root, runs[0]["head_sha"]), read, push_listing)[0] == "passed":
             return tag
     except (DryRunError, OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError) as error:
         print(f"the newest dry run could not be read ({type(error).__name__}), so another starts", file=sys.stderr)
@@ -644,8 +645,8 @@ def require_green(root: Path, commit: str, version: str, run_id: int, attempt: i
     own = {"id": run_id, "run_attempt": attempt, "head_sha": commit}
     while True:
         try:
-            tag, runs = newest_dry_run(commits, version, required[commit], rows)
-            state, reason = (judge(root, tag, runs, required[runs[0]["head_sha"]], rows) if runs
+            tag, runs, push_listing = newest_dry_run(commits, version, required[commit], rows)
+            state, reason = (judge(root, tag, runs, required[runs[0]["head_sha"]], rows, push_listing) if runs
                              else ("missing", "no dry run of equivalent source exists"))
             if state == "passed":
                 remaining()  # the last read can end after the deadline
