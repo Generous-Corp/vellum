@@ -1655,6 +1655,26 @@ FRAMEWORK_TEST(native_click_reaches_the_script_toggle_handler) {
     CHECK(h.js_string("flips.join(',')") == "1,0");
 }
 
+FRAMEWORK_TEST(frame_callbacks_repaint_unmarked_style_changes_once_and_idle_is_quiet) {
+    Harness h;
+    h.store.add_parameter({.id = 7, .name = "Gain", .range = {0.0f, 1.0f, 0.5f}});
+    int repaints = 0;
+    h.bridge.set_repaint_callback([&] { ++repaints; });
+    h.bridge.load_script(
+        "createLabel('label', 0, 0, 100, 20);"
+        "onParamChanged('Gain', function() { setOpacity('label', 0.25); });"
+        "setTimeout(function() { setOpacity('label', 0.5); }, 0);");
+    repaints = 0;
+
+    h.store.set_value(7, 0.75f);
+    h.bridge.service_frame_callbacks();
+    CHECK(repaints == 1);
+
+    const auto after_change = repaints;
+    h.bridge.service_frame_callbacks();
+    CHECK(repaints == after_change);
+}
+
 FRAMEWORK_TEST(click_outside_the_toggle_does_not_reach_the_handler) {
     Harness h;
     h.bridge.load_script("globalThis.flips = [];"

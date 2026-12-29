@@ -1420,6 +1420,8 @@ void WidgetBridge::poll_async_results() {
 
 void WidgetBridge::service_frame_callbacks() {
     PULP_TRACE_SCOPE_NAMED("js", "frame_callback_pump");
+    const auto callback_ledger = damage_ledger();
+    const auto repaint_generation_before = repaint_request_generation_;
     frame_pump_live_ = true;
     if (pending_runtime_settle_rounds_ > 0)
         --pending_runtime_settle_rounds_;
@@ -1459,6 +1461,8 @@ void WidgetBridge::service_frame_callbacks() {
     }
     if (pending_runtime_settle_rounds_ > 0)
         request_repaint();
+    if (repaint_request_generation_ == repaint_generation_before)
+        request_repaint_after(callback_ledger);
 }
 
 // Shell exec/execAsync is a development-only affordance: PULP_BRIDGE_EXEC_ENABLED
