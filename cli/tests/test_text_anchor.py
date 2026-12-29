@@ -115,6 +115,23 @@ class TextAnchorTests(unittest.TestCase):
         found, _ = anchor(label)
         self.assertEqual((found["align"], found["x"], found["width"]), ("center", 12, 16))
 
+    def test_exact_fit_transforms_are_unclear(self) -> None:
+        for align in ("center", "right"):
+            for where in ("text", "box", "outer"):
+                label = text("Value", 0, 0, 40, **({"transform": "scale(2)"} if where == "text" else {}))
+                box = view(30, 0, 40, 14, label, text_align=align,
+                           **({"transform": "scale(2)"} if where == "box" else {}))
+                found, unclear = anchor(box, **({"transform": "scale(2)"} if where == "outer" else {}))
+                self.assertIsNone(found, (align, where))
+                self.assertEqual(unclear, [("Value", "inside a CSS transform")])
+
+    def test_exact_fit_on_shared_line_is_unclear(self) -> None:
+        for align in ("center", "right"):
+            label = view(30, 0, 40, 14, text("Value", 0, 0, 40), text_align=align)
+            found, unclear = anchor(view(0, 0, 20, 14), label, display="flex")
+            self.assertIsNone(found, align)
+            self.assertEqual(unclear, [("Value", "it shares its line with other content")])
+
     def test_transformed_and_shared_line_labels_are_unclear(self) -> None:
         transformed = text("Value", 30, 0, 36, **{"text-align": "center", "transform": "scale(2)"})
         self.assertIsNone(anchor(transformed)[0])

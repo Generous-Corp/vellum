@@ -1743,7 +1743,8 @@ def _classify(text: dict[str, Any], ancestors: list[dict[str, Any]]) -> tuple[st
     offset = box["x"]  # type: ignore[index]
     child = text
     container = None
-    for node in reversed(ancestors):
+    for node_index in range(len(ancestors) - 1, -1, -1):
+        node = ancestors[node_index]
         if _box(node) is None:
             break
         inset, content = _content(node)
@@ -1754,6 +1755,25 @@ def _classify(text: dict[str, Any], ancestors: list[dict[str, Any]]) -> tuple[st
             node_styles = _styles(node)
             node_align = node_styles.get("text-align", "start")
             if alone and node_align in _CENTRE | _END:
+                if any(key in _styles(part) for part in [*ancestors, text]
+                       for key in ("transform", "rotate", "scale", "zoom")):
+                    return "inside a CSS transform"
+                # Check the enclosing line before accepting a shrink-wrapped box.
+                # Coordinates are relative to each parent, so compare siblings
+                # with the immediate child at each level.
+                outer_child = node
+                for outer in reversed(ancestors[:node_index]):
+                    outer_box = _box(outer)
+                    mine = _box(outer_child)
+                    if outer_box is None or mine is None:
+                        break
+                    if any(_box(other)["y"] < mine["y"] + mine["height"] and
+                           mine["y"] < _box(other)["y"] + _box(other)["height"]
+                           for other in _rendered(outer) if other is not outer_child):
+                        return "it shares its line with other content"
+                    if outer_box["width"] > mine["width"] + 0.75:
+                        break
+                    outer_child = outer
                 return ("center" if node_align in _CENTRE else "end",
                         _box(node)["x"], content)  # type: ignore[index]
             offset += _box(node)["x"]  # type: ignore[index]
