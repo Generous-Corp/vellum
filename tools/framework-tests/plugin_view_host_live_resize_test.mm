@@ -268,6 +268,26 @@ FRAMEWORK_TEST(a_host_view_resize_updates_size_and_calls_the_callback) {
     CHECK(reported.width == 211 && reported.height == 133);
 }
 
+FRAMEWORK_TEST(a_mac_plugin_host_runs_its_idle_callback) {
+    Counter root;
+    auto host = make_cpu_host(root);
+    CHECK(host != nullptr);
+    if (!host) return;
+    int calls = 0;
+    host->set_idle_callback([&] { ++calls; });
+    NSWindow* window = hidden_window(160, 100);
+    host->attach_to_parent((__bridge void*)window.contentView);
+    host->repaint();
+    NSDate* deadline = [NSDate dateWithTimeIntervalSinceNow:1.0];
+    while (calls == 0 && deadline.timeIntervalSinceNow > 0)
+        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                                 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    CHECK(calls > 0);
+    host->detach();
+    host.reset();
+    [window close];
+}
+
 bool reject_recording(bool) { return false; }
 
 // Graphite rejects every recording while one of these is alive, so a frame

@@ -659,6 +659,8 @@ public:
     }
     ~MacPluginViewHost() override {
         alive_->store(false, std::memory_order_release);
+        has_idle_callback_.store(false, std::memory_order_release);
+        idle_callback_ = nullptr;
         // Stopping waits for a callback in flight, so none runs past here.
         // alive_ is already false: nothing is delivered to the editor.
         stop_frame_link();
@@ -796,6 +798,10 @@ public:
         paint();
     }
     Size get_size() const override { return size_; }
+    void set_idle_callback(std::function<void()> callback) override {
+        idle_callback_ = std::move(callback);
+        has_idle_callback_.store(static_cast<bool>(idle_callback_), std::memory_order_release);
+    }
     void handle_external_view_resize() {
         if (view_ == nil) return;
         const auto width = static_cast<uint32_t>(std::max<CGFloat>(0, view_.bounds.size.width));
@@ -1416,7 +1422,7 @@ public:
         const bool dispatch = should_dispatch_host_frame(
             host->frame_pump_, host->needs_repaint_.load(std::memory_order_relaxed),
             host->continuous_frames_.load(std::memory_order_relaxed),
-            /*has_idle_callback=*/false);
+            host->has_idle_callback_.load(std::memory_order_acquire));
         std::atomic<bool>& queued =
             dispatch ? host->frame_tick_queued_ : host->frame_link_stop_queued_;
         bool expected = false;
@@ -1488,6 +1494,10 @@ public:
                    is_current_frame_link(generation) && view.superview != nil;
         };
         try {
+            if (const auto idle = idle_callback_) {
+                idle();
+                if (!tick_still_current()) return;
+            }
             // Drag motion held since the last refresh, before the frame
             // decision: a refresh that paints nothing still delivers input.
             [view flushCoalescedPointerInput];
@@ -1785,6 +1795,8 @@ private:
     mac_frame_timing::MacDisplayLinkDriver frame_link_;
     std::atomic<bool> needs_repaint_{false};
     std::atomic<bool> continuous_frames_{false};
+    std::function<void()> idle_callback_;
+    std::atomic<bool> has_idle_callback_{false};
     std::atomic<bool> frame_tick_queued_{false};
     std::atomic<bool> frame_link_stop_queued_{false};
     // Bumped each time a link starts; see frame_link_callback().
