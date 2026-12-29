@@ -11,13 +11,6 @@ function(vellum_add_web_view_test name)
         COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:vellum-web-${name}-test>)
 endfunction()
 
-# Built with the tests so that it keeps building, but run by hand:
-# raster_benchmark.py compares two builds.
-vellum_add_web_editor(vellum-web-raster-benchmark
-    SOURCES raster_benchmark.cpp EXPORTED_FUNCTIONS raster_frame)
-set_target_properties(vellum-web-raster-benchmark PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/raster")
-
 vellum_add_web_view_test(page-services)
 vellum_add_web_view_test(input-router)
 
@@ -66,6 +59,12 @@ vellum_add_web_editor(vellum-web-window-host-test SOURCES window_host_test.cpp
 target_link_options(vellum-web-window-host-test PRIVATE "-sASSERTIONS=1")
 set_target_properties(vellum-web-window-host-test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/window-host/editor")
+# The same editor served from a second folder, as another one would be.
+foreach(_file IN ITEMS js wasm data)
+    add_custom_command(TARGET vellum-web-window-host-test POST_BUILD COMMAND "${CMAKE_COMMAND}" -E copy
+        "${CMAKE_CURRENT_BINARY_DIR}/window-host/editor/vellum-web-window-host-test.${_file}"
+        "${CMAKE_CURRENT_BINARY_DIR}/window-host/other/vellum-web-window-host-test.${_file}")
+endforeach()
 configure_file(window_host_test.html "${CMAKE_CURRENT_BINARY_DIR}/window-host/index.html" COPYONLY)
 add_test(NAME vellum.web.window-host
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/window_host_test.py"
@@ -73,7 +72,6 @@ add_test(NAME vellum.web.window-host
 set_tests_properties(vellum.web.input-web vellum.web.window-host PROPERTIES SKIP_RETURN_CODE 77)
 
 add_custom_target(vellum-web-view-tests DEPENDS
-    vellum-web-raster-benchmark
     vellum-web-page-services-test
     vellum-web-input-router-test
     vellum-web-view-tree-test

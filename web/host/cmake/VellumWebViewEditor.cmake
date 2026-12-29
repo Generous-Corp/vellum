@@ -36,22 +36,22 @@ function(vellum_add_web_editor name)
         string(REPLACE "@" "@@" _asset_name "${_asset_name}")
         list(APPEND _asset_options "SHELL:--preload-file \"${_packed}@/${_asset_name}\"")
     endforeach()
-    if(_asset_options)
-        # The page's folder is where Emscripten would look for <name>.data. This
-        # runs before the module exports Module, and a --pre-js too late.
-        set(_locate "${CMAKE_CURRENT_BINARY_DIR}/${name}-locate.js")
-        file(CONFIGURE OUTPUT "${_locate}" @ONLY CONTENT [[
+    # The page's folder is where Emscripten would look for <name>.data. It also
+    # turns the options into the module, so each module gets a copy: a page may
+    # use one object for several. This runs before the module exports Module, and
+    # a --pre-js too late.
+    set(_locate "${CMAKE_CURRENT_BINARY_DIR}/${name}-locate.js")
+    file(CONFIGURE OUTPUT "${_locate}" @ONLY CONTENT [[
 {
   const create = Module;
-  Module = (options = {}) => {
-    options.locateFile ??= (file) => new URL(file, import.meta.url).href;
-    return create(options);
-  };
+  Module = (options = {}) => create({
+    ...options,
+    locateFile: options.locateFile ?? ((file) => new URL(file, import.meta.url).href),
+  });
 }
 ]])
-        list(APPEND _asset_options "SHELL:--extern-pre-js \"${_locate}\"")
-        list(APPEND _asset_paths "${_locate}")
-    endif()
+    list(APPEND _asset_options "SHELL:--extern-pre-js \"${_locate}\"")
+    list(APPEND _asset_paths "${_locate}")
 
     add_executable(${name} ${_editor_SOURCES})
     set_target_properties(${name} PROPERTIES SUFFIX ".js")
