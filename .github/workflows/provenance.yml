@@ -892,7 +892,7 @@ jobs:
                 --cursor-root "$cursor_root" \
                 --output "$destination"
             }
-            # Lists the open pull requests again and sets $open_pr_moves to why
+            # Lists every open pull request again and sets $open_pr_moves to why
             # the snapshot no longer holds, or to nothing. A pull request that
             # is new or has another head or base has its paths read again:
             # without an exact route, before and now, it cannot change the

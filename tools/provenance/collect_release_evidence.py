@@ -9,7 +9,7 @@ calls the network, so each collation is reproducible from the recorded pages.
 here (`--check-runs-json`, `--open-pr-snapshot-json`). JSON is written with
 sorted keys and a trailing newline.
 
-Before and after the verifier runs, the open pull requests are listed again and
+Before and after the verifier runs, every open pull request is listed again and
 `open-pr-moves` says whether the snapshot still holds. Only a pull request that
 changes an exact route, in the snapshot or now, can make it stale. One that is
 new or has another head or base has its paths read again for that, and paths
@@ -408,7 +408,7 @@ def moved_open_prs(snapshot: dict[str, Any], cursor: Any) -> list[tuple[str, dic
 def open_pr_moves(
     snapshot: dict[str, Any], cursor: Any, reads: Path, routed: dict[str, set[str]]
 ) -> list[str]:
-    """Why the snapshot no longer stands for the live pull requests; empty when it still does.
+    """Why the snapshot no longer stands for what is open now; empty when it still does.
 
     `reads` holds the path reads of every pull request `moved_open_prs` names."""
     snapshot_paths = {
