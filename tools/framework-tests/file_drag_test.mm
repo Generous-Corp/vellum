@@ -113,6 +113,21 @@ FRAMEWORK_TEST(native_operation_mapping) {
     CHECK(drag_operation_from_native(1 | 16) == DragOperation::move);
 }
 
+FRAMEWORK_TEST(one_system_drag_at_a_time_until_it_ends_or_expires) {
+    using detail::claim_system_drag;
+    using detail::release_system_drag;
+    const auto start = std::chrono::steady_clock::time_point{} + std::chrono::hours(1);
+    release_system_drag();
+    CHECK(claim_system_drag(start));
+    CHECK(!claim_system_drag(start + 100ms)); // still ending
+    release_system_drag();
+    CHECK(claim_system_drag(start + 200ms));
+    // A lost end report must not disable dragging for good.
+    CHECK(!claim_system_drag(start + 200ms + detail::system_drag_expiry - 1ms));
+    CHECK(claim_system_drag(start + 200ms + detail::system_drag_expiry));
+    release_system_drag();
+}
+
 FRAMEWORK_TEST(request_validation_refuses_before_any_drag_starts) {
     RecorderGuard guard;
     MainThreadScope scope;

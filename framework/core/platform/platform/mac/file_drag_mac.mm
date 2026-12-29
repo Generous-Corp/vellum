@@ -44,6 +44,7 @@ void session_ended(id self, SEL, NSDraggingSession*, NSPoint screen_point,
     if (state == nullptr || state->ended)
         return;
     state->ended = true;
+    release_system_drag();
     if (state->on_end) {
         const float top = static_cast<float>(NSMaxY(NSScreen.screens.firstObject.frame));
         auto on_end = std::move(state->on_end);
@@ -199,9 +200,18 @@ FileDragError begin_native_file_drag(MainThreadScope::Handle handle, NativeViewH
                     on_end(end);
             });
         };
+        // A drag started with the button already up drops at once, wherever
+        // the pointer is; one started while another is still ending has two
+        // ends in flight.
+        if (NSEvent.pressedMouseButtons == 0)
+            return FileDragError::not_in_drag_event;
         id source = (__bridge id)make_file_drag_source(request.allowed, std::move(report));
         if (source == nil)
             return FileDragError::unavailable;
+        if (!claim_system_drag(std::chrono::steady_clock::now())) {
+            [source release];
+            return FileDragError::unavailable;
+        }
         [view beginDraggingSessionWithItems:items event:event source:source];
         return FileDragError::none;
     }

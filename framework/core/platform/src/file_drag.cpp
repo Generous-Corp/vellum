@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <utility>
 
 namespace vellum::platform {
@@ -31,10 +32,28 @@ constexpr unsigned kNativeDelete = 32u;
 // set_file_drag_recorder().
 using SharedRecorder = std::shared_ptr<const FileDragRecorder>;
 
+// Main thread only, as every system drag is.
+std::optional<std::chrono::steady_clock::time_point> g_system_drag_started;
+
 std::mutex g_recorder_mutex;
 SharedRecorder g_recorder;
 
 } // namespace
+
+namespace detail {
+
+bool claim_system_drag(std::chrono::steady_clock::time_point now) {
+    if (g_system_drag_started && now - *g_system_drag_started < system_drag_expiry)
+        return false;
+    g_system_drag_started = now;
+    return true;
+}
+
+void release_system_drag() {
+    g_system_drag_started.reset();
+}
+
+} // namespace detail
 
 const char* to_string(DragOperation operation) noexcept {
     switch (operation) {

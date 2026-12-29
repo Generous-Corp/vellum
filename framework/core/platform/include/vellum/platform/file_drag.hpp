@@ -17,6 +17,7 @@
 #include <vellum/platform/main_thread.hpp>
 #include <vellum/platform/native_handle.hpp>
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -111,6 +112,14 @@ unsigned native_drag_mask(unsigned allowed) noexcept;
 DragOperation drag_operation_from_native(unsigned native_operation) noexcept;
 
 namespace detail {
+/// How long a system drag that never reports its end blocks the next one.
+inline constexpr std::chrono::seconds system_drag_expiry{10};
+/// Claims this binary's one system drag; false while an earlier one has not
+/// reported its end. The system may still be ending a drag (sliding the image
+/// back) when the user starts the next.
+bool claim_system_drag(std::chrono::steady_clock::time_point now);
+/// The claimed system drag has ended.
+void release_system_drag();
 /// macOS: whether `event` (an NSEvent*) can anchor a drag from `view`: a
 /// mouse-down or mouse-drag in the view's window.
 bool drag_event_anchors(NativeViewHandle view, void* event);

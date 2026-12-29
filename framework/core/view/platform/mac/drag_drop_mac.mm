@@ -1,3 +1,4 @@
+#include <vellum/platform/file_drag.hpp>
 #include <vellum/view/drag_drop.hpp>
 #include <vellum/view/view_lifecycle.hpp>
 
@@ -163,6 +164,7 @@ static std::unordered_map<void*, vellum::view::DropTarget*> g_drop_targets;
     (void)session;
     (void)screenPoint;
     (void)operation;
+    vellum::platform::detail::release_system_drag();
     self.keepAlive = nil;  // release the session-scoped self-reference
 }
 @end
@@ -214,6 +216,12 @@ bool begin_file_drag(void* native_view, const FileDragRequest& request) {
             [items addObject:item];
         }
         if (items.count == 0) return false;  // nothing existed on disk
+
+        // As vellum::platform::begin_file_drag refuses: a button already up,
+        // or an earlier system drag still ending.
+        if (NSEvent.pressedMouseButtons == 0) return false;
+        if (!vellum::platform::detail::claim_system_drag(std::chrono::steady_clock::now()))
+            return false;
 
         VellumMirrorFileDragSource* source = [VellumMirrorFileDragSource new];
         source.keepAlive = source;  // retained until the session ends
