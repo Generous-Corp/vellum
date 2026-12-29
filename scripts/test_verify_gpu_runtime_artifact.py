@@ -74,6 +74,7 @@ def elf_archive(*machines: int) -> bytes:
     for machine in machines:
         elf = bytearray(128)
         struct.pack_into("<7s9xHHI", elf, 0, b"\x7fELF\x02\x01\x01", 1, machine, 1)
+        struct.pack_into("<H", elf, 0x34, 64)
         struct.pack_into("<Q", elf, 0x28, 64)
         struct.pack_into("<HHH", elf, 0x3A, 64, 1, 0)
         data += member(b"/0", elf)
@@ -254,6 +255,20 @@ class GpuRuntimeArtifactTest(unittest.TestCase):
                 exports.write_text(mac_export)
                 self.assert_refused(self.archive(name, metadata), "other interfaces")
                 self.assert_refused(self.archive(builder.archive_name("0.2.16", target)), "unavailable")
+
+    def test_linux_archive_rejects_invalid_elf_headers(self) -> None:
+        from sdk_native_binaries import require_linux_archive
+
+        for target, _, machine in LINUX_TARGETS:
+            for offset, fmt, value in ((0x06, "<B", 0), (0x14, "<I", 0),
+                                       (0x34, "<H", 0), (0x28, "<Q", 0),
+                                       (0x28, "<Q", 32), (0x3e, "<H", 1)):
+                with self.subTest(target=target, offset=offset, value=value):
+                    archive = bytearray(elf_archive(machine))
+                    start = archive.index(b"\x7fELF")
+                    struct.pack_into(fmt, archive, start + offset, value)
+                    with self.assertRaises(ValueError):
+                        require_linux_archive(bytes(archive), "test.a", target)
 
     def test_linux_builder_installs_and_verifies_the_package(self) -> None:
         renderer = self.root / "renderer.zip"

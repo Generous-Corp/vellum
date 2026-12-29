@@ -341,6 +341,16 @@ class Finalize(Fixture):
                     self.finalize(self.gpu, self.record(**{field: value}), VERSION, COMMIT, out)
                 self.assertFalse(out.exists())
 
+    def test_legacy_macos_finalization_with_macos_only_lock(self):
+        record = self.record()
+        lock_path = self.pins / "gpu-runtime/cmake-lock.json"
+        lock = json.loads(lock_path.read_text())
+        lock["platforms"] = {"macos-arm64": lock["platforms"]["macos-arm64"]}
+        lock_path.write_text(json.dumps(lock))
+        output = self.root / "published.sha256"
+        self.assertEqual(self.finalize(self.gpu, record, VERSION, COMMIT, output), DIGEST)
+        self.assertEqual(output.read_text(), f"{DIGEST}  {NAME}\n")
+
     def test_linux_finalization_requires_linux_cmake_pin(self):
         record_path = self.record()
         record = json.loads(record_path.read_text())
