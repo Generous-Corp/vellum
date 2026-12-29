@@ -10,7 +10,8 @@ needs no token:
   plan    what main needs: `bump` (with the next version and why), `none`
           (nothing that ships changed since the newest release tag), or
           `pending` (main already declares an untagged newer version, which
-          release-tag.yml tags once the observatory reconciles it).
+          release-tag.yml tags once the observatory reconciles it, or the
+          newest release tag is not published yet, so its release comes first).
   apply   rewrite every version surface from the current version to a newer
           one, refusing when a surface no longer holds the current version.
   lint    report `Version-Bump:` trailers in a commit range that plan would
@@ -49,6 +50,9 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -110,6 +114,11 @@ CONVENTIONAL = re.compile(r"^(?P<type>[a-z]+)(?:\([^)\n]*\))?(?P<bang>!)?:[ \t]"
 BREAKING_FOOTER = re.compile(r"^BREAKING[ -]CHANGE:", re.MULTILINE)
 QUEUE_MERGE = re.compile(r"^Merge pull request #[0-9]+ ")
 BOT_TRAILER = 'Version-Bump: skip reason="the version-at-land bump itself"'
+
+
+# GitHub redirects this public link to the newest published release. A tag, a
+# draft and a prerelease do not move it.
+LATEST_RELEASE = "https://github.com/Generous-Corp/vellum/releases/latest"
 
 
 class VersionError(RuntimeError):
@@ -808,6 +817,47 @@ def remote_release_tags(root: Path, remote: str) -> dict[str, str]:
     return {name: peeled.get(name, sha) for name, sha in direct.items() if TAG.fullmatch(name)}
 
 
+class KeepRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_: Any) -> None:
+        return None
+
+
+def latest_published(link: str, pause: float = 5.0) -> str:
+    """The tag of the newest published release, read from where `link` redirects."""
+    problem = ""
+    for attempt in range(3):
+        if attempt:
+            time.sleep(pause)
+        try:
+            with urllib.request.build_opener(KeepRedirect).open(urllib.request.Request(link, method="HEAD"),
+                                                                timeout=20) as answer:
+                problem = f"it answered {answer.status} and named no release"
+        except urllib.error.HTTPError as answer:
+            tag = (answer.headers.get("Location") or "").rpartition("/releases/tag/")[2]
+            if answer.code in (301, 302, 303, 307, 308) and TAG.fullmatch(tag):
+                answer.close()
+                return tag
+            answer.close()
+            problem = f"it answered {answer.code} and named no release"
+        except OSError as error:
+            problem = str(error)
+    raise VersionError(f"cannot read the newest published release from {link}: {problem}")
+
+
+def unpublished_release(tags: dict[str, str], retired_tags: Any, published: str) -> str | None:
+    """The newest release tag while its release is not published yet, or None.
+
+    A bump that lands meanwhile makes main declare the next version while the
+    release before it still builds. A tag whose release is given up is retired,
+    and a retired tag is not waited for.
+    """
+    names = retired(retired_tags)
+    newest = max((name for name in tags if tag_version(name)), key=lambda name: tag_version(name) or (), default=None)
+    if newest is None or newest in names or (tag_version(published) or ()) >= (tag_version(newest) or ()):
+        return None
+    return newest
+
+
 def describe(result: Plan) -> str:
     lines = [f"{result.action}: {result.reason}"]
     for change in result.changes:
@@ -821,6 +871,7 @@ def main(argv: list[str]) -> int:
     one = sub.add_parser("plan", help="print action=, version=, level= and since= lines; the reasons on stderr")
     one.add_argument("--commit", required=True)
     one.add_argument("--remote", default="origin")
+    one.add_argument("--latest-release", default=LATEST_RELEASE, help="link that redirects to the newest release")
     two = sub.add_parser("apply", help="rewrite every version surface to --to")
     two.add_argument("--to", required=True)
     two.add_argument("--root", type=Path, default=ROOT)
@@ -839,7 +890,15 @@ def main(argv: list[str]) -> int:
         if not re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", args.commit):
             raise VersionError("the commit must be a full SHA")
         retired_tags = json.loads(git(ROOT, "show", f"{args.commit}:{RETIRED_TAGS}"))
-        result = plan(ROOT, args.commit, remote_release_tags(ROOT, args.remote), retired_tags)
+        tags = remote_release_tags(ROOT, args.remote)
+        result = plan(ROOT, args.commit, tags, retired_tags)
+        if result.action == "bump":
+            waiting = unpublished_release(tags, retired_tags, latest_published(args.latest_release))
+            if waiting:
+                result = Plan("pending", result.current,
+                              f"{result.version} waits until {waiting} is published; if {waiting} is given up, "
+                              f"retire it in {RETIRED_TAGS}", level=result.level, since=result.since,
+                              changes=result.changes)
     except (OSError, ValueError, VersionError) as error:
         print(f"version-at-land refused: {error}", file=sys.stderr)
         return 1

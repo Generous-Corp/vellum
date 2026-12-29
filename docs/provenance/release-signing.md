@@ -28,6 +28,12 @@ A Vellum release tag is signed by CI, never by a person or an agent's host key.
    other change. While `main` declares a version that is not tagged yet, the workflow
    proposes nothing: that release covers what lands meanwhile.
 
+   It also proposes nothing until the newest tag's release is published, so main never declares the next version
+   while the one before it still builds. The first landing after the publication, or the six-hourly run, proposes it;
+   a manual run of the workflow does it at once. When a release is given up, retire its tag in
+   `provenance/retired-release-tags.json`: a retired tag is not waited for. To hold back a bump that is already open,
+   put `shipyard:hold` on its pull request before it is queued.
+
    Only that pull request can release. A version changed any other way is never tagged (see step 3); to release a
    higher level, put a `Version-Bump: vellum=<level>` trailer on a landed change and let version-at-land propose it.
 2. The commit that lands the version is **not** tagged. A tag's `provenance.yml` run checks the Pulp observatory with

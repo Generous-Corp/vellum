@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.server
 import json
 import os
 import re
@@ -13,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -987,6 +989,70 @@ class VerifyBump(unittest.TestCase):
         self.assertIn("not a merge queue merge", self.verify())
 
 
+class LatestRelease:
+    """A local server that redirects /releases/latest as GitHub does."""
+
+    def __init__(self, case: unittest.TestCase, *answers: tuple[int, str]) -> None:
+        self.answers, self.asked = list(answers), 0
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_HEAD(self) -> None:
+                code, location = outer.answers[min(outer.asked, len(outer.answers) - 1)]
+                outer.asked += 1
+                self.send_response(code)
+                if location:
+                    self.send_header("Location", location)
+                self.end_headers()
+
+            def log_message(self, *_: object) -> None:
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        case.addCleanup(server.server_close)
+        case.addCleanup(server.shutdown)
+        self.link = f"http://127.0.0.1:{server.server_port}/releases/latest"
+
+
+def released(tag: str) -> tuple[int, str]:
+    return 302, f"https://github.com/Generous-Corp/vellum/releases/tag/{tag}"
+
+
+class PublishedFirst(unittest.TestCase):
+    """The next version waits until the release before it is published."""
+
+    RETIRED = {"schema": NO_RETIRED["schema"], "tags": [{"tag": "v0.2.14"}]}
+
+    def test_only_an_unpublished_newest_tag_is_waited_for(self) -> None:
+        tags = {"v0.2.9": "a", "v0.2.13": "b", "v0.2.14": "c", "v0.2.7": "d"}
+        self.assertEqual(val.unpublished_release(tags, NO_RETIRED, "v0.2.13"), "v0.2.14")
+        self.assertIsNone(val.unpublished_release(tags, NO_RETIRED, "v0.2.14"))
+        # v0.2.9 was never published; a newer published release ends that wait.
+        self.assertIsNone(val.unpublished_release({"v0.2.9": "a", "v0.2.13": "b"}, NO_RETIRED, "v0.2.13"))
+
+    def test_a_retired_tag_is_not_waited_for(self) -> None:
+        self.assertIsNone(val.unpublished_release({"v0.2.13": "b", "v0.2.14": "c"}, self.RETIRED, "v0.2.13"))
+
+    def test_the_redirect_names_the_release(self) -> None:
+        server = LatestRelease(self, released("v0.2.13"))
+        self.assertEqual(val.latest_published(server.link), "v0.2.13")
+        self.assertEqual(server.asked, 1)
+
+    def test_a_failed_read_is_retried(self) -> None:
+        server = LatestRelease(self, (503, ""), released("v0.2.13"))
+        self.assertEqual(val.latest_published(server.link, pause=0), "v0.2.13")
+
+    def test_an_answer_that_names_no_release_is_an_error(self) -> None:
+        for answer in ((200, ""), (404, ""), (302, "https://github.com/Generous-Corp/vellum/releases"),
+                       (302, "https://github.com/login"), released("nightly"), (200, released("v0.2.13")[1])):
+            with self.subTest(answer=answer):
+                server = LatestRelease(self, answer)
+                with self.assertRaisesRegex(val.VersionError, "newest published release"):
+                    val.latest_published(server.link, pause=0)
+                self.assertEqual(server.asked, 3)
+
+
 class Cli(unittest.TestCase):
     def test_plan_prints_its_decision(self) -> None:
         repo = Repo(self)
@@ -1005,14 +1071,23 @@ class Cli(unittest.TestCase):
         shutil.copy2(ROOT / "scripts/version_at_land.py", script)
         shutil.copy2(ROOT / "scripts/retired_release_tags.py", script.parent / "retired_release_tags.py")
         head = repo.git("rev-parse", "HEAD")
-        done = subprocess.run([sys.executable, "-I", str(script), "plan", "--commit", head], capture_output=True,
-                              text=True, check=False)
+
+        def run(commit: str, latest: str) -> subprocess.CompletedProcess[str]:
+            link = LatestRelease(self, released(latest)).link
+            return subprocess.run([sys.executable, "-I", str(script), "plan", "--commit", commit,
+                                   "--latest-release", link], capture_output=True, text=True, check=False)
+
+        done = run(head, "v0.1.10")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(done.stdout.splitlines(), ["action=bump", "version=0.1.11", "level=patch",
                                                     "since=v0.1.10", "current=0.1.10"])
         self.assertIn("bump: patch from 1 landed change(s) since v0.1.10", done.stderr)
-        failed = subprocess.run([sys.executable, "-I", str(script), "plan", "--commit", "abc"],
-                                capture_output=True, text=True, check=False)
+        # The workflow accepts `pending` only with an empty version.
+        held = run(head, "v0.1.9")
+        self.assertEqual(held.returncode, 0, held.stderr)
+        self.assertEqual(held.stdout.splitlines()[:2], ["action=pending", "version="])
+        self.assertIn("0.1.11 waits until v0.1.10 is published", held.stderr)
+        failed = run("abc", "v0.1.10")
         self.assertEqual(failed.returncode, 1)
         self.assertIn("full SHA", failed.stderr)
 
