@@ -225,8 +225,9 @@ RELEASE_PIPELINE_ATTESTER = "release-pipeline:Generous-Corp/vellum"
 # 2026-12-21 (v0.2.10 is retired), and v0.2.12 by the same delegation on
 # 2026-12-23 because the parity ports are not finished, and v0.2.13 by the same
 # delegation on 2026-12-24 on the same terms (owner: @vellum-lead), and v0.2.14
-# likewise on 2026-12-25, because it carries the first Linux SDK. The set is
-# exact names, never a pattern, and every release after v0.2.14 needs
+# likewise on 2026-12-25, because it carries the first Linux SDK, and v0.2.15
+# likewise on 2026-12-27, because it carries the first Windows SDKs. The set is
+# exact names, never a pattern, and every release after v0.2.15 needs
 # parity-completion-1.json at its release commit.
 AUTHORITY_PROMOTION_KIND = "vellum-authority-promotion-attestation"
 MIRROR_PROMOTION_KIND = "vellum-mirror-promotion-attestation"
@@ -234,7 +235,7 @@ MIRROR_PROMOTION_ATTESTATION_ID = "full-design-import-render-v1-mirror-promotion
 MIRROR_PROMOTION_PARITY = "not-proven-deferred-to-matrix-refreeze"
 MIRROR_PROMOTION_RELEASE_TAGS = frozenset({"v0.1.10", "v0.1.11", "v0.2.0", "v0.2.1", "v0.2.2", "v0.2.3", "v0.2.4",
                                            "v0.2.5", "v0.2.6", "v0.2.7", "v0.2.8", "v0.2.9", "v0.2.11",
-                                           "v0.2.12", "v0.2.13", "v0.2.14"})
+                                           "v0.2.12", "v0.2.13", "v0.2.14", "v0.2.15"})
 MIRROR_RECEIPT_INDEX_PATH = "provenance/mirror/receipts/index.json"
 MIRROR_RECEIPT_INDEX_SCHEMA = "vellum.mirror-receipt-index.v1"
 MIRROR_RECEIPT_PATH = re.compile(r"^provenance/mirror/receipts/[A-Za-z0-9][A-Za-z0-9._-]*\.json$")
@@ -650,6 +651,19 @@ def git_output(root: Path, *args: str) -> bytes | None:
     return completed.stdout if completed.returncode == 0 else None
 
 
+def git_path_status(root: Path, commit: str, path: str) -> bool | None:
+    """Return whether a committed path exists, or None when Git could not tell."""
+    if not SHA40.fullmatch(commit):
+        return None
+    completed = subprocess.run(
+        ["git", "-C", str(root), "ls-tree", commit, "--", path],
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    return bool(completed.stdout) if completed.returncode == 0 else None
+
+
 def git_commit_tree(
     root: Path, commit: Any, where: str, errors: list[str]
 ) -> str | None:
@@ -1037,9 +1051,13 @@ def validate_mirror_promotion_release(
         )
     if release_source_commit is None or not SHA40.fullmatch(release_source_commit):
         return errors + ["mirror_promotion: release source commit unavailable"]
-    if git_output(
-        root, "cat-file", "-e", f"{release_source_commit}:{PARITY_COMPLETION_PATH.as_posix()}"
-    ) is not None:
+    parity_status = git_path_status(root, release_source_commit, PARITY_COMPLETION_PATH.as_posix())
+    if parity_status is None:
+        errors.append(
+            "mirror_promotion: cannot determine whether parity completion record exists "
+            "at the release commit"
+        )
+    elif parity_status:
         errors.append(
             "mirror_promotion: a parity completion record exists at the release commit; "
             "the release must carry the authority promotion attestation that proves it"

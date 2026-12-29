@@ -178,6 +178,7 @@ set(_vellum_web_view_sources
     view/src/screenshot_compare.cpp
     view/src/screenshot_skia.cpp
     view/src/screenshot_stub.cpp
+    view/src/script_event_dispatch.cpp
     view/src/selectable_text.cpp
     view/src/slider_core.cpp
     view/src/svg_fragment.cpp
@@ -227,6 +228,7 @@ add_library(vellum-web-view STATIC
     ${_vellum_web_view_sources}
     src/clipboard_web.cpp
     src/input_router.cpp
+    src/input_web.cpp
     src/render_loop_web.cpp
     src/skia_surface_web.cpp
 )

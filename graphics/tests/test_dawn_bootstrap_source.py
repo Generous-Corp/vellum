@@ -91,8 +91,12 @@ def retry_contract_errors(source: str) -> list[str]:
     if "SetTimer" in source:
         if "case WM_TIMER:" not in source or "KillTimer(hwnd_, retry_timer_id)" not in source:
             errors.append("native timer lifetime")
-    elif "void advance_frame(double) override" not in source:
-        errors.append("idle UI pump")
+    else:
+        # The plug-in's UI timer calls this, and it has to reach the retry.
+        pump = re.search(r"void advance_frame\(double\b[^)]*\) override \{\n(.*?)\n    \}\n",
+                         source, re.S)
+        if not pump or "        retry_failed_frame();" not in pump[1].splitlines():
+            errors.append("idle UI pump")
     return errors
 
 
@@ -111,6 +115,32 @@ def settlement_errors(source: str, field: str, action: str) -> list[str]:
     pattern = (r"if \(render::settle_frame\(\w+\)\." + field + r"\)\s*"
                + re.escape(action))
     return [] if re.search(pattern, source) else [f"{action} not gated on {field}"]
+
+
+def ios_retry_errors(source: str) -> list[str]:
+    """Every frame's outcome reaches the bounded retry, which alone asks for a rejected frame again."""
+    contracts = {
+        "bounded scheduler": r"render::FrameRetry retry_;",
+        "requests and due retries draw":
+            r"const bool draw = take_frame_request\(needs_repaint_, retry_, now\);",
+        "outcome settled by the retry":
+            r"if \(draw\)\s*(?:\{\s*)?settle_retry\(retry_, render_frame\(\), now\);",
+        "failed begin outcome":
+            r"\w+ \? skia_surface_->end_frame\(\) : skia_surface_->last_frame_outcome\(\);",
+        "present outcome":
+            r"(?:return|const auto (\w+) =) skia_surface_->present_frame\(\*gpu_surface_, submitted\);"
+            r"(?(1)[^}]*return \1;)",
+        "only a shown frame ends a GPU loss":
+            r"const auto (\w+) = skia_surface_->present_frame\([^}]*"
+            r"if \(render::frame_reached_output\(\1\)\) gpu_loss_\.frame_shown\(\);",
+    }
+    source = re.sub(r"//.*", "", source)
+    errors = [name for name, pattern in contracts.items() if not re.search(pattern, source)]
+    if source.count("render_frame()") != 2:  # its definition and the one settled call
+        errors.append("a frame drawn outside the retry")
+    if re.search(r"\brequest_repaint\)\s*(?:\{\s*)?needs_repaint_", source):
+        errors.append("a failed frame redrawn on every tick")
+    return errors
 
 
 def capture_errors(source: str) -> list[str]:
@@ -159,6 +189,12 @@ class GraphitePressureBoundary(unittest.TestCase):
                          "return reached_output;", "retry_.cancel();"):
                 with self.subTest(name=name, removed=text):
                     self.assertTrue(retry_contract_errors(source.replace(text, "")))
+        source = (ROOT / HOSTS[1]).read_text()
+        silent = source.replace("            animating_ = tick.animating;\n        }\n"
+                                "        retry_failed_frame();\n",
+                                "            animating_ = tick.animating;\n        }\n")
+        self.assertNotEqual(silent, source)
+        self.assertEqual(retry_contract_errors(silent), ["idle UI pump"])
 
     def test_retry_deadline_exceeds_device_cooldown_and_has_a_limit(self):
         policy = (ROOT / "framework/core/render/include/vellum/render/skia_surface.hpp").read_text()
@@ -226,8 +262,7 @@ class GraphitePressureBoundary(unittest.TestCase):
         for name in IOS_HOSTS:
             with self.subTest(name=name):
                 source = (ROOT / name).read_text()
-                self.assertEqual(
-                    settlement_errors(source, "request_repaint", "needs_repaint_.store(true"), [])
+                self.assertEqual(ios_retry_errors(source), [])
                 self.assertNotIn("== render::FrameOutcome::recreate", source)
 
     def test_captures_present_through_the_surface(self):
@@ -270,6 +305,26 @@ class GraphitePressureBoundary(unittest.TestCase):
             "        const bool ok = skia_->read_current_rgba(px, w, h);\n"
             "        gpu_->end_frame();\n"
             "    }\n"), [])
+
+    def test_ios_retry_audit_rejects_a_dropped_or_unbounded_retry(self):
+        settled = "settle_retry(retry_, render_frame(), now);"
+        for name in IOS_HOSTS:
+            source = (ROOT / name).read_text()
+            self.assertEqual(source.count(settled), 1, name)
+            for changed, error in (
+                ("(void)render_frame();", "outcome settled by the retry"),
+                (settled + " render_frame();", "a frame drawn outside the retry"),
+                (settled + " if (render::settle_frame(shown).request_repaint)"
+                           " needs_repaint_.store(true);",
+                 "a failed frame redrawn on every tick"),
+            ):
+                with self.subTest(name=name, error=error):
+                    self.assertEqual(ios_retry_errors(source.replace(settled, changed)), [error])
+            guard = "if (render::frame_reached_output(outcome)) "
+            self.assertEqual(source.count(guard), 1, name)
+            with self.subTest(name=name, error="unguarded frame_shown"):
+                self.assertEqual(ios_retry_errors(source.replace(guard, "")),
+                                 ["only a shown frame ends a GPU loss"])
 
     def test_audio_and_worker_sources_do_not_reference_render_recovery(self):
         suffixes = {".h", ".hpp", ".c", ".cc", ".cpp", ".cxx", ".mm"}

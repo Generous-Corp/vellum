@@ -159,6 +159,10 @@ if(NOT _surface MATCHES "scaled_extent" OR
    NOT _surface MATCHES "surface->resize")
     message(FATAL_ERROR "android-gpu-surface: create and resize must apply the display scale")
 endif()
+if(_surface MATCHES "config.backend_preference")
+    message(FATAL_ERROR
+        "android-gpu-surface: a backend preference accepts software adapters only")
+endif()
 
 file(READ "${SOURCE_ROOT}/rmlui/tests/CMakeLists.txt" _rmlui_tests)
 if(NOT _rmlui_tests MATCHES "vellum-rmlui-vellum-renderer-test")

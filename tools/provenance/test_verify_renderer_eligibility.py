@@ -795,6 +795,32 @@ class BuilderAttestedRendererTests(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertTrue(json.loads(completed.stdout)["builder_records_proven"])
 
+    def test_cli_reads_the_documents_that_belong_to_the_lock(self) -> None:
+        # main's NOTICE.md and DEPENDENCIES.md moved on; the tagged lock is judged with the tag's own.
+        lock_path, record_path = self.fx.build()
+        main, tagged = self.tmp / "main", self.tmp / "tagged"
+        for directory in (main, tagged):
+            directory.mkdir()
+            for name in ("NOTICE.md", "DEPENDENCIES.md"):
+                shutil.copy(ROOT / name, directory / name)
+        skia = json.loads(lock_path.read_text())["runtime_toolchain_dependencies"]["renderer"][
+            "source_identities"]["skia"]["commit"]
+        for name, old, new, problem in (
+                ("DEPENDENCIES.md", skia, "f" * 40, f"DEPENDENCIES.md omits source identity {skia}"),
+                ("NOTICE.md", "Expat", "", "NOTICE.md does not cover Expat")):
+            with self.subTest(changed=name):
+                original = (main / name).read_text()
+                (main / name).write_text(original.replace(old, new))
+                argv = ["--lock", str(lock_path), "--attestation", str(record_path),
+                        "--require-release-eligible", *self.proof_flags()]
+                with unittest.mock.patch.object(verifier, "ROOT", main):
+                    good = self.run_cli(*argv, "--documents", str(tagged))
+                    self.assertEqual(good.returncode, 0, good.stderr)
+                bad = self.run_cli(*argv, "--documents", str(main))
+                self.assertNotEqual(bad.returncode, 0)
+                self.assertIn(problem, bad.stderr)
+                (main / name).write_text(original)
+
     def test_cli_eligible_lock_still_requires_every_proof(self) -> None:
         lock_path, record_path = self.fx.build()
         flags = self.proof_flags()

@@ -3035,11 +3035,34 @@ jobs:
             --step "Build matching universal application payload" --output "$RUNNER_TEMP/universal-leg.sh"
           bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/universal-leg.sh"
 
+      - name: Build Intel and universal companion archives
+        env:
+          CCACHE_DISABLE: "1"
+        run: |
+          set -euo pipefail
+          for target in darwin-x64 darwin-universal; do
+            output="$RUNNER_TEMP"
+            if [ "$target" = darwin-universal ]; then
+              output="$RUNNER_TEMP/universal-companions"
+            fi
+            python3 -I scripts/build_release_companions.py \
+              --target "$target" --source-commit "$GITHUB_SHA" \
+              --renderer-archive "$VELLUM_SKIA_ARCHIVE" --output-dir "$output" --jobs 2
+          done
+
       - name: Retain the Intel SDK and sterile controls
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-gpu-macos-intel-evidence-attempt-${{ github.run_attempt }}
           path: |
+            ${{ runner.temp }}/universal-companions/
+            ${{ runner.temp }}/vellum-gpu-runtime-*-darwin-x64.tar.gz
+            ${{ runner.temp }}/vellum-rmlui-sdk-*-darwin-x64.tar.gz
+            ${{ runner.temp }}/gpu-runtime-verification.json
+            ${{ runner.temp }}/rmlui-sdk-verification.json
+            ${{ runner.temp }}/vellum-gpu-runtime.sha256
+            ${{ runner.temp }}/vellum-rmlui-sdk.sha256
+            ${{ runner.temp }}/companion-builder-paths.json
             ${{ runner.temp }}/universal-leg/
             ${{ runner.temp }}/vellum-sdk-*-darwin-x64.tar.gz
             ${{ runner.temp }}/vellum-sdk-*-darwin-x64-provider.dSYM.zip
