@@ -25,6 +25,8 @@
 
 #include <vellum/view/designed_control_painter.hpp>
 
+#include "knob_sprite_paint.hpp"
+
 #include <vellum/view/control_painters.hpp>
 #include <vellum/view/view.hpp>
 #include <vellum/view/widgets.hpp>
@@ -74,7 +76,19 @@ public:
         // box centre, which on a designed knob is the middle of the artwork.
         style.indicator_inner_scale = skin_.indicator_inner_scale;
         style.indicator_outer_scale = skin_.indicator_outer_scale;
+        // A derived tick can also have equal radii. Only the captured geometry
+        // can authorize a dot, painted above any ring the author specified.
+        const auto* knob = style.draw_indicator && style.indicator_inner_scale == style.indicator_outer_scale
+                               ? dynamic_cast<const Knob*>(&source) : nullptr;
+        const bool dot = knob && has_captured_dot(*knob);
+        if (dot) style.draw_indicator = false;
         painters::paint_mod_ring_knob(canvas, state.bounds, state.position, style);
+        if (dot) {
+            const auto center = state.bounds.center();
+            const float radius = 0.5f * std::min(state.bounds.width, state.bounds.height);
+            draw_knob_captured_pointer(canvas, *knob, center.x, center.y, radius,
+                                       style.indicator_width, style.indicator, state.position);
+        }
         return true;
     }
 
