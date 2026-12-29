@@ -128,9 +128,10 @@ struct Editor {
         window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 200, 100)
                                              styleMask:NSWindowStyleMaskBorderless
                                                backing:NSBackingStoreBuffered
-                                                 defer:YES];
+                                                 defer:NO]; // events name its number
         window.releasedWhenClosed = NO;
         window.contentView = view;
+        CHECK(window.windowNumber > 0);
         // As on screen with a display link: drag motion waits for the frame.
         [view setValue:@YES forKey:@"coalescePointerInput"];
         for (Row* row : {first, second}) {

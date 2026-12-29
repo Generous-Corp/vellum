@@ -141,7 +141,7 @@ FRAMEWORK_TEST(one_system_drag_at_a_time_until_it_ends_or_expires) {
     const auto fourth = claim_system_drag(start + 60s + expiry + detail::system_drag_press_expiry, 3);
     CHECK(fourth != 0);
     release_system_drag(third);
-    CHECK(claim_system_drag(start + 100s, 5) == 0);
+    CHECK(claim_system_drag(start + 60s + expiry + detail::system_drag_press_expiry + 1ms, 5) == 0);
     release_system_drag(fourth);
     const auto last = claim_system_drag(start + 2000s, 5);
     CHECK(last != 0);
