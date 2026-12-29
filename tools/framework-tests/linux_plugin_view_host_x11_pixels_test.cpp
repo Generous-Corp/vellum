@@ -8,6 +8,7 @@
 
 #include <vellum/render/gpu_loss.hpp>
 #include <vellum/render/gpu_surface.hpp>
+#include <vellum/render/skia_surface.hpp>
 #include <vellum/view/plugin_view_host.hpp>
 #include <vellum/view/view.hpp>
 
@@ -22,13 +23,13 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <functional>
 #include <memory>
 #include <vector>
 
 namespace {
 
 using vellum::canvas::Color;
+using vellum::render::SkiaSurface;
 using vellum::view::PluginViewHost;
 
 constexpr std::uint32_t kDaw = 0x206040;
@@ -39,9 +40,7 @@ constexpr std::uint32_t kYellow = 0xF0D020;
 
 struct Quad : vellum::view::View {
     std::uint32_t color = kRed;
-    std::function<void()> before_paint;
     void paint(vellum::canvas::Canvas& canvas) override {
-        if (before_paint) before_paint();
         canvas.set_fill_color(Color::hex(color));
         canvas.fill_rect(0, 0, bounds().width, bounds().height);
     }
@@ -220,17 +219,28 @@ void lose_gpu(PluginViewHost& host) {
             ->ForceLoss(wgpu::DeviceLostReason::Unknown, "a test lost it");
 }
 
-void inject_failed_frame(PluginViewHost& host) {
-    auto* gpu = host.gpu_surface();
-    CHECK(gpu != nullptr);
-    if (!gpu) return;
-    auto* device = static_cast<wgpu::Device*>(gpu->dawn_device_handle());
-    auto* instance = static_cast<wgpu::Instance*>(gpu->dawn_instance_handle());
-    CHECK(device != nullptr && instance != nullptr);
-    if (!device || !instance) return;
-    device->InjectError(wgpu::ErrorType::Validation, "a test rejected this frame");
-    instance->ProcessEvents();
-}
+// The GPU rejects the work of every frame while this lives. An error raised
+// while the views paint would not do: a frame answers for its own work only.
+class RejectedFrames {
+public:
+    explicit RejectedFrames(PluginViewHost& host) {
+        gpu = host.gpu_surface();
+        const auto reject = [](bool accepted) {
+            auto* device = static_cast<wgpu::Device*>(gpu->dawn_device_handle());
+            auto* instance = static_cast<wgpu::Instance*>(gpu->dawn_instance_handle());
+            device->InjectError(wgpu::ErrorType::Validation, "a test rejected this frame");
+            instance->ProcessEvents();
+            return accepted;
+        };
+        SkiaSurface::set_insert_outcome_hook_for_testing(reject);
+    }
+    ~RejectedFrames() {
+        SkiaSurface::set_insert_outcome_hook_for_testing(nullptr);
+    }
+
+private:
+    static inline vellum::render::GpuSurface* gpu = nullptr;
+};
 
 template <class Done> bool tick_until(Editor& editor, Done done) {
     for (int i = 0; i < 1000; ++i) {
@@ -387,9 +397,10 @@ FRAMEWORK_TEST(x11_pixels_failed_frames_do_not_reset_gpu_loss_limit) {
     CHECK(editor.host->present_first_frame());
     CHECK(editor.host->is_gpu_backed());
     for (unsigned i = 0; i < vellum::render::GpuLossRecovery::frames_to_trust; ++i) {
-        editor.quad->before_paint = [&] { inject_failed_frame(*editor.host); };
-        CHECK(!editor.host->present_first_frame());
-        editor.quad->before_paint = {};
+        {
+            const RejectedFrames rejected(*editor.host);
+            CHECK(!editor.host->present_first_frame());
+        }
         editor.host->detach();
         editor.host->attach_to_parent(reinterpret_cast<void*>(static_cast<uintptr_t>(parent)));
     }
