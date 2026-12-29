@@ -72,15 +72,19 @@ class ReleaseTable(unittest.TestCase):
 class Notes(unittest.TestCase):
     def test_the_notes_link_the_web_archive_and_name_the_tested_browser(self) -> None:
         name = "vellum-sdk-0.2.99-web-wasm32.tar.gz"
+        members = {name: ["web/manifest.json"],
+                   "vellum-sdk-0.2.99-darwin-arm64.tar.gz": ["web/manifest.json", "bin/vellum"]}
         with tempfile.TemporaryDirectory() as temp:
-            archive = Path(temp) / name
-            with tarfile.open(archive, "w:gz") as package:
-                package.addfile(tarfile.TarInfo("web/manifest.json"))
-            text = notes.render("o/r", "v0.2.99", {name}, package_paths={name: archive})
+            archives = {archive: Path(temp) / archive for archive in members}
+            for archive, path in archives.items():
+                with tarfile.open(path, "w:gz") as package:
+                    for member in members[archive]:
+                        package.addfile(tarfile.TarInfo(member))
+            text = notes.render("o/r", "v0.2.99", set(members), package_paths=archives)
         row = next(line for line in text.splitlines() if "| Web/Wasm |" in line)
         self.assertIn(f"/v0.2.99/{name})", row)
         self.assertIn("| Tested with Chrome on macOS |", row)
-        self.assertIn("Contains: web payload.", row)
+        self.assertIn("- **Web/Wasm wasm32**: only the files for web output.", text)
 
     def test_a_release_without_the_web_sdk_keeps_the_row_it_was_published_with(self) -> None:
         for version in ("0.2.14", "0.2.15"):
