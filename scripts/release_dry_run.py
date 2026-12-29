@@ -496,6 +496,17 @@ def stale_validations(root: Path, desktop: dict | None, finalizer: dict, rows: l
     return found
 
 
+def whole_run(run: dict, path: str, found: tuple[list[str], list[str]]) -> tuple[list[str], list[str]]:
+    """`found` of unfinished(), or the run itself when its required jobs passed but it has not ended with success."""
+    if any(found):
+        return found
+    if run["status"] != "completed":
+        return [f"{path} (run {run['id']})"], []
+    if run["conclusion"] != "success":
+        return [], [f"the {path} run concluded {run['conclusion']}: {run['html_url']}"]
+    return found
+
+
 def judge(root: Path, tag: str, runs: list[dict], required: dict[str, tuple[str, ...]],
           read: Callable[[str, str], list[dict]], push_listing: list[dict] | None = None) -> tuple[str, str]:
     """`passed`, `failed` or `pending` for one dry run, and the jobs that decided it.
@@ -516,17 +527,13 @@ def judge(root: Path, tag: str, runs: list[dict], required: dict[str, tuple[str,
         jobs = attempt_jobs(run, read)
         if path in REQUIRED_JOBS:
             objects.append(tag_objects(jobs))
-        found = unfinished(run, jobs, names)
-        if not any(found) and run["status"] != "completed":
-            found = [f"{path} (run {run['id']})"], []
-        elif not any(found) and run["conclusion"] != "success":
-            found = [], [f"the {path} run concluded {run['conclusion']}: {run['html_url']}"]
-        elif not any(found) and path == GPU_PATH:
+        found = whole_run(run, path, unfinished(run, jobs, names))
+        if not any(found) and path == GPU_PATH:
             # Its finalizer starts when the whole GPU run succeeds, and only then.
             finalizer = finalizer_run(run, runs if push_listing is None else push_listing, read)
             if finalizer:
                 objects.append(tag_objects(finalizer[1]))
-                found = unfinished(*finalizer, required[FINALIZER_PATH])
+                found = whole_run(finalizer[0], FINALIZER_PATH, unfinished(*finalizer, required[FINALIZER_PATH]))
             else:
                 found = [f"the SDK finalizer (no run of it names GPU run {run['id']} attempt {run['run_attempt']})"], []
         waiting += found[0]
