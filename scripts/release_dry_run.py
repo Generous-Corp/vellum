@@ -78,6 +78,18 @@ RELEASE_PATHS = (
     "scripts/collect_release_tag_rulesets.py",
     "scripts/desktop_sdk_producer.py",
     "scripts/install_linux_sdk_deps.sh",
+    "scripts/linux_x64_gcc13.sha256",
+    "scripts/select_gcc13.sh",
+    # What the Linux SDK's C++ library is built and checked with.
+    "cmake/VellumLinuxCxxRuntime.cmake",
+    "cmake/VellumLinuxCxxRuntimeCompiler.cmake",
+    "cmake/VellumLinuxCxxRuntimePackage.cmake",
+    "cmake/linux-cxx-runtime/ios_init.cpp",
+    "cmake/linux-cxx-runtime/string_replace.cpp",
+    "cmake/linux-cxx-runtime/to_chars_float128.cpp",
+    "scripts/check_linux_x64_sdk.sh",
+    "scripts/linux_x64_sdk_check.Dockerfile",
+    "tools/mirror/check_elf_cxx_floor.py",
     "scripts/pretag_checks.py",
     "scripts/release_dry_run.py",
     "scripts/release_request.py",
@@ -405,7 +417,7 @@ def unfinished(run: dict, rows: list[dict], required: tuple[str, ...]) -> tuple[
     return waiting, failed
 
 
-def stale_validations(desktop: dict | None, finalizer: dict, rows: list[dict], required: tuple[str, ...],
+def stale_validations(root: Path, desktop: dict | None, finalizer: dict, rows: list[dict], required: tuple[str, ...],
                       read: Callable[[str, str], list[dict]]) -> list[str]:
     """The desktop validation jobs that did not check the SDK `desktop` holds now.
 
@@ -424,7 +436,8 @@ def stale_validations(desktop: dict | None, finalizer: dict, rows: list[dict], r
     for row in rows:
         if row["name"] not in platforms:
             continue
-        built = sdk.newest_job(attempts, platforms[row["name"]], desktop["id"], desktop["head_sha"])["run_attempt"]
+        built = sdk.newest_job(attempts, platforms[row["name"]], desktop["id"], desktop["head_sha"],
+                               root)["run_attempt"]
         markers = []
         for step in row.get("steps") or []:
             name = step.get("name")
@@ -442,7 +455,7 @@ def stale_validations(desktop: dict | None, finalizer: dict, rows: list[dict], r
     return found
 
 
-def judge(tag: str, runs: list[dict], required: dict[str, tuple[str, ...]],
+def judge(root: Path, tag: str, runs: list[dict], required: dict[str, tuple[str, ...]],
           read: Callable[[str, str], list[dict]]) -> tuple[str, str]:
     """`passed`, `failed` or `pending` for one dry run, and the jobs that decided it.
 
@@ -482,7 +495,7 @@ def judge(tag: str, runs: list[dict], required: dict[str, tuple[str, ...]],
         import sdk_release_matrix as sdk  # noqa: PLC0415
         desktop = max((row for row in runs if row["path"] == sdk.DESKTOP_WORKFLOW
                        and sdk.DESKTOP_WORKFLOW in required), key=lambda row: row["id"], default=None)
-        failed += stale_validations(desktop, *finalizer, required[FINALIZER_PATH], read)
+        failed += stale_validations(root, desktop, *finalizer, required[FINALIZER_PATH], read)
     if failed:
         return "failed", f"{tag}: " + "; ".join(failed)
     if waiting:
@@ -551,7 +564,7 @@ def already_green(root: Path, commit: str, version: str,
     try:
         required = required_jobs(root, commit)
         tag, runs = newest_dry_run(equivalent_commits(root, commit), version, required, read)
-        if runs and judge(tag, runs, required_jobs(root, runs[0]["head_sha"]), read)[0] == "passed":
+        if runs and judge(root, tag, runs, required_jobs(root, runs[0]["head_sha"]), read)[0] == "passed":
             return tag
     except (DryRunError, OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError) as error:
         print(f"the newest dry run could not be read ({type(error).__name__}), so another starts", file=sys.stderr)
@@ -592,7 +605,7 @@ def require_green(root: Path, commit: str, version: str, run_id: int, attempt: i
     while True:
         try:
             tag, runs = newest_dry_run(commits, version, required[commit], rows)
-            state, reason = (judge(tag, runs, required[runs[0]["head_sha"]], rows) if runs
+            state, reason = (judge(root, tag, runs, required[runs[0]["head_sha"]], rows) if runs
                              else ("missing", "no dry run of equivalent source exists"))
             if state == "passed":
                 remaining()  # the last read can end after the deadline

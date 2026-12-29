@@ -10,7 +10,8 @@ needs no token:
   plan    what main needs: `bump` (with the next version and why), `none`
           (nothing that ships changed since the newest release tag), or
           `pending` (main already declares an untagged newer version, which
-          release-tag.yml tags once the observatory reconciles it).
+          release-tag.yml tags once the observatory reconciles it, or the
+          newest release tag is not published yet, so its release comes first).
   apply   rewrite every version surface from the current version to a newer
           one, refusing when a surface no longer holds the current version.
   lint    report `Version-Bump:` trailers in a commit range that plan would
@@ -49,7 +50,11 @@ import re
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -110,6 +115,9 @@ CONVENTIONAL = re.compile(r"^(?P<type>[a-z]+)(?:\([^)\n]*\))?(?P<bang>!)?:[ \t]"
 BREAKING_FOOTER = re.compile(r"^BREAKING[ -]CHANGE:", re.MULTILINE)
 QUEUE_MERGE = re.compile(r"^Merge pull request #[0-9]+ ")
 BOT_TRAILER = 'Version-Bump: skip reason="the version-at-land bump itself"'
+
+
+RELEASES_API = "https://api.github.com/repos/Generous-Corp/vellum/releases"
 
 
 class VersionError(RuntimeError):
@@ -808,6 +816,66 @@ def remote_release_tags(root: Path, remote: str) -> dict[str, str]:
     return {name: peeled.get(name, sha) for name, sha in direct.items() if TAG.fullmatch(name)}
 
 
+def published_release(tag: str) -> bool:
+    """Require GitHub's exact Vellum tag endpoint to describe a published release."""
+    url = f"{RELEASES_API}/tags/{urllib.parse.quote(tag, safe='')}"
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"Accept": "application/vnd.github+json"}),
+                                    timeout=20) as answer:
+            if answer.geturl() != url:
+                raise VersionError(f"release lookup for {tag} was redirected")
+            data = json.load(answer)
+    except urllib.error.HTTPError as error:
+        error.close()
+        if error.code == 404 and error.geturl() == url:
+            return False
+        raise VersionError(f"cannot read release {tag} from {url}: HTTP {error.code}") from error
+    except (OSError, ValueError, TypeError) as error:
+        raise VersionError(f"cannot read release {tag} from {url}: {error}") from error
+    if not isinstance(data, dict):
+        raise VersionError(f"release {tag} from {url} was not an object")
+    release_url = data.get("url")
+    if (data.get("tag_name") != tag or not isinstance(release_url, str)
+            or not re.fullmatch(rf"{re.escape(RELEASES_API)}/[1-9][0-9]*", release_url)):
+        raise VersionError(f"release lookup for {tag} returned another repository or tag")
+    draft = data.get("draft")
+    if not isinstance(draft, bool) or "published_at" not in data:
+        raise VersionError(f"release {tag} has incomplete publication metadata")
+    published_at = data["published_at"]
+    if draft or published_at is None:
+        return False
+    if not isinstance(published_at, str) or not re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", published_at):
+        raise VersionError(f"release {tag} has an invalid publication timestamp")
+    try:
+        datetime.strptime(published_at, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError as error:
+        raise VersionError(f"release {tag} has an invalid publication timestamp") from error
+    return True
+
+
+def proposal(root: Path, commit: str, remote: str, retired_tags: Any) -> Plan:
+    """Plan from a fresh tag snapshot and revalidate it immediately before a bump."""
+    tags = remote_release_tags(root, remote)
+    result = plan(root, commit, tags, retired_tags)
+    if result.action != "bump":
+        return result
+    tags = remote_release_tags(root, remote)
+    result = plan(root, commit, tags, retired_tags)
+    if result.action != "bump":
+        return result
+    newest = max((name for name in tags if tag_version(name)),
+                 key=lambda name: tag_version(name) or (), default=None)
+    if newest and newest not in retired(retired_tags) and not published_release(newest):
+        return Plan("pending", result.current,
+                    f"{result.version} waits until {newest} is published; if {newest} is given up, "
+                    f"retire it in {RETIRED_TAGS}", level=result.level, since=result.since,
+                    changes=result.changes)
+    if remote_release_tags(root, remote) != tags:
+        raise VersionError("release tags changed while planning the bump; run the plan again")
+    return result
+
+
 def describe(result: Plan) -> str:
     lines = [f"{result.action}: {result.reason}"]
     for change in result.changes:
@@ -839,7 +907,7 @@ def main(argv: list[str]) -> int:
         if not re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", args.commit):
             raise VersionError("the commit must be a full SHA")
         retired_tags = json.loads(git(ROOT, "show", f"{args.commit}:{RETIRED_TAGS}"))
-        result = plan(ROOT, args.commit, remote_release_tags(ROOT, args.remote), retired_tags)
+        result = proposal(ROOT, args.commit, args.remote, retired_tags)
     except (OSError, ValueError, VersionError) as error:
         print(f"version-at-land refused: {error}", file=sys.stderr)
         return 1
