@@ -172,7 +172,20 @@ class TextAnchorTests(unittest.TestCase):
     def test_exact_fit_aligned_box_is_not_skipped(self) -> None:
         label = view(12, 0, 16, 14, text("12345678", 0, 0, 16), text_align="center")
         found, _ = anchor(label)
-        self.assertEqual((found["align"], found["x"], found["width"]), ("center", 12, 16))
+        self.assertEqual((found["align"], found["x"], found["width"]), ("center", 0, 16))
+
+    def test_exact_fit_flex_uses_flex_positioning_over_text_align(self) -> None:
+        label = view(0, 0, 16, 14, text("12345678", 0, 0, 16), text_align="right")
+        found, _ = anchor(label, display="flex", justify_content="center")
+        self.assertIsNone(found)
+
+    def test_column_overlap_with_positioned_sibling_is_unclear(self) -> None:
+        label = wrapped_label("Value", 27, 42, **{"white-space": "nowrap"})
+        sibling = view(20, 80, 12, 14)
+        found, unclear = anchor(label, sibling, display="flex", flex_direction="column",
+                                align_items="center")
+        self.assertIsNone(found)
+        self.assertEqual(unclear[0][1], "it shares its line with other content")
 
     def test_exact_fit_transforms_are_unclear(self) -> None:
         for align in ("center", "right"):

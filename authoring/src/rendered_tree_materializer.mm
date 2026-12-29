@@ -94,6 +94,7 @@ bool style_key_consumed(std::string_view type, std::string_view key, const Style
     if (key == "width" || key == "height") return true;
     if (key == "pointerEvents") return type == "text";
     if (key == "textAnchor") return type == "text" || type == "text-run";
+    if (key == "textPaintBox") return type == "text" || type == "text-run";
     if (key == "x" || key == "y") return !use.root;
     if (key == "opacity" || key == "transform" || key == "dropShadow") return true;
     if (key == "overflow" || key == "clipPath" || key == "isolation") return true;
@@ -2857,6 +2858,20 @@ bool materialize_node(
             output.text_layout = vellum::graphics::TextLayout{
                 .align = centred ? vellum::graphics::TextAlign::center
                                  : vellum::graphics::TextAlign::end};
+        }
+        if (NSDictionary* paint_box = [style[@"textPaintBox"] isKindOfClass:NSDictionary.class]
+                ? style[@"textPaintBox"] : nil) {
+            NSNumber* x = [paint_box[@"x"] isKindOfClass:NSNumber.class] ? paint_box[@"x"] : nil;
+            NSNumber* width = [paint_box[@"width"] isKindOfClass:NSNumber.class]
+                ? paint_box[@"width"] : nil;
+            if (!x || !width || !std::isfinite(x.floatValue) ||
+                !std::isfinite(width.floatValue) || width.floatValue <= 0.0F) {
+                set_error(error, "textPaintBox requires finite x and positive width");
+                return false;
+            }
+            output.text_paint_box = vellum::graphics::Rect{
+                absolute_box.x + x.floatValue, absolute_box.y,
+                width.floatValue, absolute_box.height};
         }
         if ([type isEqualToString:@"text"]) {
             for (id child_value in array_or_empty(source[@"children"])) {

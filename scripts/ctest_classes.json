@@ -1019,9 +1019,13 @@
       "graphics/tests/support/scene_capture_harness.hpp"
     ],
     "vellum.gpu.imported-text-anchor": [
+      "authoring/src/rendered_tree_materializer.mm",
+      "authoring/tests/rendered_tree_materializer_test.cpp",
       "authoring/tests/run_text_anchor_browser.py",
       "authoring/tests/text_anchor_render.cpp",
-      "authoring/tests/text_anchor_tree.mjs"
+      "authoring/tests/text_anchor_tree.mjs",
+      "cli/vellum_web_backend.py",
+      "packages/vellum-ui/src/design.js"
     ],
     "vellum.gpu.isolated_overlap_matches_flat": [
       "graphics/tests/gpu_grouping_test.cpp"

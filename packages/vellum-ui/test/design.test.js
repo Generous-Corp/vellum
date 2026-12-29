@@ -1257,6 +1257,7 @@ test('an imported label keeps its captured box until its text changes', () => {
         for (const text of ['6%', 'Very much longer value']) {
             const changed = styleOf(anchoredLabel(text, align));
             assert.deepEqual([changed.x, changed.width, changed.textAnchor], [0, 41.9, align]);
+            assert.deepEqual(changed.textPaintBox, { x: -2027, width: 4096 });
         }
     }
     const plain = anchoredLabel('60%');
@@ -1268,7 +1269,8 @@ test('the alignment box moves with a label the application moves', () => {
     const document = anchoredLabel('6%');
     document.root.children[0].properties.layout.x = 100;
     const style = materializeDesign(document).props.children[0].props.style;
-    assert.deepEqual([style.x, style.width, style.textAnchor], [100, 41.9, 'center']);
+    assert.deepEqual([style.x, style.width, style.textAnchor,
+        style.textPaintBox.x, style.textPaintBox.width], [100, 41.9, 'center', -1927, 4096]);
 });
 
 test('a label the application resizes aligns within the new box', () => {

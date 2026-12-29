@@ -1144,6 +1144,9 @@ struct SceneNode final {
     /// How a `text` node wraps and aligns its lines; absent keeps one
     /// unwrapped, left-aligned line. Only a text node may carry it.
     std::optional<TextLayout> text_layout;
+    /// Optional text-only paint box, in scene coordinates. The node bounds
+    /// remain the retained frame used for interaction and accessibility.
+    std::optional<Rect> text_paint_box;
 };
 
 /// The corner radii a node is drawn with: `corner_radii` when present,

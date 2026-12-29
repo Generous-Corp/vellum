@@ -357,6 +357,10 @@ function retainedStyle(context, node, viewport, root) {
             style.textAnchor = anchor.align;
         } else if (node.text !== anchor.text) {
             style.textAnchor = anchor.align;
+            style.textPaintBox = {
+                x: anchor.x + (style.x ?? 0) - anchor.boxX,
+                width: anchor.width,
+            };
         }
     }
     for (const property of VECTOR_PAINT_KEYS) {

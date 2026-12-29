@@ -1754,7 +1754,29 @@ def _classify(text: dict[str, Any], ancestors: list[dict[str, Any]]) -> tuple[st
         if abs(content - width) <= 0.75 and (alone or _stacks_centred(node, child)):
             node_styles = _styles(node)
             node_align = node_styles.get("text-align", "start")
-            if alone and node_align in _CENTRE | _END:
+            node_display = node_styles.get("display", "block")
+            flex_ancestor = any(_styles(part).get("display") in
+                                {"flex", "inline-flex", "grid", "inline-grid"}
+                                for part in ancestors)
+            if (alone and node_align in _CENTRE | _END and child is text and
+                    flex_ancestor):
+                for outer in reversed(ancestors[:node_index]):
+                    outer_child = node
+                    outer_box = _box(outer)
+                    mine = _box(outer_child)
+                    if outer_box is None or mine is None:
+                        break
+                    if any(_box(other)["y"] < mine["y"] + mine["height"] and
+                           mine["y"] < _box(other)["y"] + _box(other)["height"]
+                           for other in _rendered(outer) if other is not outer_child):
+                        return "it shares its line with other content"
+                    outer_child = outer
+            if (alone and node_align in _CENTRE | _END and
+                    node_display not in {"flex", "inline-flex", "grid", "inline-grid"} and
+                    child is text and node_index == len(ancestors) - 1 and
+                    not any(_styles(part).get("display") in
+                            {"flex", "inline-flex", "grid", "inline-grid"}
+                            for part in ancestors)):
                 if any(key in _styles(part) for part in [*ancestors, text]
                        for key in ("transform", "rotate", "scale", "zoom")):
                     return "inside a CSS transform"
@@ -1775,7 +1797,7 @@ def _classify(text: dict[str, Any], ancestors: list[dict[str, Any]]) -> tuple[st
                         break
                     outer_child = outer
                 return ("center" if node_align in _CENTRE else "end",
-                        _box(node)["x"], content)  # type: ignore[index]
+                        offset, content)
             offset += _box(node)["x"]  # type: ignore[index]
             child = node
             continue
@@ -1812,7 +1834,7 @@ def _classify(text: dict[str, Any], ancestors: list[dict[str, Any]]) -> tuple[st
         ended = ended or text_align in _END
 
     mine = _box(child)
-    beside = [] if column else [
+    beside = [
         other for other in _rendered(container) if other is not child
         and _box(other)["y"] < mine["y"] + mine["height"]  # type: ignore[index]
         and mine["y"] < _box(other)["y"] + _box(other)["height"]]  # type: ignore[index]

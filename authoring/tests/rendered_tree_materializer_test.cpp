@@ -75,6 +75,11 @@ bool anchored_text() {
         centred->max_lines != 0U) return false;
     const auto ended = layout(R"(,"textAnchor":"end")");
     if (!ended || ended->align != vellum::graphics::TextAlign::end) return false;
+    const auto painted = layout(R"(,"textAnchor":"center","textPaintBox":{"x":-20,"width":140})");
+    const auto& painted_node = rendered.scene.root.children.front();
+    if (!painted || !painted_node.text_paint_box ||
+        !near(painted_node.text_paint_box->x, -20.0F) ||
+        !near(painted_node.text_paint_box->width, 140.0F)) return false;
     const auto standalone = wrap_tree(R"({"type":"text-run","id":"run","text":"Ready",
         "style":{"width":96,"height":14,"textAnchor":"center"},"children":[]})");
     if (!materialize_rendered_tree(standalone, rendered, &error) || !rendered.diagnostics.empty() ||
