@@ -55,6 +55,7 @@ NSUInteger g_buttons = 0; // what +[NSEvent pressedMouseButtons] answers
 
 namespace {
 NSMutableArray<FileDragOutTestSession*>* g_returned = nil;
+__weak id g_item = nil; // the last session's dragged item
 
 NSDraggingSession* record_session(id, SEL, NSArray<NSDraggingItem*>* items, NSEvent*,
                                   id<NSDraggingSource> source) {
@@ -63,6 +64,7 @@ NSDraggingSession* record_session(id, SEL, NSArray<NSDraggingItem*>* items, NSEv
     g_sessions.push_back({url.path.UTF8String, source});
     FileDragOutTestSession* session = [FileDragOutTestSession new];
     if (g_returned == nil) g_returned = [NSMutableArray array];
+    g_item = items.firstObject;
     [g_returned addObject:session];
     return (NSDraggingSession*)session;
 }
@@ -241,22 +243,84 @@ FRAMEWORK_TEST(the_drag_starts_while_the_mouse_drag_event_is_handled) {
     });
 }
 
-FRAMEWORK_TEST(what_the_system_may_still_message_outlives_the_reported_end) {
+/// Shortens how long a drag's objects are held, for one test.
+struct ShortHold {
+    vp::detail::DragHoldTimes before = vp::detail::drag_hold_times();
+    ShortHold() { vp::detail::drag_hold_times() = {400ms, 1500ms}; }
+    ~ShortHold() { vp::detail::drag_hold_times() = before; }
+};
+
+/// What one drag left behind, without keeping any of it alive.
+struct Left {
+    __weak id source = nil;
+    __weak id session = nil;
+    __weak id item = nil;
+};
+
+Left drag_and_forget(Editor& e, bool reports_its_end) {
+    Left left;
+    @autoreleasepool {
+        e.press_and_move(*e.first);
+        if (g_sessions.empty() || g_returned.count == 0) return left;
+        left.source = g_sessions.back().source;
+        left.session = g_returned.lastObject;
+        left.item = g_item;
+        if (reports_its_end) end(left.source);
+        g_sessions.clear();
+        [g_returned removeAllObjects];
+    }
+    return left;
+}
+
+FRAMEWORK_TEST(what_the_system_may_still_message_outlives_the_end_and_then_goes) {
+    const ShortHold hold;
     both_paths([](Editor& e) {
-        __weak id source = nil;
-        __weak id session = nil;
+        const Left left = drag_and_forget(e, true);
         @autoreleasepool {
-            e.press_and_move(*e.first);
-            if (g_sessions.empty() || g_returned.count == 0) return;
-            source = g_sessions.back().source;
-            session = g_returned.lastObject;
-            end(source);
-            g_sessions.clear();
-            [g_returned removeAllObjects];
+            CHECK(left.source != nil);
+            CHECK(left.session != nil);
+            CHECK(left.item != nil);
         }
-        CHECK(source != nil);
-        CHECK(session != nil);
+        @autoreleasepool { run_main_loop(0.8); }
+        CHECK(left.source == nil);
+        CHECK(left.session == nil);
+        CHECK(left.item == nil);
     });
+}
+
+FRAMEWORK_TEST(a_drag_that_never_ends_lets_go_at_the_limit) {
+    const ShortHold hold;
+    both_paths([](Editor& e) {
+        const Left left = drag_and_forget(e, false);
+        @autoreleasepool { run_main_loop(0.6); } // past the linger, not the limit
+        CHECK(left.session != nil);
+        @autoreleasepool { run_main_loop(1.4); }
+        CHECK(left.session == nil);
+        CHECK(left.item == nil);
+        // The source itself stays: the system may yet report to it.
+        CHECK(left.source != nil);
+        @autoreleasepool { if (id source = left.source) end(source); }
+        @autoreleasepool { run_main_loop(0.8); }
+        CHECK(left.source == nil);
+    });
+}
+
+// Run under Guard Malloc to make a late use of anything freed fault.
+FRAMEWORK_TEST(closing_the_editor_right_after_a_drag_is_safe_past_the_release) {
+    for (bool by_view_path : {false, true}) {
+        @autoreleasepool {
+            Left left;
+            @autoreleasepool {
+                Editor editor(by_view_path);
+                CHECK(editor.host != nullptr);
+                if (!editor.host) continue;
+                left = drag_and_forget(editor, true);
+            } // the window closes and the plug-in's editor is destroyed
+            @autoreleasepool { run_main_loop(10.0); }
+            CHECK(left.source == nil);
+            CHECK(left.session == nil);
+        }
+    }
 }
 
 FRAMEWORK_TEST(no_drag_starts_once_the_button_is_up) {

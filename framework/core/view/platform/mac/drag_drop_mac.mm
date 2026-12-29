@@ -1,4 +1,5 @@
 #include <vellum/platform/file_drag.hpp>
+#include "../../../platform/src/keep_loaded.hpp"
 #include <vellum/view/drag_drop.hpp>
 #include <vellum/view/view_lifecycle.hpp>
 
@@ -147,13 +148,16 @@ static std::unordered_map<void*, vellum::view::DropTarget*> g_drop_targets;
 // with no leak and without having to make every host NSView a dragging source.
 @interface VellumMirrorFileDragSource : NSObject <NSDraggingSource>
 @property (nonatomic, strong) VellumMirrorFileDragSource* keepAlive;
-/// What the system may still message after it reports the end: the session,
-/// the view and window it started from and the dragged items.
-@property (nonatomic, strong) NSArray* held;
 @property (nonatomic) unsigned long long claim;
+- (void)holdDrag:(std::shared_ptr<vellum::platform::detail::DragHold>)hold;
 @end
 
-@implementation VellumMirrorFileDragSource
+@implementation VellumMirrorFileDragSource {
+    std::shared_ptr<vellum::platform::detail::DragHold> _hold;
+}
+- (void)holdDrag:(std::shared_ptr<vellum::platform::detail::DragHold>)hold {
+    _hold = std::move(hold);
+}
 - (NSDragOperation)draggingSession:(NSDraggingSession*)session
     sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
     (void)session;
@@ -176,14 +180,20 @@ static std::unordered_map<void*, vellum::view::DropTarget*> g_drop_targets;
     vellum::platform::detail::end_system_drag(self.claim, std::chrono::steady_clock::now());
     // AppKit is not done with the session when it reports the end, so the
     // source outlives the report before dropping its self-reference.
+    namespace drag = vellum::platform::detail;
     VellumMirrorFileDragSource* source = self;
-    if (vellum::platform::detail::drag_test_switch("VELLUM_TEST_DRAG_RELEASE_AT_END")) {
+    const std::shared_ptr<drag::DragHold> hold = _hold;
+    if (drag::drag_test_switch("VELLUM_TEST_DRAG_RELEASE_AT_END")) {
+        drag::drop_drag_objects(hold.get());
         source.keepAlive = nil;
         return;
     }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-      source.keepAlive = nil;
-    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 std::chrono::nanoseconds(drag::drag_hold_times().linger).count()),
+                   dispatch_get_main_queue(), ^{
+                     drag::drop_drag_objects(hold.get());
+                     source.keepAlive = nil;
+                   });
 }
 @end
 
@@ -192,6 +202,8 @@ namespace vellum::view {
 static bool begin_file_drag_with(void* native_view, const FileDragRequest& request,
                                  NSEvent* event) {
     @autoreleasepool {
+        vellum::platform::detail::keep_binary_loaded(
+            reinterpret_cast<const void*>(&vellum::view::begin_file_drag));
         NSView* view = (__bridge NSView*)native_view;
         if (!view || request.file_paths.empty()) return false;
 
@@ -252,6 +264,9 @@ static bool begin_file_drag_with(void* native_view, const FileDragRequest& reque
                                       sz.width, sz.height);
             [item setDraggingFrame:frame contents:icon];
             [items addObject:item];
+#if !__has_feature(objc_arc)
+            [item release];
+#endif
         }
         if (items.count == 0) return false;  // nothing existed on disk
 
@@ -265,6 +280,9 @@ static bool begin_file_drag_with(void* native_view, const FileDragRequest& reque
         VellumMirrorFileDragSource* source = [VellumMirrorFileDragSource new];
         source.claim = claim;
         source.keepAlive = source;  // retained until the session ends
+#if !__has_feature(objc_arc)
+        [source release];  // keepAlive now holds the only reference
+#endif
         NSDraggingSession* session =
             [view beginDraggingSessionWithItems:items event:event source:source];
         if (session == nil) {
@@ -272,8 +290,9 @@ static bool begin_file_drag_with(void* native_view, const FileDragRequest& reque
             source.keepAlive = nil;
             return false;
         }
-        source.held = [@[ session, view, view.window ?: (id)NSNull.null ]
-            arrayByAddingObjectsFromArray:items];
+        [source holdDrag:vellum::platform::detail::hold_drag_objects(
+                             (__bridge void*)session, (__bridge void*)items,
+                             (__bridge void*)view)];
         // As vellum::platform::begin_file_drag does.
         session.animatesToStartingPositionsOnCancelOrFail =
             vellum::platform::detail::drag_test_switch("VELLUM_TEST_DRAG_SLIDE_BACK");

@@ -116,6 +116,7 @@
       "vellum.framework.interaction-router",
       "vellum.framework.js-bytecode-embed",
       "vellum.framework.jsx-lock",
+      "vellum.framework.keep-loaded",
       "vellum.framework.knob-fine-drag",
       "vellum.framework.linux-atspi-tree",
       "vellum.framework.linux-atspi-tree-hang-control",

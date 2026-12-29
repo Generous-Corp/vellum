@@ -5,6 +5,8 @@
 #include <vellum/platform/file_drag.hpp>
 #include <vellum/platform/objc_unique_class.hpp>
 
+#include "../../src/keep_loaded.hpp"
+
 #import <Cocoa/Cocoa.h>
 #include <objc/runtime.h>
 
@@ -27,10 +29,8 @@ struct SourceState {
     std::function<void(FileDragEnd)> on_end;
     bool ended = false;
     std::uint64_t claim = 0;
-    // What the system may still message after it reports the end: the
-    // session, the view and window it started from and the dragged items.
-    // Released with the source.
-    id held = nil;
+    // Released a while after the end, or at the hard limit without one.
+    std::shared_ptr<DragHold> hold;
 };
 
 SourceState* state_of(id source) {
@@ -42,9 +42,6 @@ NSDragOperation source_mask(id self, SEL, NSDraggingSession*, NSDraggingContext)
     return state != nullptr ? static_cast<NSDragOperation>(native_drag_mask(state->allowed))
                             : NSDragOperationNone;
 }
-
-// How long a drag source outlives the report that its drag ended.
-constexpr std::int64_t drag_source_linger = 5 * NSEC_PER_SEC;
 
 void session_ended(id self, SEL, NSDraggingSession*, NSPoint screen_point,
                    NSDragOperation operation) {
@@ -66,11 +63,15 @@ void session_ended(id self, SEL, NSDraggingSession*, NSPoint screen_point,
     // report before giving up the +1 it was created with.
     id source = self;
     if (drag_test_switch("VELLUM_TEST_DRAG_RELEASE_AT_END")) {
+        drop_drag_objects(state->hold.get());
         [source release];
         return;
     }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, drag_source_linger),
+    const std::shared_ptr<DragHold> hold = state->hold;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 std::chrono::nanoseconds(drag_hold_times().linger).count()),
                    dispatch_get_main_queue(), ^{
+                     drop_drag_objects(hold.get());
                      [source release];
                    });
 }
@@ -83,8 +84,6 @@ void session_moved(id self, SEL, NSDraggingSession*, NSPoint) {
 }
 
 void source_dealloc(id self, SEL cmd) {
-    if (SourceState* state = state_of(self))
-        [state->held release];
     delete state_of(self);
     mac::set_instance_context((__bridge void*)self, nullptr);
     // Super of the source class itself, not of the object's class, so a
@@ -128,9 +127,67 @@ bool is_drag_event(NSEvent* event) {
 
 } // namespace
 
+class DragHold {
+public:
+    NSMutableArray* objects = nil; // +1
+    void drop() noexcept {
+        NSMutableArray* gone = objects;
+        objects = nil;
+        [gone release];
+    }
+    ~DragHold() { drop(); }
+};
+
+std::shared_ptr<DragHold> hold_drag_objects(void* session, void* items, void* view_handle) {
+    auto hold = std::make_shared<DragHold>();
+    hold->objects = [[NSMutableArray alloc] initWithArray:(__bridge NSArray*)items];
+    if (session != nullptr)
+        [hold->objects addObject:(__bridge id)session];
+    NSView* view = (__bridge NSView*)view_handle;
+    if (view != nil && drag_test_switch("VELLUM_TEST_DRAG_HOLD_VIEW")) {
+        [hold->objects addObject:view];
+        if (view.window != nil)
+            [hold->objects addObject:view.window];
+    }
+    // A drag whose end is never reported must not keep these for good.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 std::chrono::nanoseconds(drag_hold_times().limit).count()),
+                   dispatch_get_main_queue(), ^{
+                     hold->drop();
+                   });
+    return hold;
+}
+
+void drop_drag_objects(DragHold* hold) noexcept {
+    if (hold != nullptr)
+        hold->drop();
+}
+
+void* shared_drag_storage(std::size_t bytes) {
+    // Hung on a class every copy of this code sees, under a name that carries
+    // the layout's version.
+    const void* key = sel_registerName("PulpSystemDragMarkV1");
+    id owner = [NSObject class];
+    NSMutableData* data = objc_getAssociatedObject(owner, key);
+    if (data == nil || data.length != bytes) {
+        data = [NSMutableData dataWithLength:bytes];
+        objc_setAssociatedObject(owner, key, data, OBJC_ASSOCIATION_RETAIN);
+    }
+    return data.mutableBytes;
+}
+
 bool drag_button_down(void* event_handle) {
     NSEvent* event = (__bridge NSEvent*)event_handle;
-    return ([NSEvent pressedMouseButtons] & (NSUInteger{1} << event.buttonNumber)) != 0;
+    const auto button = event.buttonNumber;
+    const bool appkit = ([NSEvent pressedMouseButtons] & (NSUInteger{1} << button)) != 0;
+    const bool system = CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState,
+                                                 static_cast<CGMouseButton>(button));
+#if defined(VELLUM_DRAG_TEST_SWITCHES)
+    NSLog(@"pulp drag: button %ld down: AppKit %d, event source %d", (long)button, appkit, system);
+#endif
+    // Refuse only when both say it is up: a host process that cannot read one
+    // of them must not lose dragging altogether.
+    return appkit || system;
 }
 
 bool drag_event_anchors(NativeViewHandle view_handle, void* event_handle) {
@@ -182,6 +239,7 @@ FileDragError begin_native_file_drag(MainThreadScope::Handle handle, NativeViewH
                                      std::function<void(FileDragEnd)> on_end,
                                      void* triggering_event) {
     @autoreleasepool {
+        keep_binary_loaded(reinterpret_cast<const void*>(&begin_native_file_drag));
         NSView* view = (__bridge NSView*)view_handle;
         if (view == nil)
             return FileDragError::unavailable;
@@ -284,10 +342,8 @@ FileDragError begin_native_file_drag(MainThreadScope::Handle handle, NativeViewH
             [source release];
             return FileDragError::unavailable;
         }
-        NSMutableArray* held =
-            [[NSMutableArray alloc] initWithObjects:session, view, view.window, nil];
-        [held addObjectsFromArray:items];
-        state->held = held;
+        state->hold = hold_drag_objects((__bridge void*)session, (__bridge void*)items,
+                                        (__bridge void*)view);
         // No slide back after a refused or cancelled drop: it runs in the system
         // after the drag has been reported over.
         session.animatesToStartingPositionsOnCancelOrFail =

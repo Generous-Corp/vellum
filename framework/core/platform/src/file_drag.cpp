@@ -32,15 +32,22 @@ constexpr unsigned kNativeDelete = 32u;
 // set_file_drag_recorder().
 using SharedRecorder = std::shared_ptr<const FileDragRecorder>;
 
-// Main thread only, as every system drag is.
+// Main thread only, as every system drag is. One for the whole process: the
+// layout is part of the shared key in shared_drag_storage().
 struct SystemDrag {
     std::uint64_t claim = 0; // 0: none
     std::chrono::steady_clock::time_point moved;
     std::int64_t press = 0;
     std::chrono::steady_clock::time_point settled; // no drag starts before this
-} g_system_drag;
-std::uint64_t g_last_claim = 0;
-std::uint64_t g_held_drag = 0;
+    std::uint64_t last_claim = 0;
+    std::uint64_t held = 0;
+};
+
+SystemDrag& system_drag() {
+    static SystemDrag* shared =
+        static_cast<SystemDrag*>(detail::shared_drag_storage(sizeof(SystemDrag)));
+    return *shared;
+}
 
 std::mutex g_recorder_mutex;
 SharedRecorder g_recorder;
@@ -59,50 +66,67 @@ bool drag_test_switch(const char* name) noexcept {
 #endif
 }
 
+std::chrono::milliseconds drag_settle() noexcept {
+#if defined(VELLUM_DRAG_TEST_SWITCHES)
+    if (const char* value = std::getenv("VELLUM_TEST_DRAG_SETTLE_MS"))
+        return std::chrono::milliseconds(std::atoi(value));
+#endif
+    return system_drag_settle;
+}
+
+DragHoldTimes& drag_hold_times() noexcept {
+    static DragHoldTimes times;
+    return times;
+}
+
 std::uint64_t next_held_drag() {
-    return ++g_held_drag;
+    return ++system_drag().held;
 }
 
 bool is_newest_held_drag(std::uint64_t held) {
-    return held == g_held_drag;
+    return held == system_drag().held;
 }
 
 std::chrono::steady_clock::duration system_drag_wait(std::chrono::steady_clock::time_point now) {
-    if (drag_test_switch("VELLUM_TEST_DRAG_NO_WAIT") || g_system_drag.claim != 0 ||
-        now >= g_system_drag.settled)
+    if (drag_test_switch("VELLUM_TEST_DRAG_NO_WAIT") || system_drag().claim != 0 ||
+        now >= system_drag().settled)
         return {};
-    return g_system_drag.settled - now;
+    return system_drag().settled - now;
 }
 
 std::uint64_t claim_system_drag(std::chrono::steady_clock::time_point now, std::int64_t press) {
+    SystemDrag& drag = system_drag();
     const bool unguarded = drag_test_switch("VELLUM_TEST_DRAG_NO_WAIT");
-    if (now < g_system_drag.settled && !unguarded)
+    if (now < system_drag().settled && !unguarded)
         return 0;
-    if (g_system_drag.claim != 0 && !unguarded) {
-        const auto still = now - g_system_drag.moved;
+    if (system_drag().claim != 0 && !unguarded) {
+        const auto still = now - system_drag().moved;
         if (still < system_drag_expiry ||
-            (press == g_system_drag.press && still < system_drag_press_expiry))
+            (press == system_drag().press && still < system_drag_press_expiry))
             return 0;
     }
-    g_system_drag = {++g_last_claim, now, press, {}};
-    return g_system_drag.claim;
+    drag.claim = ++drag.last_claim;
+    drag.moved = now;
+    drag.press = press;
+    drag.settled = {};
+    return drag.claim;
 }
 
 void refresh_system_drag(std::uint64_t claim, std::chrono::steady_clock::time_point now) {
-    if (claim != 0 && claim == g_system_drag.claim)
-        g_system_drag.moved = now;
+    if (claim != 0 && claim == system_drag().claim)
+        system_drag().moved = now;
 }
 
 void end_system_drag(std::uint64_t claim, std::chrono::steady_clock::time_point now) {
-    if (claim != 0 && claim == g_system_drag.claim) {
-        g_system_drag.claim = 0;
-        g_system_drag.settled = now + system_drag_settle;
+    if (claim != 0 && claim == system_drag().claim) {
+        system_drag().claim = 0;
+        system_drag().settled = now + drag_settle();
     }
 }
 
 void release_system_drag(std::uint64_t claim) {
-    if (claim != 0 && claim == g_system_drag.claim)
-        g_system_drag.claim = 0;
+    if (claim != 0 && claim == system_drag().claim)
+        system_drag().claim = 0;
 }
 
 } // namespace detail

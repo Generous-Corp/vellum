@@ -29,6 +29,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -136,7 +137,30 @@ inline constexpr std::chrono::seconds system_drag_press_expiry{30};
 /// the end before it has finished with the session; this is a margin, not a
 /// documented figure.
 inline constexpr std::chrono::milliseconds system_drag_settle{250};
-/// Claims this binary's one system drag and returns its number, or 0 while an
+/// The settle time in use: system_drag_settle, or in a test-switch build the
+/// milliseconds in VELLUM_TEST_DRAG_SETTLE_MS.
+std::chrono::milliseconds drag_settle() noexcept;
+/// How long what a drag holds is kept: after its end is reported, and at most
+/// from its start when no end ever comes. Tests shorten both.
+struct DragHoldTimes {
+    std::chrono::milliseconds linger{5000};
+    std::chrono::milliseconds limit{60000};
+};
+DragHoldTimes& drag_hold_times() noexcept;
+/// macOS: the session and items of one drag, retained because the system may
+/// still message them after it reports the end. The view and its window are
+/// NOT held (test-switch builds can, with VELLUM_TEST_DRAG_HOLD_VIEW): the
+/// window belongs to the host.
+class DragHold;
+/// Retains them until drop(), and in any case no longer than
+/// drag_hold_times().limit. `session` is an NSDraggingSession*, `items` an
+/// NSArray*, `view` an NSView*.
+std::shared_ptr<DragHold> hold_drag_objects(void* session, void* items, void* view);
+void drop_drag_objects(DragHold* hold) noexcept;
+/// Zeroed storage shared by every copy of this code in the process (two
+/// plug-ins may each load their own), for the one-drag-at-a-time mark.
+void* shared_drag_storage(std::size_t bytes);
+/// Claims the process's one system drag and returns its number, or 0 while an
 /// earlier one has not reported its end or is still within the settle time. The system may still be ending a drag
 /// (sliding the image back) when the user starts the next.
 std::uint64_t claim_system_drag(std::chrono::steady_clock::time_point now, std::int64_t press);
