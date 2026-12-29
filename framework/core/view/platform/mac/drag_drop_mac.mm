@@ -1,5 +1,4 @@
 #include <vellum/platform/file_drag.hpp>
-#include "../../../platform/src/keep_loaded.hpp"
 #include <vellum/view/drag_drop.hpp>
 #include <vellum/view/view_lifecycle.hpp>
 

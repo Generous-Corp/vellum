@@ -1,5 +1,5 @@
 // Stands in for a plug-in that queued work and is then unloaded.
-#include "../../framework/core/platform/src/keep_loaded.hpp"
+#include <vellum/platform/file_drag.hpp>
 
 namespace {
 int anchor = 0;

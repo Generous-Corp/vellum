@@ -5,8 +5,6 @@
 #include <vellum/platform/file_drag.hpp>
 #include <vellum/platform/objc_unique_class.hpp>
 
-#include "../../src/keep_loaded.hpp"
-
 #import <Cocoa/Cocoa.h>
 #include <objc/runtime.h>
 

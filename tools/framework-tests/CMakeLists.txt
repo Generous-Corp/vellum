@@ -196,6 +196,12 @@ endif()
 if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     add_library(vellum-framework-keep-loaded-module MODULE keep_loaded_module.cpp)
     set_target_properties(vellum-framework-keep-loaded-module PROPERTIES CXX_STANDARD 20)
+    target_include_directories(vellum-framework-keep-loaded-module PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/platform/include"
+        "${PROJECT_SOURCE_DIR}/framework/core/events/include"
+        "${PROJECT_SOURCE_DIR}/framework/core/runtime/include"
+        "${VELLUM_MIRROR_CHOC_ROOT}")
+    target_link_libraries(vellum-framework-keep-loaded-module PRIVATE ${CMAKE_DL_LIBS})
     vellum_add_direct_framework_test(keep-loaded
         SOURCE keep_loaded_test.cpp
         TIMEOUT 30)

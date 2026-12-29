@@ -30,3 +30,7 @@ FRAMEWORK_TEST(a_module_is_unloaded_unless_it_asked_to_stay) {
 }
 
 }  // namespace
+
+int main() {
+    return framework_test::run_all();
+}
