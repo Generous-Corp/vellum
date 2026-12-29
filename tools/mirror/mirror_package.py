@@ -2251,6 +2251,15 @@ def platform_build_receipt(receipt: dict[str, Any], record: dict[str, Any]) -> d
     return build_receipt
 
 
+def select_popup_sources(repo: Path, target: str, platform: str, sources: list[str]) -> list[str]:
+    """Select the native Windows popup when both backends are in the closure."""
+    native = str(repo / FRAMEWORK_DIR / "core/platform/platform/win/popup_window_win.cpp")
+    fallback = str(repo / FRAMEWORK_DIR / "core/platform/src/popup_window_stub.cpp")
+    if target == "pulp-platform" and platform.startswith("windows-") and native in sources:
+        return [source for source in sources if source != fallback]
+    return sources
+
+
 def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
          skia_asset_sha256: str | None = None,
          in_tree_definitions: dict[str, list[str]] | None = None,
@@ -2426,13 +2435,7 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
                     fallback_source = str(platform_dir / fallback)
                     if native_source in sources and fallback_source in sources:
                         sources.remove(fallback_source)
-            if name == "pulp-platform" and platform.startswith("windows-"):
-                native_source = str((repo / FRAMEWORK_DIR /
-                                     "core/platform/platform/win/popup_window_win.cpp"))
-                fallback_source = str((repo / FRAMEWORK_DIR /
-                                       "core/platform/src/popup_window_stub.cpp"))
-                if native_source in sources and fallback_source in sources:
-                    sources.remove(fallback_source)
+            sources = select_popup_sources(repo, name, platform, sources)
             include_dirs = [map_include(p, repo, roots, generated, binary_dir_token, deps) for p in target.get("include_dirs", [])]
             # Compilable inputs the closure attributes to a dependency whose
             # headers only this target reads are compiled into it.
