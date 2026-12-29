@@ -644,7 +644,10 @@ class GpuMirrorReleaseReceipt(unittest.TestCase):
         for platform in legs:
             with self.subTest(platform=platform):
                 self.assertFalse(profile["PROFILES"][platform].application)
-                self.assertEqual(matrix["publication_contract"](platform), {"companions": False, "web_payload": False})
+                for version in ("0.2.13", "0.2.14"):
+                    with self.subTest(version=version):
+                        self.assertEqual(matrix["publication_contract"](version, platform),
+                                         {"companions": False, "web_payload": False})
 
     def test_the_release_verifier_refuses_a_receipt_outside_the_gpu_mirror_contract(self):
         with tempfile.TemporaryDirectory() as temporary:

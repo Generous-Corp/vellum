@@ -255,6 +255,9 @@ endif()
 
 if(GPU_RUNTIME_BUILD_TESTS)
     find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+    add_executable(gpu-runtime-surface-frame-test tests/surface_frame_test.cpp)
+    target_compile_features(gpu-runtime-surface-frame-test PRIVATE cxx_std_20)
+    add_test(NAME gpu-runtime.surface-frame COMMAND gpu-runtime-surface-frame-test)
     add_executable(gpu-runtime-bootstrap-test tests/bootstrap_test.cpp)
     target_link_libraries(gpu-runtime-bootstrap-test PRIVATE VellumGpuRuntime::Bootstrap)
     target_compile_definitions(gpu-runtime-bootstrap-test PRIVATE

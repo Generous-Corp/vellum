@@ -791,6 +791,160 @@ FRAMEWORK_TEST(a_design_s_declared_pointer_overrides_the_derived_tick) {
     CHECK(radius_of(line->f[2], line->f[3]) == Approx(92.0f).margin(0.5f));
 }
 
+namespace {
+DesignIR captured_dot_dial() {
+    DesignIR ir;
+    ir.root = frame("root", 100.0f, 100.0f, LayoutDirection::column);
+    auto dial = frame("level", 100.0f, 100.0f, LayoutDirection::column);
+    dial.audio_widget = AudioWidgetType::knob;
+    dial.attributes["designed_body"] = "capture";
+    dial.attributes["knob_ind_r_in"] = "0.8";
+    dial.attributes["knob_ind_r_out"] = "0.8";
+    dial.attributes["knob_ind_w"] = "0.16";
+    dial.attributes["knob_ind_color"] = "#FA2030";
+    ir.root.children.push_back(std::move(dial));
+    return ir;
+}
+}  // namespace
+
+FRAMEWORK_TEST(captured_dot_tracks_the_value_without_a_spoke_or_a_ring) {
+    using Type = vellum::canvas::DrawCommand::Type;
+    auto root = build_native_view_tree(captured_dot_dial(), {}, {});
+    require(root != nullptr);
+    auto* dial = dynamic_cast<Knob*>(root->child_at(0));
+    require(dial != nullptr);
+    dial->set_color("knob.thumb", Color::hex(0x0000ff));
+    dial->set_bounds({0, 0, 100, 100});
+    for (float value : {0.0f, 0.5f, 1.0f}) {
+        dial->set_value(value);
+        vellum::canvas::RecordingCanvas canvas;
+        dial->paint(canvas);
+        CHECK(canvas.count(Type::stroke_line) == 0);
+        CHECK(canvas.count(Type::stroke_arc) == 0);
+        require(canvas.count(Type::fill_circle) == 1);
+        Color fill;
+        for (const auto& cmd : canvas.commands()) {
+            if (cmd.type == Type::set_fill_color) fill = cmd.color;
+            if (cmd.type != Type::fill_circle) continue;
+            CHECK(fill == Color::hex(0xfa2030));
+            const float angle = (value - 0.5f) * 4.712389f;
+            CHECK(cmd.f[0] == Approx(50.0f + 40.0f * std::sin(angle)).margin(0.001f));
+            CHECK(cmd.f[1] == Approx(50.0f - 40.0f * std::cos(angle)).margin(0.001f));
+            CHECK(cmd.f[2] == Approx(4.0f));
+        }
+    }
+}
+
+FRAMEWORK_TEST(plain_dials_derived_ticks_and_short_lines_do_not_acquire_dots) {
+    using Type = vellum::canvas::DrawCommand::Type;
+    const auto check = [](const DesignIR& ir, int lines) {
+        auto root = build_native_view_tree(ir, {}, {});
+        require(root != nullptr);
+        auto* dial = dynamic_cast<Knob*>(root->child_at(0));
+        require(dial != nullptr);
+        dial->set_bounds({0, 0, 100, 100});
+        vellum::canvas::RecordingCanvas canvas;
+        dial->paint(canvas);
+        CHECK(canvas.count(Type::fill_circle) == 0);
+        CHECK(canvas.count(Type::stroke_line) == static_cast<size_t>(lines));
+    };
+    auto ir = captured_dot_dial();
+    auto& attrs = ir.root.children.front().attributes;
+    attrs["knob_ind_r_in"] = "0.7999999";
+    check(ir, 1);
+    attrs.erase("knob_ind_r_in");
+    check(ir, 1);
+    attrs.erase("knob_ind_r_out");
+    check(ir, 0);
+    // On a 100 px dial, the derived tick radii both resolve to 51 px.
+    attrs["design_ring_radius"] = "0.49";
+    check(ir, 1);
+}
+
+FRAMEWORK_TEST(captured_dot_keeps_its_border_and_phase_on_designed_and_stock_knobs) {
+    using Type = vellum::canvas::DrawCommand::Type;
+    auto ir = captured_dot_dial();
+    auto& attrs = ir.root.children.front().attributes;
+    attrs["knob_ind_outline_w"] = "1";
+    attrs["knob_ind_outline_color"] = "#2080ff";
+    attrs["knob_ind_phase_rad"] = "1.5707963";
+    for (bool designed : {true, false}) {
+        if (designed) attrs["design_ring_radius"] = "0.53";
+        else attrs.clear();
+        auto root = build_native_view_tree(ir, {}, {});
+        require(root != nullptr);
+        auto* dial = dynamic_cast<Knob*>(root->child_at(0));
+        require(dial != nullptr);
+        if (!designed) {
+            dial->set_captured_indicator(0.8f, 0.8f, 0.16f, Color::hex(0xfa2030), 1.5707963f);
+            dial->set_captured_indicator_outline(Color::hex(0x2080ff), 1.0f);
+        }
+        dial->set_bounds({0, 0, 100, 100});
+        dial->set_value(0.5f);
+        vellum::canvas::RecordingCanvas canvas;
+        dial->paint(canvas);
+        if (designed) CHECK(canvas.count(Type::stroke_arc) == 2);
+        Color fill;
+        int marks = 0;
+        for (const auto& cmd : canvas.commands()) {
+            if (cmd.type == Type::set_fill_color) fill = cmd.color;
+            if (cmd.type != Type::fill_circle) continue;
+            if (fill != Color::hex(0x2080ff) && fill != Color::hex(0xfa2030)) continue;
+            CHECK(fill == Color::hex(marks == 0 ? 0x2080ff : 0xfa2030));
+            CHECK(cmd.f[0] == Approx(90.0f));
+            CHECK(cmd.f[1] == Approx(50.0f));
+            CHECK(cmd.f[2] == Approx(marks == 0 ? 4.0f : 3.0f));
+            ++marks;
+        }
+        CHECK(marks == 2);
+    }
+}
+
+FRAMEWORK_TEST(captured_dot_leaves_no_pixels_at_the_previous_value) {
+    if (!raw_rgba_render_available()) SKIP("No raw Skia raster backend");
+    auto root = build_native_view_tree(captured_dot_dial(), {}, {});
+    require(root != nullptr);
+    auto* dial = dynamic_cast<Knob*>(root->child_at(0));
+    require(dial != nullptr);
+    root->set_bounds({0, 0, 100, 100});
+    root->layout_children();
+    require(root->hit_test({50, 50}) == dial);
+    for (unsigned scale : {1u, 2u}) {
+        const auto render = [&] {
+            const float value = dial->value();
+            uint32_t width = 0, height = 0;
+            auto bytes = render_to_rgba(*dial, 100, 100, static_cast<float>(scale), &width, &height);
+            require(width == 100 * scale && height == width);
+            const size_t stride = static_cast<size_t>(width) * 4;
+            require(bytes.size() == stride * height);
+            const float angle = (value - 0.5f) * 4.712389f;
+            const float cx = scale * (50.0f + 40.0f * std::sin(angle));
+            const float cy = scale * (50.0f - 40.0f * std::cos(angle));
+            int missing = 0, stray = 0;
+            for (size_t y = 0; y < height; ++y)
+                for (size_t x = 0; x < width; ++x) {
+                    const auto* pixel = &bytes[y * stride + x * 4];
+                    const bool colored = pixel[0] > 235 && pixel[1] < 48 && pixel[2] < 64;
+                    const float distance = std::hypot(x + 0.5f - cx, y + 0.5f - cy);
+                    if (distance < 4 * scale - 1 && !colored) ++missing;
+                    if (distance > 4 * scale + 1 && colored) ++stray;
+                }
+            CHECK(missing == 0);
+            CHECK(stray == 0);
+            return bytes;
+        };
+        dial->set_value(0.0f);
+        const auto start = render();
+        root->simulate_drag({50, 50}, {50, 8}, 10);
+        require(dial->value() > 0.0f && dial->value() < 1.0f);
+        CHECK(render() != start);
+        dial->set_value(1.0f);
+        CHECK(render() != start);
+        dial->set_value(0.0f);
+        CHECK(render() == start);
+    }
+}
+
 FRAMEWORK_TEST(a_lowered_control_sits_above_the_decoration_it_was_drawn_over) {
     // The other half of the same failure, and the half that reached real
     // panels: a design need not say anything at all for its controls to become
