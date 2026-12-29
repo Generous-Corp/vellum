@@ -40,6 +40,6 @@ const document = normalizeImport({
 const changed = { ...document, root: change(document.root) };
 const app = createApp({
     id: 'text-anchor', stateVersion: '1', initialState: {}, actions: {},
-    render: () => materializeDesign(changed, { viewport: { width: 420, height: 240 } }),
+    render: () => materializeDesign(changed, { viewport: { width: 420, height: 280 } }),
 });
 await writeFile(outPath, mount(app).renderJSON());
