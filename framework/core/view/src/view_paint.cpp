@@ -512,12 +512,14 @@ View::EffectLayerState View::push_effect_layers(canvas::Canvas& canvas) {
     const float pad_r = blur_pad + shadow_pad.right;
     const float pad_b = blur_pad + shadow_pad.bottom;
     // The captured paint edge can fall outside the fractional layout bounds.
-    // Use it for plain opacity so the layer includes ink on that edge.
+    // Include it for plain opacity without clipping logical-origin content.
     const bool captured_opacity_layer =
         has_captured_box_paint_rect() && opacity_ < 1.0f && !needs_backdrop_layer &&
         !needs_mask_layer && !needs_blend_layer && filter_blur_ <= 0.0f && filter_chain_.empty() &&
         !(effect_ && effect_->needs_layer());
-    const Rect layer_paint = captured_opacity_layer ? self_paint_bounds() : local_bounds();
+    const Rect layer_paint = captured_opacity_layer
+                                 ? local_bounds().union_with(self_paint_bounds())
+                                 : local_bounds();
     const float layer_w = layer_paint.width + pad_l + pad_r;
     const float layer_h = layer_paint.height + pad_t + pad_b;
 

@@ -136,9 +136,43 @@ FRAMEWORK_TEST(plain_captured_opacity_layers_use_the_snapped_paint_rectangle) {
     if (layer == nullptr) return;
     CHECK(layer->f[0] == -0.125f);
     CHECK(layer->f[1] == -0.25f);
-    CHECK(layer->f[2] == 100.0f);
-    CHECK(layer->f[3] == 50.0f);
+    CHECK(layer->f[2] == 100.125f);
+    CHECK(layer->f[3] == 50.25f);
     CHECK(layer->f[4] == 0.5f);
+}
+
+FRAMEWORK_TEST(captured_opacity_layers_contain_logical_child_ink_at_both_edges) {
+    for (const float offset : {-0.25f, 0.25f}) {
+        View view;
+        view.set_bounds({10, 20, 100, 50});
+        view.set_opacity(0.5f);
+        view.set_captured_box_paint_rect(10 + offset, 20 + offset,
+                                         110 + offset, 70 + offset, 2.0f);
+        View* child = add(view, {0, 0, 100, 50});
+        child->set_background_color(vellum::view::Color::rgba8(255, 0, 0, 255));
+
+        vellum::canvas::RecordingCanvas canvas;
+        view.paint_all(canvas);
+        const vellum::canvas::DrawCommand* layer = nullptr;
+        bool painted_child = false;
+        for (const auto& command : canvas.commands()) {
+            if (command.type == vellum::canvas::DrawCommand::Type::save_layer && !layer)
+                layer = &command;
+            if (command.type == vellum::canvas::DrawCommand::Type::fill_rect)
+                painted_child = true;
+        }
+        CHECK(layer != nullptr);
+        CHECK(painted_child);
+        if (!layer) continue;
+        CHECK(layer->f[0] <= 0.0f);
+        CHECK(layer->f[1] <= 0.0f);
+        CHECK(layer->f[0] + layer->f[2] >= 100.0f);
+        CHECK(layer->f[1] + layer->f[3] >= 50.0f);
+        CHECK(layer->f[0] <= offset);
+        CHECK(layer->f[1] <= offset);
+        CHECK(layer->f[0] + layer->f[2] >= 100.0f + offset);
+        CHECK(layer->f[1] + layer->f[3] >= 50.0f + offset);
+    }
 }
 
 FRAMEWORK_TEST(captured_mask_layers_keep_the_logical_rectangle) {
