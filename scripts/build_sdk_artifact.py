@@ -743,7 +743,7 @@ def emit_provider_dsym(install_tree: Path, output_dir: Path, version: str, targe
                     f"canonical member differs: {name}"
                 )
         temporary = staging / archive_name.removesuffix(".zip")
-        shutil.copytree(first_bundle, temporary)
+        first_bundle.rename(temporary)
 
         with zipfile.ZipFile(partial, "w") as bundle:
             for path in sorted((temporary, *temporary.rglob("*")), key=lambda item: item.as_posix()):

@@ -402,6 +402,27 @@ class ProviderDsym(unittest.TestCase):
             # The release's sidecar check refuses any file but the DWARF and Info.plist.
             self.assertFalse([name for name in names if "Relocations" in name])
 
+    def test_dsym_with_a_symlink_is_refused(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            install = root / "install"
+            provider = touch(install, "lib/libvellum-skia-dawn-provider.dylib")
+            outside = touch(root, "outside.txt")
+
+            def fake_dsymutil(arguments):
+                touch(Path(arguments[-1]), "Contents/Resources/DWARF/" + provider.name)
+                (Path(arguments[-1]) / "Contents/Info.plist").symlink_to(outside)
+
+            def fake_tool_output(arguments):
+                return ("UUID: 01234567-89AB-CDEF-0123-456789ABCDEF (arm64)\n" if "--uuid" in arguments
+                        else "0x00000000: DW_TAG_compile_unit\n")
+
+            with mock.patch.object(builder.shutil, "which", return_value="dsymutil"), \
+                 mock.patch.object(builder, "run", side_effect=fake_dsymutil), \
+                 mock.patch.object(builder, "run_output", side_effect=fake_tool_output), \
+                 self.assertRaisesRegex(builder.ArtifactError, "contains a symlink"):
+                builder.emit_provider_dsym(install, root, "0.2.9", "darwin-arm64")
+
     def test_archive_ignores_dsym_file_mtimes_and_modes(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
