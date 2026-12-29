@@ -1,0 +1,109 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Browser window host</title>
+<style>
+body { margin: 0; }
+canvas { position: absolute; left: 0; }
+#canvas { top: 0; width: 300px; height: 200px; }
+#unsized { top: 300px; }
+#late { top: 400px; }
+#frame { position: absolute; top: 500px; width: 200px; }
+#fluid { width: 100%; height: auto; }
+#drawn { top: 700px; }
+.forced { display: block !important; }
+</style>
+<canvas id="canvas"></canvas>
+<canvas id="unsized" width="120" height="60"></canvas>
+<div id="hidden" hidden><canvas id="late" width="120" height="60"></canvas></div>
+<div id="frame"><canvas id="fluid" width="200" height="100"></canvas></div>
+<canvas id="drawn" width="30" height="20"></canvas>
+<script>
+// Before the module loads, so that every frame it asks for is counted.
+let frames = 0;
+const nextFrame = window.requestAnimationFrame.bind(window);
+window.requestAnimationFrame = (callback) => { ++frames; return nextFrame(callback); };
+// Long timers that have neither run nor been cancelled.
+const waiting = new Set();
+const { setTimeout: later, clearTimeout: never } = window;
+window.setTimeout = (callback, delay, ...rest) => {
+  const id = later((...args) => { waiting.delete(id); callback(...args); }, delay, ...rest);
+  if (delay >= 5000) waiting.add(id);
+  return id;
+};
+window.clearTimeout = (id) => { waiting.delete(id); never(id); };
+</script>
+<script type="module">
+const errors = [];
+addEventListener('error', (event) => errors.push(String(event.message)));
+addEventListener('unhandledrejection', (event) => errors.push(String(event.reason)));
+const canvas = document.getElementById('canvas');
+const drawn = document.getElementById('drawn').getContext('2d');
+drawn.fillStyle = 'rgb(0, 200, 0)';
+drawn.fillRect(0, 0, 30, 20);
+const after = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const { default: create } = await import('./editor/vellum-web-window-host-test.js');
+const { default: createOther } = await import('./other/vellum-web-window-host-test.js');
+const shared = { printErr: () => {} };
+const module = await create(shared);
+await createOther(shared);
+const loaded = performance.getEntriesByType('resource').map((entry) => new URL(entry.name).pathname);
+const asked = [];
+await createOther({ ...shared, locateFile: (file) => { asked.push(file); return `./editor/${file}`; } });
+const call = (name, result, ...args) => module.ccall(name, result, args.map((a) => typeof a), args);
+let loss;
+// The windows that would still hear a context come back, dropped or not.
+const listening = [];
+const listen = canvas.addEventListener.bind(canvas);
+canvas.addEventListener = (type, handler, options) => {
+  if (type === 'webglcontextrestored' && options?.signal) listening.push(options.signal);
+  listen(type, handler, options);
+};
+
+window.__editorFixture = {
+  booted: true,
+  errors,
+  call,
+  // Frames asked for in a while, once what came before has settled.
+  framesIn: async (ms) => { await after(300); const from = frames; await after(ms); return frames - from; },
+  pixel: async (x, y, id = 'canvas') => {
+    await after(100);
+    const from = document.getElementById(id);
+    const copy = document.createElement('canvas');
+    copy.width = from.width;
+    copy.height = from.height;
+    const context = copy.getContext('2d');
+    context.drawImage(from, 0, 0);
+    return [...context.getImageData(x, y, 1, 1).data].slice(0, 3);
+  },
+  buffer: async (id = 'canvas') => { await after(100); const c = document.getElementById(id); return [c.width, c.height]; },
+  laidOut: (id) => { const c = document.getElementById(id); return [c.clientWidth, c.clientHeight]; },
+  // What the page wrote on a canvas.
+  written: (id) => ['style', 'width', 'height'].map((name) => document.getElementById(id).getAttribute(name) || ''),
+  frameWidth: (value) => { document.getElementById('frame').style.width = value; },
+  style: (name, value) => { canvas.style[name] = value; },
+  reveal: (shown = true) => { document.getElementById('hidden').hidden = !shown; },
+  veil: (seen = true) => { document.getElementById('hidden').style.visibility = seen ? '' : 'hidden'; },
+  // Another canvas that the selector of a window finds.
+  replace: () => { const other = document.createElement('canvas'); other.id = 'canvas'; canvas.replaceWith(other); },
+  returned: () => { const other = document.getElementById('canvas'); const size = [other.width, other.height]; other.replaceWith(canvas); return size; },
+  force: (on) => { canvas.classList.toggle('forced', on); },
+  look: () => getComputedStyle(canvas).display,
+  typing: () => document.activeElement.tagName === 'TEXTAREA',
+  loaded: (path) => loaded.includes(path),
+  asked: () => asked.sort(),
+  waiting: () => waiting.size,
+  fit: () => { canvas.width = 300 * devicePixelRatio; canvas.height = 200 * devicePixelRatio; },
+  inline: (value, priority) => canvas.style.setProperty('display', value, priority),
+  priority: () => canvas.style.getPropertyPriority('display'),
+  takeOut: () => canvas.remove(),
+  putBack: () => document.body.prepend(canvas),
+  listeners: () => listening.filter((signal) => !signal.aborted).length,
+  shown: () => canvas.style.display,
+  lose: async () => { loss = canvas.getContext('webgl2').getExtension('WEBGL_lose_context'); loss.loseContext(); await after(200); },
+  restore: async () => { loss.restoreContext(); await after(300); },
+  fields: () => document.querySelectorAll('textarea').length,
+  // The task the module runs in must end before anything posted can run.
+  posted: async (name, delay, wait) => { const taken = call('host_post', 'number', name, delay); const at = call('host_seen', 'string'); await after(wait); return [taken, at, call('host_seen', 'string')]; },
+};
+</script>

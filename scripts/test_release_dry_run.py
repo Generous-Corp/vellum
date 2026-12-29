@@ -2371,6 +2371,23 @@ class GreenRehearsal(unittest.TestCase):
                     (self.assertIn if name in refused else self.assertNotIn)(said, message)
                 self.assertIsNone(self.green())
 
+    def test_the_dry_run_holds_a_leg_to_the_image_its_own_source_names(self) -> None:
+        old, new = "ubuntu-24.04", "ubuntu-22.04"
+        for named, ran in ((old, old), (new, new), (new, old), (old, new)):
+            with self.subTest(named=named, ran=ran):
+                self.runs, self.finalizers = [], []
+                rows = {**matrix.DESKTOP_RELEASE_LEGS, "linux-x64": {"enabled": True, "runner": named}}
+                with mock.patch.dict(matrix.DESKTOP_RELEASE_LEGS, rows):
+                    required = self.enable_desktop_legs("linux-x64")
+                self.dry_run(required=required)
+                desktop = next(run for run in self.runs if run["path"] == matrix.DESKTOP_WORKFLOW)
+                self.jobs[desktop["id"]][0]["labels"] = [ran]
+                if named == ran:
+                    self.assertEqual(self.require(), DRY_TAG)
+                    continue
+                # Another image's job answers nothing, so the dry run is never green.
+                self.assertIn("the result is unknown", self.refusal())
+
     def test_conflicting_producer_markers_do_not_count(self) -> None:
         required = self.enable_desktop_legs("linux-x64")
         checks = ("validate-sdk-artifacts (linux-x64)",)
