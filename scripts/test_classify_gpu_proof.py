@@ -165,6 +165,8 @@ class EarlyProofTests(unittest.TestCase):
             ("cmake/CheckWgslRejects.cmake", True),
             ("web/host/src/input_router.cpp", True),
             ("web/host/src/input_router.hpp", True),
+            ("web/host/src/render_loop_web.cpp", True),
+            ("web/host/CMakeLists.txt", True),
             # The plug-in view host consumer program: the cheap lane runs
             # vellum.mirror-install-consumer (cheap-lane-extra), so it stays cheap.
             ("tools/mirror/consumer/plugin_view_host_main.mm", False),

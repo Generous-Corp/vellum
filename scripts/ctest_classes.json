@@ -551,7 +551,8 @@
       "vellum.web.superconvolver-view-move-control",
       "vellum.web.superconvolver-view-swap-control",
       "vellum.web.text-ime-accessibility",
-      "vellum.web.vector-canvas-core-oracle"
+      "vellum.web.vector-canvas-core-oracle",
+      "vellum.web.window-host"
     ]
   },
   "cheap-lane-extra": [
@@ -1418,6 +1419,9 @@
       "graphics/tests/vector_asset_gpu_test.cpp",
       "web/shell/**",
       "web/tests/run_vector_canvas_oracle.py"
+    ],
+    "vellum.web.window-host": [
+      "web/host/**"
     ]
   },
   "own-source-unresolved": {
