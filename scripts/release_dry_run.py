@@ -28,7 +28,10 @@ is the one the next release of that version would carry. The release identity
             release-path file (RELEASE_PATHS), so the dry run tags a commit
             that contains the change; and never while a release tag's GPU
             proof or provenance run, or any SDK finalizer run, is waiting,
-            queued or in progress. A push whose commit release-tag.yml would
+            queued or in progress. A scheduled or manual one also stays away
+            while a push run of release-tag.yml is unfinished: that run may be
+            waiting for its own dry run, which the later one would replace as
+            the newest. A push whose commit release-tag.yml would
             tag starts one, because require_green holds that tag for it, unless
             a dry run of equivalent source is already green.
 
@@ -172,6 +175,8 @@ ACTIVE = ("queued", "in_progress", "waiting", "pending", "requested")
 # mean a real release may be in flight; a dry run then waits for next time.
 RELEASE_PIPELINE = ("Locked macOS GPU proof", "Provenance and forbidden dependencies")
 FINALIZER = "Finalize immutable SDK release"
+TAG_WORKFLOW = "Sign the release tag"
+TAG_WORKFLOW_PATH = ".github/workflows/release-tag.yml"
 ZERO = "0" * 40
 # The files the observatory health report is built from.
 OBSERVATORY_INPUTS = (
@@ -269,6 +274,27 @@ def busy(runs: object) -> list[str]:
     return found
 
 
+def tag_runs(runs: list) -> list[str]:
+    """Unfinished push runs of release-tag.yml, from the pages `busy` has checked.
+
+    The path names the workflow, because another one can have the same name. A row
+    without a usable path is judged by its name, and one without either counts. So does
+    a row whose event is not known to be another one, and a malformed page or row.
+    """
+    found = []
+    pages = [page.get("workflow_runs") if isinstance(page, dict) else None for page in runs]
+    for row in (row for page in pages for row in (page if isinstance(page, list) else [None])):
+        if not isinstance(row, dict):
+            found.append("a part of the runs listing that cannot be read")
+            continue
+        path, name = (value.strip() if isinstance(value, str) else "" for value in (row.get("path"), row.get("name")))
+        path = path.split("@")[0].strip()
+        ours = path == TAG_WORKFLOW_PATH if path else name in (TAG_WORKFLOW, "")
+        if ours and row.get("event") not in ("schedule", "workflow_dispatch") and row.get("status") != "completed":
+            found.append(f"{TAG_WORKFLOW} (run {row.get('id')})")
+    return found
+
+
 def waiting_release(root: Path, commit: str) -> str | None:
     """The tag release-tag.yml's select step would give `commit`, or None."""
     version = val.project_version(rr.git(root, "show", f"{commit}:{rr.CMAKELISTS}"))
@@ -292,6 +318,8 @@ def gate(root: Path, event: str, before: str, after: str, runs: object,
     if in_flight:
         return False, "a release run may be in flight: " + "; ".join(in_flight)
     if event in ("schedule", "workflow_dispatch"):
+        if waiting := tag_runs(runs):
+            return False, "a push run may be waiting for its own dry run: " + "; ".join(waiting)
         return True, f"{event} runs a dry run"
     if event != "push":
         return False, f"{event} never runs a dry run"
@@ -356,12 +384,23 @@ def gh_rows(path: str, key: str, timeout: float = READ_SECONDS) -> list[dict]:
     return [row for page in json.loads(done.stdout) for row in page[key]]
 
 
+def one_row_per_run(rows: list[dict]) -> list[dict]:
+    """`rows` without repeats; ValueError when two rows of one run differ, since either could be the wrong one."""
+    found: dict[int, dict] = {}
+    for row in rows:
+        if found.setdefault(row["id"], row) != row:
+            raise ValueError(f"two rows of workflow run {row['id']} contradict each other")
+    return list(found.values())
+
+
 def newest_dry_run(commits: list[str], version: str, required: dict[str, tuple[str, ...]],
                    read: Callable[[str, str], list[dict]]) -> tuple[str, list[dict]]:
     """The newest dry-run tag of `version` on any of `commits`, and its workflow runs."""
     found: dict[tuple[int, int], tuple[str, list[dict]]] = {}
-    for commit in commits:
-        for run in read(f"runs?head_sha={commit}&event=push&per_page=100", "workflow_runs"):
+    listed = {commit: read(f"runs?head_sha={commit}&event=push&per_page=100", "workflow_runs") for commit in commits}
+    one_row_per_run([run for rows in listed.values() for run in rows])  # before a row is left out below
+    for commit, rows in listed.items():
+        for run in one_row_per_run(rows):
             tag = str(run["head_branch"])
             match = DRY_RUN_TAG.fullmatch(tag)
             if (match and match["version"] == version and run["head_sha"] == commit
@@ -387,12 +426,13 @@ def tag_objects(rows: list[dict]) -> list[str]:
             if step.get("conclusion") == "success" and (match := TAG_STEP.fullmatch(step["name"]))]
 
 
-def finalizer_run(gpu: dict, read: Callable[[str, str], list[dict]]) -> tuple[dict, list[dict]] | None:
-    """The newest SDK finalizer run that this attempt of GPU run `gpu` started, and its jobs."""
+def finalizer_run(gpu: dict, runs: list[dict], read: Callable[[str, str], list[dict]]) -> tuple[dict, list[dict]] | None:
+    """The newest SDK finalizer run that this attempt of GPU run `gpu`, one of the dry run's `runs`, started, and its jobs."""
     name = SOURCE_STEP.format(gpu["id"], gpu["run_attempt"])
     rows = read(f"workflows/{Path(FINALIZER_PATH).name}/runs?event=workflow_run"
                 f"&created=%3E%3D{gpu['created_at']}&per_page=100", "workflow_runs")
-    for run in sorted(rows, key=lambda row: row["id"], reverse=True):
+    one_row_per_run([*runs, *rows])
+    for run in sorted(one_row_per_run(rows), key=lambda row: row["id"], reverse=True):
         if run["conclusion"] != "skipped":
             jobs = attempt_jobs(run, read)
             if any(step["name"] == name for job in jobs if job["name"] == SOURCE_JOB
@@ -482,7 +522,7 @@ def judge(root: Path, tag: str, runs: list[dict], required: dict[str, tuple[str,
             found = [], [f"the {path} run concluded {run['conclusion']}: {run['html_url']}"]
         elif not any(found) and path == GPU_PATH:
             # Its finalizer starts when the whole GPU run succeeds, and only then.
-            finalizer = finalizer_run(run, read)
+            finalizer = finalizer_run(run, runs, read)
             if finalizer:
                 objects.append(tag_objects(finalizer[1]))
                 found = unfinished(*finalizer, required[FINALIZER_PATH])

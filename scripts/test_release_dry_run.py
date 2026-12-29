@@ -1509,6 +1509,52 @@ class Gate(unittest.TestCase):
                 {"name": "Locked macOS GPU proof", "head_branch": "v0.1.11", "status": "completed", "id": 6}]
         self.assertEqual(dry.gate(ROOT, "schedule", "", "a" * 40, self.runs(*idle))[0], True)
 
+    def test_no_scheduled_or_manual_dry_run_beside_an_unfinished_push_run(self) -> None:
+        row = {"name": dry.TAG_WORKFLOW, "path": dry.TAG_WORKFLOW_PATH, "head_branch": "main", "event": "push",
+               "status": "in_progress", "id": 7}
+        self.assertIn(f"name: {dry.TAG_WORKFLOW}\n", (WORKFLOWS / "release-tag.yml").read_text())
+        self.assertEqual(ROOT / dry.TAG_WORKFLOW_PATH, WORKFLOWS / "release-tag.yml")
+
+        def without(*fields):
+            return {name: value for name, value in row.items() if name not in fields}
+
+        waits = [{**row, "status": status} for status in dry.ACTIVE]
+        # A renamed workflow and a path with its ref are still this one. A missing field never rules a row out.
+        waits += [{**row, "name": "renamed"}, {**row, "path": dry.TAG_WORKFLOW_PATH + "@refs/heads/main"},
+                  *(without(name) for name in ("name", "path", "event", "status")), without("name", "path"), {"id": 7},
+                  *({**row, "event": value} for value in (7, ["push"], {}, "", "unknown")),
+                  {**without("path"), "name": 7}, {**without("path"), "name": " "}]
+        # A path that names no file is a missing one, so the name decides.
+        unusable = (7, "", " ", "@", "@refs/heads/main", " @refs/heads/main")
+        waits += [{**row, "path": path} for path in unusable] + [{**without("name"), "path": path} for path in unusable]
+        # This run lists itself, a finished push run waits for nothing, and another workflow can have the same name.
+        ignored = [{**row, "event": "schedule"}, {**row, "event": "workflow_dispatch"}, {**row, "status": "completed"},
+                   {**row, "path": ".github/workflows/other.yml"}, {**without("path"), "name": "Other"},
+                   {**row, "path": "@refs/heads/main", "name": "Other"}]
+        for event in ("schedule", "workflow_dispatch"):
+            for other in waits:
+                with self.subTest(event=event, waits=other):
+                    run, reason = dry.gate(ROOT, event, "", "a" * 40, self.runs(other))
+                    self.assertFalse(run)
+                    self.assertIn("waiting for its own dry run: Sign the release tag (run 7)", reason)
+            for other in ignored:
+                with self.subTest(event=event, ignored=other):
+                    self.assertTrue(dry.gate(ROOT, event, "", "a" * 40, self.runs(other))[0])
+            for listing in ([None], [{}], [{"workflow_runs": ["x"]}], [{"workflow_runs": []}, 7]):
+                with self.subTest(event=event, listing=listing):
+                    run, reason = dry.gate(ROOT, event, "", "a" * 40, listing)
+                    self.assertFalse(run)
+                    self.assertIn("cannot be read", reason)
+            with self.assertRaises(TypeError):
+                dry.gate(ROOT, event, "", "a" * 40, [{"workflow_runs": None}])
+        # A push run lists itself too; it must still start the dry run its change needs.
+        self.assertTrue(self.push({"scripts/release_request.py": "x\n"}, self.runs(row))[0])
+
+    def test_push_runs_of_the_tag_workflow_share_one_queue(self) -> None:
+        # So only a scheduled or manual dry run can start beside a waiting push run, and the gate stops those.
+        self.assertIn("\nconcurrency:\n  group: ${{ github.event_name == 'push' && 'release-tag' || 'release-dry-run' }}\n"
+                      "  cancel-in-progress: false\n", (WORKFLOWS / "release-tag.yml").read_text())
+
     def test_a_missing_or_zero_before_falls_back_to_the_first_parent(self) -> None:
         import test_release_request as trr  # noqa: PLC0415
         history = trr.History(self)
@@ -1991,6 +2037,36 @@ class GreenRehearsal(unittest.TestCase):
         message = self.refusal()
         self.assertIn("sdk-intel-release", message)
         self.assertIn("provenance-verify", message)
+
+    def test_a_run_with_two_different_rows_never_counts_as_green(self) -> None:
+        for listing in ("runs", "finalizers"):
+            for change in ({"conclusion": "failure"}, {"status": "in_progress", "conclusion": None}, {"head_branch": "other"}):
+                for first in (True, False):
+                    with self.subTest(listing=listing, change=change, first=first):
+                        self.runs, self.finalizers, self.slept = [], [], 0
+                        self.dry_run()
+                        self.assertEqual(self.require(), DRY_TAG)
+                        rows = getattr(self, listing)
+                        rows.insert(0 if first else len(rows), dict(rows[0]))  # A page can repeat a row.
+                        self.assertEqual(self.require(), DRY_TAG)
+                        rows[0 if first else -1].update(change)
+                        self.assertIn("answer could not be read (ValueError)", self.refusal())
+
+    def test_a_run_listed_under_two_commits_never_counts_as_green(self) -> None:
+        # One answer per equivalent commit: the contradicting row can belong to a commit or a tag that is left out.
+        later = self.history.land(self.history.reconcile(self.commit))
+        self.dry_run(commit=later)
+        self.assertEqual(self.require(later), DRY_TAG)
+        for change in ({}, {"conclusion": "failure"}, {"head_branch": "main"}, {"path": ".github/workflows/other.yml"}):
+            with self.subTest(change=change):
+                self.slept, extra = 0, {**self.runs[0], "head_sha": self.commit, **change}
+                with mock.patch.object(self, "runs", [*self.runs, extra]):
+                    self.assertIn("answer could not be read (ValueError)", self.refusal(later))
+
+    def test_a_finalizer_listed_as_a_run_of_the_dry_run_never_counts_as_green(self) -> None:
+        self.dry_run()
+        self.finalizers.append({**self.finalizers[0], "id": self.runs[0]["id"]})
+        self.assertIn("answer could not be read (ValueError)", self.refusal())
 
     def finalized(self, *args, **conclusions) -> int:
         """A dry run whose GPU and provenance runs are green, with this finalizer run instead of a green one."""
