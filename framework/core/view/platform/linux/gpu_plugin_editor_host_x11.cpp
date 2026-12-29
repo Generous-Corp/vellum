@@ -142,6 +142,16 @@ bool is_input(int type) {
 bool is_wheel(unsigned button) { return button >= 4 && button <= 7; }
 
 class X11PluginViewHost final : public PluginViewHost {
+    // Says whether the editor is still open and attached as it is now. Every
+    // callback may destroy, detach or move it, and what the caller was doing
+    // ends with that.
+    // Stands first, because its type is known only after its body.
+    auto still_here() const {
+        return [this, alive = pointer_.alive_token(), attachment = attachment_] {
+            return *alive && attachment_ == attachment;
+        };
+    }
+
 public:
     X11PluginViewHost(View& root, const Options& options)
         : root_(root), owns_keyboard_(options.keyboard == Options::Keyboard::owned),
@@ -519,15 +529,6 @@ private:
 
     Point root_point(int x, int y) const {
         return window_to_root_point(dimensions_.to_logical(x, y));
-    }
-
-    // Says whether the editor is still open and attached as it is now. Every
-    // callback may destroy, detach or move it, and what the caller was doing
-    // ends with that.
-    auto still_here() const {
-        return [this, alive = pointer_.alive_token(), attachment = attachment_] {
-            return *alive && attachment_ == attachment;
-        };
     }
 
     // Any delivery below may end this attachment, so what follows one checks.

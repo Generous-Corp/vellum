@@ -421,7 +421,7 @@ FRAMEWORK_TEST(x11_scaled_sizes_clicks_wheel_hover_and_overlays) {
         for (const auto& event : small->events) {
             if (!event.is_wheel) continue;
             wheel = true;
-            CHECK(event.position.x == 0 && event.position.y == 0);
+            CHECK(event.window_position.x == 40 && event.window_position.y == 40);
             CHECK(event.scroll_delta_y == -1);
         }
         CHECK(wheel);
