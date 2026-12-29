@@ -1,6 +1,7 @@
 #include "knob_sprite_paint.hpp"
 
 #include <vellum/view/sprite_strip.hpp>
+#include <vellum/view/widgets.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -38,47 +39,44 @@ void draw_knob_indicator_notch(canvas::Canvas& canvas,
     canvas.stroke_line(inner_x, inner_y, outer_x, outer_y);
 }
 
-// Pointer reproduced from the design's OWN indicator node (set_captured_indicator).
-// Same [-135°,+135°] value→angle arc as the synthetic notch, but the radii, width
-// and color come from the imported art, and it pivots at the disc core center
-// (cx, cy) — so the line rides the disc's baked min/center/max reference ticks
-// instead of a guessed sweep. Captured HTML borders are reproduced as an
-// optional outer stroke; pointers without one retain the legacy dark backing.
-void draw_knob_captured_pointer(canvas::Canvas& canvas,
-                                float cx, float cy,
-                                float r_in, float r_out, float width,
-                                canvas::Color color, float value,
-                                float phase_rad,
-                                canvas::Color outline_color,
-                                float outline_width) {
-    float angle = -1.5707963f + (value - 0.5f) * 4.7123890f + phase_rad;
-    float ox = cx + r_out * std::cos(angle);
-    float oy = cy + r_out * std::sin(angle);
-    float ix = cx + r_in  * std::cos(angle);
-    float iy = cy + r_in  * std::sin(angle);
-    if (outline_width > 0.0f) {
-        // `width` is the captured CSS border-box extent. Paint its authored
-        // outline at that extent, then inset the fill from both sides. This is
-        // materially different from the historical synthetic shadow: a white
-        // 4px pointer with a 1px black CSS border is a black 4px stroke with a
-        // white 2px core, not a white 4px stroke over a translucent backing.
-        canvas.set_stroke_color(outline_color);
-        canvas.set_line_width(width);
-        canvas.stroke_line(ix, iy, ox, oy);
-        const float fill_width = std::max(0.0f, width - 2.0f * outline_width);
-        if (fill_width > 0.0f) {
-            canvas.set_stroke_color(color);
-            canvas.set_line_width(fill_width);
-            canvas.stroke_line(ix, iy, ox, oy);
+bool has_captured_dot(const Knob& knob) {
+    const auto r = knob.captured_indicator_r_out();
+    return knob.has_captured_indicator() && r > 0.0f && std::isfinite(r) &&
+           r == knob.captured_indicator_r_in();
+}
+
+void draw_knob_captured_pointer(canvas::Canvas& canvas, const Knob& knob,
+                                float cx, float cy, float radius, float width,
+                                canvas::Color color, float value) {
+    const float angle = -1.5707963f + (value - 0.5f) * 4.7123890f +
+                        knob.captured_indicator_phase_rad();
+    const float ux = std::cos(angle), uy = std::sin(angle);
+    const float r_out = knob.captured_indicator_r_out() * radius;
+    const float r_in = knob.captured_indicator_r_in() * radius;
+    const float ox = cx + r_out * ux, oy = cy + r_out * uy;
+    const bool dot = has_captured_dot(knob);
+    if (dot && (!(radius > 0.0f) || !std::isfinite(ox) || !std::isfinite(oy) ||
+                !(width > 0.0f) || !std::isfinite(width))) return;
+    const auto paint = [&](canvas::Color ink, float diameter) {
+        if (dot) {
+            // A line with coincident endpoints can leave every pixel untouched.
+            canvas.set_fill_color(ink);
+            canvas.fill_circle(ox, oy, diameter * 0.5f);
+        } else {
+            canvas.set_stroke_color(ink);
+            canvas.set_line_width(diameter);
+            canvas.stroke_line(cx + r_in * ux, cy + r_in * uy, ox, oy);
         }
+    };
+    const float outline = knob.captured_indicator_outline_width();
+    if (outline > 0.0f) {
+        // The CSS border fits inside the captured extent.
+        paint(knob.captured_indicator_outline_color(), width);
+        if (width > 2.0f * outline) paint(color, width - 2.0f * outline);
         return;
     }
-    canvas.set_stroke_color(canvas::Color::rgba(0.10f, 0.11f, 0.13f, 0.45f));
-    canvas.set_line_width(width + 1.25f);
-    canvas.stroke_line(ix, iy, ox, oy);
-    canvas.set_stroke_color(color);
-    canvas.set_line_width(width);
-    canvas.stroke_line(ix, iy, ox, oy);
+    if (!dot) paint(canvas::Color::rgba(0.10f, 0.11f, 0.13f, 0.45f), width + 1.25f);
+    paint(color, width);
 }
 
 // Whether the frame at (fx, fy) of a byte-backed strip can be drawn. The draw
