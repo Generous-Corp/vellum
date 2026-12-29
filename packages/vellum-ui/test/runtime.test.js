@@ -328,6 +328,15 @@ test('renders one deterministic serializable retained tree', () => {
     assert.equal(JSON.stringify(envelope).includes('function'), false);
 });
 
+test('a text paint box passes with a finite x and a positive width only', () => {
+    assert.deepEqual({ ...renderPaintStyle({ textPaintBox: { x: -20, width: 140 } }).textPaintBox },
+        { x: -20, width: 140 });
+    for (const box of [{ x: 0 }, { width: 10 }, { x: 0, width: 0 }, { x: NaN, width: 10 },
+        { x: 0, width: Infinity }, { x: 0, width: 10, height: 5 }, 'wide', null]) {
+        assert.throws(() => renderPaintStyle({ textPaintBox: box }), TypeError);
+    }
+});
+
 test('serializes bounded gradient, shadow, and attributed-run styles', () => {
     const tree = JSON.parse(mount(() => jsx(View, {
         id: 'styled-card',

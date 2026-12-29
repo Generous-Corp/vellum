@@ -260,10 +260,11 @@ accepts exactly one of two closed shapes:
   `v0.2.13` by the same delegation (2026-12-24; owner `@vellum-lead`; same terms, for this version only, and the
   release notes must say that it claims no parity and name the known limits per platform),
   `v0.2.14` by the same delegation (2026-12-25; owner `@vellum-lead`; the terms of `v0.2.13`, for this version
-  only, because it carries the first Linux SDK and the parity record is not finished), and `v0.2.15` by the same
+  only, because it carries the first Linux SDK and the parity record is not finished), `v0.2.15` by the same
   delegation (2026-12-27; owner `@vellum-lead`; the terms of `v0.2.14`, for this version only, because it carries
-  the first Windows SDKs and the parity record is not finished). The list is exact tag names; every later release
-  needs `parity-completion-1.json`.
+  the first Windows SDKs and the parity record is not finished), and `v0.2.16` by the same delegation
+  (2026-12-29; owner `@vellum-lead`; the terms of `v0.2.15`, for this version only, because the parity record is
+  not finished). The list is exact tag names; every later release needs `parity-completion-1.json`.
   It binds:
   - the promoted commit and tree;
   - the exact-boundary acknowledgement;
@@ -304,7 +305,7 @@ and paths whether or not it is landable.
 
 The parity re-freeze to the mirror is the next milestone. Every release after `v0.2.0` must carry the authority
 promotion attestation and prove full-matrix parity, except the exact tags in `MIRROR_PROMOTION_RELEASE_TAGS`, the
-last of which is `v0.2.15`. Those carry the mirror-promotion attestation instead and claim no parity.
+last of which is `v0.2.16`. Those carry the mirror-promotion attestation instead and claim no parity.
 
 ## Who can do what
 

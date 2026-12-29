@@ -245,6 +245,16 @@ refuses x64, ARM64EC and ARM64X ones. No SDK archive exists for `wasm32`, whose
 pinned renderer has no Dawn. The browser runtime is the `--web-payload` of a host
 SDK.
 
+The payload's top level is a fixed list of files. It may also hold `web/view/`,
+the View library for WebAssembly, which is all or nothing: every archive and
+CMake file it must have is named in `scripts/install_core.py`, headers may sit
+only in its named include folders, and anything else is refused. The builder lists
+the headers in `web/view/include/HEADERS.txt`, and a missing or an extra one is
+refused. The Skia and CHOC headers must match the digest in
+`scripts/build_web_payload.py`. The Skia archives must be the ones
+`gpu-runtime/renderer-lock.json` pins for `wasm32`, and every member of an
+archive must be a WebAssembly object.
+
 `node-provenance.json` uses `vellum.node-runtime-provenance.v1` and contains
 exactly `schema`, `name` (`Node.js`), `version`, SDK `target`, HTTPS
 `source_url`, `distribution_sha256`, `binary_sha256`, `license_file`
@@ -385,6 +395,18 @@ SDL is not a supported Android host. The SDK's libraries export no
 start without the one it defines. Drive the view from an Android `Surface`
 instead. The SDL window host also registers no accessibility provider on
 Android or iOS, so TalkBack and VoiceOver find nothing in it.
+
+An Android app declares these static native methods to reach the libraries. The SDK
+ships no Java classes, and no released name is removed:
+
+| Class | Methods |
+| --- | --- |
+| `com.vellum.VellumFileProvider` | `nativeInitAssets(Context)`, `nativeSetAppDataDir(String)` |
+| `com.vellum.VellumPermissions` | `nativeOnPermissionResult(int, boolean)` |
+| `com.vellum.render.VellumGpuSurface` | `nativeCreate(Surface, int, int, float)`, `nativeResize(int, int)`, `nativeDestroy()` |
+
+The libraries also export three `com.pulp` names. They are for Pulp's own app and
+are not public API.
 
 The Android libraries ship without debug information. The builder writes it to
 `vellum-sdk-<version>-<target>-symbols.zip` beside the SDK archive, with one
