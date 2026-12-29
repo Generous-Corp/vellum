@@ -16,6 +16,11 @@ same files the manifest resolves the archive's members to. Exact commits, archiv
 hashes, the manifest digest and known limits are recorded in
 `provenance/third-party-lock.json`.
 
+The iOS SDK links the byte-locked device and simulator artifacts of the same
+release. Each has its own legal manifest, named with its digest in
+`provenance/renderer-platform-evidence.json`. Both resolve to the same license
+files as the macOS manifest.
+
 Vellum links the byte-locked `libskparagraph.a`, `libskshaper.a`,
 `libskunicode_core.a`, and `libskunicode_icu.a` archives for attributed text,
 shaping, bidi, and Unicode fallback. HarfBuzz and ICU implementation code is
