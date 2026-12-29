@@ -2,7 +2,7 @@
 
 - State: `active`
 - Health: `pass`
-- Pending events: 8
+- Pending events: 15
 - Overdue events: 0
 - Release blockers: 0
 - Observatory effort: 0.0% of framework effort
@@ -1246,6 +1246,13 @@
 | `vellum-def5acbe6145dabb4b8d5e66e69d33a173e1b2ce` | framework-to-Pulp | rendering | pending | 2026-12-30T14:57:39Z |
 | `vellum-6c78d3dbca357902518de245942ecbf79ee1b700` | framework-to-Pulp | rendering | not-applicable | 2026-12-30T16:40:52Z |
 | `vellum-bea2427c522b3ba211db9b0e0fa6647c7462afa6` | framework-to-Pulp | rendering | pending | 2026-12-31T08:44:53Z |
+| `vellum-c8650a05e1ae8445d041d8f24f7078ee498ead41` | framework-to-Pulp | rendering | pending | 2026-12-31T23:45:13Z |
+| `vellum-2977a5820331ea8dc7154c998599c708f6bb6727` | framework-to-Pulp | rendering | pending | 2027-01-01T01:14:09Z |
+| `vellum-58570a512485a4d65e007400faead98420c7d9c2` | framework-to-Pulp | test | pending | 2027-01-05T04:24:14Z |
+| `vellum-90f4d8bac9123eef619d079a56d3e29abbb995f7` | framework-to-Pulp | rendering | pending | 2027-01-01T06:14:22Z |
+| `vellum-59227eeb29723b8b46feccb6823f9787018e47ed` | framework-to-Pulp | test | pending | 2027-01-05T09:31:47Z |
+| `vellum-9e5c8377fcbfeebeef112786c179fd710353f8af` | framework-to-Pulp | test | pending | 2027-01-05T09:31:47Z |
+| `vellum-f6ff718624d5374f8ed980258ad406e5e822bc19` | framework-to-Pulp | rendering | pending | 2027-01-01T09:31:47Z |
 
 ## Release blockers
 

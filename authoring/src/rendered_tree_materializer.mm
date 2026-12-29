@@ -93,6 +93,8 @@ bool style_key_consumed(std::string_view type, std::string_view key, const Style
     const bool text = type == "text" || type == "text-run";
     if (key == "width" || key == "height") return true;
     if (key == "pointerEvents") return type == "text";
+    if (key == "textAnchor") return type == "text" || type == "text-run";
+    if (key == "textPaintBox") return type == "text" || type == "text-run";
     if (key == "x" || key == "y") return !use.root;
     if (key == "opacity" || key == "transform" || key == "dropShadow") return true;
     if (key == "overflow" || key == "clipPath" || key == "isolation") return true;
@@ -2847,6 +2849,31 @@ bool materialize_node(
         output.underline = base_style.underline;
         output.strikethrough = base_style.strikethrough;
         output.italic = base_style.italic;
+        if (id anchor = style[@"textAnchor"]; anchor != nil) {
+            const bool centred = [anchor isEqual:@"center"];
+            if (!centred && ![anchor isEqual:@"end"]) {
+                set_error(error, "textAnchor must be center or end");
+                return false;
+            }
+            output.text_layout = vellum::graphics::TextLayout{
+                .align = centred ? vellum::graphics::TextAlign::center
+                                 : vellum::graphics::TextAlign::end};
+        }
+        if (NSDictionary* paint_box = [style[@"textPaintBox"] isKindOfClass:NSDictionary.class]
+                ? style[@"textPaintBox"] : nil) {
+            NSNumber* x = [paint_box[@"x"] isKindOfClass:NSNumber.class] ? paint_box[@"x"] : nil;
+            NSNumber* width = [paint_box[@"width"] isKindOfClass:NSNumber.class]
+                ? paint_box[@"width"] : nil;
+            if (!x || !width || !std::isfinite(x.floatValue) ||
+                !std::isfinite(width.floatValue) || width.floatValue <= 0.0F) {
+                set_error(error, "textPaintBox requires finite x and positive width");
+                return false;
+            }
+            // The style x is label-local. The scene rectangle is absolute.
+            output.text_paint_box = vellum::graphics::Rect{
+                absolute_box.x + x.floatValue, absolute_box.y,
+                width.floatValue, absolute_box.height};
+        }
         if ([type isEqualToString:@"text"]) {
             for (id child_value in array_or_empty(source[@"children"])) {
                 if (![child_value isKindOfClass:NSDictionary.class]) continue;
