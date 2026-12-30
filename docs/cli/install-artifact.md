@@ -384,7 +384,7 @@ toolchain, the matching ABI and API 26. It refuses a missing toolchain or an
 unsupported ABI before configuring. The `sdk-android-release` job
 of `sdk-mobile-qualification.yml` builds both targets twice on Ubuntu each night
 and on dispatch, compares the archives and retains separate per-ABI evidence.
-Releases carry no Android or iOS SDK yet. These archives do not prove
+Releases carry no Android SDK yet. These archives do not prove
 installed consumption, lifecycle, input or Vulkan readback on a device.
 
 An Android SDK contains no emoji font. Color emoji therefore need a font from the
@@ -395,6 +395,18 @@ SDL is not a supported Android host. The SDK's libraries export no
 start without the one it defines. Drive the view from an Android `Surface`
 instead. The SDL window host also registers no accessibility provider on
 Android or iOS, so TalkBack and VoiceOver find nothing in it.
+
+An Android app declares these static native methods to reach the libraries. The SDK
+ships no Java classes, and no released name is removed:
+
+| Class | Methods |
+| --- | --- |
+| `com.vellum.VellumFileProvider` | `nativeInitAssets(Context)`, `nativeSetAppDataDir(String)` |
+| `com.vellum.VellumPermissions` | `nativeOnPermissionResult(int, boolean)` |
+| `com.vellum.render.VellumGpuSurface` | `nativeCreate(Surface, int, int, float)`, `nativeResize(int, int)`, `nativeDestroy()` |
+
+The libraries also export three `com.pulp` names. They are for Pulp's own app and
+are not public API.
 
 The Android libraries ship without debug information. The builder writes it to
 `vellum-sdk-<version>-<target>-symbols.zip` beside the SDK archive, with one
@@ -494,6 +506,22 @@ In a source checkout, `scripts\install.ps1` does the same:
 ```
 
 Without `-InstallDir` it uses `$HOME\.local`.
+
+## iOS SDKs
+
+Releases with iOS support provide `vellum-sdk-<version>-ios-device-arm64.tar.gz`
+for devices and `vellum-sdk-<version>-ios-simulator-arm64.tar.gz` for the
+simulator on Apple silicon. Both contain static libraries and require iOS 16.3
+or later. Download and verify the matching archive before extracting it.
+
+Set `-DVellum_DIR=<extracted>/sdk/lib/cmake/Vellum` so CMake can find the
+package outside Apple's SDK. Each package checks the target SDK. An app must
+use the bundled Skia and Dawn. The
+[installed iOS consumers](../../tools/mirror/consumer/ios-installed/README.md)
+show how to link an app and an AUv3 extension.
+
+The release checks link an app and an extension against each archive. They
+do not run on a physical device. Editor text input and VoiceOver are unavailable.
 
 ## Native plug-in editors that use the GPU
 

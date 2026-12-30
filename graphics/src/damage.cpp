@@ -358,6 +358,7 @@ SceneNode paint_fields(const SceneNode& node) {
     copy.strikethrough = node.strikethrough;
     copy.text_runs = node.text_runs;
     copy.text_layout = node.text_layout;
+    copy.text_paint_box = node.text_paint_box;
     copy.custom_component = node.custom_component;
     copy.custom_properties_json = node.custom_properties_json;
     copy.mesh = node.mesh;
@@ -1090,16 +1091,17 @@ bool grouping_differs(const SceneNode& previous, const SceneNode& next) {
 
 Rect DamagePropagation::text_extent(const SceneNode& node, const Rect& absolute_bounds,
                                     const Rect& frame) const {
+    const Rect paint_bounds = node.text_paint_box.value_or(absolute_bounds);
     float largest = std::max(1.0F, node.font_size);
     for (const auto& run : node.text_runs) largest = std::max(largest, run.style.font_size);
     if (node.text_layout) {
         const auto& layout = *node.text_layout;
-        const float width = std::max(0.0F, absolute_bounds.width);
-        const float box_height = std::max(0.0F, absolute_bounds.height);
-        const float left = std::min(absolute_bounds.x - largest, frame.x);
-        const float right = std::max(absolute_bounds.x + width + largest, frame.x + frame.width);
-        const float top = absolute_bounds.y - 2.0F * largest;
-        float bottom = std::max(absolute_bounds.y + box_height + 2.0F * largest,
+        const float width = std::max(0.0F, paint_bounds.width);
+        const float box_height = std::max(0.0F, paint_bounds.height);
+        const float left = std::min(paint_bounds.x - largest, frame.x);
+        const float right = std::max(paint_bounds.x + width + largest, frame.x + frame.width);
+        const float top = paint_bounds.y - 2.0F * largest;
+        float bottom = std::max(paint_bounds.y + box_height + 2.0F * largest,
                                 frame.y + frame.height);
         if (layout.max_lines > 0U) {
             const float line = std::ceil((layout.line_height > 0.0F ? layout.line_height
@@ -1107,7 +1109,7 @@ Rect DamagePropagation::text_extent(const SceneNode& node, const Rect& absolute_
                                          largest) +
                                1.0F;
             const float lines = static_cast<float>(layout.max_lines) * line;
-            bottom = absolute_bounds.y + std::max(box_height, lines) + 2.0F * largest;
+            bottom = paint_bounds.y + std::max(box_height, lines) + 2.0F * largest;
         }
         return {left, top, right - left, bottom - top};
     }
@@ -1226,6 +1228,8 @@ bool paint_differs(const SceneNode& previous, const SceneNode& next) {
                previous.strikethrough != next.strikethrough ||
                previous.italic != next.italic ||
                !same_text_layout(previous.text_layout, next.text_layout) ||
+               !same_rect(previous.text_paint_box.value_or(previous.bounds),
+                          next.text_paint_box.value_or(next.bounds)) ||
                !same_gradients(previous.fill_gradients, next.fill_gradients) ||
                !same_shadows(previous.box_shadows, next.box_shadows) ||
                !same_float(previous.corner_radius, next.corner_radius);

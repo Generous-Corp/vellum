@@ -181,8 +181,9 @@ jobs:
             value = YAML.safe_load(STDIN.read, aliases: false)
             jobs = value.is_a?(Hash) && value["jobs"]
             names = %w[sdk-ios-device-release sdk-ios-simulator-release]
-            present = names.select { |name| jobs.is_a?(Hash) && jobs[name].is_a?(Hash) }
+            present = names.select { |name| jobs.key?(name) }
             abort "iOS release jobs must be declared together" if present.length == 1
+            abort "iOS release job declaration is unreadable" unless present.all? { |name| jobs[name].is_a?(Hash) }
             puts present.length == names.length ? "both" : "none"
           ')"
           desktop="$(python3 -I "$GITHUB_WORKSPACE/scripts/sdk_release_matrix.py" desktop-legs --source "$SOURCE_COMMIT")"
@@ -268,7 +269,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.release-platforms.outputs.matrix) }}
-    runs-on: ${{ fromJSON(startsWith(matrix.platform, 'android-') && '["ubuntu-24.04"]' || matrix.platform == 'darwin-x64' && '["macos-15-intel"]' || matrix.platform == 'linux-x64' && '["ubuntu-24.04"]' || matrix.platform == 'linux-arm64' && '["ubuntu-24.04-arm"]' || matrix.platform == 'windows-x64' && '["windows-2022"]' || matrix.platform == 'windows-arm64' && '["windows-11-arm"]' || matrix.platform == 'web-wasm32' && '["ubuntu-24.04"]' || vars.VELLUM_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
+    runs-on: ${{ fromJSON(startsWith(matrix.platform, 'android-') && '["ubuntu-24.04"]' || matrix.platform == 'darwin-x64' && '["macos-15-intel"]' || matrix.platform == 'linux-x64' && '["ubuntu-24.04"]' || matrix.platform == 'linux-arm64' && '["ubuntu-24.04-arm"]' || matrix.platform == 'windows-x64' && '["windows-2022"]' || matrix.platform == 'windows-arm64' && '["windows-11-arm"]' || startsWith(matrix.platform, 'ios-') && '["macos-15"]' || matrix.platform == 'web-wasm32' && '["ubuntu-24.04"]' || vars.VELLUM_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
     timeout-minutes: 60
     env:
       RELEASE_PLATFORM: ${{ matrix.platform }}

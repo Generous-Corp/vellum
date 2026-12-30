@@ -1223,3 +1223,91 @@ test('restores a legacy imported layout with stateless primitive frames', () => 
     const restored = JSON.parse(current.snapshotStateJSON());
     assert.ok(restored.state.frames.every((frame) => !frame.id.includes('/key:')));
 });
+
+function anchoredLabel(text, align = 'center') {
+    return {
+        schemaVersion: 1,
+        root: {
+            id: 'main/root',
+            kind: 'view',
+            name: 'Screen',
+            properties: {},
+            children: [{
+                id: 'main/value',
+                kind: 'text',
+                name: '#text',
+                text,
+                properties: {
+                    layout: { x: 0, y: 0, width: 41.9, height: 14 },
+                    text: { anchor: {
+                        align, x: -2027, width: 4096, text: 'Medium', boxX: 0, boxWidth: 41.9,
+                    } },
+                },
+                children: [],
+            }],
+        },
+    };
+}
+
+test('an imported label keeps its captured box until its text changes', () => {
+    const styleOf = (document) => materializeDesign(document).props.children[0].props.style;
+    for (const align of ['center', 'end']) {
+        const unchanged = styleOf(anchoredLabel('Medium', align));
+        assert.deepEqual([unchanged.x, unchanged.width, unchanged.textAnchor], [0, 41.9, undefined]);
+        for (const text of ['6%', 'Very much longer value']) {
+            const changed = styleOf(anchoredLabel(text, align));
+            assert.deepEqual([changed.x, changed.width, changed.textAnchor], [0, 41.9, align]);
+            assert.deepEqual(changed.textPaintBox, { x: -2027, width: 4096 });
+        }
+    }
+    const plain = anchoredLabel('60%');
+    delete plain.root.children[0].properties.text;
+    assert.equal(styleOf(plain).textAnchor, undefined);
+});
+
+test('the paint box stays label-local before and after a move', () => {
+    for (const x of [27, 100]) {
+        const document = anchoredLabel('6%');
+        document.root.children[0].properties.layout.x = x;
+        document.root.children[0].properties.text.anchor.boxX = 27;
+        const style = materializeDesign(document).props.children[0].props.style;
+        assert.equal(style.x, x);
+        assert.equal(style.textAnchor, 'center');
+        assert.deepEqual(style.textPaintBox, { x: -2054, width: 4096 });
+    }
+});
+
+test('a label the application resizes aligns within the new box', () => {
+    for (const text of ['Medium', '6%']) {
+        const document = anchoredLabel(text);
+        Object.assign(document.root.children[0].properties.layout, { x: -27, width: 96 });
+        const style = materializeDesign(document).props.children[0].props.style;
+        assert.deepEqual(
+            [style.x, style.width, style.textAnchor, style.pointerEvents],
+            [-27, 96, 'center', undefined],
+        );
+    }
+});
+
+test('text changed and changed back draws as it was captured', () => {
+    const document = anchoredLabel('Medium');
+    const before = materializeDesign(document);
+    document.root.children[0].text = 'Very much longer value';
+    materializeDesign(document);
+    document.root.children[0].text = 'Medium';
+    assert.deepEqual(materializeDesign(document), before);
+    delete document.root.children[0].properties.text;
+    assert.deepEqual(materializeDesign(document).props.children[0].props.style,
+        before.props.children[0].props.style);
+});
+
+test('an imported label keeps its retained pointer policy', () => {
+    const styleOf = (document, options) =>
+        materializeDesign(document, options).props.children[0].props.style;
+    assert.equal(styleOf(anchoredLabel('Medium')).pointerEvents, undefined);
+    assert.equal(styleOf(anchoredLabel('60%')).pointerEvents, undefined);
+    const bound = styleOf(anchoredLabel('60%'), {
+        actions: { 'main/value': { press: () => ({}) } },
+    });
+    assert.equal(bound.pointerEvents, undefined);
+});

@@ -221,6 +221,10 @@ def verify(page: Page) -> None:
     page.expect("typing()", True, "its editor takes the keyboard")
     page.fixture("call('host_show', null, 0)")
     page.expect("typing()", False, "and a hidden window gives it up")
+    page.fixture("framesIn(10)")
+    page.fixture("showAndPress(100, 10)")
+    page.expect("typing()", True, "a press right after it is shown reaches the editor")
+    page.fixture("call('host_show', null, 0)")
     page.fixture("call('host_show', null, 1)")
     for hide, show in (("'display', 'none'", "'display', 'block'"), ("'visibility', 'hidden'", "'visibility', ''")):
         page.click(100, 10)
