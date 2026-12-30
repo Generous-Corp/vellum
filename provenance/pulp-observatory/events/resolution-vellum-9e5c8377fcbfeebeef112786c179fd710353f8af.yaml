@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-9e5c8377fcbfeebeef112786c179fd710353f8af",
+  "kind": "resolution",
+  "created_at": "2026-12-30T05:02:34Z",
+  "resolves": "vellum-9e5c8377fcbfeebeef112786c179fd710353f8af",
+  "disposition": "framework-only",
+  "rationale": "Test only: one number. The page that the text alignment test draws gets the same height, 280, as the page the browser captured. The test and its helper exist only in Vellum. Pulp main 85c9d7a4db450045f09606afd86bd38912b5343a, files found by git grep -IlwF: text_anchor_tree (0), materializeDesign (0); control GpuSurface (185). Ruled by the Vellum lead under the owner's 2026-11-30 delegation (pulp-planning DECISIONS 57a5c147c); any later resolution overrides it.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "9e5c8377fcbfeebeef112786c179fd710353f8af"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#1768"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}
