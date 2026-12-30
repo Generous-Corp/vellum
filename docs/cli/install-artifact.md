@@ -384,7 +384,7 @@ toolchain, the matching ABI and API 26. It refuses a missing toolchain or an
 unsupported ABI before configuring. The `sdk-android-release` job
 of `sdk-mobile-qualification.yml` builds both targets twice on Ubuntu each night
 and on dispatch, compares the archives and retains separate per-ABI evidence.
-Releases carry no Android or iOS SDK yet. These archives do not prove
+Releases carry no Android SDK yet. These archives do not prove
 installed consumption, lifecycle, input or Vulkan readback on a device.
 
 An Android SDK contains no emoji font. Color emoji therefore need a font from the
@@ -506,6 +506,22 @@ In a source checkout, `scripts\install.ps1` does the same:
 ```
 
 Without `-InstallDir` it uses `$HOME\.local`.
+
+## iOS SDKs
+
+Releases with iOS support provide `vellum-sdk-<version>-ios-device-arm64.tar.gz`
+for devices and `vellum-sdk-<version>-ios-simulator-arm64.tar.gz` for the
+simulator on Apple silicon. Both contain static libraries and require iOS 16.3
+or later. Download and verify the matching archive before extracting it.
+
+Set `-DVellum_DIR=<extracted>/sdk/lib/cmake/Vellum` so CMake can find the
+package outside Apple's SDK. Each package checks the target SDK. An app must
+use the bundled Skia and Dawn. The
+[installed iOS consumers](../../tools/mirror/consumer/ios-installed/README.md)
+show how to link an app and an AUv3 extension.
+
+The release checks link an app and an extension against each archive. They
+do not run on a physical device. Editor text input and VoiceOver are unavailable.
 
 ## Native plug-in editors that use the GPU
 

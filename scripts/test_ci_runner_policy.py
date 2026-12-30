@@ -85,7 +85,7 @@ EXPECTED_RUNNERS = {
     # picks among four literal labels.
     "sdk-desktop-release.yml": ("__desktop__", "ubuntu-24.04"),
     "sdk-release.yml": ("__mixed__", ""),
-    "sdk-mobile-qualification.yml": ("__hosted__", "macos-15"),
+    "sdk-mobile-qualification.yml": ("__hosted__", "ubuntu-24.04"),
     "sdk-linux-arm64.yml": (
         "__hosted__",
         "ubuntu-24.04-arm",
@@ -186,6 +186,8 @@ STERILE_RUNS_ON = (
 # run a proof, so they are not held to the GPU selector.
 GPU_HOSTED_JOBS = {
     "sdk-intel-release": "runs-on: macos-15-intel",
+    "sdk-ios-device-release": "runs-on: macos-15",
+    "sdk-ios-simulator-release": "runs-on: macos-15",
     "cancel-destroyed-groups": "runs-on: ubuntu-24.04",
     "gpu-input-key-lookup": "runs-on: ubuntu-24.04",
     "decide": DECIDE_RUNS_ON,
@@ -194,10 +196,8 @@ GPU_HOSTED_JOBS = {
     # because it executes merge-group candidate code.
     "gpu-package-offslot": "runs-on: macos-15",
 }
-# The iOS and Android SDK legs, outside the release until they qualify.
+# Android SDK qualification runs outside the release.
 MOBILE_SDK_JOBS = {
-    "sdk-ios-device-release": "macos-15",
-    "sdk-ios-simulator-release": "macos-15",
     "sdk-android-release": "ubuntu-24.04",
 }
 # decide runs only when switched on and only where it can decide, so with the
@@ -553,7 +553,7 @@ PULP_VIEW_AUDIO_IOS_FETCHES = {
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/sdk-ios-device"
-          python3 tools/mirror/fetch_view_audio_archive.py \\
+          python3 -I tools/mirror/fetch_view_audio_archive.py \\
             --root "$GITHUB_WORKSPACE" \\
             --repository Generous-Corp/pulp \\
             --output-dir "$RUNNER_TEMP/sdk-ios-device/pulp-view-audio" \\
@@ -565,14 +565,14 @@ PULP_VIEW_AUDIO_IOS_FETCHES = {
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/sdk-ios-simulator"
-          python3 tools/mirror/fetch_view_audio_archive.py \\
+          python3 -I tools/mirror/fetch_view_audio_archive.py \\
             --root "$GITHUB_WORKSPACE" \\
             --repository Generous-Corp/pulp \\
             --output-dir "$RUNNER_TEMP/sdk-ios-simulator/pulp-view-audio" \\
             --json > "$RUNNER_TEMP/sdk-ios-simulator/pulp-view-audio-archive.json"''',
 }
 PULP_VIEW_AUDIO_IOS_FETCHES_BY_WORKFLOW = {
-    "sdk-mobile-qualification.yml": PULP_VIEW_AUDIO_IOS_FETCHES,
+    "gpu-macos.yml": PULP_VIEW_AUDIO_IOS_FETCHES,
 }
 # The single use of the pinned repository outside the fetch step.
 PINNED_PULP_GIT_DIR_USE = f"            --mirror-edge-pulp-root {PINNED_PULP_GIT_DIR} \\"
@@ -1115,6 +1115,7 @@ INTEL_CONDITIONAL_RUNS_ON = {
         "matrix.platform == 'linux-arm64' && '[\"ubuntu-24.04-arm\"]' || "
         "matrix.platform == 'windows-x64' && '[\"windows-2022\"]' || "
         "matrix.platform == 'windows-arm64' && '[\"windows-11-arm\"]' || "
+        "startsWith(matrix.platform, 'ios-') && '[\"macos-15\"]' || "
         "vars.VELLUM_MACOS_RUNS_ON_JSON || '[\"macos-15\"]') }}",
 }
 
@@ -3985,6 +3986,7 @@ class RunnerPolicyTests(unittest.TestCase):
         document = load_workflow_strict((WORKFLOWS / "sdk-mobile-qualification.yml").read_text())
         self.assertEqual(set(triggers(document)), {"workflow_dispatch", "schedule"})
         self.assertEqual(document["permissions"], {"actions": "read", "attestations": "read", "contents": "read"})
+        self.assertEqual(set(document["jobs"]), set(MOBILE_SDK_JOBS))
         for job in MOBILE_SDK_JOBS:
             self.assertNotIn("if", document["jobs"][job])
         release = load_workflow_strict((WORKFLOWS / "sdk-release.yml").read_text())
@@ -4026,7 +4028,7 @@ class RunnerPolicyTests(unittest.TestCase):
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text()
         jobs = workflow_jobs(gpu)
         legs = [name for name in jobs if name.startswith("sdk-")]
-        self.assertEqual(legs, ["sdk-intel-release"])
+        self.assertEqual(legs, ["sdk-intel-release", "sdk-ios-device-release", "sdk-ios-simulator-release"])
         for name in legs:
             with self.subTest(leg=name):
                 self.assertIn(
@@ -4036,7 +4038,7 @@ class RunnerPolicyTests(unittest.TestCase):
                 # A request can name any branch, so a leg holds no secret and only a hosted runner.
                 self.assertNotIn("secrets.", jobs[name])
                 self.assertNotIn("    environment:", jobs[name])
-                self.assertRegex(jobs[name], r"(?m)^    runs-on: macos-15-intel$")
+                self.assertIn(f"    {GPU_HOSTED_JOBS[name]}\n", jobs[name])
         self.assertIn("      release_legs:\n", gpu)
         self.assertIn("        type: boolean\n        default: false\n", gpu)
         # The four-hourly proof dispatches this workflow too, and must not pay for the legs.
@@ -4153,26 +4155,33 @@ class RunnerPolicyTests(unittest.TestCase):
                            env={**os.environ, "SOURCE_COMMIT": new, "GITHUB_OUTPUT": str(output)})
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
             self.assertEqual(outputs["legacy-only"], "false")
-            matrix = json.loads(outputs["matrix"])
-            self.assertEqual([leg["platform"] for leg in matrix["include"]],
-                             ["darwin-arm64", "darwin-x64"])
-            self.assertEqual(matrix["include"][1]["source_artifact"],
-                             "vellum-gpu-macos-intel-evidence")
-            # The mobile legs return to the release by moving back into this file.
+            self.assertEqual(json.loads(outputs["matrix"]),
+                             {"include": [
+                                 {"platform": "darwin-arm64", "source_artifact": "vellum-gpu-macos-arm64-evidence"},
+                                 {"platform": "darwin-x64", "source_artifact": "vellum-gpu-macos-intel-evidence"},
+                                 {"platform": "ios-device-arm64", "source_artifact": "vellum-gpu-ios-device-arm64-evidence"},
+                                 {"platform": "ios-simulator-arm64", "source_artifact": "vellum-gpu-ios-simulator-arm64-evidence"},
+                             ]})
+            jobs = workflow_jobs(gpu)
+            for half in ("sdk-ios-device-release", "sdk-ios-simulator-release"):
+                body = jobs[half].rstrip()
+                block = f"  {half}:\n{body}\n"
+                for replacement, error in (("", "iOS release jobs must be declared together"),
+                                           (f"  {half}: null\n", "iOS release job declaration is unreadable")):
+                    with self.subTest(leg=half, replacement=replacement):
+                        workflow.write_text(gpu.replace(block, replacement))
+                        git("add", ".github")
+                        git("commit", "-q", "-m", f"Invalid iOS producer {half}")
+                        output.write_text("")
+                        result = subprocess.run(["bash", "-c", selector], cwd=root, capture_output=True, text=True,
+                                                env={**os.environ, "SOURCE_COMMIT": git("rev-parse", "HEAD"),
+                                                     "GITHUB_OUTPUT": str(output)})
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn(error, result.stderr)
+                        self.assertEqual(output.read_text(), "")
             mobile = workflow_jobs((WORKFLOWS / "sdk-mobile-qualification.yml").read_text())
             with_mobile = gpu.rstrip("\n") + "\n\n" + "\n".join(
                 f"  {job}:\n{body.rstrip()}\n" for job, body in mobile.items())
-            for half in ("sdk-ios-device-release", "sdk-ios-simulator-release"):
-                workflow.write_text(with_mobile.replace(f"  {half}:\n{mobile[half].rstrip()}\n", ""))
-                git("add", ".github")
-                git("commit", "-q", "-m", f"without {half}")
-                output.write_text("")
-                result = subprocess.run(["bash", "-c", selector], cwd=root, capture_output=True, text=True,
-                                        env={**os.environ, "SOURCE_COMMIT": git("rev-parse", "HEAD"),
-                                             "GITHUB_OUTPUT": str(output), "GITHUB_WORKSPACE": str(ROOT)})
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("iOS release jobs must be declared together", result.stderr)
-                self.assertEqual(output.read_text(), "")
             for runner in ("ubuntu-24.04", "ubuntu-latest", "ubuntu-26.04"):
                 with self.subTest(android_runner=runner):
                     workflow.write_text(with_mobile.replace(
@@ -4300,7 +4309,7 @@ class RunnerPolicyTests(unittest.TestCase):
         jobs = workflow_jobs(gpu)
         self.assertEqual(sorted(jobs), ["cancel-destroyed-groups", "decide", "defer", "gpu-input-key-lookup",
                                         "gpu-macos-arm64", "gpu-package-offslot", "sdk-intel-release",
-                                        "sterile-consumer"])
+                                        "sdk-ios-device-release", "sdk-ios-simulator-release", "sterile-consumer"])
         # A job skipped because a job it needs failed reports a passing required
         # check, so neither proof job may depend on the helper. The proof job
         # needs only decide and defer, and runs whatever they concluded.
@@ -4350,11 +4359,11 @@ class RunnerPolicyTests(unittest.TestCase):
             "Prove the RmlUi SDK archive is reproducible and consumable",
             "Build matching universal application payload",
             "Build the Intel SDK twice and compare the archives",
+            "Build the device SDK release artifact",
+            "Build the simulator SDK release artifact",
         ])
         steps, _ = workflow_items(files[".github/workflows/sdk-mobile-qualification.yml"])
         self.assertEqual([step["name"] for step in steps if runs_archive_proof(step)], [
-            "Build the device SDK release artifact",
-            "Build the simulator SDK release artifact",
             "Build both Android SDKs",
         ])
         disable = '          CCACHE_DISABLE: "1"\n'

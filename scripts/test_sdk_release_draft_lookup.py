@@ -990,6 +990,17 @@ class ReleaseNotesTest(unittest.TestCase):
                 for kind in ("device", "simulator"):
                     self.assertIn(f"| iOS {kind} | arm64 | iOS 16+ |", notes)
 
+    def test_first_ios_release_lists_both_archives_and_their_limits(self) -> None:
+        ios = {f"vellum-sdk-0.2.16-ios-{kind}-arm64.tar.gz" for kind in ("device", "simulator")}
+        darwin = {"vellum-sdk-0.2.16-darwin-arm64.tar.gz"}
+        for archives in (darwin, darwin | ios):
+            with self.subTest(archives=archives):
+                notes = self.render_fixture("v0.2.16", archives)
+                for name in ios:
+                    self.assertEqual(f"/releases/download/v0.2.16/{name}" in notes, name in archives)
+                self.assertEqual("Known limits of editors on iOS" in notes, ios <= archives)
+                self.assertEqual(notes.count("| iOS 16.3+ |"), 2)
+
     def test_ios_limits_are_named_only_when_an_ios_sdk_is_present(self) -> None:
         for kind in ("device", "simulator"):
             notes = release_notes.render(self.REPOSITORY, "v0.2.8", {f"vellum-sdk-0.2.8-ios-{kind}-arm64.tar.gz"})
