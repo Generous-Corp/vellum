@@ -80,7 +80,11 @@ class Notes(unittest.TestCase):
                 with tarfile.open(path, "w:gz") as package:
                     for member in members[archive]:
                         package.addfile(tarfile.TarInfo(member))
-            text = notes.render("o/r", "v0.2.99", set(members), package_paths=archives)
+            # The change that turns the web row on adds the real line; until then the page refuses the web SDK.
+            limits = {(0, 2, 99): (("macOS", "A limit."), ("Web/Wasm", "A browser limit."))}
+            with mock.patch.dict(notes.SHORT_LIMITS, limits):
+                text = notes.render("o/r", "v0.2.99", set(members), package_paths=archives)
+        self.assertIn("- **Web/Wasm**: A browser limit.\n", text)
         row = next(line for line in text.splitlines() if "| Web/Wasm |" in line)
         self.assertIn(f"/v0.2.99/{name})", row)
         self.assertIn("| Tested with Chrome on macOS |", row)
