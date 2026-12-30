@@ -341,7 +341,10 @@ def gate(root: Path, event: str, before: str, after: str, runs: object,
     # A record that landed behind other merges leaves the newest reconciled
     # commit where it was, and a dry run would only test that commit again. Its
     # release files count once a later record reconciles them.
-    target = reconciled_target(root, after)
+    try:
+        target = reconciled_target(root, after)
+    except DryRunError as error:
+        return False, f"there is no commit a dry run could tag ({error})"
     try:
         tested = reconciled_target(root, previous)
     except DryRunError:

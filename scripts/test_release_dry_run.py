@@ -1504,6 +1504,12 @@ class Gate(unittest.TestCase):
         self.assertTrue(run, reason)
         self.assertIn("scripts/release_request.py", reason)
 
+    def test_a_push_without_a_commit_to_tag_runs_nothing_and_says_why(self) -> None:
+        with mock.patch.object(dry, "SEARCH_LIMIT", 0):
+            run, reason = self.push({"scripts/release_request.py": "x\n"})
+        self.assertFalse(run)
+        self.assertIn("there is no commit a dry run could tag", reason)
+
     def test_a_refused_dry_run_says_so_in_the_summary(self) -> None:
         github = FakeGitHub(self, {})
         temp = github.root / "runner-temp"
