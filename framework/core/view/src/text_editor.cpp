@@ -513,8 +513,9 @@ void TextEditor::show_default_context_menu(Point local_pos) {
          can_edit() && has_selection() && clipboard_export_allowed()},
         {kTextEditorMenuCopy, "Copy",
          has_selection() && clipboard_export_allowed()},
-        {kTextEditorMenuPaste, "Paste",
-         clipboard_import_allowed() && platform::Clipboard::has_text()},
+        // Offered whatever is on the clipboard, and does nothing without text:
+        // macOS may ask the person about a look at it that they did not choose.
+        {kTextEditorMenuPaste, "Paste", clipboard_import_allowed()},
         ContextMenu::Item::make_separator(),
         {kTextEditorMenuSelectAll, "Select All",
          enabled() && !text_.empty()},

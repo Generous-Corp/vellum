@@ -43,7 +43,6 @@ bool TextEditor::cut_to_clipboard() {
 
 bool TextEditor::paste_from_clipboard() {
     if (!clipboard_import_allowed()) return false;
-    if (!platform::Clipboard::has_text()) return false;
     auto opt_text = platform::Clipboard::get_text();
     if (!opt_text || opt_text->empty()) return false;
     return replace_selection_or_insert(*opt_text, UndoCoalesce::none, true);

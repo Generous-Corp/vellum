@@ -88,6 +88,11 @@ FRAMEWORK_TEST(a_text_box_reads_it_only_to_paste) {
     CHECK(box->paste_from_clipboard());
     CHECK(g_reads == 1);
     CHECK(box->get_text() == "later");
+
+    // With no text there, Paste changes nothing.
+    [g_board clearContents];
+    CHECK(!box->paste_from_clipboard());
+    CHECK(box->get_text() == "later");
 }
 
 }  // namespace
