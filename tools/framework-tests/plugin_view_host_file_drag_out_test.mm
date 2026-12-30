@@ -387,6 +387,30 @@ FRAMEWORK_TEST(no_second_drag_while_one_is_open_and_the_next_press_works) {
     });
 }
 
+// Two plug-in windows share the one system drag. The window that is refused is
+// told, so it does not go on treating the drag as its own and turning drops away.
+FRAMEWORK_TEST(a_window_refused_for_anothers_drag_is_told_and_the_other_is_not) {
+    @autoreleasepool {
+        Editor a(false);
+        Editor b(false);
+        CHECK(a.host != nullptr && b.host != nullptr);
+        if (!a.host || !b.host) return;
+        a.press_and_move(*a.first);
+        a.release(*a.first);
+        b.press_and_move(*b.first);
+        b.release(*b.first);
+        run_main_loop(0.1);
+        CHECK(g_sessions.size() == 1);
+        CHECK(b.first->ends == 1);
+        CHECK(a.first->ends == 0);
+        if (g_sessions.empty()) return;
+        end(g_sessions[0].source);
+        run_main_loop(0.1);
+        CHECK(a.first->ends == 1);
+        CHECK(b.first->ends == 1);
+    }
+}
+
 FRAMEWORK_TEST(a_session_appkit_does_not_start_blocks_nothing) {
     both_paths([](Editor& e) {
         g_appkit_refuses = true;
