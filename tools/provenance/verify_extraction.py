@@ -2899,6 +2899,38 @@ def verify_framework(root: Path, pulp_root: Path | None, pulp_main_ref: str,
     return errors, checks
 
 
+def only_plain_nominmax(collisions, units: Iterable[Path], vendored: Iterable[Path],
+                        other_natives: Iterable[Path]) -> bool:
+    """Whether NOMINMAX is shared only as the plain Windows switch.
+
+    NOMINMAX keeps <windows.h> from defining min and max. It belongs to the
+    Windows SDK, and a header that includes <windows.h> may set it, so two
+    files that write `#ifndef NOMINMAX` and `#define NOMINMAX` agree and
+    neither guards a header. The census still reads the pair as an include
+    guard, which would refuse every update of a vendored file that has it.
+
+    True only if each guarded definition in either tree has no value, each
+    definition in an updated vendored header is guarded, and no other native
+    header defines it.
+    """
+    def definitions(paths: Iterable[Path]) -> list[tuple[bool, bool]]:
+        found = []
+        for path in paths:
+            if path.suffix.lower() not in collisions.HEADER_SUFFIXES:
+                continue
+            directives = [d for _, d in collisions.preprocessor_lines(path.read_text(encoding="utf-8"))]
+            for index, directive in enumerate(directives):
+                if re.match(r"#\s*define\s+NOMINMAX\b", directive):
+                    guarded = index > 0 and re.fullmatch(r"#\s*ifndef\s+NOMINMAX", directives[index - 1])
+                    found.append((bool(guarded), bool(re.fullmatch(r"#\s*define\s+NOMINMAX", directive))))
+        return found
+
+    updated = definitions(vendored)
+    return (bool(updated) and all(guarded and valueless for guarded, valueless in updated)
+            and all(valueless for guarded, valueless in definitions(units) if guarded)
+            and not definitions(other_natives))
+
+
 def tracked_collision_census(rename_tool, root: Path, framework: Path,
                              updated_external: Iterable[str] = ()) -> dict:
     """The collision census of framework/ against native Vellum, over tracked files.
@@ -2935,6 +2967,13 @@ def tracked_collision_census(rename_tool, root: Path, framework: Path,
                                     ("pulp", "vellum"), ("pulp", "vellum"))
     native = collisions.census_tree(top, [top / n for n in natives if source(n)], None, None)
     result = collisions.compare(mirror, native, "vellum")
+    if any(entry["name"] == "NOMINMAX" for entry in result["include_guard_collisions"]):
+        sources = [name for name in natives if source(name)]
+        if only_plain_nominmax(collisions, [top / n for n in units if source(n)],
+                               [top / n for n in sources if n in updated],
+                               [top / n for n in sources if n not in updated]):
+            result["include_guard_collisions"] = [entry for entry in result["include_guard_collisions"]
+                                                  if entry["name"] != "NOMINMAX"]
 
     # Byte copies: a native file holding a framework/ file's exact blob. No file
     # is exempt: those that may use the units' names still may not copy a file

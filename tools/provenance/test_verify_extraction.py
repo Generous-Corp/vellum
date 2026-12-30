@@ -3114,18 +3114,24 @@ class VerifyExtractionTests(unittest.TestCase):
     SPSC = "framework/core/runtime/include/vellum/runtime/spsc_queue.hpp"
     SPSC_BYTES = b"#pragma once\nnamespace vellum::runtime {\nclass SpscQueue;\n}\n"
 
-    def updated_external_fixture(self, root: Path, updated: bytes) -> list[str]:
-        """framework/ with a runtime header and a third-party file updated through a well-formed entry."""
+    def updated_external_fixture(self, root: Path, updated: bytes, extra: dict[str, bytes] | None = None,
+                                 recorded: bool = True) -> list[str]:
+        """framework/ with a runtime header and a third-party file updated through a well-formed entry.
+
+        `extra` adds or replaces files; with `recorded` false the update has no entry.
+        """
         self.framework_fixture(root, {self.SPSC: self.SPSC_BYTES, self.HTTPLIB: self.HTTPLIB_BYTES,
                                       "runtime/include/vellum/runtime/kernel.hpp":
-                                          b"#pragma once\nnamespace vellum::runtime {\nclass Kernel;\n}\n"})
+                                          b"#pragma once\nnamespace vellum::runtime {\nclass Kernel;\n}\n",
+                                      **(extra or {})})
         record = root / verify_extraction.FRAMEWORK_TRANSFER_RECORD
         value = json.loads(record.read_text(encoding="utf-8"))
         for row in value["records"]:
             row["framework_git_blob_sha"] = verify_extraction.git_blob_sha((root / row["framework_path"]).read_bytes())
         record.write_text(json.dumps(value), encoding="utf-8")
         (root / self.HTTPLIB).write_bytes(updated)
-        self.write_updates(root, [self.update(self.HTTPLIB, self.HTTPLIB_BYTES, updated)])
+        if recorded:
+            self.write_updates(root, [self.update(self.HTTPLIB, self.HTTPLIB_BYTES, updated)])
         self.track(root)
         errors, checks = verify_extraction.verify_framework(root, None, "origin/main", defer_identity=True)
         return errors, checks
@@ -3167,6 +3173,64 @@ class VerifyExtractionTests(unittest.TestCase):
             census = checks["framework_collision_census"]
             self.assertEqual((census["name_collisions"], census["macro_collisions"], census["blob_quarantine"]),
                              (0, 0, 0))
+
+    PLAIN_NOMINMAX = b"#ifndef NOMINMAX\n#define NOMINMAX\n#endif\n"
+
+    def nominmax_errors(self, framework: bytes, vendored: bytes, extra: dict[str, bytes] | None = None,
+                        recorded: bool = True) -> list[str]:
+        """The census and external-file errors when a framework/ header and the vendored file hold these lines."""
+        with tempfile.TemporaryDirectory() as temporary:
+            errors, _ = self.updated_external_fixture(
+                Path(temporary), self.HTTPLIB_BYTES + vendored,
+                {self.SPSC: self.SPSC_BYTES + framework, **(extra or {})}, recorded)
+            return [e for e in errors if "census" in e or "external" in e]
+
+    def test_a_vendored_update_may_share_the_plain_windows_switch(self) -> None:
+        self.hide_ci_git_base()
+        self.assertEqual(self.nominmax_errors(self.PLAIN_NOMINMAX, self.PLAIN_NOMINMAX), [])
+
+    def test_no_other_shared_macro_is_accepted(self) -> None:
+        self.hide_ci_git_base()
+        for name in (b"WIN32_LEAN_AND_MEAN", b"NOMINMAX_", b"SHARED_GUARD_H"):
+            with self.subTest(name=name):
+                other = self.PLAIN_NOMINMAX.replace(b"NOMINMAX", name)
+                # Alone, and beside the switch that is accepted.
+                self.assertEqual(self.nominmax_errors(other, other),
+                                 ["framework collision census: 1 include guard collisions"])
+                both = self.PLAIN_NOMINMAX + other
+                self.assertEqual(self.nominmax_errors(both, both),
+                                 ["framework collision census: 1 include guard collisions"])
+
+    def test_any_other_form_of_the_windows_switch_is_refused(self) -> None:
+        self.hide_ci_git_base()
+        plain, refused = self.PLAIN_NOMINMAX, ["framework collision census: 1 include guard collisions"]
+        valued = b"#ifndef NOMINMAX\n#define NOMINMAX 1\n#endif\n"
+        function = b"#ifndef NOMINMAX\n#define NOMINMAX() 1\n#endif\n"
+        continued = b"#ifndef NOMINMAX\n#define NOMINMAX \\\n 1\n#endif\n"
+        unguarded = b"#define NOMINMAX\n"
+        header = "framework/core/runtime/include/vellum/runtime/second.hpp"
+        for label, framework, vendored, extra in (
+                ("value in the vendored file", plain, valued, None),
+                ("value in framework/", valued, plain, None),
+                ("function-like", plain, function, None),
+                ("value on a continued line", plain, continued, None),
+                ("a second, unguarded definition", plain, plain + unguarded, None),
+                ("a second definition with a value", plain, plain + valued, None),
+                # The census names one file for each guard; this one is not it.
+                ("value in another framework/ header", plain, plain, {header: b"#pragma once\n" + valued}),
+                ("a native header that is not vendored", plain, plain,
+                 {"runtime/include/vellum/runtime/switch.hpp": b"#pragma once\n" + plain})):
+            with self.subTest(label):
+                self.assertEqual(self.nominmax_errors(framework, vendored, extra), refused)
+        with self.subTest("unguarded on both sides"):
+            self.assertEqual(self.nominmax_errors(unguarded, unguarded),
+                             ["framework collision census: 1 macro collisions"])
+
+    def test_an_unrecorded_vendored_edit_with_the_windows_switch_is_refused(self) -> None:
+        self.hide_ci_git_base()
+        errors = self.nominmax_errors(self.PLAIN_NOMINMAX, self.PLAIN_NOMINMAX, recorded=False)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("differ from their pinned blobs", errors[0])
 
     def introduce_transfer(self, root: Path) -> tuple[str, dict]:
         """A base with a mirror export, and a change that introduces its rename as the landed tool makes it."""
