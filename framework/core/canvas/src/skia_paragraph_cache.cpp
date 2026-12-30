@@ -90,6 +90,7 @@ struct State {
     std::size_t bytes = 0;
     std::uint64_t tick = 0; // advanced by every store and hit
     ParagraphCache::Stats stats;
+    std::uint64_t size_comparisons = 0;
     ParagraphCache::BuildObserver observer;
     // Entries dropped under the lock, destroyed by the caller after it
     // releases the lock (see Unlocked below).
@@ -159,7 +160,7 @@ struct State {
     void evict_extra_sizes(const ParagraphKey& key) {
         std::vector<Map::value_type*> others;
         for (auto [at, end] = sizes.equal_range(hash_text_and_style(key)); at != end; ++at) {
-            ++stats.size_comparisons;
+            ++size_comparisons;
             if (at->second->first.size != key.size && same_text_and_style(at->second->first, key))
                 others.push_back(at->second);
         }
@@ -357,10 +358,17 @@ ParagraphCache::Stats ParagraphCache::stats() const {
     return out;
 }
 
+std::uint64_t ParagraphCache::size_comparisons() const {
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    return s.size_comparisons;
+}
+
 void ParagraphCache::reset_stats() {
     auto& s = state();
     std::lock_guard lock(s.mutex);
     s.stats = {};
+    s.size_comparisons = 0;
 }
 
 void ParagraphCache::clear() {

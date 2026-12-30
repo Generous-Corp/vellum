@@ -22,6 +22,8 @@
 
 #include <array>
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -32,6 +34,26 @@ namespace {
 namespace canvas = vellum::canvas;
 using canvas::ParagraphCache;
 using vellum::render::HeadlessSurface;
+
+// Stats as SDK 0.2.15 declares it. stats() returns it by value, so a caller
+// built with that header reserves this much room and reads these offsets.
+struct ReleasedStats {
+    std::uint64_t hits, builds, evictions, invalidations;
+    std::size_t entries, protected_entries, bytes, max_entries, max_bytes;
+};
+#define SAME_OFFSET(field) \
+    static_assert(offsetof(ParagraphCache::Stats, field) == offsetof(ReleasedStats, field))
+static_assert(sizeof(ParagraphCache::Stats) == sizeof(ReleasedStats));
+SAME_OFFSET(hits);
+SAME_OFFSET(builds);
+SAME_OFFSET(evictions);
+SAME_OFFSET(invalidations);
+SAME_OFFSET(entries);
+SAME_OFFSET(protected_entries);
+SAME_OFFSET(bytes);
+SAME_OFFSET(max_entries);
+SAME_OFFSET(max_bytes);
+#undef SAME_OFFSET
 
 constexpr const char* kFamily = "Paragraph Cache Sizes Mono";
 constexpr std::array<const char*, 4> kLabels{"Input", "Output", "Noise Gate", "-80.0 dB"};
@@ -87,7 +109,7 @@ FRAMEWORK_TEST(a_live_resize_keeps_a_few_sizes_per_label) {
     CHECK(stats.entries <= kLabels.size() * ParagraphCache::kMaxSizesPerText);
     CHECK(stats.entries >= kLabels.size());
     // Each build looked at the few kept sizes of its own text, not at the cache.
-    CHECK(stats.size_comparisons <= stats.builds * ParagraphCache::kMaxSizesPerText);
+    CHECK(ParagraphCache::instance().size_comparisons() <= stats.builds * ParagraphCache::kMaxSizesPerText);
     if (stats.entries > kLabels.size() * ParagraphCache::kMaxSizesPerText)
         std::fprintf(stderr, "  %zu entries after 22 steps\n", stats.entries);
 }
@@ -171,7 +193,7 @@ FRAMEWORK_TEST(storing_a_text_looks_only_at_its_own_sizes) {
     for (int value = 0; value < 300; ++value)
         paint_value_frame(*surface, std::to_string(value) + " Hz");
     CHECK(cache.stats().entries >= 300);
-    CHECK(cache.stats().size_comparisons == 0);
+    CHECK(cache.size_comparisons() == 0);
 
     // The sizes of dropped entries are forgotten with them, whichever way they
     // went: over the limit, trimmed, or cleared.
@@ -191,9 +213,9 @@ FRAMEWORK_TEST(storing_a_text_looks_only_at_its_own_sizes) {
         CHECK(cache.stats().entries == 0);
         cache.reset_stats();
         paint_frame(*surface, 20.0f);
-        CHECK(cache.stats().size_comparisons == 0);
+        CHECK(cache.size_comparisons() == 0);
         paint_frame(*surface, 21.0f);
-        CHECK(cache.stats().size_comparisons == kLabels.size());
+        CHECK(cache.size_comparisons() == kLabels.size());
     }
 }
 
