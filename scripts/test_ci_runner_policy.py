@@ -1115,7 +1115,7 @@ INTEL_CONDITIONAL_RUNS_ON = {
         "matrix.platform == 'linux-arm64' && '[\"ubuntu-24.04-arm\"]' || "
         "matrix.platform == 'windows-x64' && '[\"windows-2022\"]' || "
         "matrix.platform == 'windows-arm64' && '[\"windows-11-arm\"]' || "
-        "startsWith(matrix.platform, 'ios-') && '[\"macos-15\"]' || "
+        "startsWith(matrix.platform, 'ios-') && '[\"xcode-27\"]' || "
         "matrix.platform == 'web-wasm32' && '[\"ubuntu-24.04\"]' || "
         "vars.VELLUM_MACOS_RUNS_ON_JSON || '[\"macos-15\"]') }}",
 }

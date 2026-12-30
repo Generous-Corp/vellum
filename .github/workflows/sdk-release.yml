@@ -269,7 +269,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.release-platforms.outputs.matrix) }}
-    runs-on: ${{ fromJSON(startsWith(matrix.platform, 'android-') && '["ubuntu-24.04"]' || matrix.platform == 'darwin-x64' && '["macos-15-intel"]' || matrix.platform == 'linux-x64' && '["ubuntu-24.04"]' || matrix.platform == 'linux-arm64' && '["ubuntu-24.04-arm"]' || matrix.platform == 'windows-x64' && '["windows-2022"]' || matrix.platform == 'windows-arm64' && '["windows-11-arm"]' || startsWith(matrix.platform, 'ios-') && '["macos-15"]' || matrix.platform == 'web-wasm32' && '["ubuntu-24.04"]' || vars.VELLUM_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
+    runs-on: ${{ fromJSON(startsWith(matrix.platform, 'android-') && '["ubuntu-24.04"]' || matrix.platform == 'darwin-x64' && '["macos-15-intel"]' || matrix.platform == 'linux-x64' && '["ubuntu-24.04"]' || matrix.platform == 'linux-arm64' && '["ubuntu-24.04-arm"]' || matrix.platform == 'windows-x64' && '["windows-2022"]' || matrix.platform == 'windows-arm64' && '["windows-11-arm"]' || startsWith(matrix.platform, 'ios-') && '["xcode-27"]' || matrix.platform == 'web-wasm32' && '["ubuntu-24.04"]' || vars.VELLUM_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
     timeout-minutes: 60
     env:
       RELEASE_PLATFORM: ${{ matrix.platform }}
@@ -480,6 +480,16 @@ jobs:
         if: startsWith(matrix.platform, 'windows-')
         shell: bash
         run: python3 -I scripts/desktop_sdk_producer.py export-msvc --platform "$RELEASE_PLATFORM"
+
+      # An iOS SDK promises to refuse an app's second Skia. Linkers before Xcode 27
+      # only warn about one, so the check of that promise needs this Xcode.
+      - name: Show the Xcode that checks an iOS SDK
+        if: startsWith(matrix.platform, 'ios-')
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun ld -version_details | grep '"version"'
 
       - name: Check the machine type of a desktop SDK
         if: startsWith(matrix.platform, 'linux-') || startsWith(matrix.platform, 'windows-')
