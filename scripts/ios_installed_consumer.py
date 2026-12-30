@@ -60,15 +60,21 @@ def second_skia_refused(result: subprocess.CompletedProcess[str]) -> bool:
     """The link failed because Vellum's provider and the other Skia both define SkCanvas."""
     # The linker lists the owners of a duplicate, indented, right under its name:
     #     path/libother-skia.a[2](other_skia.o)
+    # Before Xcode 27 it only warns, so a build that failed for another reason can hold the same lines.
     if result.returncode == 0:
         return False
-    for block in re.findall(r"duplicate symbol[^\n]*SkCanvas[^\n]* in:[ \t]*\n((?:[ \t]+\S[^\n]*(?:\n|$))+)",
+    for block in re.findall(r"(?<!warning: )duplicate symbol[^\n]*SkCanvas[^\n]* in:[ \t]*\n((?:[ \t]+\S[^\n]*(?:\n|$))+)",
                             result.stdout + result.stderr):
         owners = set(re.findall(r"^[ \t]+(?:.*/)?([^/\n]+?\.a)(?:\[\d+\])?\([^/\n]+\)[ \t]*$", block, re.M))
         if "libother-skia.a" in owners and any(re.fullmatch(r"libvellum-skia-dawn-provider[\w-]*\.a", name)
                                                for name in owners):
             return True
     return False
+
+
+def linker_report(result: subprocess.CompletedProcess[str]) -> str:
+    """The end of a build's output, for a failure message."""
+    return "\n".join((result.stdout + result.stderr).splitlines()[-40:])
 
 
 def self_contained(libraries: str) -> bool:
@@ -95,7 +101,8 @@ def link_consumers(source: Path, build: Path, prefix: Path, sdk: str) -> Path:
                                  capture_output=True, text=True, check=False)
         (build / f"second-skia-{order}.log").write_text(refused.stdout + refused.stderr)
         if not second_skia_refused(refused):
-            raise RuntimeError(f"a second Skia ({order} on the link line) was not refused as a duplicate")
+            raise RuntimeError(f"a second Skia ({order} on the link line) was not refused as a duplicate; "
+                               f"the build exited {refused.returncode}:\n{linker_report(refused)}")
     return products
 
 

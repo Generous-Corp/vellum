@@ -108,6 +108,7 @@ HOSTED_LABELS = (
     "macos-14",
     "macos-15",
     "macos-26",
+    "xcode-27",
 )
 
 NODE24_ACTION_PINS = {
@@ -1115,7 +1116,7 @@ INTEL_CONDITIONAL_RUNS_ON = {
         "matrix.platform == 'linux-arm64' && '[\"ubuntu-24.04-arm\"]' || "
         "matrix.platform == 'windows-x64' && '[\"windows-2022\"]' || "
         "matrix.platform == 'windows-arm64' && '[\"windows-11-arm\"]' || "
-        "startsWith(matrix.platform, 'ios-') && '[\"macos-15\"]' || "
+        "startsWith(matrix.platform, 'ios-') && '[\"xcode-27\"]' || "
         "vars.VELLUM_MACOS_RUNS_ON_JSON || '[\"macos-15\"]') }}",
 }
 

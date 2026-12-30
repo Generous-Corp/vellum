@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 import importlib.util
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location("ios_consumer", Path(__file__).with_name("ios_installed_consumer.py"))
 consumer = importlib.util.module_from_spec(spec)
@@ -250,9 +251,13 @@ message(STATUS "REASON=${{Vellum_NOT_FOUND_MESSAGE}}")
     def test_only_a_skia_collision_with_the_provider_is_a_valid_second_skia_control(self):
         collision = ("duplicate symbol 'SkCanvas::~SkCanvas()' in:\n  a/libother-skia.a[2](other_skia.o)\n"
                      "  sdk/lib/libvellum-skia-dawn-provider-ab12.a[2](vellum_skia_dawn_provider.o)\n")
+        warned = collision.replace("duplicate symbol", "ld: warning: duplicate symbol")
         for status, text, expected in (
             (1, collision, True),
             (0, collision, False),
+            # Xcode 16.4 and 26.3 link the app and print the duplicate as a warning.
+            (0, warned, False),
+            (1, warned + "clang++: error: no such file or directory: 'libgone.a'\n", False),
             (1, collision.replace("SkCanvas", "deflate"), False),
             (1, collision.replace("libother-skia.a", "libthird.a"), False),
             (1, collision.replace("libvellum-skia-dawn-provider-ab12.a", "libthird.a"), False),
@@ -271,6 +276,24 @@ message(STATUS "REASON=${{Vellum_NOT_FOUND_MESSAGE}}")
             with self.subTest(status=status, text=text):
                 self.assertEqual(consumer.second_skia_refused(
                     subprocess.CompletedProcess([], status, "", text)), expected)
+
+    def test_an_accepted_second_skia_shows_what_the_linker_said(self):
+        warning = "ld: warning: duplicate symbol 'SkCanvas::~SkCanvas()' in:\n"
+        # Everything up to the control succeeds; then the linker accepts the second Skia.
+        accepted = subprocess.CompletedProcess([], 0, "first line\n" + "compiling\n" * 60 + warning, "** BUILD SUCCEEDED **\n")
+        nm = subprocess.CompletedProcess([], 0, consumer.CONTROLLER_CLASS, "")
+        libraries = subprocess.CompletedProcess([], 0, "App:\n\t/usr/lib/libobjc.A.dylib (compatibility version 1.0.0)\n", "")
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(consumer, "run", return_value=libraries), \
+                mock.patch.object(consumer.subprocess, "run",
+                                  side_effect=lambda command, **_: nm if "nm" in command else accepted):
+            with self.assertRaises(RuntimeError) as caught:
+                consumer.link_consumers(Path("s"), Path(directory), Path("p"), "iphoneos")
+            self.assertIn("first line", (Path(directory) / "second-skia-first.log").read_text())
+        message = str(caught.exception)
+        self.assertIn("a second Skia (first on the link line) was not refused as a duplicate; the build exited 0:", message)
+        self.assertIn(warning, message)
+        self.assertNotIn("first line", message)
 
     def test_a_consumer_may_load_only_ios_libraries(self):
         system = "/b/App:\n\t/usr/lib/libobjc.A.dylib (compatibility version 1.0.0)\n"
