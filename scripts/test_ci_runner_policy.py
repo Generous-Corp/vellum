@@ -126,15 +126,17 @@ def matrix_runner_errors(text: str) -> list[str]:
     errors = [f"not a hosted label: {line}" for line in entries if line not in lines]
     values = []
     for name, job in load_workflow_strict(text)["jobs"].items():
-        if "runs_on" not in json.dumps(job):
+        if "runs_on" not in json.dumps(job, default=str):
             continue
-        matrix = (job.get("strategy") or {}).get("matrix")
+        strategy = job.get("strategy") if isinstance(job, dict) else None
+        matrix = strategy.get("matrix") if isinstance(strategy, dict) else None
         rows = matrix.get("include") if isinstance(matrix, dict) and set(matrix) == {"include"} else None
-        if job.get("runs-on") != MATRIX_RUNS_ON or not isinstance(rows, list) or not rows:
+        if not isinstance(rows, list) or not rows or job.get("runs-on") != MATRIX_RUNS_ON:
             errors.append(f"{name}: a runner matrix is not a plain include list")
             continue
         values += [row.get("runs_on") if isinstance(row, dict) else None for row in rows]
-    errors += [f"not a hosted label: {value!r}" for value in values if value not in allowed]
+    errors += [f"not a hosted label: {value!r}" for value in values
+               if not isinstance(value, str) or value not in allowed]
     if len(values) != len(entries):
         errors.append(f"{len(entries)} runs_on lines, but {len(values)} matrix entries")
     return errors
@@ -152,7 +154,7 @@ def xcode_27_errors(workflows: dict[str, str]) -> list[str]:
                 errors.append(f"{name}: the reviewed selector is missing")
             text = text.replace(selector + "\n", "", 1)
         # Actions reads a label without regard to case.
-        if "xcode-27" in (text + json.dumps(document)).casefold():
+        if "xcode-27" in (text + json.dumps(document, default=str)).casefold():
             errors.append(f"{name}: names the xcode-27 image")
     return errors
 
@@ -3366,6 +3368,8 @@ class RunnerPolicyTests(unittest.TestCase):
             'runs_on: "[\\"xcode-27\\"]" # macos-15', 'runs_on: "[\\"macos-15\\"]"', 'runs_on: "[\\"xcode\\x2d27\\"]"',
             "runs_on: macos-15", "runs_on: ${{ vars.X || '[\"macos-15\"]' }}", "'runs_on': '[\"macos-15\"]'",
             "runs_on : '[\"macos-15\"]'", '"runs\\x5fon": \'["private"]\'', "os: linux", "# " + good,
+            'runs_on: ["xcode-27"]', 'runs_on: ["macos-15"]', "runs_on: {label: macos-15}", "runs_on: 15", "runs_on: true",
+            "runs_on: null", "runs_on:", "runs_on: 2026-12-30", "runs_on: .nan", "runs_on: [[1]]",
         ):
             with self.subTest(entry=entry):
                 self.assertNotEqual(matrix_runner_errors(workflow(good, entry)), [])
@@ -3374,6 +3378,9 @@ class RunnerPolicyTests(unittest.TestCase):
             (f"runs-on: {MATRIX_RUNS_ON}", "runs-on: ${{ fromJSON(matrix.runs_on || vars.X) }}"),
             ("    steps: []\n", "    steps: []\n  two:\n    strategy:\n      matrix: ${{ fromJSON(vars.X) }}\n"
                 f"    runs-on: {MATRIX_RUNS_ON}\n    steps: []\n"),
+            ("    steps: []\n", "    steps: []\n  two:\n    strategy: ${{ fromJSON(vars.X) }}\n"
+                f"    runs-on: {MATRIX_RUNS_ON}\n    steps: []\n"),
+            ("    steps: []\n", "    steps: []\n  two: runs_on\n"),
         ):
             with self.subTest(new=new):
                 self.assertEqual(workflow(good).count(old), 1)
