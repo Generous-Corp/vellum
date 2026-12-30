@@ -86,6 +86,8 @@ FRAMEWORK_TEST(a_live_resize_keeps_a_few_sizes_per_label) {
     CHECK(stats.hits >= kLabels.size() * 22);
     CHECK(stats.entries <= kLabels.size() * ParagraphCache::kMaxSizesPerText);
     CHECK(stats.entries >= kLabels.size());
+    // Each build looked at the few kept sizes of its own text, not at the cache.
+    CHECK(stats.size_comparisons <= stats.builds * ParagraphCache::kMaxSizesPerText);
     if (stats.entries > kLabels.size() * ParagraphCache::kMaxSizesPerText)
         std::fprintf(stderr, "  %zu entries after 22 steps\n", stats.entries);
 }
