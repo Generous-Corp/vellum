@@ -236,9 +236,9 @@ FRAMEWORK_TEST(the_drag_starts_while_the_mouse_drag_event_is_handled) {
         // No frame has passed and the button has not come up.
         CHECK(e.first->started);
         CHECK(g_sessions.size() == 1);
-        // A refused drop leaves nothing sliding back after the drag is over.
+        // A refused drop still slides back, as AppKit does by default.
         CHECK(g_returned.count == 1 &&
-              !g_returned.firstObject.animatesToStartingPositionsOnCancelOrFail);
+              g_returned.firstObject.animatesToStartingPositionsOnCancelOrFail);
         if (!g_sessions.empty()) end(g_sessions.back().source);
     });
 }
@@ -329,8 +329,10 @@ FRAMEWORK_TEST(no_drag_starts_once_the_button_is_up) {
         e.press_and_move(*e.first);
         g_buttons = 0; // released; the release event is still queued
         e.frame();
-        CHECK(e.first->started); // nothing for the caller to report
+        CHECK(e.first->started); // accepted, and reported as dropped nowhere
         CHECK(g_sessions.empty());
+        run_main_loop(0.1);
+        if (!e.first->by_view_path) CHECK(e.first->ends == 1);
     });
 }
 
@@ -363,6 +365,7 @@ FRAMEWORK_TEST(a_held_back_drag_is_dropped_if_the_button_comes_up_first) {
         e.release(*e.second);
         run_main_loop(0.5);
         CHECK(g_sessions.size() == 1);
+        if (!e.second->by_view_path) CHECK(e.second->ends == 1);
     });
 }
 

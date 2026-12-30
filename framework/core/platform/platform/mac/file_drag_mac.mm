@@ -255,8 +255,12 @@ FileDragError begin_native_file_drag(MainThreadScope::Handle handle, NativeViewH
             return FileDragError::not_in_drag_event;
         // A drag asked for late, after the release, must not start: the system
         // would hold a drag nobody is holding.
-        if (!drag_button_down((__bridge void*)event))
+        if (!drag_button_down((__bridge void*)event)) {
+            // Accepted, so its end is still owed: it was dropped nowhere.
+            if (on_end)
+                handle.post([on_end = std::move(on_end)] { on_end(FileDragEnd{}); });
             return FileDragError::none;
+        }
 
         // The last drag is still settling: start this one afterwards, if the
         // same button is still down then.
@@ -270,8 +274,11 @@ FileDragError begin_native_file_drag(MainThreadScope::Handle handle, NativeViewH
                 NSView* from = (NSView*)kept_view.get();
                 NSEvent* pressed = (NSEvent*)kept_event.get();
                 if (!is_newest_held_drag(newest) || from.window == nil ||
-                    !drag_button_down(kept_event.get()))
+                    !drag_button_down(kept_event.get())) {
+                    if (on_end)
+                        on_end(FileDragEnd{}); // dropped nowhere, but still reported
                     return;
+                }
                 NSEvent* latest = [NSApp currentEvent];
                 if (!drag_event_anchors((__bridge NativeViewHandle)from, (__bridge void*)latest) ||
                     latest.eventNumber != pressed.eventNumber)
@@ -348,10 +355,6 @@ FileDragError begin_native_file_drag(MainThreadScope::Handle handle, NativeViewH
         }
         state->hold = hold_drag_objects((__bridge void*)session, (__bridge void*)items,
                                         (__bridge void*)view);
-        // No slide back after a refused or cancelled drop: it runs in the system
-        // after the drag has been reported over.
-        session.animatesToStartingPositionsOnCancelOrFail =
-            drag_test_switch("VELLUM_TEST_DRAG_SLIDE_BACK");
         return FileDragError::none;
     }
 }

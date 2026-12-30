@@ -292,9 +292,6 @@ static bool begin_file_drag_with(void* native_view, const FileDragRequest& reque
         [source holdDrag:vellum::platform::detail::hold_drag_objects(
                              (__bridge void*)session, (__bridge void*)items,
                              (__bridge void*)view)];
-        // As vellum::platform::begin_file_drag does.
-        session.animatesToStartingPositionsOnCancelOrFail =
-            vellum::platform::detail::drag_test_switch("VELLUM_TEST_DRAG_SLIDE_BACK");
         return true;
     }
 }

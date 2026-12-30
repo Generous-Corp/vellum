@@ -106,10 +106,11 @@ struct FileDragEnd {
 /// nullptr for the application's current event. Returns none when the drag
 /// started (or was recorded). Main thread only.
 ///
-/// Returns none and does nothing, `on_end` included, when the mouse button is
-/// already up. A request made while the previous drag settles also returns none:
-/// it starts after the settle time if the button is still down, and is dropped
-/// if not.
+/// When the mouse button is already up, returns none, starts nothing and reports
+/// DragOperation::none to `on_end` on a later run loop turn. A request made while
+/// the previous drag settles also returns none: it starts after the settle time
+/// if the button is still down and no newer request replaced it, and otherwise
+/// reports DragOperation::none the same way.
 FileDragError begin_file_drag(MainThreadScope& scope, NativeViewHandle view,
                               const FileDragRequest& request,
                               std::function<void(FileDragEnd)> on_end,
