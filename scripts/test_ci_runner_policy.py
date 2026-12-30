@@ -108,8 +108,13 @@ HOSTED_LABELS = (
     "macos-14",
     "macos-15",
     "macos-26",
-    "xcode-27",
 )
+
+
+def names_a_hosted_label(entry: str) -> bool:
+    """Whether a workflow's matrix entry names a hosted label that any workflow may use."""
+    return any(label in entry for label in HOSTED_LABELS)
+
 
 NODE24_ACTION_PINS = {
     "actions/checkout": "3d3c42e5aac5ba805825da76410c181273ba90b1",  # v7.0.1
@@ -3287,8 +3292,7 @@ class RunnerPolicyTests(unittest.TestCase):
                         for entry in entries:
                             self.assertNotIn("self-hosted", entry)
                             self.assertTrue(
-                                any(label in entry for label in HOSTED_LABELS)
-                                or "windows-2022" in entry,
+                                names_a_hosted_label(entry),
                                 f"{path.name} matrix entry is not hosted: {entry}",
                             )
                             if "vars." in entry:
@@ -3319,6 +3323,14 @@ class RunnerPolicyTests(unittest.TestCase):
             body = workflow_jobs(gpu).get(job)
             self.assertIsNotNone(body, f"gpu-macos.yml: {job} is missing")
         assert_gpu_local_runner_policy(gpu)
+
+    def test_only_the_release_check_may_use_the_xcode_27_image(self) -> None:
+        self.assertTrue(names_a_hosted_label('runs_on: \'["macos-15"]\''))
+        for label in ("private-xcode-27-runner", "xcode-27"):
+            with self.subTest(label=label):
+                self.assertFalse(names_a_hosted_label(f'runs_on: \'["{label}"]\''))
+        users = {path.name for path in WORKFLOWS.glob("*.yml") if '"xcode-27"' in path.read_text(encoding="utf-8")}
+        self.assertEqual(users, {"sdk-release.yml"})
 
     @staticmethod
     def parse_workflow_yaml(text: str):

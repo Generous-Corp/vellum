@@ -58,14 +58,15 @@ def build_command(build: Path, target: str) -> list[str]:
 
 def second_skia_refused(result: subprocess.CompletedProcess[str]) -> bool:
     """The link failed because Vellum's provider and the other Skia both define SkCanvas."""
-    # The linker lists the owners of a duplicate, indented, right under its name:
-    #     path/libother-skia.a[2](other_skia.o)
-    # Before Xcode 27 it only warns, so a build that failed for another reason can hold the same lines.
+    # Only the exact lines of Xcode 27 count, the owners indented right under the name:
+    #     duplicate symbol 'SkCanvas::~SkCanvas()' in:
+    #         path/libother-skia.a[2](other_skia.o)
+    # Older linkers print them as a warning, which a build that failed for another reason can hold too.
     if result.returncode == 0:
         return False
-    for block in re.findall(r"(?<!warning: )duplicate symbol[^\n]*SkCanvas[^\n]* in:[ \t]*\n((?:[ \t]+\S[^\n]*(?:\n|$))+)",
-                            result.stdout + result.stderr):
-        owners = set(re.findall(r"^[ \t]+(?:.*/)?([^/\n]+?\.a)(?:\[\d+\])?\([^/\n]+\)[ \t]*$", block, re.M))
+    for block in re.findall(r"^duplicate symbol '[^'\n]*SkCanvas[^'\n]*' in:\n((?: {4}\S[^\n]*(?:\n|\Z))+)",
+                            result.stdout + result.stderr, re.M):
+        owners = set(re.findall(r"^ {4}(?:.*/)?([^/\n]+?\.a)(?:\[\d+\])?\([^/\n]+\)$", block, re.M))
         if "libother-skia.a" in owners and any(re.fullmatch(r"libvellum-skia-dawn-provider[\w-]*\.a", name)
                                                for name in owners):
             return True

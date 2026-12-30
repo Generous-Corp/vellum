@@ -249,27 +249,36 @@ message(STATUS "REASON=${{Vellum_NOT_FOUND_MESSAGE}}")
                 subprocess.CompletedProcess([], status, "", text)), expected)
 
     def test_only_a_skia_collision_with_the_provider_is_a_valid_second_skia_control(self):
-        collision = ("duplicate symbol 'SkCanvas::~SkCanvas()' in:\n  a/libother-skia.a[2](other_skia.o)\n"
-                     "  sdk/lib/libvellum-skia-dawn-provider-ab12.a[2](vellum_skia_dawn_provider.o)\n")
-        warned = collision.replace("duplicate symbol", "ld: warning: duplicate symbol")
+        collision = ("duplicate symbol 'SkCanvas::~SkCanvas()' in:\n    a/libother-skia.a[2](other_skia.o)\n"
+                     "    sdk/lib/libvellum-skia-dawn-provider-ab12.a[3](vellum_skia_dawn_provider.o)\n")
+        # The rest of what Xcode 27.3 prints around it.
+        refused = ("    clang++ -o App a/libother-skia.a\n" + collision * 3 + "ld: 3 duplicate symbols\n"
+                   "App.xcodeproj: App: clang++: error: linker command failed with exit code 1 (use -v to see invocation)\n")
+        unrelated = "clang++: error: no such file or directory: 'libgone.a'\n"
         for status, text, expected in (
             (1, collision, True),
+            (1, refused, True),
             (0, collision, False),
-            # Xcode 16.4 and 26.3 link the app and print the duplicate as a warning.
-            (0, warned, False),
-            (1, warned + "clang++: error: no such file or directory: 'libgone.a'\n", False),
+            # Xcode 16.4 and 26.3 link the app and print "ld: warning: ". No other prefix is known.
+            (0, "ld: warning: " + collision, False),
+            *((1, prefix + collision + unrelated, False) for prefix in (
+                "ld: warning: ", "ld: warning:  ", "ld: warning:\t", "ld:\twarning: ", "warning: ", "ld: note: ", "ld: ",
+                "\t", " ")),
+            (1, unrelated, False),
+            # The owners must stand right under the name.
+            (1, collision.replace("in:\n", "in:\nld: 1 duplicate symbol\n"), False),
             (1, collision.replace("SkCanvas", "deflate"), False),
             (1, collision.replace("libother-skia.a", "libthird.a"), False),
             (1, collision.replace("libvellum-skia-dawn-provider-ab12.a", "libthird.a"), False),
             # Both archives are in the log, but the duplicate belongs to others.
             (1, "    clang++ -o App a/libother-skia.a sdk/lib/libvellum-skia-dawn-provider-ab12.a\n"
-                "duplicate symbol 'SkCanvas::save()' in:\n  a/libthird.a[2](x.o)\n  a/libfourth.a[2](y.o)\n"
+                "duplicate symbol 'SkCanvas::save()' in:\n    a/libthird.a[2](x.o)\n    a/libfourth.a[2](y.o)\n"
                 "    clang++ a/libother-skia.a sdk/lib/libvellum-skia-dawn-provider-ab12.a\n", False),
             # Each archive has a duplicate, but not the same one.
             (1, collision.replace("libother-skia.a", "libthird.a")
                 + collision.replace("libvellum-skia-dawn-provider-ab12.a", "libthird.a"), False),
             # Only another symbol is defined by both.
-            (1, "duplicate symbol 'SkCanvas::save()' in:\n  a/libthird.a[2](x.o)\n  a/libfourth.a[2](y.o)\n"
+            (1, "duplicate symbol 'SkCanvas::save()' in:\n    a/libthird.a[2](x.o)\n    a/libfourth.a[2](y.o)\n"
                 + collision.replace("SkCanvas", "deflate"), False),
             (1, "Undefined symbols for architecture arm64: SkCanvas", False),
         ):
