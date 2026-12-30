@@ -86,6 +86,7 @@ class ParagraphCache {
         std::uint64_t builds = 0;          ///< Paragraphs built (miss or cache disabled).
         std::uint64_t evictions = 0;       ///< Entries dropped for the entry or byte bound.
         std::uint64_t invalidations = 0;   ///< Entries dropped by a font registration.
+        std::uint64_t size_comparisons = 0; ///< Entries looked at to find other sizes of a stored text.
         std::size_t entries = 0;           ///< Live entries.
         std::size_t protected_entries = 0; ///< Live entries looked up since they were built.
         std::size_t bytes = 0;             ///< Estimated heap footprint of live entries.

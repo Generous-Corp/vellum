@@ -156,6 +156,45 @@ void paint_value_frame(HeadlessSurface& surface, const std::string& value) {
     });
 }
 
+FRAMEWORK_TEST(storing_a_text_looks_only_at_its_own_sizes) {
+    CHECK(register_fixture_font());
+    auto surface = make_surface();
+    CHECK(surface != nullptr);
+    if (!surface)
+        return;
+    auto& cache = ParagraphCache::instance();
+    cache.clear();
+    cache.reset_stats();
+    // Many texts, each at one size: a full cache costs a new text nothing.
+    for (int value = 0; value < 300; ++value)
+        paint_value_frame(*surface, std::to_string(value) + " Hz");
+    CHECK(cache.stats().entries >= 300);
+    CHECK(cache.stats().size_comparisons == 0);
+
+    // The sizes of dropped entries are forgotten with them, whichever way they
+    // went: over the limit, trimmed, or cleared.
+    for (int way = 0; way < 3; ++way) {
+        cache.clear();
+        for (int step = 0; step < 3; ++step)
+            paint_frame(*surface, 10.0f + static_cast<float>(step));
+        CHECK(cache.stats().entries == kLabels.size() * 3);
+        if (way == 0) {
+            cache.set_limits(0, ParagraphCache::kDefaultMaxBytes);
+            cache.set_limits(ParagraphCache::kDefaultMaxEntries, ParagraphCache::kDefaultMaxBytes);
+        } else if (way == 1) {
+            cache.trim();
+        } else {
+            cache.clear();
+        }
+        CHECK(cache.stats().entries == 0);
+        cache.reset_stats();
+        paint_frame(*surface, 20.0f);
+        CHECK(cache.stats().size_comparisons == 0);
+        paint_frame(*surface, 21.0f);
+        CHECK(cache.stats().size_comparisons == kLabels.size());
+    }
+}
+
 FRAMEWORK_TEST(a_dragged_value_does_not_stay_in_the_cache) {
     CHECK(register_fixture_font());
     auto surface = make_surface();

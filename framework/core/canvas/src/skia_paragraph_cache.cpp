@@ -22,25 +22,29 @@ std::size_t mix(std::size_t seed, std::size_t value) noexcept {
     return seed ^ (value + 0x9e3779b97f4a7c15ull + (seed << 6) + (seed >> 2));
 }
 
-// Keys reach the map with canonical floats (make_paragraph folds -0 to +0 and
-// replaces non-finite values), so equal keys hash equally.
+// Of every key field except the size. Keys reach the map with canonical floats
+// (make_paragraph folds -0 to +0 and replaces non-finite values), so equal
+// keys hash equally.
+std::size_t hash_text_and_style(const ParagraphKey& k) noexcept {
+    std::size_t h = std::hash<std::string>{}(k.text);
+    for (const auto& family : k.families)
+        h = mix(h, std::hash<std::string>{}(family));
+    h = mix(h, k.primary_typeface);
+    h = mix(h, static_cast<std::size_t>(k.weight));
+    h = mix(h, static_cast<std::size_t>(k.slant));
+    h = mix(h, std::bit_cast<std::uint32_t>(k.letter_spacing));
+    h = mix(h, k.ltr ? 1u : 0u);
+    h = mix(h, k.hinting ? 1u : 0u);
+    h = mix(h, k.glyph_hinting ? 1u : 0u);
+    for (const auto& f : k.features)
+        h = mix(mix(h, f.tag), f.value);
+    h = mix(h, static_cast<std::size_t>(k.font_generation));
+    return h;
+}
+
 struct ParagraphKeyHash {
     std::size_t operator()(const ParagraphKey& k) const noexcept {
-        std::size_t h = std::hash<std::string>{}(k.text);
-        for (const auto& family : k.families)
-            h = mix(h, std::hash<std::string>{}(family));
-        h = mix(h, k.primary_typeface);
-        h = mix(h, std::bit_cast<std::uint32_t>(k.size));
-        h = mix(h, static_cast<std::size_t>(k.weight));
-        h = mix(h, static_cast<std::size_t>(k.slant));
-        h = mix(h, std::bit_cast<std::uint32_t>(k.letter_spacing));
-        h = mix(h, k.ltr ? 1u : 0u);
-        h = mix(h, k.hinting ? 1u : 0u);
-        h = mix(h, k.glyph_hinting ? 1u : 0u);
-        for (const auto& f : k.features)
-            h = mix(mix(h, f.tag), f.value);
-        h = mix(h, static_cast<std::size_t>(k.font_generation));
-        return h;
+        return mix(hash_text_and_style(k), std::bit_cast<std::uint32_t>(k.size));
     }
 };
 
@@ -73,6 +77,9 @@ struct State {
 
     mutable std::mutex mutex;
     Map map;
+    // The map's elements by hash_text_and_style, to find a text's other sizes
+    // without walking the map. An element of an unordered_map never moves.
+    std::unordered_multimap<std::size_t, Map::value_type*> sizes;
     Lru probation;
     Lru protected_lru;
     std::size_t protected_bytes = 0;
@@ -106,6 +113,11 @@ struct State {
         if (it->second.is_protected)
             protected_bytes -= it->second.entry->bytes;
         list_of(it->second).erase(it->second.position);
+        auto [at, end] = sizes.equal_range(hash_text_and_style(it->first));
+        while (at != end && at->second != &*it)
+            ++at;
+        if (at != end)
+            sizes.erase(at);
         graveyard.push_back(std::move(it->second.entry));
         map.erase(it);
     }
@@ -143,21 +155,22 @@ struct State {
     }
 
     // Drop the least recently used sizes of @p key's text and style until at
-    // most kMaxSizesPerText remain, never @p key itself. A build is far rarer
-    // and costlier than this walk over the map.
+    // most kMaxSizesPerText remain, never @p key itself.
     void evict_extra_sizes(const ParagraphKey& key) {
-        std::vector<Map::iterator> sizes;
-        for (auto it = map.begin(); it != map.end(); ++it)
-            if (!(it->first == key) && same_text_and_style(it->first, key))
-                sizes.push_back(it);
+        std::vector<Map::value_type*> others;
+        for (auto [at, end] = sizes.equal_range(hash_text_and_style(key)); at != end; ++at) {
+            ++stats.size_comparisons;
+            if (at->second->first.size != key.size && same_text_and_style(at->second->first, key))
+                others.push_back(at->second);
+        }
         const std::size_t keep = ParagraphCache::kMaxSizesPerText - 1;
-        if (sizes.size() <= keep)
+        if (others.size() <= keep)
             return;
-        std::sort(sizes.begin(), sizes.end(), [](Map::iterator a, Map::iterator b) {
+        std::sort(others.begin(), others.end(), [](const auto* a, const auto* b) {
             return a->second.last_use < b->second.last_use;
         });
-        for (std::size_t i = 0; i < sizes.size() - keep; ++i) {
-            erase(sizes[i]);
+        for (std::size_t i = 0; i < others.size() - keep; ++i) {
+            erase(map.find(others[i]->first));
             ++stats.evictions;
         }
     }
@@ -215,6 +228,7 @@ struct State {
     void drop_all() {
         for (auto& [key, slot] : map)
             graveyard.push_back(std::move(slot.entry));
+        sizes.clear();
         map.clear();
         probation.clear();
         protected_lru.clear();
@@ -314,8 +328,11 @@ find_or_build_paragraph(ParagraphKey key,
                 s.sweep_probation(now);
                 s.probation.push_front(key);
                 s.bytes += entry->bytes;
-                s.map.emplace(std::move(key),
-                              State::Slot{entry, false, s.probation.begin(), ++s.tick, now, now});
+                const std::size_t style = hash_text_and_style(key);
+                const auto stored = s.map.emplace(
+                    std::move(key),
+                    State::Slot{entry, false, s.probation.begin(), ++s.tick, now, now});
+                s.sizes.emplace(style, &*stored.first);
                 s.evict_to_limits();
             }
         }
