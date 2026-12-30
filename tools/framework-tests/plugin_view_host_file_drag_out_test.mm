@@ -431,17 +431,19 @@ FRAMEWORK_TEST(a_drag_held_still_keeps_its_press_and_finishes_when_dropped) {
         if (g_sessions.size() != 1) return;
         const id held = g_sessions[0].source;
         std::this_thread::sleep_for(10s);
-        // The same press asking again gets nothing.
+        // The same press asking again starts nothing, and is told so.
         e.first->attempts = 0;
         e.send(NSEventTypeLeftMouseDragged, 71, 25);
         CHECK(e.first->attempts == 1);
         CHECK(g_sessions.size() == 1);
+        run_main_loop(0.1);
+        if (!e.first->by_view_path) CHECK(e.first->ends == 1); // the refusal
         move(held);
         end(held);
         e.release(*e.first);
         // The platform path reports the end on the next run loop turn.
         [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
-        if (!e.first->by_view_path) CHECK(e.first->ends == 1);
+        if (!e.first->by_view_path) CHECK(e.first->ends == 2); // and now the drag's own end
         e.press_and_move(*e.second);
         CHECK(e.second->started);
         if (g_sessions.size() == 2) end(g_sessions[1].source);
