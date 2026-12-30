@@ -111,9 +111,50 @@ HOSTED_LABELS = (
 )
 
 
-def names_a_hosted_label(entry: str) -> bool:
-    """Whether a workflow's matrix entry names a hosted label that any workflow may use."""
-    return any(label in entry for label in HOSTED_LABELS)
+MATRIX_RUNS_ON = "${{ fromJSON(matrix.runs_on) }}"
+
+
+def matrix_runner_errors(text: str) -> list[str]:
+    """What keeps a workflow's `runs_on` matrix entries from being exactly one hosted label each.
+
+    Read twice: as lines, each in the one accepted spelling, and as the values Actions gets.
+    """
+    allowed = {json.dumps([label]) for label in HOSTED_LABELS}
+    lines = {f"runs_on: '{value}'" for value in allowed}
+    named = [line.strip() for line in text.splitlines() if "runs_on" in line]
+    entries = [line for line in named if line != f"runs-on: {MATRIX_RUNS_ON}"]
+    errors = [f"not a hosted label: {line}" for line in entries if line not in lines]
+    values = []
+    for name, job in load_workflow_strict(text)["jobs"].items():
+        if "runs_on" not in json.dumps(job):
+            continue
+        matrix = (job.get("strategy") or {}).get("matrix")
+        rows = matrix.get("include") if isinstance(matrix, dict) and set(matrix) == {"include"} else None
+        if job.get("runs-on") != MATRIX_RUNS_ON or not isinstance(rows, list) or not rows:
+            errors.append(f"{name}: a runner matrix is not a plain include list")
+            continue
+        values += [row.get("runs_on") if isinstance(row, dict) else None for row in rows]
+    errors += [f"not a hosted label: {value!r}" for value in values if value not in allowed]
+    if len(values) != len(entries):
+        errors.append(f"{len(entries)} runs_on lines, but {len(values)} matrix entries")
+    return errors
+
+
+def xcode_27_errors(workflows: dict[str, str]) -> list[str]:
+    """Every mention of the xcode-27 image other than the iOS choice of the release check."""
+    job = ("sdk-release.yml", "validate-sdk-artifacts")
+    selector = f"    runs-on: {INTEL_CONDITIONAL_RUNS_ON[job]}"
+    errors = []
+    for name, text in workflows.items():
+        document = load_workflow_strict(text)
+        if name == job[0]:
+            if text.splitlines().count(selector) != 1 or document["jobs"][job[1]].pop("runs-on", None) != selector[13:]:
+                errors.append(f"{name}: the reviewed selector is missing")
+            text = text.replace(selector + "\n", "", 1)
+        # Actions reads a label without regard to case.
+        if "xcode-27" in (text + json.dumps(document)).casefold():
+            errors.append(f"{name}: names the xcode-27 image")
+    return errors
 
 
 NODE24_ACTION_PINS = {
@@ -3281,22 +3322,8 @@ class RunnerPolicyTests(unittest.TestCase):
                 with self.subTest(workflow=path.name, selector=line):
                     if line == "runs-on: ${{ fromJSON(matrix.runs_on) }}":
                         # A matrix job picks its runner per entry; hold each
-                        # entry to the same public-repo rule: a hosted label,
-                        # or the reviewed variable with a hosted fallback.
-                        entries = [
-                            entry.strip()
-                            for entry in path.read_text(encoding="utf-8").splitlines()
-                            if entry.strip().startswith("runs_on:")
-                        ]
-                        self.assertTrue(entries, path.name)
-                        for entry in entries:
-                            self.assertNotIn("self-hosted", entry)
-                            self.assertTrue(
-                                names_a_hosted_label(entry),
-                                f"{path.name} matrix entry is not hosted: {entry}",
-                            )
-                            if "vars." in entry:
-                                self.assertIn("vars.VELLUM_LINUX_RUNS_ON_JSON", entry)
+                        # entry to the same public-repo rule: a hosted label.
+                        self.assertEqual(matrix_runner_errors(text), [], path.name)
                         continue
                     if variable == "__hosted__":
                         self.assertEqual(line, f"runs-on: {fallback}")
@@ -3324,13 +3351,52 @@ class RunnerPolicyTests(unittest.TestCase):
             self.assertIsNotNone(body, f"gpu-macos.yml: {job} is missing")
         assert_gpu_local_runner_policy(gpu)
 
+    def test_a_matrix_entry_is_exactly_one_hosted_label(self) -> None:
+        def workflow(*entries: str) -> str:
+            rows = "".join(f"          - name: x\n            {entry}\n" for entry in entries)
+            return ("on: push\njobs:\n  build:\n    strategy:\n      matrix:\n        include:\n" + rows
+                    + f"    runs-on: {MATRIX_RUNS_ON}\n    steps: []\n")
+
+        good = "runs_on: '[\"macos-15\"]'"
+        self.assertEqual(matrix_runner_errors(workflow(good, "runs_on: '[\"windows-11-arm\"]'")), [])
+        for entry in (
+            "runs_on: '[\"xcode-27\"]'", "runs_on: '[\"private-xcode-27-runner\"]'", "runs_on: '[\"private-macos-15-runner\"]'",
+            "runs_on: '[\"self-hosted\", \"macos-15\"]'", "runs_on: '[\"macos-15\", \"macos-15\"]'",
+            good + " # reviewed", "runs_on: '[\"xcode-27\"]' # macos-15",
+            'runs_on: "[\\"xcode-27\\"]" # macos-15', 'runs_on: "[\\"macos-15\\"]"', 'runs_on: "[\\"xcode\\x2d27\\"]"',
+            "runs_on: macos-15", "runs_on: ${{ vars.X || '[\"macos-15\"]' }}", "'runs_on': '[\"macos-15\"]'",
+            "runs_on : '[\"macos-15\"]'", '"runs\\x5fon": \'["private"]\'', "os: linux", "# " + good,
+        ):
+            with self.subTest(entry=entry):
+                self.assertNotEqual(matrix_runner_errors(workflow(good, entry)), [])
+        for old, new in (
+            ("        include:\n", "        runs_on: ['[\"private\"]']\n        include:\n"),
+            (f"runs-on: {MATRIX_RUNS_ON}", "runs-on: ${{ fromJSON(matrix.runs_on || vars.X) }}"),
+            ("    steps: []\n", "    steps: []\n  two:\n    strategy:\n      matrix: ${{ fromJSON(vars.X) }}\n"
+                f"    runs-on: {MATRIX_RUNS_ON}\n    steps: []\n"),
+        ):
+            with self.subTest(new=new):
+                self.assertEqual(workflow(good).count(old), 1)
+                self.assertNotEqual(matrix_runner_errors(workflow(good).replace(old, new)), [])
+
     def test_only_the_release_check_may_use_the_xcode_27_image(self) -> None:
-        self.assertTrue(names_a_hosted_label('runs_on: \'["macos-15"]\''))
-        for label in ("private-xcode-27-runner", "xcode-27"):
+        texts = workflow_texts()
+        self.assertEqual(xcode_27_errors(texts), [])
+        release, job = texts["sdk-release.yml"], "on: push\njobs:\n  a:\n    runs-on: %s\n    steps: []\n"
+        for label in ("xcode-27", "Xcode-27", "xcode-27-xlarge", '"xcode\\x2d27"', '[private, "xcode-27"]', "macos-15 # xcode-27"):
             with self.subTest(label=label):
-                self.assertFalse(names_a_hosted_label(f'runs_on: \'["{label}"]\''))
-        users = {path.name for path in WORKFLOWS.glob("*.yml") if '"xcode-27"' in path.read_text(encoding="utf-8")}
-        self.assertEqual(users, {"sdk-release.yml"})
+                self.assertNotEqual(xcode_27_errors({**texts, "other.yml": job % label}), [])
+        selector = INTEL_CONDITIONAL_RUNS_ON[("sdk-release.yml", "validate-sdk-artifacts")]
+        for changed in (
+            release.replace("    runs-on: ubuntu-24.04\n", "    runs-on: xcode-27\n", 1),
+            release.replace("    runs-on: ubuntu-24.04\n", f"    runs-on: {selector}\n", 1),
+            release.replace("    runs-on: ubuntu-24.04\n", '    runs-on: "xcode\\x2d27"\n', 1),
+            release.replace(selector, selector.replace("'ios-'", "'darwin-'")),
+            release.replace(f"    runs-on: {selector}\n", f"    runs-on: {selector} # xcode-27\n"),
+        ):
+            with self.subTest(changed=changed[:0]):
+                self.assertNotEqual(changed, release)
+                self.assertNotEqual(xcode_27_errors({**texts, "sdk-release.yml": changed}), [])
 
     @staticmethod
     def parse_workflow_yaml(text: str):

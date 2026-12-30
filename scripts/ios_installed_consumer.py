@@ -56,20 +56,25 @@ def build_command(build: Path, target: str) -> list[str]:
     return ["cmake", "--build", str(build), "--config", "Release", "--target", target]
 
 
+# What Xcode 27 prints for a duplicate symbol: its name, then one line for each file that defines it.
+#     duplicate symbol 'SkCanvas::~SkCanvas()' in:
+#         /path/libother-skia.a[2](other_skia.o)
+DUPLICATE_OWNER = r" {4}/[^\n:'\"()]*\.a(?:\[\d+\])?\([^\n:'\"()/]+\)(?:\n|\Z)"
+DUPLICATE_SKCANVAS = re.compile(rf"^duplicate symbol 'SkCanvas::[^'\n]*' in:\n((?:{DUPLICATE_OWNER})+)", re.M)
+
+
 def second_skia_refused(result: subprocess.CompletedProcess[str]) -> bool:
     """The link failed because Vellum's provider and the other Skia both define SkCanvas."""
-    # Only the exact lines of Xcode 27 count, the owners indented right under the name:
-    #     duplicate symbol 'SkCanvas::~SkCanvas()' in:
-    #         path/libother-skia.a[2](other_skia.o)
-    # Older linkers print them as a warning, which a build that failed for another reason can hold too.
+    # Only those exact lines count, up to the first line that names no owner. Older linkers print
+    # them as a warning, which a build that failed for another reason can hold too.
     if result.returncode == 0:
         return False
-    for block in re.findall(r"^duplicate symbol '[^'\n]*SkCanvas[^'\n]*' in:\n((?: {4}\S[^\n]*(?:\n|\Z))+)",
-                            result.stdout + result.stderr, re.M):
-        owners = set(re.findall(r"^ {4}(?:.*/)?([^/\n]+?\.a)(?:\[\d+\])?\([^/\n]+\)$", block, re.M))
-        if "libother-skia.a" in owners and any(re.fullmatch(r"libvellum-skia-dawn-provider[\w-]*\.a", name)
-                                               for name in owners):
-            return True
+    for stream in (result.stdout, result.stderr):
+        for owners in DUPLICATE_SKCANVAS.findall(stream):
+            names = re.findall(r"/([^/\n]+\.a)(?:\[\d+\])?\([^\n]*\)$", owners, re.M)
+            if "libother-skia.a" in names and any(re.fullmatch(r"libvellum-skia-dawn-provider[\w-]*\.a", name)
+                                                  for name in names):
+                return True
     return False
 
 
