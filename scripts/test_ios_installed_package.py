@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 import importlib.util
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location("ios_consumer", Path(__file__).with_name("ios_installed_consumer.py"))
 consumer = importlib.util.module_from_spec(spec)
@@ -248,29 +249,73 @@ message(STATUS "REASON=${{Vellum_NOT_FOUND_MESSAGE}}")
                 subprocess.CompletedProcess([], status, "", text)), expected)
 
     def test_only_a_skia_collision_with_the_provider_is_a_valid_second_skia_control(self):
-        collision = ("duplicate symbol 'SkCanvas::~SkCanvas()' in:\n  a/libother-skia.a[2](other_skia.o)\n"
-                     "  sdk/lib/libvellum-skia-dawn-provider-ab12.a[2](vellum_skia_dawn_provider.o)\n")
-        for status, text, expected in (
-            (1, collision, True),
-            (0, collision, False),
-            (1, collision.replace("SkCanvas", "deflate"), False),
-            (1, collision.replace("libother-skia.a", "libthird.a"), False),
-            (1, collision.replace("libvellum-skia-dawn-provider-ab12.a", "libthird.a"), False),
+        header = "duplicate symbol 'SkCanvas::~SkCanvas()' in:\n"
+        other = "    /b/Release/libother-skia.a[2](other_skia.o)\n"
+        provider = "    /s/lib/libvellum-skia-dawn-provider-ab12.a[3](vellum_skia_dawn_provider.o)\n"
+        third, fourth = "    /b/libthird.a[2](x.o)\n", "    /b/libfourth.a[2](y.o)\n"
+        collision = header + other + provider
+        unrelated = "clang++: error: no such file or directory: 'libgone.a'\n"
+        command = "    clang++ -o App /b/Release/libother-skia.a /s/lib/libvellum-skia-dawn-provider-ab12.a\n"
+        for status, stdout, stderr, expected in (
+            (1, collision, "", True),
+            (1, "", collision, True),
+            (1, header + provider + other, "", True),
+            (1, header + third + other + provider, "", True),
+            # As Xcode 27 prints it.
+            (1, command + collision * 3 + "ld: 3 duplicate symbols\nApp.xcodeproj: App: clang++: error: linker command "
+                "failed with exit code 1 (use -v to see invocation)\n", "", True),
+            (0, collision, "", False),
+            # Xcode 16.4 and 26.3 link the app and print "ld: warning: ". No other prefix is known.
+            (0, "ld: warning: " + collision, "", False),
+            *((1, prefix + collision + unrelated, "", False) for prefix in (
+                "ld: warning: ", "ld: warning:  ", "ld: warning:\t", "ld:\twarning: ", "warning: ", "ld: note: ", "ld: ",
+                "\t", " ", "    ")),
+            (1, unrelated, "", False),
+            (1, collision.replace("SkCanvas", "deflate"), "", False),
+            (1, collision.replace("SkCanvas", "MySkCanvas"), "", False),
+            (1, header + third + provider, "", False),
+            (1, header + other + third, "", False),
             # Both archives are in the log, but the duplicate belongs to others.
-            (1, "    clang++ -o App a/libother-skia.a sdk/lib/libvellum-skia-dawn-provider-ab12.a\n"
-                "duplicate symbol 'SkCanvas::save()' in:\n  a/libthird.a[2](x.o)\n  a/libfourth.a[2](y.o)\n"
-                "    clang++ a/libother-skia.a sdk/lib/libvellum-skia-dawn-provider-ab12.a\n", False),
+            (1, command + header + third + fourth + command, "", False),
             # Each archive has a duplicate, but not the same one.
-            (1, collision.replace("libother-skia.a", "libthird.a")
-                + collision.replace("libvellum-skia-dawn-provider-ab12.a", "libthird.a"), False),
+            (1, header + third + provider + header + other + third, "", False),
             # Only another symbol is defined by both.
-            (1, "duplicate symbol 'SkCanvas::save()' in:\n  a/libthird.a[2](x.o)\n  a/libfourth.a[2](y.o)\n"
-                + collision.replace("SkCanvas", "deflate"), False),
-            (1, "Undefined symbols for architecture arm64: SkCanvas", False),
+            (1, header + third + fourth + collision.replace("SkCanvas", "deflate"), "", False),
+            # A line that names no owner ends the list, indented or not.
+            *((1, header + other + line + provider, "", False) for line in (
+                "    ld: warning: duplicate symbol '_x' in:\n", "    duplicate symbol '_x' in:\n",
+                "ld: warning: duplicate symbol '_x' in:\n", "    \n", "\n", "    clang++ /b/libthird.a\n",
+                "    /b/libthird.a[2](x.o): note\n", "    /b/libthird.a[2](x.o) \n", "     /b/libthird.a[2](x.o)\n")),
+            (1, header + other + third + "    ld: warning: duplicate symbol '_x' in:\n" + provider + third, "", False),
+            # A line that only mentions the provider is not an owner.
+            (1, header + other + "    ld: warning: duplicate symbol '_x' in: " + provider.strip() + "\n", "", False),
+            (1, header + other + "    /b/libthird.a[2](x.o) and " + provider.strip() + "\n", "", False),
+            # Two streams are two reports.
+            (1, header + other, provider, False),
+            (1, header, other + provider, False),
+            (1, "Undefined symbols for architecture arm64: SkCanvas", "", False),
         ):
-            with self.subTest(status=status, text=text):
+            with self.subTest(status=status, stdout=stdout, stderr=stderr):
                 self.assertEqual(consumer.second_skia_refused(
-                    subprocess.CompletedProcess([], status, "", text)), expected)
+                    subprocess.CompletedProcess([], status, stdout, stderr)), expected)
+
+    def test_an_accepted_second_skia_shows_what_the_linker_said(self):
+        warning = "ld: warning: duplicate symbol 'SkCanvas::~SkCanvas()' in:\n"
+        # Everything up to the control succeeds; then the linker accepts the second Skia.
+        accepted = subprocess.CompletedProcess([], 0, "first line\n" + "compiling\n" * 60 + warning, "** BUILD SUCCEEDED **\n")
+        nm = subprocess.CompletedProcess([], 0, consumer.CONTROLLER_CLASS, "")
+        libraries = subprocess.CompletedProcess([], 0, "App:\n\t/usr/lib/libobjc.A.dylib (compatibility version 1.0.0)\n", "")
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(consumer, "run", return_value=libraries), \
+                mock.patch.object(consumer.subprocess, "run",
+                                  side_effect=lambda command, **_: nm if "nm" in command else accepted):
+            with self.assertRaises(RuntimeError) as caught:
+                consumer.link_consumers(Path("s"), Path(directory), Path("p"), "iphoneos")
+            self.assertIn("first line", (Path(directory) / "second-skia-first.log").read_text())
+        message = str(caught.exception)
+        self.assertIn("a second Skia (first on the link line) was not refused as a duplicate; the build exited 0:", message)
+        self.assertIn(warning, message)
+        self.assertNotIn("first line", message)
 
     def test_a_consumer_may_load_only_ios_libraries(self):
         system = "/b/App:\n\t/usr/lib/libobjc.A.dylib (compatibility version 1.0.0)\n"
