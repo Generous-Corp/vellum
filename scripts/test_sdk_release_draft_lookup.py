@@ -613,6 +613,32 @@ This release does not claim to match Pulp's own UI.
         self.assertIn(f"/blob/v0.2.17/{release_notes.KNOWN_LIMITS_PAGE})", later)
         self.assertNotIn("Fixed on macOS", later)
 
+    def test_a_short_page_refuses_an_sdk_without_a_main_limit(self) -> None:
+        for family, target in (("Android", "android-arm64-v8a"), ("Android", "android-x86_64"), ("Web/Wasm", "wasm32")):
+            for version in ("0.2.16", "0.3.0"):
+                sdk = f"vellum-sdk-{version}-{target}.tar.gz"
+                with self.subTest(target=target, version=version):
+                    with self.assertRaisesRegex(ValueError, f"no main limit for {family}, "):
+                        self.render_fixture(f"v{version}", self.release_assets(version) | {sdk})
+        # An older release keeps its page.
+        self.assertIn("vellum-sdk-0.2.15-android-x86_64.tar.gz",
+                      self.render_fixture("v0.2.15", {"vellum-sdk-0.2.15-android-x86_64.tar.gz"}))
+
+    def test_every_platform_a_release_builds_has_a_main_limit(self) -> None:
+        # Turning a platform on without its line fails here, not when its release is published.
+        # The finalizer takes Android and iOS from the jobs of this workflow, and the desktop SDKs from their table.
+        jobs = (ROOT / ".github/workflows/gpu-macos.yml").read_text(encoding="utf-8")
+        built = {"darwin-arm64", *(name for name, row in release_matrix.DESKTOP_RELEASE_LEGS.items() if row["enabled"])}
+        for job, platforms in (("sdk-android-release", release_matrix.ANDROID_PLATFORMS),
+                               ("sdk-ios-device-release", release_matrix.IOS_PLATFORMS)):
+            if re.search(rf"(?m)^  {job}:", jobs):
+                built.update(platforms)
+        families = {platform.split()[0] for platform, _, targets in release_notes.PLATFORMS if built & set(targets)}
+        self.assertLessEqual({"macOS", "iOS", "Linux", "Windows"}, families)
+        self.assertEqual(built - {target for _, _, targets in release_notes.PLATFORMS for target in targets}, set())
+        latest = release_notes.SHORT_LIMITS[max(release_notes.SHORT_LIMITS)]
+        self.assertEqual(families - {family for family, _ in latest}, set())
+
     def test_the_ios_sdks_are_named_only_when_both_are_there(self) -> None:
         full = self.release_assets("0.2.16", self.V0216_TARGETS)
         device, simulator = (f"vellum-sdk-0.2.16-ios-{kind}-arm64.tar.gz" for kind in ("device", "simulator"))

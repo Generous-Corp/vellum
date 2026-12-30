@@ -156,7 +156,8 @@ FIXED = {
                "and lost text alignment in imported browser designs (import them again).",
 }
 # The main limits on a short page, by the first release that says them. A release without an entry takes the last one
-# before it. Every platform with an SDK needs a line. KNOWN_LIMITS_PAGE has these too, with the details.
+# before it. A platform without a line cannot ship an SDK: short_page() refuses it, and a test holds the platforms that
+# a release builds to this table. KNOWN_LIMITS_PAGE has these too, with the details.
 SHORT_LIMITS = {
     (0, 2, 16): (
         ("macOS", "Do not destroy an editor or close a window inside its own callback: the program can crash. "
@@ -398,8 +399,10 @@ def short_page(repository: str, tag: str, rows: list[str], contents: dict[str, l
         news.append(FIXED[tag])
     if news:
         sections.append(" ".join(news))
-    limits = [f"- **{family}**: {text}" for family, text in SHORT_LIMITS[max(since for since in SHORT_LIMITS if since <= version)]
-              if family in families]
+    known = SHORT_LIMITS[max(since for since in SHORT_LIMITS if since <= version)]
+    if missing := sorted(families - {family for family, _ in known}):
+        raise ValueError(f"SHORT_LIMITS has no main limit for {', '.join(missing)}, whose SDK this release ships")
+    limits = [f"- **{family}**: {text}" for family, text in known if family in families]
     page = f"[All known limits by platform](https://github.com/{repository}/blob/{tag}/{KNOWN_LIMITS_PAGE})"
     sections.append("Main limits:\n\n" + "\n".join(limits) + f"\n\n{page}." if limits else f"{page}.")
     if tag in NO_PARITY_CLAIM:
