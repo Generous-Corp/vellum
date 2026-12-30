@@ -516,8 +516,10 @@ void install_key_ownership(Class cls) {
         script_events::dispatch_global_key(static_cast<int>(key.key), key.modifiers, true);
         return NO;
     });
-    // A press or release may have focused a text field or ended one.
-    for (SEL selector : {@selector(mouseDown:), @selector(mouseUp:)}) {
+    // A press or release may have focused a text field or ended one, and a right
+    // press may have opened a menu. An Escape right after it is the menu's, not
+    // the DAW's, so it cannot wait for the next frame.
+    for (SEL selector : {@selector(mouseDown:), @selector(mouseUp:), @selector(rightMouseDown:)}) {
         add_typed_method(cls, selector, "v@:@", ^(VellumMirrorView* host, NSEvent* event) {
             const ScopedKeepAlive keep_alive(host);
             super_event(host, selector, event);

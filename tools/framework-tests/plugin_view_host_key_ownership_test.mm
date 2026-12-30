@@ -10,6 +10,7 @@
 #include "framework_test.hpp"
 #include "test_layout.hpp"
 
+#include <vellum/view/context_menu.hpp>
 #include <vellum/view/modal.hpp>
 #include <vellum/view/plugin_view_host.hpp>
 #include <vellum/view/pointer_dispatch.hpp>
@@ -234,6 +235,36 @@ FRAMEWORK_TEST(a_focused_text_field_keeps_its_keys_and_returns_the_keyboard) {
         f.press(@"b", 11);
         CHECK(f.daw.downs == before + 1);
         CHECK(f.field->text() == "ac");
+    }
+}
+
+// A right-click that opens a menu brings the keyboard with it. The menu used to
+// get it only with the next frame, so an Escape before that went to the DAW and
+// left the menu open.
+FRAMEWORK_TEST(a_menu_from_a_right_click_has_the_keyboard_at_once) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        Fixture f;
+        CHECK(f.open());
+        if (!f.editor_view)
+            return;
+        const auto plain_children = f.root.child_count();
+        f.knob->on_context_menu = [&](vellum::view::Point at) {
+            ContextMenu::show(&f.root, at, {{1, "One"}}, [](std::optional<int>) {});
+        };
+        // One that opens nothing leaves the DAW's keyboard alone.
+        [f.editor_view rightMouseDown:f.mouse(NSEventTypeRightMouseDown, 300, 200)];
+        [f.editor_view rightMouseUp:f.mouse(NSEventTypeRightMouseUp, 300, 200)];
+        CHECK(f.window.firstResponder == f.daw);
+
+        [f.editor_view rightMouseDown:f.mouse(NSEventTypeRightMouseDown, 50, 50)];
+        CHECK(f.root.child_count() == plain_children + 1);
+        CHECK(f.window.firstResponder == f.editor_view);
+        const int before = f.daw.downs;
+        f.press(@"\x1b", 53);
+        CHECK(f.root.child_count() == plain_children);
+        CHECK(f.daw.downs == before);
+        CHECK(f.window.firstResponder == f.daw);
     }
 }
 
