@@ -103,11 +103,10 @@ struct FileDragEnd {
 /// nullptr for the application's current event. Returns none when the drag
 /// started (or was recorded). Main thread only.
 ///
-/// When the mouse button is already up, returns none, starts nothing and reports
-/// DragOperation::none to `on_end` on a later run loop turn. While an earlier
-/// system drag in this process has not reported its end, returns none, starts
-/// nothing and never calls `on_end`, so the caller shows nothing; the next
-/// press can drag once that one has ended.
+/// When the mouse button is already up, or while an earlier system drag in this
+/// process has not reported its end, returns none, starts nothing and reports
+/// DragOperation::none to `on_end` on a later run loop turn. The earlier drag
+/// is not touched, and the next press can drag once it has ended.
 FileDragError begin_file_drag(MainThreadScope& scope, NativeViewHandle view,
                               const FileDragRequest& request,
                               std::function<void(FileDragEnd)> on_end,

@@ -362,20 +362,25 @@ FRAMEWORK_TEST(two_quick_drags_each_carry_their_own_rows_file) {
     });
 }
 
-// Refused means silent: no session, no report to the caller, nothing for it to
-// show. The next press drags as soon as the first one's end is reported.
+// A refusal is reported like a drag dropped nowhere, after the call, and leaves
+// the open drag alone: its own end still arrives, once.
 FRAMEWORK_TEST(no_second_drag_while_one_is_open_and_the_next_press_works) {
     both_paths([](Editor& e) {
         e.press_and_move(*e.first);
         e.release(*e.first);
         e.press_and_move(*e.second);
-        CHECK(e.second->started); // nothing for the caller to say
+        CHECK(e.second->started); // accepted
+        CHECK(e.second->ends == 0); // nothing from inside the call
         CHECK(g_sessions.size() == 1);
         e.release(*e.second);
         run_main_loop(0.1);
-        CHECK(e.second->ends == 0);
+        if (!e.second->by_view_path) CHECK(e.second->ends == 1);
+        CHECK(e.first->ends == 0); // still open
         if (g_sessions.empty()) return;
         end(g_sessions[0].source);
+        run_main_loop(0.1);
+        if (!e.first->by_view_path) CHECK(e.first->ends == 1);
+        if (!e.second->by_view_path) CHECK(e.second->ends == 1);
         e.press_and_move(*e.second);
         CHECK(g_sessions.size() == 2);
         if (g_sessions.size() == 2) end(g_sessions[1].source);

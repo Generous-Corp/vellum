@@ -308,12 +308,14 @@ FileDragError begin_native_file_drag(MainThreadScope::Handle handle, NativeViewH
         SourceState* state = state_of(source);
         state->claim = claim_system_drag(std::chrono::steady_clock::now(), event.eventNumber);
         if (state->claim == 0) {
-            // An earlier drag is still open: nothing starts and nothing is
-            // reported, so the caller shows nothing.
+            // An earlier drag is still open: nothing starts, and this request is
+            // reported the way a real end is, on a later run loop turn.
 #if defined(VELLUM_DRAG_TEST_SWITCHES)
             NSLog(@"pulp drag: refused, an earlier drag is still open (press %ld)",
                   (long)event.eventNumber);
 #endif
+            if (state->on_end)
+                state->on_end(FileDragEnd{});
             [source release];
             return FileDragError::none;
         }
