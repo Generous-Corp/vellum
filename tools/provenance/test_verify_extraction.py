@@ -3237,6 +3237,7 @@ class VerifyExtractionTests(unittest.TestCase):
                 "ifndef, then endif": b"#ifndef NOMINMAX\n#endif\n#define NOMINMAX\n",
                 "ifndef, then else": b"#ifndef NOMINMAX\n#else\n#define NOMINMAX\n#endif\n",
                 "ifndef, then undef": b"#ifndef NOMINMAX\n#undef NOMINMAX\n#define NOMINMAX\n#endif\n",
+                "ifndef without a define": b"#ifndef NOMINMAX\n#error c\n#endif\n",
                 "bare define": b"#define NOMINMAX\n",
                 "define with a value": b"#define NOMINMAX 1\n",
                 "define after #if": b"#if 1\n#define NOMINMAX\n#endif\n",
