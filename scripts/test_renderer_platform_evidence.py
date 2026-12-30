@@ -429,12 +429,13 @@ class FakeRelease:
 
 class WasmRelease(FakeRelease):
     """A release carrying scalar and SIMD wasm rows plus emsdk manifests."""
-    def __init__(self, toolchain: str = "emsdk-6.0.2"):
+    def __init__(self, version: object = "6.0.2", schema: str = "skia-builder.emsdk-toolchain-receipt.v1"):
         super().__init__({k: v for k, v in evidence.PLATFORM_ASSETS.items()
                           if k in evidence.TOOLCHAIN_PLATFORMS})
         for asset in list(self.keys.values()):
             stem = asset.removesuffix(".zip")
-            data = json.dumps({"schema": 1, "toolchain": toolchain}).encode()
+            # The fields the builder's receipt names its compiler with.
+            data = json.dumps({"schema": schema, "emsdk": {"version": version}}).encode()
             digest = hashlib.sha256(data).hexdigest()
             name = f"{stem}.emsdk-toolchain.sha256-{digest}.json"
             self.files[name], self.digests[name] = data, digest
@@ -495,7 +496,7 @@ class WasmRowsTest(unittest.TestCase):
         record = json.loads((DATA / "wasm-rows.json").read_text(encoding="utf-8"))["platforms"]["wasm32"]
         for value in ("", "latest", "7.0", "7.0.0\n", "7.0.0-git"):
             with self.subTest(value=value):
-                self.fake = WasmRelease("emsdk-" + value)
+                self.fake = WasmRelease(value)
                 with self.assertRaisesRegex(evidence.DeriveError, "missing emsdk toolchain version"):
                     self.derive()
                 record["toolchain_manifest"]["emscripten_version"] = value
@@ -503,6 +504,12 @@ class WasmRowsTest(unittest.TestCase):
                 evidence.check_evidence_record("wasm32", record, problems)
                 self.assertEqual(problems, [f"{evidence.EVIDENCE}: wasm32 emsdk toolchain version "
                                             "is missing or malformed"])
+
+    def test_a_receipt_of_another_shape_is_refused(self) -> None:
+        for fake in (WasmRelease(schema="skia-builder.emsdk-toolchain-receipt.v2"), WasmRelease(None), WasmRelease(7)):
+            with self.subTest(files=fake.files), self.assertRaisesRegex(evidence.DeriveError,
+                                                                        "missing emsdk toolchain version"):
+                evidence.derive(fake.repository, fake.release, fake, fake.keys)
 
     def test_wrong_toolchain_digest_is_refused(self) -> None:
         name = next(n for n in self.fake.digests if ".emsdk-toolchain." in n)
