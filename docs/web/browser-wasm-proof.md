@@ -124,6 +124,10 @@ const editor = await create();
 editor.ccall("editor_open", null, ["string"], ["#canvas"]);
 ```
 
+`create()` fails in a browser that cannot run the module. The error's message is
+written for a reader, so catch it and show it in the page; otherwise the canvas
+stays empty. The SDK's example does this, and also says when WebGL2 is missing.
+
 Which files a build writes besides `editor.js` may change between releases, so
 publish them all. They must stay in one folder, which need not be the page's. A
 page that keeps them apart passes its own `locateFile` to `create`. The module's
