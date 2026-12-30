@@ -3176,6 +3176,10 @@ class VerifyExtractionTests(unittest.TestCase):
 
     PLAIN_NOMINMAX = b"#ifndef NOMINMAX\n#define NOMINMAX\n#endif\n"
 
+    GUARD_REFUSED = ["framework collision census: 1 include guard collisions"]
+    SECOND = "framework/core/runtime/include/vellum/runtime/second.hpp"
+    NATIVE = "runtime/include/vellum/runtime/switch.hpp"
+
     def nominmax_errors(self, framework: bytes, vendored: bytes, extra: dict[str, bytes] | None = None,
                         recorded: bool = True) -> list[str]:
         """The census and external-file errors when a framework/ header and the vendored file hold these lines."""
@@ -3187,7 +3191,12 @@ class VerifyExtractionTests(unittest.TestCase):
 
     def test_a_vendored_update_may_share_the_plain_windows_switch(self) -> None:
         self.hide_ci_git_base()
-        self.assertEqual(self.nominmax_errors(self.PLAIN_NOMINMAX, self.PLAIN_NOMINMAX), [])
+        plain, second = self.PLAIN_NOMINMAX, {self.SECOND: b"#pragma once\n" + self.PLAIN_NOMINMAX}
+        self.assertEqual(self.nominmax_errors(plain, plain, second), [])
+        # As cpp-httplib writes it, with CRLF, and beside a comment that names it.
+        self.assertEqual(self.nominmax_errors(
+            plain + b"// NOMINMAX, else min and max break\n",
+            plain.replace(b"#endif", b"#endif // NOMINMAX").replace(b"\n", b"\r\n")), [])
 
     def test_no_other_shared_macro_is_accepted(self) -> None:
         self.hide_ci_git_base()
@@ -3195,36 +3204,105 @@ class VerifyExtractionTests(unittest.TestCase):
             with self.subTest(name=name):
                 other = self.PLAIN_NOMINMAX.replace(b"NOMINMAX", name)
                 # Alone, and beside the switch that is accepted.
-                self.assertEqual(self.nominmax_errors(other, other),
-                                 ["framework collision census: 1 include guard collisions"])
+                self.assertEqual(self.nominmax_errors(other, other), self.GUARD_REFUSED)
                 both = self.PLAIN_NOMINMAX + other
-                self.assertEqual(self.nominmax_errors(both, both),
-                                 ["framework collision census: 1 include guard collisions"])
+                self.assertEqual(self.nominmax_errors(both, both), self.GUARD_REFUSED)
 
-    def test_any_other_form_of_the_windows_switch_is_refused(self) -> None:
+    @staticmethod
+    def nominmax_after(opening: bytes, rest: bytes = b"") -> bytes:
+        return opening + b"\n#define NOMINMAX" + rest + b"\n#endif\n"
+
+    def nominmax_forms(self) -> dict[str, bytes]:
+        """Each other form, in a header where the census finds the guard NOMINMAX."""
+        plain, after = self.PLAIN_NOMINMAX, self.nominmax_after
+        forms = {
+            "value": after(b"#ifndef NOMINMAX", b" 1"),
+            "function-like": after(b"#ifndef NOMINMAX", b"() 1"),
+            "value on a continued line": after(b"#ifndef NOMINMAX", b" \\\n 1"),
+            "value on a continued line, CRLF": after(b"#ifndef NOMINMAX", b" \\\r\n 1"),
+            "value after a backslash and a space": after(b"#ifndef NOMINMAX", b" \\ \n 1"),
+            "comment after the define": after(b"#ifndef NOMINMAX", b" // c"),
+            "comment after the ifndef": after(b"#ifndef NOMINMAX // c"),
+            "block comment after the ifndef": after(b"#ifndef NOMINMAX /* c */"),
+            "not defined()": after(b"#if !defined(NOMINMAX)"),
+            "not defined": after(b"#if !defined NOMINMAX"),
+            "not defined() and a condition": after(b"#if !defined(NOMINMAX) && defined(_WIN32)"),
+            "indented": after(b"  #ifndef NOMINMAX"),
+        }
+        # The census sees no guard in some of these, so the plain form goes first.
+        for label, line in {
+                "ifndef in a block comment": b"/*\n#ifndef NOMINMAX\n*/\n#define NOMINMAX\n",
+                "ifndef in a raw string": b'auto s = R"(\n#ifndef NOMINMAX\n)";\n#define NOMINMAX\n',
+                "ifndef in the line before": b"#define OTHER_X \\\n" + plain,
+                "ifndef, then endif": b"#ifndef NOMINMAX\n#endif\n#define NOMINMAX\n",
+                "ifndef, then else": b"#ifndef NOMINMAX\n#else\n#define NOMINMAX\n#endif\n",
+                "ifndef, then undef": b"#ifndef NOMINMAX\n#undef NOMINMAX\n#define NOMINMAX\n#endif\n",
+                "bare define": b"#define NOMINMAX\n",
+                "define with a value": b"#define NOMINMAX 1\n",
+                "define after #if": b"#if 1\n#define NOMINMAX\n#endif\n",
+                "comment before the name": b"#define /**/NOMINMAX 1\n",
+                "comment before the directive": b"/**/#define NOMINMAX 1\n",
+                "comment that ends before the directive": b"/*\n// */ #define NOMINMAX 1\n",
+                "comment over two lines": b"#define /*\n*/ NOMINMAX 1\n",
+                "hidden from a comment stripper": b'auto s = LR"(/*)";\n#define NOMINMAX 1\n/* */\n',
+                "split name": b"#define NOMIN\\\nMAX 1\n",
+                "name split by a trigraph": b"#define NOMIN??/\nMAX 1\n",
+                "digraph": b"%:define NOMINMAX 1\n",
+                "undef": b"#undef NOMINMAX\n",
+                "undef and a value": b"#undef NOMINMAX\n#define NOMINMAX 1\n",
+                "after a comment with a trigraph": b"// c ??/\n#define NOMINMAX 1\n"}.items():
+            forms["plain, then " + label] = plain + line
+        forms["undef, then plain"] = b"#undef NOMINMAX\n" + plain
+        return forms
+
+    def test_any_other_form_of_the_windows_switch_is_refused_in_either_tree(self) -> None:
         self.hide_ci_git_base()
-        plain, refused = self.PLAIN_NOMINMAX, ["framework collision census: 1 include guard collisions"]
-        valued = b"#ifndef NOMINMAX\n#define NOMINMAX 1\n#endif\n"
-        function = b"#ifndef NOMINMAX\n#define NOMINMAX() 1\n#endif\n"
-        continued = b"#ifndef NOMINMAX\n#define NOMINMAX \\\n 1\n#endif\n"
-        unguarded = b"#define NOMINMAX\n"
-        header = "framework/core/runtime/include/vellum/runtime/second.hpp"
-        for label, framework, vendored, extra in (
-                ("value in the vendored file", plain, valued, None),
-                ("value in framework/", valued, plain, None),
-                ("function-like", plain, function, None),
-                ("value on a continued line", plain, continued, None),
-                ("a second, unguarded definition", plain, plain + unguarded, None),
-                ("a second definition with a value", plain, plain + valued, None),
-                # The census names one file for each guard; this one is not it.
-                ("value in another framework/ header", plain, plain, {header: b"#pragma once\n" + valued}),
-                ("a native header that is not vendored", plain, plain,
-                 {"runtime/include/vellum/runtime/switch.hpp": b"#pragma once\n" + plain})):
-            with self.subTest(label):
-                self.assertEqual(self.nominmax_errors(framework, vendored, extra), refused)
+        plain = self.PLAIN_NOMINMAX
+        for label, form in self.nominmax_forms().items():
+            with self.subTest(label, tree="vendored"):
+                self.assertEqual(self.nominmax_errors(plain, form), self.GUARD_REFUSED)
+            with self.subTest(label, tree="framework"):
+                self.assertEqual(self.nominmax_errors(form, plain), self.GUARD_REFUSED)
+            # The census names one header for each guard; this one is not it.
+            with self.subTest(label, tree="a second framework header"):
+                self.assertEqual(self.nominmax_errors(plain, plain, {self.SECOND: b"#pragma once\n" + form}),
+                                 self.GUARD_REFUSED)
         with self.subTest("unguarded on both sides"):
-            self.assertEqual(self.nominmax_errors(unguarded, unguarded),
+            self.assertEqual(self.nominmax_errors(b"#define NOMINMAX\n", b"#define NOMINMAX\n"),
                              ["framework collision census: 1 macro collisions"])
+
+    def test_another_native_header_may_not_name_the_windows_switch(self) -> None:
+        self.hide_ci_git_base()
+        plain = self.PLAIN_NOMINMAX
+        for form in (plain, self.nominmax_after(b"#if !defined(NOMINMAX)"), b"%:define NOMINMAX 1\n",
+                     b"#define NOMIN\\\nMAX\n", b"// NOMINMAX\n"):
+            for name in (self.NATIVE, self.NATIVE.removesuffix(".hpp") + ".H"):
+                with self.subTest(form=form, name=name):
+                    self.assertEqual(self.nominmax_errors(plain, plain, {name: b"#pragma once\n" + form}),
+                                     self.GUARD_REFUSED)
+
+    def test_an_unreadable_header_refuses_the_windows_switch(self) -> None:
+        self.hide_ci_git_base()
+        plain = self.PLAIN_NOMINMAX
+        for name in (self.NATIVE, self.SECOND):
+            for text in (b"", plain, self.nominmax_after(b"#ifndef NOMINMAX", b" 1")):
+                with self.subTest("not UTF-8", name=name, text=text):
+                    self.assertEqual(
+                        self.nominmax_errors(plain, plain, {name: b"#pragma once\n// \xa9 2020\n" + text}),
+                        self.GUARD_REFUSED)
+
+        class Collisions:
+            HEADER_SUFFIXES = frozenset({".hpp"})
+
+        with tempfile.TemporaryDirectory() as temporary:
+            good, missing = Path(temporary) / "good.hpp", Path(temporary) / "missing.hpp"
+            dangling = Path(temporary) / "dangling.hpp"
+            good.write_bytes(plain)
+            dangling.symlink_to("nowhere")
+            self.assertTrue(verify_extraction.only_plain_nominmax(Collisions, [good], [good], []))
+            for bad in (missing, dangling):
+                for sides in (([good, bad], [good], []), ([good], [good, bad], []), ([good], [good], [bad])):
+                    self.assertFalse(verify_extraction.only_plain_nominmax(Collisions, *sides))
 
     def test_an_unrecorded_vendored_edit_with_the_windows_switch_is_refused(self) -> None:
         self.hide_ci_git_base()

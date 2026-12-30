@@ -2899,36 +2899,58 @@ def verify_framework(root: Path, pulp_root: Path | None, pulp_main_ref: str,
     return errors, checks
 
 
+def names_nominmax_plainly(text: str) -> bool:
+    """Whether each line of a header that names NOMINMAX is one of the allowed lines.
+
+    They are `#ifndef NOMINMAX` with `#define NOMINMAX` as the next line,
+    `#endif // NOMINMAX`, and a line that starts with `//` and holds no `*/`.
+    Lines are compared whole, as written. Comments and literals are not
+    stripped first: a stripper that misreads one could hide a definition. A
+    line after a line continuation is refused, and so is a name that a
+    continuation splits or extends.
+    """
+    # Some compilers also continue a line at a backslash with trailing
+    # whitespace, or at the trigraph for a backslash.
+    continuation = r"(?:\\|\?\?/)[ \t\v\f]*"
+    name = r"\bNOMINMAX\b"
+    if len(re.findall(name, text)) != len(re.findall(name, re.sub(continuation + "\n", "", text))):
+        return False
+    test, define = "#ifndef NOMINMAX", "#define NOMINMAX"
+    lines = ["", *text.split("\n"), ""]
+    for index, line in enumerate(lines):
+        if not re.search(name, line):
+            continue
+        if re.search(continuation + r"\Z", lines[index - 1]):
+            return False
+        allowed = (line == test and lines[index + 1] == define or line == define and lines[index - 1] == test
+                   or line == "#endif // NOMINMAX" or line.startswith("//") and "*/" not in line)
+        if not allowed:
+            return False
+    return True
+
+
 def only_plain_nominmax(collisions, units: Iterable[Path], vendored: Iterable[Path],
                         other_natives: Iterable[Path]) -> bool:
-    """Whether NOMINMAX is shared only as the plain Windows switch.
+    """Whether a shared NOMINMAX is only the plain Windows switch.
 
     NOMINMAX keeps <windows.h> from defining min and max. It belongs to the
-    Windows SDK, and a header that includes <windows.h> may set it, so two
-    files that write `#ifndef NOMINMAX` and `#define NOMINMAX` agree and
-    neither guards a header. The census still reads the pair as an include
+    Windows SDK, and each header that includes <windows.h> may set it. The
+    census reads two headers that do so behind #ifndef as a shared include
     guard, which would refuse every update of a vendored file that has it.
 
-    True only if each guarded definition in either tree has no value, each
-    definition in an updated vendored header is guarded, and no other native
-    header defines it.
+    True only if every framework/ header and every updated vendored header
+    passes names_nominmax_plainly, and no other native header names NOMINMAX
+    at all. False if any of these headers cannot be read as UTF-8.
     """
-    def definitions(paths: Iterable[Path]) -> list[tuple[bool, bool]]:
-        found = []
-        for path in paths:
-            if path.suffix.lower() not in collisions.HEADER_SUFFIXES:
-                continue
-            directives = [d for _, d in collisions.preprocessor_lines(path.read_text(encoding="utf-8"))]
-            for index, directive in enumerate(directives):
-                if re.match(r"#\s*define\s+NOMINMAX\b", directive):
-                    guarded = index > 0 and re.fullmatch(r"#\s*ifndef\s+NOMINMAX", directives[index - 1])
-                    found.append((bool(guarded), bool(re.fullmatch(r"#\s*define\s+NOMINMAX", directive))))
-        return found
+    def headers(paths: Iterable[Path]) -> list[str]:
+        return [path.read_text(encoding="utf-8") for path in paths
+                if path.suffix.lower() in collisions.HEADER_SUFFIXES]
 
-    updated = definitions(vendored)
-    return (bool(updated) and all(guarded and valueless for guarded, valueless in updated)
-            and all(valueless for guarded, valueless in definitions(units) if guarded)
-            and not definitions(other_natives))
+    try:
+        return (all(names_nominmax_plainly(text) for text in headers(units) + headers(vendored))
+                and not any("NOMINMAX" in re.sub(r"\\[ \t\v\f]*\n", "", text) for text in headers(other_natives)))
+    except (OSError, UnicodeDecodeError):
+        return False
 
 
 def tracked_collision_census(rename_tool, root: Path, framework: Path,
