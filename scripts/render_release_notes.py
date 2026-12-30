@@ -617,8 +617,10 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
             "the comparison of the two is not finished."
         )
 
-    if any(f"vellum-sdk-{tag[1:]}-ios-{kind}-arm64.{ext}" in assets
-           for kind in ("device", "simulator") for ext in ARCHIVE_EXTENSIONS):
+    if not historical_ios_notes and any(
+        f"vellum-sdk-{tag[1:]}-ios-{kind}-arm64.{ext}" in assets
+        for kind in ("device", "simulator") for ext in ARCHIVE_EXTENSIONS
+    ):
         sections.append(
             "Known limits of editors on iOS: text fields cannot be typed into yet, "
             "and VoiceOver does not work yet."
