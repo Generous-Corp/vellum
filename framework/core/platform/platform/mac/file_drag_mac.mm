@@ -48,7 +48,7 @@ void session_ended(id self, SEL, NSDraggingSession*, NSPoint screen_point,
     if (state == nullptr || state->ended)
         return;
     state->ended = true;
-    end_system_drag(state->claim, std::chrono::steady_clock::now());
+    release_system_drag(state->claim);
     if (state->on_end) {
         const float top = static_cast<float>(NSMaxY(NSScreen.screens.firstObject.frame));
         auto on_end = std::move(state->on_end);
@@ -166,7 +166,7 @@ void* shared_drag_storage(std::size_t bytes) {
     // Hung on a class every copy of this code sees. The name carries the
     // layout's version and size, so a copy with another layout takes a mark of
     // its own and never replaces one that an older copy still points into.
-    const std::string name = "PulpSystemDragMarkV1_" + std::to_string(bytes);
+    const std::string name = "PulpSystemDragMarkV2_" + std::to_string(bytes);
     const void* key = sel_registerName(name.c_str());
     id owner = [NSObject class];
     NSMutableData* data = objc_getAssociatedObject(owner, key);
@@ -243,7 +243,6 @@ FileDragError begin_native_file_drag(MainThreadScope::Handle handle, NativeViewH
                                      std::function<void(FileDragEnd)> on_end,
                                      void* triggering_event) {
     @autoreleasepool {
-        keep_binary_loaded(reinterpret_cast<const void*>(&begin_native_file_drag));
         NSView* view = (__bridge NSView*)view_handle;
         if (view == nil)
             return FileDragError::unavailable;
@@ -259,40 +258,6 @@ FileDragError begin_native_file_drag(MainThreadScope::Handle handle, NativeViewH
             // Accepted, so its end is still owed: it was dropped nowhere.
             if (on_end)
                 handle.post([on_end = std::move(on_end)] { on_end(FileDragEnd{}); });
-            return FileDragError::none;
-        }
-
-        // The last drag is still settling: start this one afterwards, if the
-        // same button is still down then.
-        const auto wait = system_drag_wait(std::chrono::steady_clock::now());
-        const std::uint64_t newest = next_held_drag();
-        if (wait.count() > 0) {
-            std::shared_ptr<void> kept_view([view retain], [](void* p) { [(id)p release]; });
-            std::shared_ptr<void> kept_event([event retain], [](void* p) { [(id)p release]; });
-            std::function<void()> later = [handle, newest, kept_view, kept_event, request,
-                                           on_end = std::move(on_end)] {
-                NSView* from = (NSView*)kept_view.get();
-                NSEvent* pressed = (NSEvent*)kept_event.get();
-                if (!is_newest_held_drag(newest) || from.window == nil ||
-                    !drag_button_down(kept_event.get())) {
-                    if (on_end)
-                        on_end(FileDragEnd{}); // dropped nowhere, but still reported
-                    return;
-                }
-                NSEvent* latest = [NSApp currentEvent];
-                if (!drag_event_anchors((__bridge NativeViewHandle)from, (__bridge void*)latest) ||
-                    latest.eventNumber != pressed.eventNumber)
-                    latest = pressed;
-                const auto error = begin_native_file_drag(handle, (__bridge NativeViewHandle)from,
-                                                          request, on_end, (__bridge void*)latest);
-                if (error != FileDragError::none && on_end)
-                    on_end(FileDragEnd{}); // not lost silently: it was dropped nowhere
-            };
-            const auto nanos = std::chrono::duration_cast<std::chrono::nanoseconds>(wait).count();
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, nanos + NSEC_PER_MSEC),
-                           dispatch_get_main_queue(), ^{
-                             handle.post(later);
-                           });
             return FileDragError::none;
         }
 
@@ -343,8 +308,14 @@ FileDragError begin_native_file_drag(MainThreadScope::Handle handle, NativeViewH
         SourceState* state = state_of(source);
         state->claim = claim_system_drag(std::chrono::steady_clock::now(), event.eventNumber);
         if (state->claim == 0) {
+            // An earlier drag is still open: nothing starts and nothing is
+            // reported, so the caller shows nothing.
+#if defined(VELLUM_DRAG_TEST_SWITCHES)
+            NSLog(@"pulp drag: refused, an earlier drag is still open (press %ld)",
+                  (long)event.eventNumber);
+#endif
             [source release];
-            return FileDragError::unavailable;
+            return FileDragError::none;
         }
         NSDraggingSession* session =
             [view beginDraggingSessionWithItems:items event:event source:source];

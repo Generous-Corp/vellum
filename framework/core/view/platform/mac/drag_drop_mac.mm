@@ -176,7 +176,7 @@ static std::unordered_map<void*, vellum::view::DropTarget*> g_drop_targets;
     (void)session;
     (void)screenPoint;
     (void)operation;
-    vellum::platform::detail::end_system_drag(self.claim, std::chrono::steady_clock::now());
+    vellum::platform::detail::release_system_drag(self.claim);
     // AppKit is not done with the session when it reports the end, so the
     // source outlives the report before dropping its self-reference.
     namespace drag = vellum::platform::detail;
@@ -201,8 +201,6 @@ namespace vellum::view {
 static bool begin_file_drag_with(void* native_view, const FileDragRequest& request,
                                  NSEvent* event) {
     @autoreleasepool {
-        vellum::platform::detail::keep_binary_loaded(
-            reinterpret_cast<const void*>(&vellum::view::begin_file_drag));
         NSView* view = (__bridge NSView*)native_view;
         if (!view || request.file_paths.empty()) return false;
 
@@ -219,28 +217,9 @@ static bool begin_file_drag_with(void* native_view, const FileDragRequest& reque
                 return false;  // no mouse context → can't start a drag
         }
 
-        // As vellum::platform::begin_file_drag: nothing after the release, and
-        // a request made while the last drag settles starts afterwards.
+        // As vellum::platform::begin_file_drag: nothing after the release.
         namespace drag = vellum::platform::detail;
         if (!drag::drag_button_down((__bridge void*)event)) return true;
-        const auto wait = drag::system_drag_wait(std::chrono::steady_clock::now());
-        const auto newest = drag::next_held_drag();
-        if (wait.count() > 0) {
-            const FileDragRequest later = request;
-            const auto nanos = std::chrono::duration_cast<std::chrono::nanoseconds>(wait).count();
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, nanos + NSEC_PER_MSEC),
-                           dispatch_get_main_queue(), ^{
-                             if (!drag::is_newest_held_drag(newest) || view.window == nil ||
-                                 !drag::drag_button_down((__bridge void*)event))
-                                 return;
-                             NSEvent* latest = [NSApp currentEvent];
-                             if (latest.eventNumber != event.eventNumber ||
-                                 latest.window != view.window)
-                                 latest = event;
-                             (void)begin_file_drag_with((__bridge void*)view, later, latest);
-                           });
-            return true;
-        }
 
         // Anchor the drag image at the current mouse location in the view.
         NSPoint where = [view convertPoint:event.locationInWindow fromView:nil];
@@ -269,12 +248,18 @@ static bool begin_file_drag_with(void* native_view, const FileDragRequest& reque
         }
         if (items.count == 0) return false;  // nothing existed on disk
 
-        // As vellum::platform::begin_file_drag refuses: an earlier system drag
-        // still ending.
+        // As vellum::platform::begin_file_drag: while an earlier drag is open,
+        // nothing starts and the caller has nothing to show.
         const auto claim =
             vellum::platform::detail::claim_system_drag(std::chrono::steady_clock::now(),
                                                        event.eventNumber);
-        if (claim == 0) return false;
+        if (claim == 0) {
+#if defined(VELLUM_DRAG_TEST_SWITCHES)
+            NSLog(@"pulp drag: refused, an earlier drag is still open (press %ld)",
+                  (long)event.eventNumber);
+#endif
+            return true;
+        }
 
         VellumMirrorFileDragSource* source = [VellumMirrorFileDragSource new];
         source.claim = claim;

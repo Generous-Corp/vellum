@@ -214,11 +214,7 @@ void end_now(id source, NSDragOperation operation = NSDragOperationCopy) {
                                      endedAtPoint:NSZeroPoint
                                         operation:operation];
 }
-void end(id source, NSDragOperation operation = NSDragOperationCopy) {
-    end_now(source, operation);
-    // The next drag waits this long after a reported end.
-    std::this_thread::sleep_for(vp::detail::system_drag_settle + 20ms);
-}
+void end(id source, NSDragOperation operation = NSDragOperationCopy) { end_now(source, operation); }
 
 void both_paths(void (*check)(Editor&)) {
     for (bool by_view_path : {false, true}) {
@@ -336,39 +332,6 @@ FRAMEWORK_TEST(no_drag_starts_once_the_button_is_up) {
     });
 }
 
-FRAMEWORK_TEST(a_drag_asked_for_while_one_settles_starts_afterwards_if_still_held) {
-    both_paths([](Editor& e) {
-        e.press_and_move(*e.first);
-        CHECK(g_sessions.size() == 1);
-        if (g_sessions.empty()) return;
-        end_now(g_sessions.back().source);
-        e.release(*e.first);
-        e.press_and_move(*e.second);
-        CHECK(e.second->started);
-        CHECK(g_sessions.size() == 1); // not yet
-        run_main_loop(0.5);
-        CHECK(g_sessions.size() == 2);
-        if (g_sessions.size() == 2) {
-            CHECK(g_sessions.back().file.find(e.second->file.substr(5)) != std::string::npos);
-            end(g_sessions.back().source);
-        }
-    });
-}
-
-FRAMEWORK_TEST(a_held_back_drag_is_dropped_if_the_button_comes_up_first) {
-    both_paths([](Editor& e) {
-        e.press_and_move(*e.first);
-        if (g_sessions.empty()) return;
-        end_now(g_sessions.back().source);
-        e.release(*e.first);
-        e.press_and_move(*e.second);
-        e.release(*e.second);
-        run_main_loop(0.5);
-        CHECK(g_sessions.size() == 1);
-        if (!e.second->by_view_path) CHECK(e.second->ends == 1);
-    });
-}
-
 FRAMEWORK_TEST(held_motion_delivered_after_the_release_starts_nothing) {
     both_paths([](Editor& e) {
         e.first->immediate = false;
@@ -399,17 +362,22 @@ FRAMEWORK_TEST(two_quick_drags_each_carry_their_own_rows_file) {
     });
 }
 
-FRAMEWORK_TEST(no_second_drag_while_one_is_ending) {
+// Refused means silent: no session, no report to the caller, nothing for it to
+// show. The next press drags as soon as the first one's end is reported.
+FRAMEWORK_TEST(no_second_drag_while_one_is_open_and_the_next_press_works) {
     both_paths([](Editor& e) {
         e.press_and_move(*e.first);
         e.release(*e.first);
         e.press_and_move(*e.second);
-        CHECK(!e.second->started);
+        CHECK(e.second->started); // nothing for the caller to say
         CHECK(g_sessions.size() == 1);
-        if (!g_sessions.empty()) end(g_sessions[0].source);
         e.release(*e.second);
+        run_main_loop(0.1);
+        CHECK(e.second->ends == 0);
+        if (g_sessions.empty()) return;
+        end(g_sessions[0].source);
         e.press_and_move(*e.second);
-        CHECK(e.second->started);
+        CHECK(g_sessions.size() == 2);
         if (g_sessions.size() == 2) end(g_sessions[1].source);
     });
 }
@@ -438,7 +406,6 @@ FRAMEWORK_TEST(a_drag_held_still_keeps_its_press_and_finishes_when_dropped) {
         e.first->attempts = 0;
         e.send(NSEventTypeLeftMouseDragged, 71, 25);
         CHECK(e.first->attempts == 1);
-        CHECK(!e.first->started);
         CHECK(g_sessions.size() == 1);
         move(held);
         end(held);
@@ -465,23 +432,23 @@ FRAMEWORK_TEST(a_drag_whose_end_never_arrives_blocks_only_for_a_while) {
         move(lost);
         std::this_thread::sleep_for(2s); // past the expiry, counted from the start
         e.press_and_move(*e.second);
-        CHECK(!e.second->started);
+        CHECK(g_sessions.size() == 1);
         e.release(*e.second);
         std::this_thread::sleep_for(vp::detail::system_drag_expiry - 2s + 100ms);
         e.press_and_move(*e.second);
-        CHECK(e.second->started);
+        CHECK(g_sessions.size() == 2);
         e.release(*e.second);
         if (g_sessions.size() != 2) return;
         end(lost, NSDragOperationNone);
         e.press_and_move(*e.first);
-        CHECK(!e.first->started);
+        CHECK(g_sessions.size() == 2);
         e.release(*e.first);
         // The newer drag's own movement keeps it guarded as well.
         std::this_thread::sleep_for(vp::detail::system_drag_expiry - 1s);
         move(g_sessions[1].source);
         std::this_thread::sleep_for(2s);
         e.press_and_move(*e.first);
-        CHECK(!e.first->started);
+        CHECK(g_sessions.size() == 2);
         e.release(*e.first);
         end(g_sessions[1].source);
     });

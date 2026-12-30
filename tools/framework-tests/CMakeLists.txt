@@ -191,27 +191,6 @@ if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES file_drag_test.mm)
 endif()
-# Keeping this code loaded for the release queued after a file drag: a module
-# with no Objective-C, which macOS would otherwise unload on dlclose.
-if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
-    add_library(vellum-framework-keep-loaded-module MODULE keep_loaded_module.cpp)
-    set_target_properties(vellum-framework-keep-loaded-module PROPERTIES CXX_STANDARD 20)
-    target_include_directories(vellum-framework-keep-loaded-module PRIVATE
-        "${PROJECT_SOURCE_DIR}/framework/core/platform/include"
-        "${PROJECT_SOURCE_DIR}/framework/core/events/include"
-        "${PROJECT_SOURCE_DIR}/framework/core/runtime/include"
-        "${VELLUM_MIRROR_CHOC_ROOT}")
-    target_link_libraries(vellum-framework-keep-loaded-module PRIVATE ${CMAKE_DL_LIBS})
-    vellum_add_direct_framework_test(keep-loaded
-        SOURCE keep_loaded_test.cpp
-        TIMEOUT 30)
-    target_compile_definitions(vellum-framework-keep-loaded-test PRIVATE
-        KEEP_LOADED_MODULE="$<TARGET_FILE:vellum-framework-keep-loaded-module>")
-    add_dependencies(vellum-framework-keep-loaded-test vellum-framework-keep-loaded-module)
-else()
-    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
-        keep_loaded_test.cpp keep_loaded_module.cpp)
-endif()
 # MIDI controller decoding, learn classification and takeover: pure functions
 # over raw bytes, from the state headers the foundation unit carries.
 vellum_add_framework_test(midi-learn-decode

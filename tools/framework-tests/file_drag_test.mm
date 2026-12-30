@@ -145,14 +145,29 @@ FRAMEWORK_TEST(one_system_drag_at_a_time_until_it_ends_or_expires) {
     release_system_drag(fourth);
     const auto last = claim_system_drag(start + 2000s, 5);
     CHECK(last != 0);
-    // A reported end keeps the next one back for the settle time.
-    detail::end_system_drag(last, start + 2001s);
-    CHECK(detail::system_drag_wait(start + 2001s + 50ms) == detail::system_drag_settle - 50ms);
+    // A reported end frees the next one at once.
+    release_system_drag(last);
     CHECK(!detail::drag_test_switch("VELLUM_TEST_DRAG_NO_WAIT")); // not a test-switch build
-    CHECK(claim_system_drag(start + 2001s + detail::system_drag_settle - 1ms, 6) == 0);
-    const auto after = claim_system_drag(start + 2001s + detail::system_drag_settle, 6);
+    const auto after = claim_system_drag(start + 2000s, 6);
     CHECK(after != 0);
     release_system_drag(after);
+}
+
+FRAMEWORK_TEST(a_lost_end_blocks_a_new_press_3s_and_the_same_press_30s) {
+    using detail::claim_system_drag;
+    CHECK(detail::system_drag_expiry == std::chrono::seconds(3));
+    CHECK(detail::system_drag_press_expiry == std::chrono::seconds(30));
+    const auto start = std::chrono::steady_clock::time_point{} + std::chrono::hours(5);
+    CHECK(claim_system_drag(start, 7) != 0); // its end never comes
+    CHECK(claim_system_drag(start + 2999ms, 8) == 0);
+    CHECK(claim_system_drag(start + 29999ms, 7) == 0);
+    const auto next = claim_system_drag(start + 3s, 8);
+    CHECK(next != 0);
+    detail::release_system_drag(next);
+    CHECK(claim_system_drag(start + 100s, 9) != 0);
+    const auto again = claim_system_drag(start + 130s, 9);
+    CHECK(again != 0);
+    detail::release_system_drag(again);
 }
 
 FRAMEWORK_TEST(request_validation_refuses_before_any_drag_starts) {

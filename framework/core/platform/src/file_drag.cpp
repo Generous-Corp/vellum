@@ -38,9 +38,7 @@ struct SystemDrag {
     std::uint64_t claim = 0; // 0: none
     std::chrono::steady_clock::time_point moved;
     std::int64_t press = 0;
-    std::chrono::steady_clock::time_point settled; // no drag starts before this
     std::uint64_t last_claim = 0;
-    std::uint64_t held = 0;
 };
 
 SystemDrag& system_drag() {
@@ -66,39 +64,14 @@ bool drag_test_switch(const char* name) noexcept {
 #endif
 }
 
-std::chrono::milliseconds drag_settle() noexcept {
-#if defined(VELLUM_DRAG_TEST_SWITCHES)
-    if (const char* value = std::getenv("VELLUM_TEST_DRAG_SETTLE_MS"))
-        return std::chrono::milliseconds(std::atoi(value));
-#endif
-    return system_drag_settle;
-}
-
 DragHoldTimes& drag_hold_times() noexcept {
     static DragHoldTimes times;
     return times;
 }
 
-std::uint64_t next_held_drag() {
-    return ++system_drag().held;
-}
-
-bool is_newest_held_drag(std::uint64_t held) {
-    return held == system_drag().held;
-}
-
-std::chrono::steady_clock::duration system_drag_wait(std::chrono::steady_clock::time_point now) {
-    if (drag_test_switch("VELLUM_TEST_DRAG_NO_WAIT") || system_drag().claim != 0 ||
-        now >= system_drag().settled)
-        return {};
-    return system_drag().settled - now;
-}
-
 std::uint64_t claim_system_drag(std::chrono::steady_clock::time_point now, std::int64_t press) {
     SystemDrag& drag = system_drag();
     const bool unguarded = drag_test_switch("VELLUM_TEST_DRAG_NO_WAIT");
-    if (now < system_drag().settled && !unguarded)
-        return 0;
     if (system_drag().claim != 0 && !unguarded) {
         const auto still = now - system_drag().moved;
         if (still < system_drag_expiry ||
@@ -108,20 +81,12 @@ std::uint64_t claim_system_drag(std::chrono::steady_clock::time_point now, std::
     drag.claim = ++drag.last_claim;
     drag.moved = now;
     drag.press = press;
-    drag.settled = {};
     return drag.claim;
 }
 
 void refresh_system_drag(std::uint64_t claim, std::chrono::steady_clock::time_point now) {
     if (claim != 0 && claim == system_drag().claim)
         system_drag().moved = now;
-}
-
-void end_system_drag(std::uint64_t claim, std::chrono::steady_clock::time_point now) {
-    if (claim != 0 && claim == system_drag().claim) {
-        system_drag().claim = 0;
-        system_drag().settled = now + drag_settle();
-    }
 }
 
 void release_system_drag(std::uint64_t claim) {

@@ -30,9 +30,6 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
-#if !defined(_WIN32)
-#include <dlfcn.h>
-#endif
 #include <optional>
 #include <string>
 #include <vector>
@@ -107,10 +104,10 @@ struct FileDragEnd {
 /// started (or was recorded). Main thread only.
 ///
 /// When the mouse button is already up, returns none, starts nothing and reports
-/// DragOperation::none to `on_end` on a later run loop turn. A request made while
-/// the previous drag settles also returns none: it starts after the settle time
-/// if the button is still down and no newer request replaced it, and otherwise
-/// reports DragOperation::none the same way.
+/// DragOperation::none to `on_end` on a later run loop turn. While an earlier
+/// system drag in this process has not reported its end, returns none, starts
+/// nothing and never calls `on_end`, so the caller shows nothing; the next
+/// press can drag once that one has ended.
 FileDragError begin_file_drag(MainThreadScope& scope, NativeViewHandle view,
                               const FileDragRequest& request,
                               std::function<void(FileDragEnd)> on_end,
@@ -131,32 +128,12 @@ unsigned native_drag_mask(unsigned allowed) noexcept;
 DragOperation drag_operation_from_native(unsigned native_operation) noexcept;
 
 namespace detail {
-#if !defined(_WIN32)
-/// Keeps the image holding `address` loaded until the process exits. A block
-/// queued for later (the release that follows a file drag) cannot be withdrawn,
-/// so the code it runs must still be there. macOS already never unloads an
-/// image with Objective-C classes; this does not rely on it.
-inline bool keep_binary_loaded(const void* address) noexcept {
-    Dl_info info{};
-    if (dladdr(address, &info) == 0 || info.dli_fname == nullptr)
-        return false;
-    // Never closed: the reference is the point.
-    return dlopen(info.dli_fname, RTLD_LAZY | RTLD_NOLOAD | RTLD_NODELETE) != nullptr;
-}
-#endif
 /// How long after its last movement a system drag that never reports its end
 /// blocks the next one.
 inline constexpr std::chrono::seconds system_drag_expiry{3};
 /// The same for a request from the press that started the drag (its events'
 /// eventNumber): that drag is likelier still held than lost.
 inline constexpr std::chrono::seconds system_drag_press_expiry{30};
-/// How long after a drag reports its end the next one still waits. AppKit reports
-/// the end before it has finished with the session; this is a margin, not a
-/// documented figure.
-inline constexpr std::chrono::milliseconds system_drag_settle{250};
-/// The settle time in use: system_drag_settle, or in a test-switch build the
-/// milliseconds in VELLUM_TEST_DRAG_SETTLE_MS.
-std::chrono::milliseconds drag_settle() noexcept;
 /// How long what a drag holds is kept: after its end is reported, and at most
 /// from its start when no end ever comes. Tests shorten both.
 struct DragHoldTimes {
@@ -178,25 +155,17 @@ void drop_drag_objects(DragHold* hold) noexcept;
 /// plug-ins may each load their own), for the one-drag-at-a-time mark.
 void* shared_drag_storage(std::size_t bytes);
 /// Claims the process's one system drag and returns its number, or 0 while an
-/// earlier one has not reported its end or is still within the settle time. The system may still be ending a drag
-/// (sliding the image back) when the user starts the next.
+/// earlier one has not reported its end. An end that never comes stops counting
+/// system_drag_expiry after the drag last moved, or system_drag_press_expiry
+/// for a request from that drag's own press.
 std::uint64_t claim_system_drag(std::chrono::steady_clock::time_point now, std::int64_t press);
-/// How much of the settle time is left, or zero. A request inside it is held
-/// back and started afterwards, not refused.
-std::chrono::steady_clock::duration system_drag_wait(std::chrono::steady_clock::time_point now);
-/// Numbers a held-back request; only the newest one may still start.
-std::uint64_t next_held_drag();
-bool is_newest_held_drag(std::uint64_t held);
 /// Whether a test build turned one of the drag safeguards off by setting the
 /// named environment variable. Always false unless compiled with
 /// VELLUM_DRAG_TEST_SWITCHES, which no release is.
 bool drag_test_switch(const char* name) noexcept;
 /// Drag `claim` moved. Ignored unless it still holds the claim.
 void refresh_system_drag(std::uint64_t claim, std::chrono::steady_clock::time_point now);
-/// The system reported that drag `claim` ended: the next one may start after
-/// system_drag_settle. Ignored unless it still holds the claim.
-void end_system_drag(std::uint64_t claim, std::chrono::steady_clock::time_point now);
-/// Drag `claim` never started. Ignored unless it still holds the claim.
+/// Drag `claim` ended or never started. Ignored unless it still holds the claim.
 void release_system_drag(std::uint64_t claim);
 /// macOS: whether `event` (an NSEvent*) can anchor a drag from `view`: a
 /// mouse-down or mouse-drag in the view's window.
