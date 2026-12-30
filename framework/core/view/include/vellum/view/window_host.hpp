@@ -257,6 +257,7 @@ public:
     virtual void* dawn_device_handle() const { return nullptr; }
     virtual void* dawn_queue_handle() const { return nullptr; }
     virtual void* dawn_instance_handle() const { return nullptr; }
+    /// The host may replace the surface after the GPU is lost, so ask again for every use.
     virtual render::GpuSurface* gpu_surface() const { return nullptr; }
 
     /// Most recent whole-recording GPU *render* time in milliseconds for the

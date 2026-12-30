@@ -569,6 +569,54 @@ class UniversalImageTest(unittest.TestCase):
         self.assertNotIn("_only_x86_64", vi.image_defined_symbols(thin))
 
 
+@unittest.skipUnless(sys.platform == "darwin" and all(shutil.which(tool) for tool in ("ar", "clang", "ld", "nm", "otool")),
+                     "requires Apple object tools")
+class ObjectToolsTest(unittest.TestCase):
+    """The same rules on what Apple's tools really print."""
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+
+    def compile(self, name: str, source: str, platform: str = "ios16.0") -> Path:
+        output = self.root / name
+        subprocess.run(["clang", "-target", f"arm64-apple-{platform}", "-Wno-incompatible-sysroot", "-ffreestanding", "-x", "c", "-c", "-",
+                        "-o", str(output)], input=source, text=True, check=True)
+        return output
+
+    def archive(self, *members: Path) -> Path:
+        output = self.root / "library.a"
+        output.unlink(missing_ok=True)
+        subprocess.run(["ar", "rcs", str(output), *map(str, members)], check=True)
+        return output
+
+    def test_a_function_the_prelink_made_local_is_not_an_export(self) -> None:
+        member = self.compile("a.o", "int kept(void) { return 1; }\nint localized(void) { return 2; }\n")
+        self.assertEqual({"_kept", "_localized"}, set(vi.image_defined_symbols(self.archive(member))))
+        prelinked = self.root / "prelinked.o"
+        subprocess.run(["ld", "-r", "-arch", "arm64", "-platform_version", "ios", "16.0", "16.0",
+                        "-exported_symbol", "_kept", str(member), "-o", str(prelinked)], check=True)
+        archive = self.archive(prelinked)
+        self.assertEqual(["_kept"], vi.image_defined_symbols(archive))
+        self.assertIn("_localized", vi.image_symbols(archive))
+        self.assertNotIn("prelinked.o:", vi.image_symbols(archive))
+
+    def test_a_member_for_another_sdk_is_found_behind_any_name(self) -> None:
+        source = "int {}(void) {{ return 1; }}\n"
+        last = self.compile("last.o", source.format("last"))
+        vi.check_image_target(self.archive(self.compile("first(1).o", source.format("first")), last), "ios-device-arm64")
+        wrong = self.compile("first(1).o", source.format("first"), "ios16.0-simulator")
+        for members in ((wrong, last), (last, wrong)):
+            with self.subTest(first=members[0].name), self.assertRaisesRegex(vi.EvidenceError, "is not built for"):
+                vi.check_image_target(self.archive(*members), "ios-device-arm64")
+        text = self.root / "notes.txt"
+        text.write_text("not an object\n")
+        subprocess.run(["ar", "rcS", str(self.root / "mixed.a"), str(last), str(text)], check=True)
+        with self.assertRaisesRegex(vi.EvidenceError, "did not list every member"):
+            vi.check_image_target(self.root / "mixed.a", "ios-device-arm64")
+
+
 class VerifyTest(unittest.TestCase):
     """End to end over a planted package and consumer, with symbols injected."""
 
@@ -1428,6 +1476,199 @@ class BuildTreeConsumerTarget(unittest.TestCase):
         self.assertIn('if(NOT _elf AND VELLUM_GENERATOR_PLATFORM MATCHES "^(ARM64|arm64)$")\n'
                       "    set(_target_args --target windows-arm64)", script)
         self.assertIn('--image "${_consumer_image}" ${_target_args}', script)
+
+
+class InstalledIOSPackage(unittest.TestCase):
+    """An iOS SDK is static archives, each inspected and each built for the target's SDK."""
+
+    CLEAN = "__ZN6vellum6canvas6Canvas4saveEv"
+    HOST = "__ZN6vellum4view14PluginViewHost11has_factoryEv"
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        self.prefix, self.build = root / "sdk", root / "build"
+        self.build.mkdir()
+        (self.build / "compile_commands.json").write_text(json.dumps([{"file": "a.cpp", "command": "c++ -c a.cpp"}]))
+        (self.build / "a.cpp.o.d").write_text("a.cpp.o: sdk/mirror/include/vellum/canvas/canvas.hpp\n")
+        (self.prefix / "mirror/lib/cmake/VellumMirror").mkdir(parents=True)
+        (self.prefix / "mirror/share/provenance").mkdir(parents=True)
+        (self.prefix / "mirror/share/provenance/export.json").write_text(json.dumps({
+            "units": [{"name": "view-core"}], "files": [{"pulp_path": "core/view/src/widgets.cpp"}]}))
+        self.manifest = self.prefix / "share/vellum/runtime-images.json"
+        self.manifest.parent.mkdir(parents=True)
+        self.manifest.write_text(json.dumps({"linkage": "static", "provider": "lib/provider.a"}))
+        self.consumer = self.build / "vellum-mirror-consumer"
+        # Archive members, as (defined names, undefined names, local names); the consumer is one object.
+        self.objects = {"provider.a": [([self.CLEAN], []), (["__ZN6vellum4view4View6layoutEv"], [self.CLEAN])],
+                        "canvas.a": [([self.CLEAN], [])], "auv3.a": [([self.CLEAN], [])],
+                        "vellum-mirror-consumer": [([self.CLEAN], [])]}
+        self.platforms, self.processors = {}, {}
+        self.member_names, self.unlisted = {}, set()
+        self.floor = {"pulp::audio::Engine::start(long, std::__1::vector<int>)"}
+        for path in ("lib/provider.a", "lib/auv3.a", "mirror/lib/canvas.a"):
+            (self.prefix / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.prefix / path).write_bytes(b"!<arch>\n")
+        self.consumer.write_bytes(b"")
+
+    def run_verify(self, target: str = "ios-device-arm64"):
+        def run(arguments, **_):
+            path, tool = Path(arguments[-1]), arguments[0]
+            text = ["__.SYMDEF SORTED"] if tool == "ar" else []
+            for index, (defined, undefined, *local) in enumerate(self.objects[path.name]):
+                local = local[0] if local else []
+                member = self.member_names.get((path.name, index), f"member{index}.o")
+                if tool == "ar":
+                    text.append(member)
+                    continue
+                if path.suffix == ".a":  # as otool and nm print a member's header
+                    listed = (path.name, index) not in self.unlisted
+                    text += ([f"{path}({member}){':' if listed else ' is not an object file'}"] if tool == "otool"
+                             else ["", f"{member}:"])
+                if tool == "otool":
+                    platform = self.platforms.get((path.name, index), "2")
+                    processor = self.processors.get((path.name, index), "16777228")
+                    text += ["Mach header", "      magic  cputype cpusubtype  caps    filetype ncmds sizeofcmds      flags",
+                             f" 0xfeedfacf {processor}          0  0x00           1     5       1496 0x00002000",
+                             "Load command 1", "      cmd LC_BUILD_VERSION", f" platform {platform}"]
+                else:
+                    # As nm: -g leaves out the local names, --defined-only the undefined ones and -u the others.
+                    text += undefined if "-u" in arguments else [
+                        *defined, *([] if "-g" in arguments else local),
+                        *([] if "--defined-only" in arguments else undefined)]
+            return subprocess.CompletedProcess(arguments, 0, "\n".join(text) + "\n", "")
+
+        with mock.patch.object(vi.shutil, "which", side_effect=lambda name: name), \
+                mock.patch.object(vi.subprocess, "run", side_effect=run), \
+                mock.patch.object(vi, "view_audio_floor", return_value=vi.ViewAudioFloor(self.floor)), \
+                mock.patch.object(vi, "demangle", side_effect=lambda names: [NAMES.get(n, n) for n in names]):
+            return vi.verify(self.prefix, self.build, self.consumer, Path("floor.a"), target=target)
+
+    def test_every_archive_is_inspected_without_its_member_headers(self) -> None:
+        proof = self.run_verify()
+        self.assertEqual(proof["evidence"]["images"],
+                         {"provider.a": 3, "canvas.a": 1, "auv3.a": 1, "vellum-mirror-consumer": 1})
+        self.assertTrue(proof["checks"]["no-audio-symbols"])
+        self.objects["canvas.a"] = [([], [])]
+        with self.assertRaisesRegex(vi.EvidenceError, "canvas.a lists no symbols"):
+            self.run_verify()
+
+    def test_view_audio_code_in_any_archive_is_found(self) -> None:
+        for archive in ("provider.a", "canvas.a", "auv3.a"):
+            with self.subTest(archive=archive):
+                original = self.objects[archive]
+                self.objects[archive] = [*original, (["planted"], [])]
+                proof = self.run_verify()
+                self.objects[archive] = original
+                self.assertFalse(proof["checks"]["no-audio-symbols"])
+                self.assertEqual(proof["findings"]["no-audio-symbols"], [f"{archive}: {NAMES['planted']}"])
+
+    def has_host(self) -> bool:
+        with mock.patch.object(vi, "PLUGIN_VIEW_HOST_EXPORTS", (r"^vellum::view::PluginViewHost::has_factory\(",)):
+            return self.run_verify()["checks"]["plugin-view-host-exports"]
+
+    def test_a_definition_another_member_references_still_counts(self) -> None:
+        reference = (["__ZN6vellum4view4View6layoutEv"], [self.HOST])
+        self.objects["provider.a"] = [([self.HOST], []), reference]
+        self.assertTrue(self.has_host())
+        self.objects["provider.a"] = [([self.CLEAN], []), reference]
+        self.assertFalse(self.has_host())
+
+    def test_a_definition_other_binaries_cannot_link_does_not_count(self) -> None:
+        self.objects["provider.a"] = [([self.CLEAN], [], [self.HOST])]
+        self.assertFalse(self.has_host())
+
+    def test_every_member_is_inspected_whatever_its_name(self) -> None:
+        self.member_names = {("provider.a", 0): "first(1).o"}
+        self.assertEqual(self.run_verify()["evidence"]["images"]["provider.a"], 3)
+        self.platforms = {("provider.a", 0): "7"}
+        with self.assertRaisesRegex(vi.EvidenceError, "provider.a is not built for ios-device-arm64"):
+            self.run_verify()
+
+    def test_a_member_otool_does_not_list_as_an_object_is_refused(self) -> None:
+        self.unlisted = {("provider.a", 0)}
+        with self.assertRaisesRegex(vi.EvidenceError, "did not list every member"):
+            self.run_verify()
+        listing = f"{Path('/p/x.a')}(a.o):\nMach header\nMach header\n"
+        with mock.patch.object(vi.shutil, "which", side_effect=lambda name: name), \
+                mock.patch.object(vi.subprocess, "run", side_effect=lambda arguments, **_:
+                                  subprocess.CompletedProcess(arguments, 0, "a.o\n", "")), \
+                self.assertRaisesRegex(vi.EvidenceError, "belongs to no object"):
+            vi.object_listings(Path("/p/x.a"), listing)
+
+    def test_an_archive_in_any_directory_of_the_sdk_is_inspected(self) -> None:
+        for directory in ("lib/extra", "mirror/lib/extra", "share/vellum"):
+            with self.subTest(directory=directory):
+                nested = self.prefix / directory / "feature.a"
+                nested.parent.mkdir(parents=True, exist_ok=True)
+                nested.write_bytes(b"!<arch>\n")
+                self.objects["feature.a"] = [(["planted"], [])]
+                self.assertEqual(self.run_verify()["findings"]["no-audio-symbols"], [f"feature.a: {NAMES['planted']}"])
+                self.platforms = {("feature.a", 0): "7"}
+                with self.assertRaisesRegex(vi.EvidenceError, "feature.a is not built for ios-device-arm64"):
+                    self.run_verify()
+                self.platforms = {}
+                nested.unlink()
+
+    def test_an_image_for_the_other_ios_sdk_is_refused(self) -> None:
+        with self.assertRaisesRegex(vi.EvidenceError, "not built for ios-simulator-arm64"):
+            self.run_verify("ios-simulator-arm64")
+        for image, index in (("provider.a", 1), ("auv3.a", 0), ("vellum-mirror-consumer", 0)):
+            with self.subTest(image=image):
+                self.platforms = {(image, index): "7"}
+                with self.assertRaisesRegex(vi.EvidenceError, f"{image} is not built for ios-device-arm64"):
+                    self.run_verify()
+
+    def test_an_image_for_another_processor_is_refused(self) -> None:
+        for image, index in (("provider.a", 1), ("auv3.a", 0), ("vellum-mirror-consumer", 0)):
+            with self.subTest(image=image):
+                self.processors = {(image, index): "16777223"}  # x86_64
+                with self.assertRaisesRegex(vi.EvidenceError, f"{image} is not built for ios-device-arm64"):
+                    self.run_verify()
+        self.processors = {}
+        self.consumer.write_bytes(b"\xca\xfe\xba\xbe")
+        with self.assertRaisesRegex(vi.EvidenceError, "holds several architectures"):
+            self.run_verify()
+
+    def test_the_target_and_the_static_layout_must_agree(self) -> None:
+        for target in ("darwin-arm64", "linux-x64", "android-arm64-v8a", None):
+            with self.subTest(target=target), self.assertRaisesRegex(vi.EvidenceError, "static iOS layout"):
+                self.run_verify(target)
+        for manifest in ({"provider": "lib/provider.a"}, {"linkage": "static", "provider": "lib/provider.dylib"}):
+            self.manifest.write_text(json.dumps(manifest))
+            with self.subTest(manifest=manifest), self.assertRaisesRegex(vi.EvidenceError, "static iOS layout"):
+                self.run_verify()
+        with self.assertRaisesRegex(vi.EvidenceError, "unknown SDK target"):
+            self.run_verify("ios-device-x86_64")
+
+
+NAMES = {InstalledIOSPackage.CLEAN: "vellum::canvas::Canvas::save()",
+         InstalledIOSPackage.HOST: "vellum::view::PluginViewHost::has_factory()",
+         "__ZN6vellum4view4View6layoutEv": "vellum::view::View::layout()",
+         "planted": "vellum::audio::Engine::start(long long, std::__1::vector<int>)"}
+
+
+class PlatformSpelling(unittest.TestCase):
+    def test_one_declaration_is_a_floor_hit_as_each_platform_spells_it(self) -> None:
+        floor = vi.ViewAudioFloor({vi.platform_neutral(
+            "pulp::audio::Engine::start(long long, unsigned long long, std::__1::string)")})
+        for name in ("vellum::audio::Engine::start(long long, unsigned long long, std::__1::string)",
+                     "vellum::audio::Engine::start(long, unsigned long, std::__ndk1::string)",
+                     "vellum::audio::Engine::start[abi:ne190000](long, unsigned long, std::__ndk1::string)"):
+            with self.subTest(name=name):
+                self.assertTrue(vi.floor_hit(name, floor))
+        self.assertFalse(vi.floor_hit("vellum::audio::Engine::start(int, unsigned long, std::__ndk1::string)", floor))
+
+    def test_an_android_image_must_be_built_for_its_machine(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            image = Path(temporary) / "library.so"
+            for machine, target in ((183, "android-arm64-v8a"), (62, "android-x86_64")):
+                image.write_bytes(b"\x7fELF\x02\x01" + bytes(12) + machine.to_bytes(2, "little"))
+                vi.check_image_target(image, target)
+                other = next(name for name in vi.ANDROID_MACHINES if name != target)
+                with self.subTest(target=target), self.assertRaisesRegex(vi.EvidenceError, f"not built for {other}"):
+                    vi.check_image_target(image, other)
 
 
 if __name__ == "__main__":

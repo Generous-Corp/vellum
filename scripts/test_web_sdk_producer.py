@@ -81,6 +81,7 @@ class Notes(unittest.TestCase):
                     for member in members[archive]:
                         package.addfile(tarfile.TarInfo(member))
             text = notes.render("o/r", "v0.2.99", set(members), package_paths=archives)
+        self.assertIn("- **Web/Wasm**: Screen readers cannot read an editor, ", text)
         row = next(line for line in text.splitlines() if "| Web/Wasm |" in line)
         self.assertIn(f"/v0.2.99/{name})", row)
         self.assertIn("| Tested with Chrome on macOS |", row)

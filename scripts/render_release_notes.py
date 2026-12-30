@@ -5,6 +5,7 @@ import argparse
 import fnmatch
 import re
 import tarfile
+from collections.abc import Callable
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -17,8 +18,8 @@ PLATFORM_MINIMUMS = {
     "macOS": f"{MACOS_SDK_MINIMUM}+ for SDK libraries, {MACOS_CLI_MINIMUM}+ for CLI and native app bundles",
     "Windows": "Windows 10+",
     "Linux": "Linux toolchain floor not declared",
-    "iOS device": "iOS 16+",
-    "iOS simulator": "iOS 16+",
+    "iOS device": "iOS 16.3+",
+    "iOS simulator": "iOS 16.3+",
     "Android": "API 26+",
     "Web/Wasm": "WebAssembly-capable browser",
 }
@@ -29,6 +30,12 @@ WEB_SDK_MINIMUM = "Tested with Chrome on macOS"
 # From the first release whose x64 SDK is built on Ubuntu 22.04. A retry of an
 # older release must render its published page without a change.
 LINUX_MINIMUM_SINCE = (0, 2, 16)
+# From here on the page is short: it names the main limits, and links KNOWN_LIMITS_PAGE for the rest.
+# Published pages before it must render again without a change.
+SHORT_PAGE_SINCE = (0, 2, 16)
+KNOWN_LIMITS_PAGE = "docs/platforms/known-limits.md"
+# The browser provides the graphics and page layout. Every other empty cell is a package that is planned.
+NOT_APPLICABLE = frozenset({("Web/Wasm", "vellum-gpu-runtime"), ("Web/Wasm", "vellum-rmlui-sdk")})
 LINUX_MINIMUMS = {
     "x64": "Ubuntu 22.04+",
     "arm64": "Ubuntu 24.04+",
@@ -102,24 +109,8 @@ MACOS_LIMITS = {
         "until they are rebuilt with this release.",
         *_MACOS_LIMITS[2:],
     ),
-    "v0.2.16": (
-        "`pulp ship` in Pulp v1.312.0 and older refuses a plug-in with a scripted editor (`UI_SCRIPT`). "
-        "This was not tested with a newer Pulp release.",
-        "Plug-ins that use different Vellum versions older than v0.2.13 can mix up each other's graphics code in one host "
-        "until they are rebuilt with v0.2.13 or later.",
-        *_MACOS_LIMITS[2:4],
-        "To close a plug-in editor from inside one of its own callbacks, use `PluginViewHost::close()`; do not destroy the "
-        "host object there. Close a window after its callback has returned.",
-        *_MACOS_LIMITS[5:],
-    ),
 }
 MACOS_LIMITS["v0.2.15"] = MACOS_LIMITS["v0.2.14"]
-LINUX_MINIMUM_LIMIT = (
-    "The x64 SDK needs glibc 2.35 and runs with the C++ library of an untouched Ubuntu 22.04. A plug-in built with GCC 13 "
-    "against it does too, unless it uses a part of GCC 13's C++ library that 22.04 lacks, such as the time zone database. "
-    "To build one on Ubuntu 22.04, install GCC 13 from the `ppa:ubuntu-toolchain-r/test` archive. Plug-in editors were "
-    "tested on Ubuntu 22.04 and 24.04 in containers with software graphics. The ARM64 SDK is built and checked on Ubuntu 24.04."
-)
 LINUX_LIMITS = (
     "The Linux SDK does not declare a toolchain floor beyond the tested Ubuntu runner. Check the producer's "
     "glibc and libstdc++ requirements before distributing it to another Linux distribution.",
@@ -161,6 +152,31 @@ WINDOWS_LIMITS = {
     "x64": (*_WINDOWS_LIMITS, "The tests ran on Windows Server 2022, not on Windows 10 or 11."),
     "arm64": (*_WINDOWS_LIMITS, "The GPU and plug-in editor tests did not run on ARM64. Only the check of the finished package draws there: it "
               "builds and runs small programs with the installed SDK."),
+}
+# What each short page says is new and was fixed, by exact tag.
+NEW_IOS = {"v0.2.16": "New: the first SDKs for iPhone, iPad and the iOS simulator."}
+FIXED = {
+    "v0.2.16": "Fixed on macOS: missing dots on imported knobs, edges cut off by opacity, solid blocks where shaders cannot run, "
+               "and lost text alignment in imported browser designs (import them again).",
+}
+# The main limits on a short page, by the first release that says them. A release without an entry takes the last one
+# before it. A platform without a line cannot ship an SDK: short_page() refuses it, and a test holds the platforms that
+# a release builds to this table. KNOWN_LIMITS_PAGE has these too, with the details.
+SHORT_LIMITS = {
+    (0, 2, 16): (
+        ("macOS", "Do not destroy an editor or close a window inside its own callback: the program can crash. "
+                  "If the GPU hangs while an editor closes, the host can freeze "
+                  "([issue 1585](https://github.com/Generous-Corp/vellum/issues/1585))."),
+        ("macOS", "Plug-ins with different Vellum versions older than v0.2.13 can crash one host. Rebuild them."),
+        ("macOS", "`pulp ship` in Pulp v1.312.0 and older refuses plug-ins with a scripted editor."),
+        ("Windows", "Build with `/MT`, also for debugging. `/MD` and `/MTd` do not link."),
+        ("Windows", "After catching an exception from Skia or Dawn, stop using them: they can hang. "
+                    "A C++ stream set to throw can end the process."),
+        ("Linux", "The x64 SDK needs glibc 2.35, and GCC 13 to build on Ubuntu 22.04."),
+        ("iOS", "You cannot type into text fields in editors yet, and VoiceOver does not work yet."),
+        ("Web/Wasm", "Screen readers cannot read an editor, files and text cannot be dropped on it, and Android keyboards "
+                     "cannot delete text in it."),
+    ),
 }
 PACKAGES = (
     ("vellum-sdk", "Vellum SDK", "the `vellum` CLI and libraries for apps and plug-ins, with Skia and [Dawn](https://dawn.googlesource.com/dawn) for GPU rendering and your own GPU work."),
@@ -346,6 +362,88 @@ def component_limits(parts: frozenset[str]) -> list[str]:
     return lines
 
 
+def short_page(repository: str, tag: str, rows: list[str], contents: dict[str, list[tuple[str, str, frozenset[str]]]],
+               link: Callable[[str, str], str], assets: set[str]) -> str:
+    """The page from SHORT_PAGE_SINCE on. What the packages contain comes from the archives alone."""
+    sections = ["Choose the package for your platform. If you combine packages, use the same version.", "\n".join(rows)]
+    marks = [text for mark, text in (("—", "— means not available yet, planned."),
+                                     ("n/a", "n/a means does not apply: the browser provides the graphics and page layout."))
+             if any(f"| {mark} |" in row for row in rows)]
+    if marks:
+        sections.append(" ".join(marks))
+    columns, smaller = [], []
+    for prefix, label, _ in PACKAGES:
+        if not contents[prefix]:
+            continue
+        every = all_parts(contents[prefix])
+        text = describe(every)
+        columns.append(f"- **{label}**: {text[0].upper() + text[1:]}.")
+        groups: dict[frozenset[str], list[tuple[str, str]]] = {}
+        for name, archive, parts in contents[prefix]:
+            if parts != every:
+                groups.setdefault(parts, []).append((name, archive))
+        lines = []
+        for parts, packages in sorted(groups.items(), key=lambda group: -len(group[0])):
+            missing = every - parts
+            text = f"everything except {describe(missing)}" if len(missing) < len(parts) else f"only {describe(parts)}"
+            if any(name.startswith("iOS ") for name, _ in packages):
+                text = text.replace("only the `vellum` CLI", "only the `vellum` CLI (for iOS, it runs on your Mac)")
+            lines.append(f"- **{listing(group_names(packages, contents[prefix]))}**: {text}.")
+        if lines:
+            smaller.append(f"\\* This {label} is smaller:\n\n" + "\n".join(lines))
+    if columns:
+        sections.append("What is in each column:\n\n" + "\n".join(columns))
+    sections += smaller
+
+    families = {name.split()[0] for name, _, _ in contents["vellum-sdk"]}
+    version = tuple(map(int, tag[1:].split(".")))
+    if tag in CHANGED_BEHAVIOR:
+        sections.append("Changed behavior:\n\n" + CHANGED_BEHAVIOR[tag])
+    names = {name for name, _, _ in contents["vellum-sdk"]}
+    news = [NEW_IOS[tag]] if tag in NEW_IOS and names >= {"iOS device arm64", "iOS simulator arm64"} else []
+    if tag in FIXED and "macOS" in families:
+        news.append(FIXED[tag])
+    if news:
+        sections.append(" ".join(news))
+    known = SHORT_LIMITS[max(since for since in SHORT_LIMITS if since <= version)]
+    if missing := sorted(families - {family for family, _ in known}):
+        raise ValueError(f"SHORT_LIMITS has no main limit for {', '.join(missing)}, whose SDK this release ships")
+    limits = [f"- **{family}**: {text}" for family, text in known if family in families]
+    page = f"[All known limits by platform](https://github.com/{repository}/blob/{tag}/{KNOWN_LIMITS_PAGE})"
+    sections.append("Main limits:\n\n" + "\n".join(limits) + f"\n\n{page}." if limits else f"{page}.")
+    if tag in NO_PARITY_CLAIM:
+        sections.append("This release does not claim to match Pulp's own UI.")
+
+    installing = []
+    if "install.sh" in assets:
+        installing.append(f"- On Apple silicon (macOS 15+), use the {link('install.sh', 'macOS installer')}.")
+    if "Windows" in families and "install_core.py" in assets:
+        installing.append(f"- On Windows, download {link('install_core.py', 'install_core.py')} and `SHA256SUMS`, then run "
+                          "`python install_core.py unpack --archive ARCHIVE --checksums SHA256SUMS --directory FOLDER`.")
+    if "SHA256SUMS" in assets:
+        others = any(re.fullmatch(r"vellum-(gpu-runtime|rmlui-sdk)(-.+)?\.sha256", name) for name in assets)
+        installing.append(f"- Check an SDK with {link('SHA256SUMS', 'SHA256SUMS')}"
+                          + (", another package with its `.sha256` file." if others else "."))
+    if installing:
+        sections.append("\n".join(installing))
+    return "\n\n".join(sections) + "\n"
+
+
+def group_names(packages: list[tuple[str, str]], column: list[tuple[str, str, frozenset[str]]]) -> list[str]:
+    """Name packages with the same parts: by platform where all of its packages are here, else one by one."""
+    names = []
+    for name, archive in packages:
+        family = name.split()[0]
+        whole = [other for label, other, _ in column if label.split()[0] == family]
+        if len(whole) > 1 and set(whole) <= {other for _, other in packages}:
+            name = family
+        elif sum(label == name for label, _, _ in column) > 1:
+            name = archive
+        if name not in names:
+            names.append(name)
+    return names
+
+
 def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False, package_paths: dict[str, Path] | None = None) -> str:
     # Both rehearsal passes use the same body so they can resume the same draft.
     status = ""
@@ -364,7 +462,8 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
 
     version = tuple(map(int, tag[1:].split(".")))
     contents_required = version >= (0, 2, 14)
-    linux_limits = LINUX_LIMITS if version < LINUX_MINIMUM_SINCE else (LINUX_MINIMUM_LIMIT, *LINUX_LIMITS[1:])
+    short = version >= SHORT_PAGE_SINCE
+    historical_ios_notes = tag in {"v0.2.14", "v0.2.15"}
 
     def link(name: str, label: str) -> str:
         return f"[{label}](https://github.com/{repository}/releases/download/{tag}/{name})"
@@ -416,9 +515,11 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
             else:
                 cell = ", ".join(link(name, extension if formats.count(extension) == 1 else name)
                                  for name, extension in downloads)
-            cells.append(cell or "—")
+            cells.append(cell or ("n/a" if short and (platform, prefix) in NOT_APPLICABLE else "—"))
         if contents_required or shipping:
             minimum = PLATFORM_MINIMUMS[platform]
+            if historical_ios_notes and platform.startswith("iOS "):
+                minimum = "iOS 16+"
             if contents_required and platform == "macOS":
                 minimum = f"{MACOS_SDK_MINIMUM}+ for libraries; {MACOS_CLI_MINIMUM}+ for packaged CLI or apps"
             if platform == "Linux" and version >= LINUX_MINIMUM_SINCE:
@@ -442,6 +543,9 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
     )
     if unknown_archives:
         raise ValueError("unmapped release archives: " + ", ".join(unknown_archives))
+
+    if short:
+        return short_page(repository, tag, rows, contents, link, assets)
 
     smaller = " and ".join(family for family in ("Linux", "Windows") if family in sdk_platforms)
     everything = "on macOS it includes everything" if smaller else "it includes everything"
@@ -502,7 +606,7 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
         ("macOS", "Known limits on macOS:", MACOS_LIMITS.get(tag, ())),
         # These limits apply from the first published Linux SDK onward.
         ("Linux", "Known limits on Linux:",
-         (*LINUX_RELEASE_LIMITS.get(tag, ()), *sdk_limits(linux_limits, platform_parts(contents, "Linux"))) if contents_required else ()),
+         (*LINUX_RELEASE_LIMITS.get(tag, ()), *sdk_limits(LINUX_LIMITS, platform_parts(contents, "Linux"))) if contents_required else ()),
     )
     for platform, heading, items in platform_notes:
         if platform in sdk_platforms and items:
@@ -511,8 +615,8 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
     if contents_required:
         for architecture, limits in WINDOWS_LIMITS.items():
             if any(f"vellum-sdk-{tag[1:]}-windows-{architecture}.{ext}" in assets for ext in ARCHIVE_EXTENSIONS):
-                windows_limits = sdk_limits(limits, platform_parts(contents, "Windows", architecture))
-                sections.append(f"Known limits on Windows {architecture}:\n\n" + "\n".join(f"- {limit}" for limit in windows_limits))
+                lines = sdk_limits(limits, platform_parts(contents, "Windows", architecture))
+                sections.append(f"Known limits on Windows {architecture}:\n\n" + "\n".join(f"- {line}" for line in lines))
 
     # gpu-runtime/src/windows_std_exceptions.cpp has the details. Remove this once
     # the Windows Skia and Dawn archives are built with exceptions.

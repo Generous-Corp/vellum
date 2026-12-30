@@ -182,7 +182,7 @@ class Selection(unittest.TestCase):
     def test_disabled_legs_leave_the_release_as_it_was_before_the_producer(self) -> None:
         done = self.select(table=re.sub(r'"enabled": True', '"enabled": False', self.profile))
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual([name for name, _ in self.platforms()], ["darwin-arm64", "darwin-x64"])
+        self.assertEqual([name for name, _ in self.platforms()], ["darwin-arm64", "darwin-x64", *release.IOS_PLATFORMS])
 
     def test_only_a_source_proven_to_predate_the_policy_may_lack_it(self) -> None:
         def commit(start: str | None = None, **changes: str | None) -> str:
