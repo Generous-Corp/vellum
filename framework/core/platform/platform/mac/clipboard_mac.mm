@@ -128,7 +128,9 @@ bool Clipboard::has_text() {
         if (!pb) {
             return fallback_has_text();
         }
-        if ([pb stringForType:NSPasteboardTypeString] != nil) {
+        // Only the kinds of data are read. macOS may ask the person about a read
+        // of the text itself, and nobody has chosen Paste yet.
+        if ([pb availableTypeFromArray:@[NSPasteboardTypeString]] != nil) {
             return true;
         }
         return fallback_text_matches_change_count(static_cast<long long>([pb changeCount]));

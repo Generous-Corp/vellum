@@ -658,6 +658,9 @@ ContextMenu* ContextMenu::show(View* root, Point pos, std::vector<Item> items,
     // behavior was inert in embedded editors.
     raw->set_overlay_consumes_outside_click(true);
     raw->claim_overlay();
+    // The host lets go of an overlay on Escape and on a press outside it. The
+    // menu must then close as if nothing was chosen, or it stays drawn.
+    raw->on_overlay_dismissed = [raw] { raw->fire_close(std::nullopt); };
     raw->set_focus(true);
     raw->claim_input_focus();
     return raw;

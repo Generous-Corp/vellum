@@ -425,6 +425,9 @@ vellum_add_framework_test(android-touch-router
 vellum_add_framework_test(pointer-input
     SOURCES pointer_input_test.cpp
     UNITS Vellum::MirrorView_core)
+vellum_add_framework_test(context-menu-dismissal
+    SOURCES context_menu_dismissal_test.cpp
+    UNITS Vellum::MirrorView_core)
 vellum_add_framework_test(wheel-scroll
     SOURCES wheel_scroll_test.cpp
     UNITS Vellum::MirrorView_core)
@@ -1809,6 +1812,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         "-framework AppKit")
     set_tests_properties(vellum.framework.mac-window-host-stationary-hover PROPERTIES TIMEOUT 60)
 
+    # Whether there is text to paste is answered without reading the text. The
+    # test process has a pasteboard of its own.
+    vellum_add_framework_test(mac-clipboard-kinds
+        SOURCES mac_clipboard_kinds_test.mm
+        UNITS Vellum::MirrorView_core)
+    target_compile_options(vellum-framework-mac-clipboard-kinds-test PRIVATE -fobjc-arc)
+    target_link_libraries(vellum-framework-mac-clipboard-kinds-test PRIVATE
+        "-framework AppKit")
+    set_tests_properties(vellum.framework.mac-clipboard-kinds PROPERTIES TIMEOUT 60)
+
     # The plug-in view host settles hover under a still pointer in its frame,
     # and survives a hover callback that destroys it; the window is never
     # ordered in.
@@ -1835,6 +1848,7 @@ else()
         plugin_view_host_key_contract_test.mm
         plugin_view_host_modifier_keys_test.mm
         mac_window_host_stationary_hover_test.mm
+        mac_clipboard_kinds_test.mm
         plugin_view_host_stationary_hover_test.mm)
 endif()
 
