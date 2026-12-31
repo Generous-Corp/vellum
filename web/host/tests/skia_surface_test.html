@@ -109,6 +109,15 @@ try {
     for (const name of counted) delete gl[name];
     return outcome === PRESENTED ? calls : `outcome ${outcome}`;
   };
+  call('surface_resize', null, again, 72, 24, 1);
+  check(call('surface_shapes', 'number', again) === PRESENTED, 'shapes are drawn');
+  const wrong = [
+    [10, 10, true, 'a rounded rectangle'], [10, 1, true, 'its edge'], [1, 1, false, 'its corner'],
+    [26, 10, true, "a frame's line"], [34, 10, false, "a frame's middle"],
+    [50, 10, true, 'a moved square'], [60, 10, false, 'its clipped half'], [46, 10, false, 'where it was moved from'],
+  ].filter(([x, y, drawn]) => !same(shown(first, x, y), drawn ? [200, 0] : [0, 255])).map((point) => point[3]);
+  check(wrong.length === 0, `each shape is where it belongs: ${wrong.join(', ') || 'all'}`);
+
   call('surface_resize', null, again, 1200, 700, 1);
   const one = draws(1), many = draws(1000);
   check(one > 0 && many === one, `1000 dots take as many GPU draws as one: ${many}, ${one}`);

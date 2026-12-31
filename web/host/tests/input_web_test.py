@@ -175,8 +175,14 @@ def box(page: Page) -> None:
     page.fixture("events()")
     page.fixture("hideParent(true)")
     heard(page, "size 0,0;ratio 1,0;", "a canvas in a hidden parent has no size")
-    page.fixture("hideParent(false)")
     page.fixture("style('width', '300px')")
+    for events, seen in (("'pointerdown', 'pointerup'", "down 30,30;up 30,30;"), ("'wheel'", "wheel 0,40;")):
+        page.fixture("settle()")
+        page.fixture("hideParent(true)")
+        page.fixture("events()")
+        page.expect(f"showAnd({KNOB[0]}, {KNOB[1]}, {events})", f"size 300,200;ratio 1,0;{seen}",
+                    f"shown again, it maps {events} before the next frame")
+    page.fixture("events()")
     page.fixture("events()")
     # The emulated ratio reaches a page only along with a new window size.
     page.size(820, 620, 2)
@@ -213,6 +219,13 @@ def teardown_in_callbacks(page: Page) -> None:
         page.expect("running()", 0, f"{cause} takes the host down")
         page.expect("fields()", 0, "with its text field")
         heard(page, "", "and no view hears of the press")
+    page.fixture("startOn(navigator.platform)")
+    page.fixture("hideParent(true)")
+    page.fixture("events()")
+    page.fixture("destroyOnResize()")
+    page.expect(f"showAnd({KNOB[0]}, {KNOB[1]}, 'pointerdown')", "size 300,200;ratio 1.5,0;",
+                "no view hears of a press whose new size takes the host down")
+    page.expect("running()", 0, "which it does")
     page.expect("errors.length", 0, "none of it raises an error")
 
 

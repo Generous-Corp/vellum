@@ -33,6 +33,8 @@ CAPTURE_STYLE_NAMES = (
       ("top-left", "top-right", "bottom-right", "bottom-left")),
     "font-style", "letter-spacing", "opacity", "appearance", "accent-color", "color-scheme",
     "mask", "clip-path", "transform", "rotate", "scale", "zoom", "text-transform",
+    "text-align", "align-items", "justify-content", "justify-items", "flex-direction", "white-space",
+    "padding-left", "padding-right",
 )
 DEFAULT_TIMEOUT = 15.0
 ALLOWED_COMMANDS = {
