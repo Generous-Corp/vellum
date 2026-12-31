@@ -60,16 +60,16 @@ Pixel over_grey(const std::function<void(Canvas&)>& draw) {
     return {rgba.pixels[i], rgba.pixels[i + 1], rgba.pixels[i + 2]};
 }
 
-bool near(const Pixel& p, int r, int g, int b) {
+bool within_tolerance(const Pixel& p, int r, int g, int b) {
     const bool ok = std::abs(p.r - r) <= 3 && std::abs(p.g - g) <= 3 && std::abs(p.b - b) <= 3;
     if (!ok)
         std::fprintf(stderr, "  got %d,%d,%d wanted %d,%d,%d\n", p.r, p.g, p.b, r, g, b);
     return ok;
 }
 
-bool is_plain(const Pixel& p) { return near(p, 128, 64, 255); }
-bool is_multiplied(const Pixel& p) { return near(p, 64, 32, 128); }
-bool is_added(const Pixel& p) { return near(p, 255, 192, 255); }
+bool is_plain(const Pixel& p) { return within_tolerance(p, 128, 64, 255); }
+bool is_multiplied(const Pixel& p) { return within_tolerance(p, 64, 32, 128); }
+bool is_added(const Pixel& p) { return within_tolerance(p, 255, 192, 255); }
 
 bool draw_picture(Canvas& c) {
     return c.draw_image_from_data(kPng, sizeof kPng, 0, 0, 16, 16);
