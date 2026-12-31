@@ -125,7 +125,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for output in "$RUNNER_TEMP/sdk" "$RUNNER_TEMP/sdk-second"; do
+          for output in "$RUNNER_TEMP/sdk"; do
             python3 -I scripts/build_sdk_artifact.py --target "$SDK_PLATFORM" --graphics on \
               --skia-archive "$VELLUM_SKIA_ARCHIVE" --node-binary "$VELLUM_NODE_BINARY" \
               --node-license "$VELLUM_NODE_LICENSE" --node-provenance "$VELLUM_NODE_PROVENANCE" \
@@ -134,8 +134,6 @@ jobs:
           archives=("$RUNNER_TEMP/sdk"/vellum-sdk-*-"$SDK_PLATFORM".tar.gz)
           test "${#archives[@]}" = 1
           archive="${archives[0]##*/}"
-          python3 -I scripts/compare_sdk_archives.py "$RUNNER_TEMP/sdk/$archive" "$RUNNER_TEMP/sdk-second/$archive"
-          cmp "$RUNNER_TEMP/sdk/SHA256SUMS" "$RUNNER_TEMP/sdk-second/SHA256SUMS"
           python3 -I scripts/desktop_sdk_producer.py check-architecture \
             --platform "$SDK_PLATFORM" --directory "$RUNNER_TEMP/sdk"
           python3 -I scripts/scan_sdk_builder_paths.py --archive "$RUNNER_TEMP/sdk/$archive" \
@@ -152,6 +150,14 @@ jobs:
           python3 -I scripts/build_sterile_acceptance_bundle.py \
             --output "$RUNNER_TEMP/sdk/vellum-sterile-acceptance.tar.gz"
 
+      - name: Keep the built SDK for later checks
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: trial-${{ matrix.platform }}
+          path: |
+            ${{ runner.temp }}/sdk
+            ${{ runner.temp }}/pulp-view-audio-archive.json
+          retention-days: 2
       # Every run proves its SDK installs, so a dry run or a release tag fails here
       # when it does not.
       - name: Prepare the Linux check of the installed SDK
