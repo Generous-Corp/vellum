@@ -1595,10 +1595,20 @@ def gh_api(path: str) -> object:
     return json.loads(result.stdout)
 
 
-def gh_download(path: str) -> bytes:
-    """Download one GitHub API binary resource with the workflow's read-only token."""
-    return subprocess.run(["gh", "api", "--method", "GET", path],
-                          capture_output=True, check=True).stdout
+def gh_download(path: str, limit: int) -> bytes:
+    """Download one GitHub API binary resource with the workflow's read-only token.
+
+    Stops the transfer once the response passes ``limit`` bytes.
+    """
+    command = ["gh", "api", "--method", "GET", path]
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+        data = process.stdout.read(limit + 1)
+        if len(data) > limit:
+            process.kill()
+            raise OSError(f"download of {path} exceeds {limit} bytes")
+    if process.returncode:
+        raise subprocess.CalledProcessError(process.returncode, command)
+    return data
 
 
 def verify_platform_export_artifact(root: Path, records, key: str, record: dict) -> None:
@@ -1643,7 +1653,17 @@ def verify_platform_export_artifact(root: Path, records, key: str, record: dict)
     if len(artifacts) != 1:
         raise records.RecordError(f"{records.ROOT}/{key}/record.json: Pulp run has {len(artifacts)} "
                                   f"unexpired {expected_name} artifacts")
-    records.verify_export_artifact(root, key, record, gh_download(f"repos/{records.PULP_REPOSITORY}/actions/artifacts/{artifacts[0]['id']}/zip"))
+    # gh_download holds the whole response, so refuse an oversized artifact first.
+    size = artifacts[0].get("size_in_bytes")
+    if not isinstance(size, int) or not 0 <= size <= records.MAX_ARCHIVE_BYTES:
+        raise records.RecordError(f"{records.ROOT}/{key}/record.json: Pulp artifact size is missing or "
+                                  "exceeds the limit")
+    try:
+        archive = gh_download(f"repos/{records.PULP_REPOSITORY}/actions/artifacts/{artifacts[0]['id']}/zip",
+                              records.MAX_ARCHIVE_BYTES)
+    except OSError as error:
+        raise records.RecordError(f"{records.ROOT}/{key}/record.json: {error}") from error
+    records.verify_export_artifact(root, key, record, archive)
 
 
 def load_port_respell():

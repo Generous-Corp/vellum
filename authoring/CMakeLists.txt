@@ -1,4 +1,5 @@
 add_library(vellum-authoring SHARED
+    src/application_json.cpp
     src/js_application.mm
     src/rendered_tree_materializer.mm
     src/service_bridge.cpp
@@ -34,6 +35,20 @@ if(APPLE)
 endif()
 
 if(VELLUM_BUILD_TESTS)
+    add_executable(vellum-application-json-test tests/application_json_test.cpp)
+    target_include_directories(vellum-application-json-test PRIVATE src)
+    target_link_libraries(vellum-application-json-test PRIVATE Vellum::Authoring)
+    add_test(NAME vellum.application-json COMMAND vellum-application-json-test)
+
+    add_executable(vellum-application-json-foundation-test
+        tests/application_json_foundation_test.mm)
+    target_include_directories(vellum-application-json-foundation-test PRIVATE src)
+    target_compile_options(vellum-application-json-foundation-test PRIVATE -fobjc-arc)
+    target_link_libraries(vellum-application-json-foundation-test PRIVATE
+        Vellum::Authoring "-framework Foundation")
+    add_test(NAME vellum.application-json-foundation
+        COMMAND vellum-application-json-foundation-test)
+
     add_executable(vellum-clock-and-source-test
         tests/clock_and_source_test.cpp)
     target_include_directories(vellum-clock-and-source-test PRIVATE src)
