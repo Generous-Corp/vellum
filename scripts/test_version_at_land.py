@@ -773,6 +773,93 @@ class Workflow(unittest.TestCase):
         result = self.run_apply_step(change, fail_listing=True)
         self.assertEqual(result.returncode, 73, result.stdout + result.stderr)
 
+    def run_push_step(self, outcome: str) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+        """Run the committed push step with isolated git and gh command stubs."""
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        log = root / "calls.log"
+        main = "a" * 40
+        lease = "b" * 40
+        body = root / "body.md"
+        body.write_text("bump body\n")
+
+        (bin_dir / "git").write_text(textwrap.dedent(f"""\
+            #!/bin/sh
+            printf 'git %s\\n' "$*" >> {log}
+            case "$*" in
+              *"refs/heads/main"*) printf '%s\\n' {main} ;;
+              *"ls-remote"*) printf '%s\\n' {lease} ;;
+              *) exit 0 ;;
+            esac
+            case "$*" in *" push "*) exit 0 ;; esac
+        """))
+        (bin_dir / "git").chmod(0o755)
+        identity = {
+            "number": 42,
+            "state": "OPEN",
+            "baseRefName": "main",
+            "headRefName": "automation/version-bump",
+            "headRefOid": lease,
+            "headRepository": {"nameWithOwner": "Generous-Corp/vellum"},
+        }
+        if outcome == "mismatching identity":
+            identity["headRefOid"] = "c" * 40
+        identity_json = json.dumps(identity)
+        gh_view = "" if outcome == "failing gh pr view" else f"printf '%s\\n' {json.dumps(identity_json)}"
+        gh_view_exit = "exit 17" if outcome == "failing gh pr view" else ""
+        patch_exit = "exit 18" if outcome == "failing PATCH" else ""
+        (bin_dir / "gh").write_text(textwrap.dedent(f"""\
+            #!/bin/sh
+            printf 'gh %s\\n' "$*" >> {log}
+            case "$1" in
+              pr) {gh_view}; {gh_view_exit} ;;
+              api) {patch_exit} ;;
+            esac
+        """))
+        (bin_dir / "gh").chmod(0o755)
+
+        script = textwrap.dedent(self.step(
+            self.push_job, "Push the bump branch and open its pull request"
+        ).split("run: |\n", 1)[1])
+        script = script.replace("PATH=/usr/bin:/bin", f"PATH={bin_dir}:/usr/bin:/bin")
+        script = script.replace("/usr/bin/gh", "gh")
+        result = subprocess.run(
+            ["/bin/bash", "--noprofile", "--norc", "-c", script],
+            cwd=root,
+            env={
+                "PATH": "/usr/bin:/bin",
+                "GH_TOKEN": "token",
+                "MAIN": main,
+                "VERSION": "1.2.3",
+                "NUMBER": "42",
+                "BUMP_BRANCH": "automation/version-bump",
+                "GITHUB_REPOSITORY": "Generous-Corp/vellum",
+                "RUNNER_TEMP": str(root),
+                "GITHUB_STEP_SUMMARY": str(root / "summary.md"),
+                "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_CONFIG_NOSYSTEM": "1",
+            },
+            capture_output=True,
+            text=True,
+        )
+        return result, log.read_text().splitlines() if log.exists() else []
+
+    def test_the_standing_pr_is_updated_before_its_branch_is_pushed(self) -> None:
+        for outcome in ("failing gh pr view", "mismatching identity", "failing PATCH"):
+            with self.subTest(outcome):
+                result, calls = self.run_push_step(outcome)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertFalse(any(" push " in call for call in calls))
+
+        result, calls = self.run_push_step("success")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        patch = next(index for index, call in enumerate(calls) if call.startswith("gh api"))
+        push = next(index for index, call in enumerate(calls) if " push " in call)
+        self.assertLess(patch, push)
+
     def test_a_standing_bump_is_kept_only_when_it_is_this_exact_patch(self) -> None:
         # An extra file (or commit) on automation/version-bump changes the
         # patch id or the commit count, so the branch is rewritten.
