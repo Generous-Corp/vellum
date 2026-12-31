@@ -1,4 +1,4 @@
 /* Every other symbol keeps its default visibility. */
 {
-  local: JNI_On*;
+  local: JNI_On*; Java_org_libsdl_app_*;
 };

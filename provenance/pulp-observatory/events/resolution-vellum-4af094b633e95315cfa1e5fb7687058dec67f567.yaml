@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-4af094b633e95315cfa1e5fb7687058dec67f567",
+  "kind": "resolution",
+  "created_at": "2026-12-30T05:02:34Z",
+  "resolves": "vellum-4af094b633e95315cfa1e5fb7687058dec67f567",
+  "disposition": "superseded",
+  "rationale": "Merge of main (fa456e07e) into the Windows provider-export branch. git show --remerge-diff is empty, so the merge has no change of its own. Eleven of the thirteen mapped files are byte for byte main's. graphics/src/skia_dawn_surface.cpp and graphics/tests/effect_gpu_test.cpp are the automatic merge of both sides. Every non-merge commit that changed a mapped file on either side since the merge base has its own classified event: 2bb475404 and 574bb6f94 not-applicable; ec0391acd, a11ac5479, 770a90104, 3d3397b61, 9b566b238, da5ece3f9, 3eaf60e44, aa53e23d6, d6c66dd69, acd534457, 1a016a1b4, f5bdc3f7a and afa6637ba framework-only. Ruled by the Vellum lead under the owner's 2026-11-30 delegation (pulp-planning DECISIONS 57a5c147c); any later resolution overrides it.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "4af094b633e95315cfa1e5fb7687058dec67f567"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#1696"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}
