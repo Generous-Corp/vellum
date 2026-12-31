@@ -1,0 +1,68 @@
+{
+ "archive": {
+  "name": "skia-build-wasm-wasm32-gpu-release.zip",
+  "sha256": "da554f54e2d71bb829e7cf2b29042d5d5c2582cfdcc5ba15152dc568e03a96c3"
+ },
+ "compiler": {
+  "clang": {
+   "path": "/home/runner/work/skia-builder/skia-builder/build/src/skia/third_party/externals/emsdk/upstream/bin/clang",
+   "realpath": "/home/runner/work/skia-builder/skia-builder/build/src/skia/third_party/externals/emsdk/upstream/bin/clang-24",
+   "sha256": "febfad2a5ecdb9bb862e103bf4138c3ef7cbaac8f378834b8ed4775687b6d6c1",
+   "version": "clang version 24.0.0git (https://github.com/llvm/llvm-project 84ba7b37f02df5a5567e31a1bcfa0f607e578f12)"
+  },
+  "emcc": {
+   "path": "/home/runner/work/skia-builder/skia-builder/build/src/skia/third_party/externals/emsdk/upstream/emscripten/emcc",
+   "realpath": "/home/runner/work/skia-builder/skia-builder/build/src/skia/third_party/externals/emsdk/upstream/emscripten/emcc",
+   "sha256": "33857101ce8e022ca9c427422154a11c21f03e03439ab2baa1690cbbcc829343",
+   "version": "emcc (Emscripten gcc/clang-like replacement + linker emulating GNU ld) 7.0.0 (777e6e5db7b4990bcaeb1b9998ed642cc84e6629)"
+  },
+  "gn_toolchain_commands": {
+   "alink": " python3 \"/home/runner/work/skia-builder/skia-builder/build/src/skia/gn/rm.py\" \"${out}\" && /home/runner/work/skia-builder/skia-builder/build/src/skia/third_party/externals/emsdk/upstream/emscripten/emar rcs ${out} @${out}.rsp",
+   "cc": "ccache /home/runner/work/skia-builder/skia-builder/build/src/skia/third_party/externals/emsdk/upstream/emscripten/emcc -MD -MF ${out}.d ${defines} ${include_dirs} ${cflags} ${cflags_c} -c ${in} -o ${out}",
+   "cxx": "ccache /home/runner/work/skia-builder/skia-builder/build/src/skia/third_party/externals/emsdk/upstream/emscripten/em++ -MD -MF ${out}.d ${defines} ${include_dirs} ${cflags} ${cflags_cc} -c ${in} -o ${out}",
+   "link": "/home/runner/work/skia-builder/skia-builder/build/src/skia/third_party/externals/emsdk/upstream/emscripten/em++ ${ldflags} -Wl,--start-group @${root_out_dir}/${target_output_name}${output_extension}.rsp ${frameworks} ${solibs} -Wl,--end-group ${libs} -o ${root_out_dir}/${target_output_name}${output_extension}",
+   "objc": "ccache /home/runner/work/skia-builder/skia-builder/build/src/skia/third_party/externals/emsdk/upstream/emscripten/emcc -MD -MF ${out}.d ${defines} ${include_dirs} ${framework_dirs} ${cflags} ${cflags_objc} -c ${in} -o ${out}",
+   "objcxx": "ccache /home/runner/work/skia-builder/skia-builder/build/src/skia/third_party/externals/emsdk/upstream/emscripten/em++ -MD -MF ${out}.d ${defines} ${include_dirs} ${framework_dirs} ${cflags} ${cflags_objcc} -c ${in} -o ${out}",
+   "solink": "/home/runner/work/skia-builder/skia-builder/build/src/skia/third_party/externals/emsdk/upstream/emscripten/em++ -shared ${ldflags} -Wl,--start-group @${out}.rsp ${frameworks} ${solibs} -Wl,--end-group ${libs} -Wl,-soname,${target_output_name}${output_extension} -sSIDE_MODULE=1 -o ${out}"
+  },
+  "target_triple": "wasm32-unknown-emscripten"
+ },
+ "emsdk": {
+  "version": "7.0.0"
+ },
+ "observed": {
+  "target_features": [
+   "atomics",
+   "bulk-memory",
+   "bulk-memory-opt",
+   "call-indirect-overlong",
+   "multivalue",
+   "mutable-globals",
+   "nontrapping-fptoint",
+   "reference-types",
+   "sign-ext"
+  ]
+ },
+ "runner_image": {
+  "name": "ubuntu26",
+  "version": "20261214.36.1"
+ },
+ "schema": "skia-builder.emsdk-toolchain-receipt.v1",
+ "target": {
+  "architectures": [
+   "wasm32"
+  ],
+  "configuration": "Release",
+  "platform": "wasm",
+  "target": "",
+  "variant": "gpu"
+ },
+ "wasm": {
+  "compile_flags": [
+   "--sysroot=/home/runner/work/skia-builder/skia-builder/build/src/skia/third_party/externals/emsdk/upstream/emscripten/cache/sysroot",
+   "-DSKVX_DISABLE_SIMD",
+   "-pthread"
+  ],
+  "simd": false
+ }
+}

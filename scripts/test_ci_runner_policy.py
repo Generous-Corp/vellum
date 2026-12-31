@@ -616,12 +616,12 @@ PULP_API_READER_GIT_CALLS = {
 # backslash continuation inside a word, a glued `os.system` argument, a
 # value written to a file for a later step), so any change to the reader is
 # a reviewed change to this digest. The checks below only explain a failure.
-PULP_API_READER_SHA256 = "4fa0f3eef272b3ee62cbfea7b4d024ebbe49fae02f2cf9b06ed0440aa250602c"
+PULP_API_READER_SHA256 = "ed28eabdbb950025f0aacb7575c818a828435527c9274fb905b47bb7a1079447"
 # The reader reshapes the GitHub responses it fetched through this script, so
 # the script is part of the reader: it is pinned byte for byte like the step
 # and must carry no transport of its own (every read stays a gh call above).
 PULP_API_READER_COLLECTOR = ROOT / "tools" / "provenance" / "collect_release_evidence.py"
-PULP_API_READER_COLLECTOR_SHA256 = "54849e263c144040666a4aed27ac662a7e8c929f347667d55886372ea158fdad"
+PULP_API_READER_COLLECTOR_SHA256 = "2a6c62635b00d636d5e19b019c28557549050361ad0e147dc0a2bbecd52e9b6c"
 # The collector judges approvals with the counted-verdict parser, so that
 # module is part of the reader too: pinned and transport-free like it.
 PULP_API_READER_VERDICTS = ROOT / "scripts" / "counted_verdicts.py"
