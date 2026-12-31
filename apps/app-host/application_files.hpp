@@ -8,6 +8,10 @@
 /// The files an application host reads and writes, on every platform.
 namespace vellum::app_host {
 
+/// `path` in UTF-8, for messages. On Windows path::string() and writing a path
+/// to a stream throw for a name outside the code page.
+[[nodiscard]] std::string path_text(const std::filesystem::path& path);
+
 /// The whole of `path`. An empty file is a failure.
 [[nodiscard]] bool read_file(const std::filesystem::path& path, std::string& output);
 

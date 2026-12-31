@@ -67,6 +67,11 @@ bool read_state_file(const std::filesystem::path& path, std::string& output, std
 
 }  // namespace
 
+std::string path_text(const std::filesystem::path& path) {
+    const auto text = path.u8string();
+    return {text.begin(), text.end()};
+}
+
 bool read_file(const std::filesystem::path& path, std::string& output) {
     std::ifstream input(path, std::ios::binary);
     std::ostringstream contents;

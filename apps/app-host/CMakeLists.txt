@@ -2,9 +2,11 @@ add_library(vellum-application-host STATIC
     application_files.cpp
     atomic_file.cpp
     grapheme_mac.mm
+    headless.cpp
     main.mm
     macos_accessibility.mm
     options.cpp
+    pointer_events.cpp
     text_semantics.mm
     component_registry.cpp)
 # Portable C++ that keeps the name it had as Objective-C++, for its history.
@@ -205,6 +207,15 @@ if(VELLUM_BUILD_TESTS)
     set_target_properties(vellum-unterminated-text-component PROPERTIES
         PREFIX ""
         CXX_VISIBILITY_PRESET hidden)
+
+    find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME vellum.app-host-headless
+        COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/test_headless_host.py"
+            "$<TARGET_FILE:vellum-app-host>" Metal
+            "$<TARGET_FILE:vellum-sheen-component>")
+    set_tests_properties(vellum.app-host-headless PROPERTIES
+        ENVIRONMENT "MTL_DEBUG_LAYER=0")
 
     add_library(vellum-sheen-component MODULE
         tests/sheen_component.cpp)

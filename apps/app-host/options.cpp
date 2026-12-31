@@ -14,6 +14,11 @@ constexpr std::size_t kMaximumAutomationSteps = 1000U;
 constexpr std::size_t kMaximumNodeIdBytes = 1024U;
 constexpr std::size_t kMaximumInputBytes = 64U * 1024U;
 
+/// Arguments are UTF-8, also on Windows, whose narrow paths are not.
+std::filesystem::path path_argument(const char* value) {
+    return std::filesystem::path(reinterpret_cast<const char8_t*>(value));
+}
+
 bool valid_node_id(std::string_view value) {
     return !value.empty() && value.size() <= kMaximumNodeIdBytes &&
            value.find('\0') == std::string_view::npos;
@@ -46,8 +51,19 @@ std::optional<int> drag_offset(std::string_view text) {
     return offset;
 }
 
+/// Windows gives these names to devices, whatever extension follows. They are
+/// refused everywhere, so that a scenario runs on every system.
+bool device_name(std::string_view name) {
+    std::string base(name.substr(0, name.find('.')));
+    std::transform(base.begin(), base.end(), base.begin(),
+                   [](char c) { return c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c; });
+    if (base == "CON" || base == "PRN" || base == "AUX" || base == "NUL") return true;
+    return base.size() == 4U && (base.starts_with("COM") || base.starts_with("LPT")) &&
+           base[3] >= '0' && base[3] <= '9';
+}
+
 bool valid_frame_name(std::string_view name) {
-    if (name.empty() || name.size() > 128U || name.front() == '.') return false;
+    if (name.empty() || name.size() > 128U || name.front() == '.' || device_name(name)) return false;
     return std::all_of(name.begin(), name.end(), [](char c) {
         return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
                (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.';
@@ -117,10 +133,10 @@ std::optional<Options> parse_options(int argc, const char* argv[]) {
             options.capture_reference_content = pixels;
         } else if (argument == "--capture-dir") {
             if (++index >= argc || argv[index][0] == '\0') return std::nullopt;
-            options.capture_dir = argv[index];
+            options.capture_dir = path_argument(argv[index]);
         } else if (argument == "--dump-tree") {
             if (++index >= argc || argv[index][0] == '\0') return std::nullopt;
-            options.dump_tree = argv[index];
+            options.dump_tree = path_argument(argv[index]);
         } else if (argument == "--bundle" || argument == "--capture" ||
                    argument == "--state-file" || argument == "--press" ||
                    argument == "--command" ||
@@ -129,11 +145,11 @@ std::optional<Options> parse_options(int argc, const char* argv[]) {
                    argument == "--expect-width" ||
                    argument == "--expect-height") {
             if (++index >= argc) return std::nullopt;
-            if (argument == "--bundle") options.bundle = argv[index];
-            if (argument == "--capture") options.capture = argv[index];
+            if (argument == "--bundle") options.bundle = path_argument(argv[index]);
+            if (argument == "--capture") options.capture = path_argument(argv[index]);
             if (argument == "--state-file") {
                 if (argv[index][0] == '\0') return std::nullopt;
-                options.state_file = argv[index];
+                options.state_file = path_argument(argv[index]);
             }
             if (argument == "--service-capabilities") {
                 const std::string value = argv[index];
