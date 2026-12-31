@@ -57,11 +57,12 @@ if(NOT APPLE)
             "/SUBSYSTEM:WINDOWS" "/ENTRY:wmainCRTStartup")
     endif()
 endif()
+# A packaged Linux application has its libraries in lib, beside the program.
 set_target_properties(vellum-app-host-quickjs PROPERTIES
     CXX_STANDARD 20
     CXX_STANDARD_REQUIRED ON
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
-    BUILD_RPATH "$<TARGET_FILE_DIR:vellum-gpu>;$<TARGET_FILE_DIR:vellum-skia-dawn-provider>")
+    BUILD_RPATH "\$ORIGIN/lib;$<TARGET_FILE_DIR:vellum-gpu>;$<TARGET_FILE_DIR:vellum-skia-dawn-provider>")
 
 add_library(vellum-sheen-component-quickjs MODULE ../tests/sheen_component.cpp)
 target_link_libraries(vellum-sheen-component-quickjs PRIVATE Vellum::ComponentAbi)
@@ -89,8 +90,12 @@ if(NOT APPLE)
     add_test(NAME vellum.app-host-quickjs.window
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../test_app_window.py"
             "$<TARGET_FILE:vellum-app-host-quickjs>" "${_backend}")
+    add_test(NAME vellum.app-host-quickjs.commands
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../test_desktop_commands.py"
+            "$<TARGET_FILE:vellum-app-host-quickjs>" "$<TARGET_FILE_DIR:vellum-app-host-quickjs>"
+            "$<TARGET_FILE_DIR:vellum-gpu>" "$<TARGET_FILE_DIR:vellum-skia-dawn-provider>")
     # The Linux workflow runs the tests of this label on a virtual display, where
     # one test at a time has the pointer and the keyboard.
-    set_tests_properties(vellum.app-host-quickjs.window PROPERTIES
-        SKIP_RETURN_CODE 77 LABELS "linux-host" TIMEOUT 180 RESOURCE_LOCK vellum-x11-display)
+    set_tests_properties(vellum.app-host-quickjs.commands vellum.app-host-quickjs.window PROPERTIES
+        SKIP_RETURN_CODE 77 LABELS "linux-host" TIMEOUT 300 RESOURCE_LOCK vellum-x11-display)
 endif()

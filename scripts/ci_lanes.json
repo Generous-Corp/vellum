@@ -933,6 +933,7 @@
     "apps/app-host/test_app_window.py": "cmake:apps/app-host/portable/CMakeLists.txt",
     "apps/app-host/test_claude_design_import.py": "cmake:apps/app-host/CMakeLists.txt",
     "apps/app-host/test_design_anchor_dump.py": "cmake:apps/app-host/CMakeLists.txt",
+    "apps/app-host/test_desktop_commands.py": "cmake:apps/app-host/portable/CMakeLists.txt",
     "apps/app-host/test_headless_host.py": "cmake:apps/app-host/CMakeLists.txt",
     "apps/app-host/test_html_import_geometry.py": "cmake:apps/app-host/CMakeLists.txt",
     "apps/app-host/test_html_import_pixels.py": "cmake:apps/app-host/CMakeLists.txt",

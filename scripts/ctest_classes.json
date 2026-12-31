@@ -387,6 +387,7 @@
       "vellum.app-host-phase3-scenario",
       "vellum.app-host-quickjs.c-interface",
       "vellum.app-host-quickjs.c-window",
+      "vellum.app-host-quickjs.commands",
       "vellum.app-host-quickjs.headless",
       "vellum.app-host-quickjs.manual-clock-capture",
       "vellum.app-host-quickjs.window",
@@ -681,6 +682,10 @@
     ],
     "vellum.app-host-quickjs.c-window": [
       "bindings/c/tests/vellum_host_window_test.c"
+    ],
+    "vellum.app-host-quickjs.commands": [
+      "apps/app-host/packaged_application.cpp",
+      "apps/app-host/test_desktop_commands.py"
     ],
     "vellum.app-host-quickjs.headless": [
       "apps/app-host/headless.cpp",
