@@ -46,21 +46,11 @@ COMPANION_TARGETS = {
     "darwin-universal": ("arm64;x86_64", "macos-arm64", "Metal"),
     "linux-x64": ("x86_64", "linux-x64", None),
     "linux-arm64": ("aarch64", "linux-arm64", None),
-}
-LINUX_GPU_RUNTIME_MIN_VERSION = (0, 2, 17)
-WINDOWS_GPU_RUNTIME_MIN_VERSION = (0, 2, 18)
-GPU_RUNTIME_TARGETS = {
-    **COMPANION_TARGETS,
     "windows-x64": ("AMD64", "windows-x64", None),
     "windows-arm64": ("ARM64", "windows-arm64", None),
 }
-
-
-def gpu_runtime_available(version: str, target: str) -> bool:
-    if target.startswith("windows-"):
-        return target in GPU_RUNTIME_TARGETS and tuple(map(int, version.split("."))) >= WINDOWS_GPU_RUNTIME_MIN_VERSION
-    return "vellum-gpu-runtime" in publication_companions(version, target)
-
+LINUX_GPU_RUNTIME_MIN_VERSION = (0, 2, 17)
+WINDOWS_GPU_RUNTIME_MIN_VERSION = (0, 2, 18)
 
 
 INSTALLERS = ("install.sh", "install_core.py")
@@ -557,6 +547,10 @@ def select_validation(root: Path, platforms: list[str], run_attempt: int) -> dic
     return selected
 
 
+def gpu_runtime_available(version: str, target: str) -> bool:
+    return "vellum-gpu-runtime" in publication_companions(version, target)
+
+
 def companion_kinds(platform: str) -> tuple[str, ...]:
     row = COMPANION_TARGETS.get(platform)
     if row is None:
@@ -571,6 +565,8 @@ def publication_companions(version: str, platform: str) -> tuple[str, ...]:
         return ()
     application_profile(platform)
     release = tuple(map(int, version.split(".")))
+    if platform.startswith("windows-") and release < WINDOWS_GPU_RUNTIME_MIN_VERSION:
+        return ()
     if platform.startswith("linux-") and release < LINUX_GPU_RUNTIME_MIN_VERSION:
         return ()
     if platform != LEGACY_PLATFORM and release < (0, 2, 14):
@@ -1646,7 +1642,8 @@ def main() -> int:
             if args.platform is None:
                 raise ValueError("publication-companions needs --platform")
             companions = publication_companions(os.environ["RELEASE_VERSION"], args.platform)
-            print("true" if args.package in companions else "false")
+            # Bash compares the exact value on Windows, including any carriage return.
+            print("true" if args.package in companions else "false", end="")
             return 0
         if args.command == "verify-renderer-binding":
             if any(value is None for value in (args.binding_root, args.platform, args.source,

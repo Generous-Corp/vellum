@@ -29,6 +29,9 @@ LOCK_DIGEST = hashlib.sha256(LOCK_BYTES).hexdigest()
 CONSUMER = "gpu-runtime artifact consumer: ok (Dawn abc123, compute up)"
 
 
+WINDOWS_CONSUMER = "gpu-runtime artifact consumer: ok (Dawn abc123, compute up, D3D12 cpu, magnitude 5)"
+
+
 def source_record(**overrides):
     record = {"archive": NAME, "sha256": DIGEST, "version": VERSION, "target": "darwin-arm64",
               "source_commit": COMMIT, "checked_against_source": True, "consumer": CONSUMER,
@@ -80,22 +83,36 @@ class Validate(Fixture):
     def test_each_companion_target_validates_and_binds_its_own_record(self):
         for target in release.COMPANION_TARGETS:
             with self.subTest(target=target):
-                version = "0.2.17" if target.startswith("linux-") else VERSION
+                version = {"linux": "0.2.17", "windows": "0.2.18"}.get(target.split("-")[0], VERSION)
+                consumer = WINDOWS_CONSUMER if target.startswith("windows-") else CONSUMER
                 name = release.archive_name(version, target)
                 (self.gpu / name).write_bytes(BYTES)
                 (self.gpu / release.CHECKSUM_NAME).write_text(f"{DIGEST}  {name}\n")
-                source = source_record(archive=name, target=target, version=version)
+                source = source_record(archive=name, target=target, version=version, consumer=consumer)
                 (self.gpu / release.SOURCE_RECORD).write_text(json.dumps(source))
-                record = self.run_validate(platform=target, version=version, verify=self.verify(archive=name, target=target, version=version))
+                record = self.run_validate(platform=target, version=version, verify=self.verify(archive=name, target=target, version=version, consumer=consumer))
                 record_path = self.root / "record.json"
                 record_path.write_text(json.dumps(record))
                 output = self.root / "checksum"
                 self.assertEqual(self.finalize(self.gpu, record_path, version, COMMIT, output,
                                               platform=target), DIGEST)
-                record["target"] = "wrong-target"
+                record["target"] = {"windows-x64": "windows-arm64", "windows-arm64": "windows-x64"}.get(
+                    target, "wrong-target")
                 record_path.write_text(json.dumps(record))
                 with self.assertRaisesRegex(release.ReleaseError, "target differs"):
                     self.finalize(self.gpu, record_path, version, COMMIT, output, platform=target)
+
+    def test_windows_requires_native_compute_evidence_and_version(self):
+        for target in ("windows-x64", "windows-arm64"):
+            with self.assertRaisesRegex(release.ReleaseError, "unqualified"):
+                self.run_validate(version="0.2.17", platform=target)
+            with self.assertRaisesRegex(release.ReleaseError, "unqualified"):
+                self.finalize(self.gpu, self.root / "absent.json", "0.2.17", COMMIT,
+                              self.root / "absent.sha256", platform=target)
+            for consumer in (CONSUMER, WINDOWS_CONSUMER.replace("cpu", "gpu"),
+                             WINDOWS_CONSUMER.replace("magnitude 5", "magnitude 0")):
+                with self.assertRaisesRegex(release.ReleaseError, "successful consumer"):
+                    release.check_proof(source_record(target=target, consumer=consumer))
 
     def test_older_linux_release_is_refused_before_reading_artifacts(self):
         for target in ("linux-x64", "linux-arm64"):
@@ -355,14 +372,16 @@ class Finalize(Fixture):
         lock_path = self.pins / "gpu-runtime/cmake-lock.json"
         lock = json.loads(lock_path.read_text())
         macos = {"macos-arm64": lock["platforms"]["macos-arm64"]}
-        for target in ("darwin-arm64", "linux-x64", "linux-arm64"):
+        for target in ("darwin-arm64", "linux-x64", "linux-arm64", "windows-x64", "windows-arm64"):
+            version = "0.2.18" if target.startswith("windows-") else "0.2.17"
+            consumer = WINDOWS_CONSUMER if target.startswith("windows-") else CONSUMER
             for platforms in ({}, macos):
                 if target == "darwin-arm64" and platforms:
                     continue
                 with self.subTest(target=target, platforms=platforms):
                     lock_path.write_text(json.dumps({**lock, "platforms": platforms}))
-                    record = source_record(archive=release.archive_name("0.2.17", target),
-                                           version="0.2.17", target=target, ok=True,
+                    record = source_record(archive=release.archive_name(version, target),
+                                           version=version, target=target, ok=True, consumer=consumer,
                                            gpu_adapter_required=True, device_api_closure="ok",
                                            schema=release.SCHEMA)
                     record_path = self.root / "record.json"
@@ -372,7 +391,7 @@ class Finalize(Fixture):
                     output = self.root / "out"
                     error = f"no archive for {target}" if platforms else "must pin exactly"
                     with self.assertRaisesRegex(release.ReleaseError, error):
-                        self.finalize(self.gpu, record_path, "0.2.17", COMMIT, output, platform=target)
+                        self.finalize(self.gpu, record_path, version, COMMIT, output, platform=target)
                     self.assertFalse(output.exists())
 
     def test_unqualified_platform_cannot_validate_or_finalize(self):

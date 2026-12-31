@@ -56,8 +56,16 @@ the producer run, holds that run and its job to the tag, the commit and the
 runner, then validates the SDK on the same kind of runner. A leg that is
 missing, failed or late fails the release; it is never left out. A tagged table
 that has no row for a leg `main` enables fails it too; a disabled leg needs a
-row that says so. These legs publish the SDK archive and its two verification
-records, without the gpu-runtime and RmlUi archives.
+row that says so. Each leg publishes the SDK archive and its two verification records.
+
+From 0.2.18, each Windows leg also builds the GPU runtime twice with the
+same locked renderer and the static MSVC runtime. The archives must match
+byte for byte. A consumer links the extracted package and dispatches a
+magnitude calculation on the D3D12 software adapter. Release validation
+repeats the installed check on a separate runner. For each Windows target,
+the release includes `vellum-gpu-runtime-<version>-<target>.tar.gz`,
+`vellum-gpu-runtime-<target>.sha256` and `gpu-runtime-verification-<target>.json`.
+This evidence covers software graphics only.
 
 The same workflow builds the browser SDK, `web-wasm32`, whose row is in
 `WEB_RELEASE_LEGS` and is disabled too. The release treats its run, job and

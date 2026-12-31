@@ -68,9 +68,9 @@ METADATA_NAME = "gpu-runtime-artifact.json"
 PACKAGE_DIR = "lib/cmake/VellumGpuRuntime"
 LOCK_MEMBER = f"{PACKAGE_DIR}/renderer-lock.json"
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sdk_release_matrix import GPU_RUNTIME_TARGETS, gpu_runtime_available
+from sdk_release_matrix import COMPANION_TARGETS, gpu_runtime_available
 
-ARCHITECTURES = {target: row[0] for target, row in GPU_RUNTIME_TARGETS.items()}
+ARCHITECTURES = {target: row[0] for target, row in COMPANION_TARGETS.items()}
 LOCK_PLATFORM = "macos-arm64"
 NAME = re.compile(rf"^vellum-gpu-runtime-([0-9]+\.[0-9]+\.[0-9]+)-({'|'.join(ARCHITECTURES)})\.tar\.gz$")
 HEADER = re.compile(r"^include/gpu_runtime/(?:[a-z0-9_]+/)*[a-z0-9_]+\.hpp$")
@@ -552,7 +552,7 @@ def verify(archive: Path, repo: Path | None,
     lock = json.loads(files[LOCK_MEMBER])
     require(metadata.get("renderer_milestone") == lock.get("milestone"),
             "artifact record names a different renderer milestone than its lock")
-    platform = (lock.get("platforms") or {}).get(GPU_RUNTIME_TARGETS[target][1], {})
+    platform = (lock.get("platforms") or {}).get(COMPANION_TARGETS[target][1], {})
     dawn = WINDOWS_DAWN if windows else DAWN_MEMBER
     require(sha256_bytes(files[dawn]) == (platform.get("archives") or {}).get(Path(dawn).name),
             f"shipped {Path(dawn).name} is not the library the renderer lock names")

@@ -99,6 +99,17 @@ class UniversalAssemblyTest(unittest.TestCase):
         self.assertTrue(matrix.publication_contract("1.2.3", "darwin-universal")["companions"])
         self.assertIn("vellum-gpu-runtime-1.2.3-darwin-universal.tar.gz", rows)
 
+    def test_windows_gpu_runtime_starts_in_0_2_18(self):
+        for target in ("windows-x64", "windows-arm64"):
+            for version in ("0.2.15", "0.2.16", "0.2.17", "0.2.18", "0.3.0"):
+                with self.subTest(target=target, version=version):
+                    supported = version in ("0.2.18", "0.3.0")
+                    rows = matrix.asset_rows(self.root, version, [target])
+                    for name in (f"gpu-runtime-verification-{target}.json", f"vellum-gpu-runtime-{target}.sha256",
+                                 f"vellum-gpu-runtime-{version}-{target}.tar.gz"):
+                        self.assertEqual(name in rows, supported)
+                    self.assertNotIn(f"rmlui-sdk-verification-{target}.json", rows)
+
     def test_linux_companions_start_in_0_2_17_and_exclude_rmlui(self):
         for target in ("linux-x64", "linux-arm64"):
             for version in ("0.2.13", "0.2.14", "0.2.16", "0.2.17", "0.3.0"):

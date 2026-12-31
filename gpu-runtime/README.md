@@ -13,18 +13,37 @@ cmake --build build-gpu-runtime
 ctest --test-dir build-gpu-runtime
 ```
 
+## Windows packages
+
+From 0.2.18, choose `windows-x64` or `windows-arm64` to match your application.
+Check the archive against `vellum-gpu-runtime-<target>.sha256` and extract it.
+Set `CMAKE_PREFIX_PATH` to the extracted directory. Build the consumer in Release
+mode with MSVC and the static runtime (`/MT`). For example, after `project()`:
+
+```cmake
+set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
+find_package(VellumGpuRuntime 0.2.18 EXACT REQUIRED COMPONENTS Device)
+add_executable(example main.cpp)
+target_link_libraries(example PRIVATE VellumGpuRuntime::Device)
+```
+
+The target links the packaged `dawn_combined.lib` and `windows_std_exceptions.obj`.
+Keep the object beside the CMake files. The release check requests a D3D12
+software adapter and reads back the magnitude of (3, 4). It requires 5.
+This check does not exercise physical graphics hardware.
+
 ## Contents
 
 | Piece | What it is |
 |---|---|
 | `VellumGpuRuntime::DeviceApi` | INTERFACE target. The device headers under `<gpu_runtime/...>`: `GpuSurface`, `GpuCompute`, the Dawn proc-table installer and bootstrap, GPU diagnostics, the host hooks, the startup report, render-time tracking and the benchmark perf counters. They expose opaque handles only and name no Dawn, WebGPU or Skia type. `GPU_RUNTIME_BENCHMARK=ON` adds the perf-counter hooks; the definition travels with the target. |
 | `VellumGpuRuntime::Bootstrap` | The image's one Dawn proc-table coordinator (`dawn_bootstrap.hpp`). It keeps the ABI v1 registration renderers already ship with and adds a per-bundle registration that records the bundle and its gpu-runtime version: two bundles may share one coordinator only when both their Dawn revision and their gpu-runtime version agree. |
-| `VellumGpuRuntime::Device` | The Dawn surface and compute implementation, the native bootstrap (the only code that calls `dawnProcSetProcs`), GPU diagnostics and the host hooks. It links the locked `libdawn_combined.a` and no Skia. Objects are compiled with hidden visibility, so a plug-in that links it statically exports none of it. `GPU_RUNTIME_HOST_OWNS_DAWN_PROCS=ON` removes the native default, so nothing is installed until the host bootstraps; Vellum builds it that way. |
+| `VellumGpuRuntime::Device` | The Dawn surface and compute implementation, the native bootstrap (the only code that calls `dawnProcSetProcs`), GPU diagnostics and the host hooks. It links the locked Dawn library and no Skia. Objects are compiled with hidden visibility, so a plug-in that links it statically exports none of it. `GPU_RUNTIME_HOST_OWNS_DAWN_PROCS=ON` removes the native default, so nothing is installed until the host bootstraps; Vellum builds it that way. |
 | `VellumGpuRuntime::SkiaLogBridge` | The one piece that names Skia: it routes Skia's log handler into the diagnostic sink. A renderer that links Skia calls `register_skia_log_bridge(skia_log_bridge_installer())`. |
 | `renderer-lock.json` | The Skia/Dawn pin: the skia-builder `chrome/mNNN` milestone, the builder and source commits, and per platform the release asset with its SHA-256 and the SHA-256 of every static library inside it. This is the only place those values are written. |
-| `cmake-lock.json` | The CMake that writes the published package's config, version and export files: a Kitware release and the SHA-256 of its macOS archive. Those files' text follows the CMake release, so `scripts/build_gpu_runtime_artifact.py` builds the archive with this CMake and `scripts/verify_gpu_runtime_artifact.py` regenerates them with it on whatever host holds the archive to its source. Vellum's `scripts/build_sdk_artifact.py` builds its macOS SDKs with it too. Building gpu-runtime yourself needs only CMake 3.24 or later. |
+| `cmake-lock.json` | The CMake that writes the published package's config, version and export files: a Kitware release and the SHA-256 of each platform archive. Those files' text follows the CMake release, so `scripts/build_gpu_runtime_artifact.py` builds the archive with this CMake and `scripts/verify_gpu_runtime_artifact.py` regenerates them with it on whatever host holds the archive to its source. Vellum's `scripts/build_sdk_artifact.py` builds its macOS SDKs with it too. Building gpu-runtime yourself needs only CMake 3.24 or later. |
 | `cmake/GpuRuntimeRendererLock.cmake` | `gpu_runtime_read_renderer_lock(PLATFORM <p> PREFIX <v>)` reads and validates the lock for a build. Vellum's `cmake/VellumSkiaDawn.cmake` uses it, and the installed package ships both files. |
-| `cmake/GpuRuntimeDawn.cmake` | `gpu_runtime_find_dawn()` locates the consumer's copy of the locked asset (`GPU_RUNTIME_SKIA_DIR`, or `GPU_RUNTIME_RENDERER_ARCHIVE`) and checks `libdawn_combined.a` against the lock. A published package ships that library unchanged, so its config needs neither. |
+| `cmake/GpuRuntimeDawn.cmake` | `gpu_runtime_find_dawn()` locates the consumer's copy of the locked asset (`GPU_RUNTIME_SKIA_DIR`, or `GPU_RUNTIME_RENDERER_ARCHIVE`) and checks the Dawn library against the lock. A published package ships that library unchanged, so its config needs neither. |
 
 The device layer depends on no framework, so the host supplies what a
 framework used to: `gpu_host_hooks.hpp` takes a log sink (stderr without one),
