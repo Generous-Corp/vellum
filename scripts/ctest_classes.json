@@ -120,6 +120,7 @@
       "vellum.framework.js-bytecode-embed",
       "vellum.framework.jsx-lock",
       "vellum.framework.knob-fine-drag",
+      "vellum.framework.knob-layout",
       "vellum.framework.linux-atspi-tree",
       "vellum.framework.linux-atspi-tree-hang-control",
       "vellum.framework.linux-plugin-view-host-x11",
