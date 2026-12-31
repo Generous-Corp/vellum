@@ -158,6 +158,10 @@ private:
     [[nodiscard]] Point at(float x, float y) const { return {x / units_, y / units_}; }
 
     void handle(const SDL_Event& event) {
+        if (event.type == SDL_EVENT_MOUSE_MOTION)
+            std::cout << "PROBE motion " << event.motion.x << "," << event.motion.y << " t " << SDL_GetTicks() << std::endl;
+        if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN)
+            std::cout << "PROBE down " << event.button.x << "," << event.button.y << " t " << SDL_GetTicks() << std::endl;
         if (event.type != SDL_EVENT_MOUSE_MOTION)
             std::cout << "PROBE event 0x" << std::hex << event.type << std::dec << " focus "
                       << (SDL_GetKeyboardFocus() == window_) << " input " << SDL_TextInputActive(window_)

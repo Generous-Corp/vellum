@@ -176,6 +176,8 @@ class Win32:
                 (self.user, "IsWindowVisible", number, [handle]),
                 (self.user, "GetClientRect", number, [handle, ctypes.POINTER(wintypes.RECT)]),
                 (self.user, "ClientToScreen", number, [handle, point]),
+                (self.user, "WindowFromPoint", handle, [wintypes.POINT]),
+                (self.user, "GetAncestor", handle, [handle, ctypes.c_uint]),
                 (self.user, "GetDC", wintypes.HDC, [handle]),
                 (self.user, "ReleaseDC", number, [handle, wintypes.HDC]),
                 (self.user, "SetWindowPos", number, [handle, handle] + [number] * 4 + [ctypes.c_uint]),
@@ -197,9 +199,12 @@ class Win32:
         if owner.value != process:
             return False
         self.window = window
-        # Above every other window, without moving or resizing it.
-        self.user.SetWindowPos(window, self.types.HWND(-1), 0, 0, 0, 0, 0x13)
+        self.show_above()
         return True
+
+    def show_above(self) -> None:
+        # Above every other window, without moving or resizing it.
+        self.user.SetWindowPos(self.window, self.types.HWND(-1), 0, 0, 0, 0, 0x13)
 
     def size(self) -> tuple[int, int]:
         area = self.types.RECT()
@@ -209,6 +214,16 @@ class Win32:
     def on_screen(self, x: int, y: int) -> tuple[int, int]:
         point = self.types.POINT(x, y)
         self.user.ClientToScreen(self.window, ctypes.byref(point))
+        # A dialog of the system can come up over the application at any time.
+        over = self.user.GetAncestor(self.user.WindowFromPoint(point), 2)
+        if over != self.window:
+            self.show_above()
+            self.count = getattr(self, "count", 0) + 1
+            if self.count < 6:
+                text, kind = ctypes.create_unicode_buffer(99), ctypes.create_unicode_buffer(99)
+                self.user.GetWindowTextW(self.types.HWND(over), text, 99); self.user.GetClassNameW(self.types.HWND(over), kind, 99)
+                after = self.user.GetAncestor(self.user.WindowFromPoint(point), 2)
+                print("PROBE covered by", over, repr(text.value), repr(kind.value), "style", hex(self.user.GetWindowLongW(self.types.HWND(over), -20) & 0xFFFFFFFF), "after raising", after, "ours", self.window, "point", point.x, point.y, flush=True)
         return point.x, point.y
 
     def pixel(self, x: int, y: int) -> int | None:
@@ -287,15 +302,15 @@ def main() -> int:
                     screen.click(*position(3))
                     shows(3, PRESSED, "a click reaches the button")
                     screen.click(*position(1))
+                    time.sleep(0.5)
+                    if sys.platform == "win32":
+                        screen.user.SetCursorPos(*screen.on_screen(*position(1)))
+                        time.sleep(0.2)
+                        for button in (0x2, 0x4):
+                            screen.user.mouse_event(button, 0, 0, 0, 0)
                     screen.focus()
                     # The window takes text only once it has seen the click.
                     time.sleep(0.5)
-                    if sys.platform == "win32":
-                        screen.user.GetForegroundWindow.restype = ctypes.c_void_p
-                        front = screen.user.GetForegroundWindow()
-                        title = ctypes.create_unicode_buffer(200)
-                        screen.user.GetWindowTextW(ctypes.c_void_p(front), title, 200)
-                        print(f"PROBE foreground {front} {title.value!r} ours {screen.window}", flush=True)
                     for key, field in (("a", 0x610000), ("x", 0x617800), ("Backspace", 0x610000), ("b", 0x616200)):
                         screen.key(key)
                         shows(2, field, f"the key {key} reaches the field", 5)

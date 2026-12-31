@@ -33,6 +33,8 @@ static int open_window(void** target) {
 static void wait_a_moment(void) {
     MSG message;
     while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
+    /* A dialog of the system can come up over the window at any time. */
+    SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     Sleep(20);
 }
 
