@@ -1634,6 +1634,89 @@ class RunAllowlist(unittest.TestCase):
         self.assertNotEqual(status, 0)
         self.assertEqual(writes, ["edit", "push"])
 
+    def check_planned_bump(self, change) -> subprocess.CompletedProcess:
+        """Plan a bump that `change` makes in a real repository, then run the prepared check of it."""
+        import os
+        push = policy.RUN_ALLOWLIST[(policy.VERSION_WORKFLOW, "push")][-1]
+        body = next(step["run"] for step in push if "changed_mode" in step.get("run", ""))
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory) / "repo"
+            (repo / "scripts").mkdir(parents=True)
+            bump = Path(directory) / "bump"
+            bump.mkdir()
+            env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+                   "RUNNER_TEMP": directory}
+
+            def git(*args: str) -> str:
+                return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                                      cwd=repo, env=env, text=True, capture_output=True, check=True).stdout
+
+            git("init", "-q")
+            for name, mode in (("README.md", 0o644), ("CMakeLists.txt", 0o644), ("scripts/install.sh", 0o755)):
+                (repo / name).write_text("0.1.0\n")
+                (repo / name).chmod(mode)
+            git("add", ".")
+            git("commit", "-qm", "main")
+            env["MAIN"] = git("rev-parse", "HEAD").strip()
+            change(repo, git)
+            git("commit", "--allow-empty", "-qm", "planned")
+            (bump / "bump.patch").write_text(git("format-patch", "-1", "--stdout"))
+            git("reset", "-q", "--hard", env["MAIN"])
+            return subprocess.run(["bash", "-c", body], cwd=repo, env=env, text=True, capture_output=True)
+
+    def test_the_planned_bump_keeps_regular_files_and_their_modes(self) -> None:
+        def edit(repo, git):
+            for name in ("README.md", "scripts/install.sh"):
+                (repo / name).write_text("0.2.0\n")
+            git("add", ".")
+
+        def executable(repo, git):
+            git("update-index", "--chmod=+x", "README.md")
+
+        def plain(repo, git):
+            git("update-index", "--chmod=-x", "scripts/install.sh")
+
+        def link(repo, git):
+            (repo / "README.md").unlink()
+            (repo / "README.md").symlink_to("CMakeLists.txt")
+            git("add", ".")
+
+        def submodule(repo, git):
+            git("update-index", "--cacheinfo", f"160000,{'1' * 40},README.md")
+
+        def added(repo, git):
+            (repo / "scripts/install.ps1").write_text("0.2.0\n")
+            git("add", ".")
+
+        def deleted(repo, git):
+            git("rm", "-q", "README.md")
+
+        def mode_then_edit(repo, git):
+            git("update-index", "--chmod=+x", "CMakeLists.txt")
+            (repo / "README.md").write_text("0.2.0\n")
+            git("add", "README.md")
+
+        def elsewhere(repo, git):
+            (repo / "other").write_text("0.2.0\n")
+            git("add", ".")
+
+        result = self.check_planned_bump(edit)
+        self.assertEqual((result.returncode, result.stdout), (0, ""), result.stderr)
+        for change, path in ((executable, "README.md"), (plain, "scripts/install.sh"), (link, "README.md"),
+                             (submodule, "README.md"), (added, "scripts/install.ps1"), (deleted, "README.md"),
+                             (mode_then_edit, "CMakeLists.txt")):
+            with self.subTest(change=change.__name__):
+                result = self.check_planned_bump(change)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(f"must keep {path} a regular file with its mode", result.stdout)
+        result = self.check_planned_bump(elsewhere)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("touches other, which is not a version surface", result.stdout)
+        # git am takes no patch without a change, so an empty bump stops before the check.
+        result = self.check_planned_bump(lambda repo, git: None)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("::error::", result.stdout)
+
     def test_a_job_runs_one_of_its_listed_variants(self) -> None:
         # A step changes in two pull requests: the first lists the new sequence
         # as a second variant, the second changes the workflow.
