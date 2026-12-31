@@ -677,6 +677,14 @@ private:
 
     // Blend mode
     SkBlendMode blend_mode_ = SkBlendMode::kSrcOver;
+    /// A mode set inside a save() scope reverts when that scope is restored,
+    /// kept the same way as smoothing_scopes_.
+    struct BlendScope {
+        int save_count;
+        SkBlendMode previous;
+    };
+    std::vector<BlendScope> blend_scopes_;
+    void unwind_blend_mode();
 
     // Paint-baseline matrix — captured at CanvasWidget::paint() entry so that
     // JS-driven setTransform() composes onto the inbound View transform

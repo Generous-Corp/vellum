@@ -365,6 +365,14 @@ void SkiaCanvas::restore() {
     }
     canvas_->restore();
     unwind_font_smoothing();
+    unwind_blend_mode();
+}
+
+void SkiaCanvas::unwind_blend_mode() {
+    while (!blend_scopes_.empty() && blend_scopes_.back().save_count > canvas_->getSaveCount()) {
+        blend_mode_ = blend_scopes_.back().previous;
+        blend_scopes_.pop_back();
+    }
 }
 
 // Expose Skia's save-stack depth so CanvasWidget::paint() can snapshot it at
@@ -1219,7 +1227,14 @@ void SkiaCanvas::set_blend_mode(BlendMode mode) {
     // Indices 0..15 — advanced/W3C blend modes (must stay in sync with
     // canvas.hpp BlendMode enum).
     // Indices 16..26 — Porter-Duff compositing modes.
-    blend_mode_ = skia_blend_mode_for(mode);
+    const SkBlendMode next = skia_blend_mode_for(mode);
+    if (next == blend_mode_)
+        return;
+    const int depth = canvas_ ? canvas_->getSaveCount() : 0;
+    // One entry per scope: the mode to return to is the one it began with.
+    if (blend_scopes_.empty() || blend_scopes_.back().save_count != depth)
+        blend_scopes_.push_back({depth, blend_mode_});
+    blend_mode_ = next;
 }
 
 // ── Path building ───────────────────────────────────────────────────────────

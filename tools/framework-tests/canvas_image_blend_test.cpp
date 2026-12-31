@@ -1,6 +1,7 @@
-// The active blend mode applies to pictures on every image route.
-// Rasterized on a real Dawn device and read back, because a recording that
-// carries the mode can still paint without it. Offscreen only; no window is created. The executable exits 77 (skipped)
+// The active blend mode applies to pictures on every image route, and a mode
+// set inside save() reverts on restore(). Rasterized on a real Dawn device and
+// read back, because a recording that carries the mode can still paint without
+// it. Offscreen only; no window is created. The executable exits 77 (skipped)
 // when there is no Dawn adapter.
 
 #include "framework_test.hpp"
@@ -137,6 +138,57 @@ FRAMEWORK_TEST(every_image_route_takes_the_active_blend_mode) {
         CHECK(is_added(with(Blend::lighter)));
         CHECK(drawn);
     }
+}
+
+FRAMEWORK_TEST(restore_brings_back_the_earlier_blend_mode) {
+    // For a picture and for a fill, which reads the same state.
+    CHECK(is_plain(over_grey([](Canvas& c) {
+        c.save();
+        c.set_blend_mode(Blend::multiply);
+        c.restore();
+        draw_picture(c);
+    })));
+    CHECK(is_plain(over_grey([](Canvas& c) {
+        c.save();
+        c.set_blend_mode(Blend::multiply);
+        c.restore();
+        c.set_fill_color(Color{128 / 255.0f, 64 / 255.0f, 1.0f, 1.0f});
+        c.fill_rect(0, 0, 16, 16);
+    })));
+    // The outer mode was not the default, and the inner scope changed it twice.
+    CHECK(is_multiplied(over_grey([](Canvas& c) {
+        c.set_blend_mode(Blend::multiply);
+        c.save();
+        c.set_blend_mode(Blend::lighter);
+        c.set_blend_mode(Blend::source_over);
+        c.restore();
+        draw_picture(c);
+    })));
+}
+
+FRAMEWORK_TEST(restore_to_count_unwinds_nested_blend_modes) {
+    CHECK(is_added(over_grey([](Canvas& c) {
+        c.set_blend_mode(Blend::lighter);
+        const int depth = c.save_count();
+        c.save();
+        c.set_blend_mode(Blend::multiply);
+        c.save();
+        c.set_blend_mode(Blend::source_over);
+        c.restore_to_count(depth);
+        draw_picture(c);
+    })));
+}
+
+FRAMEWORK_TEST(a_mode_set_after_restore_stays) {
+    CHECK(is_multiplied(over_grey([](Canvas& c) {
+        c.save();
+        c.set_blend_mode(Blend::lighter);
+        c.restore();
+        c.set_blend_mode(Blend::multiply);
+        c.save();
+        c.restore();
+        draw_picture(c);
+    })));
 }
 
 } // namespace
