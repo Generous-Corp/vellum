@@ -61,7 +61,7 @@ row that says so. Each leg publishes the SDK archive and its two verification re
 From 0.2.18, each Windows leg also builds the GPU runtime twice with the
 same locked renderer and the static MSVC runtime. The archives must match
 byte for byte. A consumer links the extracted package and dispatches a
-magnitude calculation on the D3D12 software adapter. Release validation
+magnitude calculation on an offscreen surface's D3D12 software device. Release validation
 repeats the installed check on a separate runner. For each Windows target,
 the release includes `vellum-gpu-runtime-<version>-<target>.tar.gz`,
 `vellum-gpu-runtime-<target>.sha256` and `gpu-runtime-verification-<target>.json`.

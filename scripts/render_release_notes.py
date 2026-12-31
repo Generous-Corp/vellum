@@ -398,8 +398,10 @@ def short_page(repository: str, tag: str, rows: list[str], contents: dict[str, l
     families = {name.split()[0] for name, _, _ in contents["vellum-sdk"]}
     version = tuple(map(int, tag[1:].split(".")))
     if version >= (0, 2, 18) and any(name.startswith("Windows ") for name, _, _ in contents["vellum-gpu-runtime"]):
-        sections.append("The Windows GPU runtime was tested with the D3D12 software adapter. "
-                        "It was not tested on physical graphics hardware.")
+        sections.append("The Windows GPU runtime test shares an offscreen surface's D3D12 software adapter "
+                        "with compute. Standalone compute on a PC without a graphics card remains unverified. "
+                        "`initialize_standalone()` found no adapter on either Windows test machine. "
+                        "Physical graphics hardware was not tested.")
     if tag in CHANGED_BEHAVIOR:
         sections.append("Changed behavior:\n\n" + CHANGED_BEHAVIOR[tag])
     names = {name for name, _, _ in contents["vellum-sdk"]}

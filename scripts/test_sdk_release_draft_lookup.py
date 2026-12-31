@@ -486,6 +486,10 @@ class ReleaseNotesTest(unittest.TestCase):
             self.assertIn(f"[{name}](https://github.com/{self.REPOSITORY}/releases/download/v0.2.18/{name})", page)
         self.assertNotIn("This GPU runtime is smaller", page)
         self.assertIn("D3D12 software adapter", page)
+        self.assertIn("offscreen surface", page)
+        self.assertIn("`initialize_standalone()` found no adapter", page)
+        self.assertIn("PC without a graphics card", page)
+        self.assertIn("Physical graphics hardware was not tested", page)
         self.assertNotIn("D3D12 software adapter", self.render_fixture("v0.2.18", assets - files.keys()))
         self.assertNotIn("D3D12 software adapter", self.render_fixture("v0.2.17", self.release_assets("0.2.17", targets)))
 

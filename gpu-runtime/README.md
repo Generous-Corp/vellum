@@ -28,9 +28,12 @@ target_link_libraries(example PRIVATE VellumGpuRuntime::Device)
 ```
 
 The target links the packaged `dawn_combined.lib` and `windows_std_exceptions.obj`.
-Keep the object beside the CMake files. The release check requests a D3D12
-software adapter and reads back the magnitude of (3, 4). It requires 5.
-This check does not exercise physical graphics hardware.
+Keep the object beside the CMake files. The release check creates an offscreen
+surface with the D3D12 software adapter (WARP) and shares its device with
+`GpuCompute::initialize_from_surface()`. It requires a magnitude of 5 for (3, 4).
+On both hosted Windows machines, `initialize_standalone()` found no adapter.
+Standalone compute on a PC without a graphics card remains unverified.
+Physical graphics hardware was not tested.
 
 ## Contents
 
