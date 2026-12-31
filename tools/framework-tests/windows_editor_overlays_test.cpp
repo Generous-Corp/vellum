@@ -6,6 +6,7 @@
 #include <vellum/view/plugin_view_host.hpp>
 #include <vellum/view/ui_components.hpp>
 #include <vellum/view/view.hpp>
+#include <vellum/view/window_host.hpp>
 
 #include <wincodec.h>
 #include <wrl/client.h>
@@ -52,10 +53,11 @@ struct Editor {
     ComboBox* menu;
     std::unique_ptr<PluginViewHost> host;
     HWND parent;
-    int x = 52;
-    int y = 64;
+    int x = 0;
+    int y = 0;
+    bool scaled = false;
 
-    explicit Editor(bool scaled = false) {
+    explicit Editor(bool scaled = false) : scaled(scaled) {
         root.set_bounds({0, 0, 200, 150});
         auto box = std::make_unique<ComboBox>();
         menu = box.get();
@@ -68,12 +70,8 @@ struct Editor {
         options.size = scaled ? PluginViewHost::Size{600, 300} : PluginViewHost::Size{200, 150};
         host = PluginViewHost::create(root, options);
         host->set_scale_factor(1.0f);
-        if (scaled) {
-            host->set_design_viewport(200, 150);
-            // Twice the design size with 100 pixels of padding on each side.
-            x = 100 + 2 * x;
-            y *= 2;
-        }
+        if (scaled) host->set_design_viewport(200, 150);
+        set_sample_from_expected_layout();
         parent = CreateWindowExW(0, L"STATIC", L"Editor", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
                                  0, 0, 700, 400, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         host->attach_to_parent(parent);
@@ -82,6 +80,19 @@ struct Editor {
     ~Editor() {
         host.reset();
         DestroyWindow(parent);
+    }
+
+    void set_sample_from_expected_layout() {
+        const auto b = menu->bounds();
+        const float root_x = b.x + b.width * 0.5f;
+        const float root_y = b.y + std::min(b.height, 28.0f) + 2.0f + 24.0f + 12.0f;
+        float sx = 1.0f, sy = 1.0f, tx = 0.0f, ty = 0.0f;
+        if (scaled) {
+            CHECK(WindowHost::compute_design_viewport_transform(600, 300, 200, 150, sx, sy, tx, ty));
+            CHECK(sx == 2.0f && sy == 2.0f && tx == 100.0f && ty == 0.0f);
+        }
+        x = static_cast<int>(std::lround(tx + sx * root_x));
+        y = static_cast<int>(std::lround(ty + sy * root_y));
     }
 
     Pixel frame() {
@@ -93,7 +104,15 @@ struct Editor {
     void open() {
         menu->restore_open_state();
         CHECK(menu->is_open());
-        // The sampled point is inside the second menu row, away from its label.
+        float left = 0, top = 0, width = 0, height = 0;
+        CHECK(menu->dropdown_window_rect(left, top, width, height));
+        const auto b = menu->bounds();
+        const auto mapped = host->window_to_root_point({static_cast<float>(x), static_cast<float>(y)});
+        std::printf("overlay geometry scaled=%d bounds=(%.1f,%.1f,%.1f,%.1f) rect=(%.1f,%.1f,%.1f,%.1f) host=(%u,%u) sample=(%d,%d) mapped=(%.1f,%.1f)\n",
+                    scaled, b.x, b.y, b.width, b.height, left, top, width, height,
+                    host->get_size().width, host->get_size().height, x, y, mapped.x, mapped.y);
+        CHECK(mapped.x > left && mapped.x < left + width);
+        CHECK(mapped.y > top + 24.0f && mapped.y < top + 48.0f);
     }
 };
 
