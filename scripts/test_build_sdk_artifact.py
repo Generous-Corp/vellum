@@ -31,7 +31,8 @@ import sdk_native_binaries  # noqa: E402
 import build_sdk_artifact as builder  # noqa: E402
 import sdk_installed_consumer as consumer  # noqa: E402
 import sdk_target_profile as builder_profile  # noqa: E402
-from install_core import extract_archive  # noqa: E402
+import install_core  # noqa: E402
+from install_core import extract_archive, native_host_files  # noqa: E402
 from sdk_installed_consumer import ValidationError, validate_sdk_launcher  # noqa: E402
 
 
@@ -329,6 +330,31 @@ class LinuxCxxFloor(unittest.TestCase):
         # A build on a newer system may need that system's glibc, and nothing else newer.
         self.assertEqual(floor.too_new(symbol("GLIBC_2.38"), any_glibc=True), [])
         self.assertEqual(len(floor.too_new(symbol("GLIBCXX_3.4.31"), any_glibc=True)), 1)
+
+    def test_only_a_program_without_shared_libraries_is_left_out(self):
+        sys.path.insert(0, str(Path(builder.__file__).resolve().parents[1] / "tools/mirror"))
+        import check_elf_cxx_floor as floor
+
+        def image(kind, *segments, declared=None):
+            header = bytearray(64)
+            header[:6], header[16] = b"\x7fELF\x02\x01", kind
+            header[32:40] = (64).to_bytes(8, "little")
+            header[54:58] = (56).to_bytes(2, "little") + (declared or len(segments)).to_bytes(2, "little")
+            return bytes(header) + b"".join(segment.to_bytes(4, "little") + bytes(52) for segment in segments)
+        program, library, load, dynamic, interpreter = 2, 3, 1, 2, 3
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "image"
+            for expected, content in ((True, image(program, load, 4)), (False, image(program, load, interpreter)),
+                                      (False, image(program, load, dynamic)), (False, image(library, load)),
+                                      (False, image(program)), (False, image(program, load, declared=9)),
+                                      (False, b"\x7fELF")):
+                with self.subTest(content=content[:20]):
+                    path.write_bytes(content)
+                    self.assertEqual(floor.without_shared_libraries(str(path)), expected)
+            path.write_bytes(image(program, load))
+            with mock.patch.object(floor.subprocess, "run", side_effect=AssertionError("no tables to read")):
+                self.assertEqual(floor.main([str(path)]), 0)
+                self.assertEqual(floor.main(["--expect-refusal", str(path)]), 1)
 
     def test_a_missing_archive_ends_the_build(self):
         with tempfile.TemporaryDirectory() as temporary, mock.patch.object(builder, "run"):
@@ -2112,11 +2138,84 @@ class TargetProfiles(unittest.TestCase):
         )
         self.assertTrue(executable.call_args_list)
 
+    def test_a_desktop_application_sdk_adds_only_the_host_to_a_gpu_mirror_build(self):
+        desktop, mirror = builder_profile.DESKTOP_APPLICATION, builder_profile.GPU_MIRROR
+        self.assertEqual(desktop.configure_options(Path("/s.tar.gz")),
+                         [*mirror.configure_options(Path("/s.tar.gz")), "-DVELLUM_ENABLE_DESKTOP_APPLICATION=ON"])
+        self.assertEqual([profile.commands for profile in (desktop, mirror, builder_profile.NATIVE_APPLICATION)],
+                         [True, False, True])
+
+    def test_a_desktop_application_sdk_needs_its_host(self):
+        for target, layout in (("linux-x64", ()), ("windows-x64", (".dll", "bin", ""))):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as text:
+                tree = Path(text)
+                gpu_mirror_tree(tree, *layout)
+                for name in native_host_files(target):
+                    touch(tree, name).write_bytes(b"\x7fELF __dispatch__")
+                builder.check_profile_install(tree, builder_profile.DESKTOP_APPLICATION, target)
+                (tree / native_host_files(target)[0]).unlink()
+                with self.assertRaisesRegex(builder.ArtifactError, "complete native application runtime"):
+                    builder.check_profile_install(tree, builder_profile.DESKTOP_APPLICATION, target)
+                builder.check_profile_install(tree, builder_profile.GPU_MIRROR, target)
+
+    def test_a_desktop_application_sdk_claims_the_commands_of_its_own_system_only(self):
+        payload_files = ("vellum_dev.py", "vellum_manifest.py", "vellum_image_compare.py",
+                         "vellum_native_backend.py", "vellum_png.py", "vellum_scenario.py", "node/bin/node",
+                         "node/LICENSE", "node/provenance.json", "ui/package.json", "ui/package-lock.json",
+                         "ui/src/index.js", "ui/node_modules/esbuild/package.json",
+                         "ui/node_modules/typescript/package.json")
+        dependencies = {"dependencies": {"esbuild": "1.0.0"}, "devDependencies": {"typescript": "1.0.0"}}
+        for target, layout in (("linux-arm64", ()), ("windows-x64", (".dll", "bin", ""))):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as text:
+                payload, tree = Path(text) / "payload", Path(text) / "payload/sdk"
+                gpu_mirror_tree(tree, *layout)
+                for name in payload_files:
+                    touch(payload, name)
+                (payload / "ui/package.json").write_text(json.dumps(dependencies), encoding="utf-8")
+                (payload / "ui/package-lock.json").write_text(
+                    json.dumps({"packages": {"": dependencies}}), encoding="utf-8")
+                for name in ("esbuild", "typescript"):
+                    (payload / f"ui/node_modules/{name}/package.json").write_text('{"version": "1.0.0"}')
+                foreign = install_core.esbuild_files("darwin-arm64")
+                for name in foreign:
+                    touch(payload, name)
+                with self.assertRaisesRegex(builder.InstallError, "ui payload is incomplete"):
+                    install_core.validate_ui_payload(dict.fromkeys(
+                        path.relative_to(payload).as_posix() for path in payload.rglob("*")), target)
+                for name in install_core.esbuild_files(target):
+                    touch(payload, name)
+                host, *libraries = native_host_files(target)
+                for name in libraries:
+                    touch(tree, name)
+
+                def claims():
+                    contents = {path.relative_to(payload).as_posix(): path.read_bytes()
+                                for path in payload.rglob("*") if path.is_file()}
+                    # It judges the Node program's provenance, which other tests cover.
+                    with mock.patch.object(install_core, "validate_node_runtime", return_value=True):
+                        installed = install_core.derived_capabilities(contents, {}, target)
+                    made = builder.derive_capabilities(payload, tree, target)
+                    self.assertEqual(made, installed)
+                    return made
+
+                self.assertEqual(set(claims()["targets"]), {"macos", "web"})
+                touch(tree, host)
+                made = claims()
+                system = target.partition("-")[0]
+                self.assertEqual({name: set(value["commands"].values()) for name, value in made["targets"].items()},
+                                 {system: {True}, "macos": {False}, "web": {False}})
+                self.assertTrue(made["authoring"]["persistence"]["state_v1"])
+                self.assertFalse(made["authoring"]["persistence"]["macos_application_support"])
+                self.assertTrue(made["authoring"]["text_input_v1"]["ime_composition"])
+                self.assertFalse(made["authoring"]["text_input_v1"]["accessibility_text"])
+                # No table row lets a target claim them yet.
+                self.assertEqual(install_core.refused_target_capabilities(target, made), ["native_application"])
+
     def test_only_the_application_profile_needs_node_and_the_ui_payload(self):
         source = inspect.getsource(builder.build)
-        self.assertIn("(web_payload is not None or (profile and profile.application)) and node_binary is None",
+        self.assertIn("(web_payload is not None or (profile and profile.commands)) and node_binary is None",
                       source)
-        self.assertIn("include_ui=bool((profile and profile.application) or web_payload)", source)
+        self.assertIn("include_ui=bool((profile and profile.commands) or web_payload)", source)
 
 
     def test_authoring_sdk_packages_browser_capture_without_claiming_web_runtime(self):

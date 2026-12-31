@@ -35,7 +35,7 @@ from install_core import RUNTIME_IMAGES_MANIFEST, extract_archive, runtime_image
 import ios_installed_consumer  # noqa: E402
 from sdk_release_matrix import (  # noqa: E402
     ANDROID_PLATFORMS, GPU_MIRROR_SCHEMA, IOS_PLATFORMS, RECEIPTS, assess_sdk, claimed_application_commands,
-    linked_consumer_output, read_json,
+    expected_application_commands, linked_consumer_output, read_json,
 )
 
 REPO = SCRIPT_DIR.parents[0]
@@ -382,8 +382,10 @@ def validate_gpu_mirror_sdk(verification: dict, archive: Path, root: Path,
     claims = verification["claims"]
     if claims["gpu_renderer"] is not True:
         raise ValidationError("a GPU + mirror SDK must claim the GPU renderer")
-    if claimed := claimed_application_commands(claims):
-        raise ValidationError(f"a GPU + mirror SDK claims application commands it does not carry: {claimed}")
+    claimed = claimed_application_commands(claims)
+    if claimed != expected_application_commands(str(verification.get("target"))):
+        raise ValidationError(
+            f"a GPU + mirror SDK claims application commands it does not carry, or not all it does: {claimed}")
     coordinates = (verification.get("sha256"), verification.get("framework_version"), verification.get("target"),
                    verification.get("source_commit"))
     if require_release_claims:

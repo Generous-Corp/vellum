@@ -1,8 +1,8 @@
 # The application runtime for hosts without JavaScriptCore: the tree builder and
 # JsApplication on the framework's QuickJS engine. It is a separate library with
 # the same interface as vellum-authoring, which stays the macOS implementation;
-# no binary may link both. Nothing installs it yet: it is built with the tests,
-# on macOS too, where the two engines are compared.
+# no binary may link both. The Linux and Windows application host holds it. The
+# tests build it on macOS too, where the two engines are compared.
 add_library(vellum-authoring-quickjs STATIC
     ../src/application_json.cpp
     ../src/js_application_quickjs.cpp
@@ -24,6 +24,10 @@ set_target_properties(vellum-authoring-quickjs PROPERTIES
     CXX_STANDARD 20
     CXX_STANDARD_REQUIRED ON
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
+
+if(NOT VELLUM_BUILD_TESTS)
+    return()
+endif()
 
 function(_vellum_quickjs_test name source)
     set(_target "vellum-authoring-quickjs-${name}-test")
