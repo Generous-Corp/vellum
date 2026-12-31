@@ -6,6 +6,7 @@
 #include <iostream>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace json = vellum::authoring::application_json;
 using namespace std::string_view_literals;
@@ -176,12 +177,63 @@ bool members_are_sorted() {
         R"({"":7,"_":5,"0B":17,"00b":16,"1":10,"01":9,"2":11,"a":12,"A":13,"a9":4,"a10":2,"ab":8,"b":1,"B":3,"b007":15,"B7":14,"Z":6})");
 }
 
+bool any_document_type() {
+    json::Value value;
+    std::string error;
+    bool ok = expect(json::parse_any(" null ", value) && value.is_null(), "a bare null");
+    ok &= expect(json::parse_any("-2.5", value) && value.number() == -2.5, "a bare number");
+    ok &= expect(json::parse_any(R"("a")", value) && value.string() == "a", "a bare string");
+    ok &= expect(json::parse_any(R"({"a":[1]})", value) && value.is_object(), "an object");
+    for (const auto input : {"1,"sv, "1 2"sv, ""sv, "nul"sv, "[1"sv}) {
+        ok &= expect(!json::parse_any(input, value, &error) && !error.empty() && value.is_object(),
+                     "a malformed document is refused and leaves the output alone");
+    }
+    return ok;
+}
+
+bool value_helpers() {
+    json::Value value;
+    bool ok = expect(json::parse(
+        R"({"on":[true,1,-0.5,"yes"," +01","True"],"off":[false,0,"","no","0"," -00","on",null,[1]],)"
+        R"("b":2,"a":3,"B":4})", value), "the fixture parses");
+    for (const auto& item : value["on"].array()) ok &= expect(json::bool_value(item), "a switch is on");
+    for (const auto& item : value["off"].array()) ok &= expect(!json::bool_value(item), "a switch is off");
+    ok &= expect(json::number_or_bool(value["on"].array()[0]) == 1.0 &&
+                     json::number_or_bool(value["b"]) == 2.0 &&
+                     !json::number_or_bool(value["on"].array()[3]) && !json::number_or_bool(value["none"]),
+                 "only a boolean and a number count as a number");
+    ok &= expect(json::equals(value["on"].array()[3], "yes") && !json::equals(value["b"], "2") &&
+                     !json::equals(value["none"], ""), "only a string equals text");
+    ok &= expect(json::sorted_keys(value) ==
+                     std::vector<std::string_view>{"B", "a", "b", "off", "on"},
+                 "keys are in code point order");
+    return ok;
+}
+
+bool text_helpers() {
+    bool ok = expect(json::utf16_length("") == 0U && json::utf16_length("a\u00e9\u20ac") == 3U &&
+                         json::utf16_length("\U0001F600a") == 3U, "UTF-16 units are counted");
+    ok &= expect(json::valid_utf8("a\U0001F600") && !json::valid_utf8("a\xC3") &&
+                     !json::valid_utf8("\xED\xA0\x80"), "UTF-8 is checked");
+    ok &= expect(json::hex_number("0F") == 15U && json::hex_number(" 0xffffffff\n") == 0xFFFFFFFFU,
+                 "hexadecimal digits are read");
+    for (const auto text : {""sv, " "sv, "0x"sv, "12g"sv, "1 2"sv, "-1"sv, "100000000"sv}) {
+        ok &= expect(!json::hex_number(text), "other text is not a hexadecimal number");
+    }
+    char* end = nullptr;
+    const std::string length = "1.5px";
+    ok &= expect(json::read_double(length, &end) == 1.5 && end == length.c_str() + 3,
+                 "a number's end is reported");
+    return ok;
+}
+
 }  // namespace
 
 int main() {
     std::array results{types_stay_apart(), documents(),
                        large_objects_keep_the_first_of_a_repeated_key(), numbers(),
-                       numbers_ignore_the_locale(), strings(), nesting(), members_are_sorted()};
+                       numbers_ignore_the_locale(), strings(), nesting(), members_are_sorted(),
+                       any_document_type(), value_helpers(), text_helpers()};
     for (const bool result : results) {
         if (!result) return 1;
     }

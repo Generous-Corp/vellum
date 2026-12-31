@@ -398,6 +398,7 @@ if(TARGET vellum-rmlui-native)
     vellum_rmlui_require_nonfinite(vellum-rmlui-native PUBLIC)
 endif()
 
+include(cmake/VellumRmlUiDawn.cmake)
 include(cmake/VellumRmlUiLinkBoundary.cmake)
 get_property(_vellum_rmlui_targets DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" PROPERTY BUILDSYSTEM_TARGETS)
 vellum_rmlui_check_link_boundary(TARGETS ${_vellum_rmlui_targets})
@@ -420,7 +421,8 @@ if(VELLUM_RMLUI_INSTALL)
             DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/vellum/rmlui
             COMPONENT VellumRmlUi)
     endif()
-    set(_vellum_rmlui_native_header_excludes PATTERN native_parent_host.hpp EXCLUDE)
+    set(_vellum_rmlui_native_header_excludes PATTERN native_parent_host.hpp EXCLUDE
+        PATTERN "dawn_*.hpp" EXCLUDE)  # The Dawn renderer's library is not installed.
     foreach(_header IN LISTS _vellum_rmlui_native_headers)
         list(APPEND _vellum_rmlui_native_header_excludes PATTERN "${_header}" EXCLUDE)
     endforeach()

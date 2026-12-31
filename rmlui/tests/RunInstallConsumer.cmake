@@ -39,9 +39,10 @@ _run("${CMAKE_COMMAND}" --install "${VELLUM_RMLUI_BUILD_DIR}"
 # and no FreeType, may be part of the Core package.
 file(GLOB_RECURSE _leaked
     "${_prefix}/include/RmlUi/*" "${_prefix}/include/freetype2/*"
+    "${_prefix}/include/vellum/rmlui/dawn_*"
     "${_prefix}/*/librmlui*" "${_prefix}/*/libfreetype*")
 if(_leaked)
-    message(FATAL_ERROR "the VellumRmlUi package installed RmlUi or FreeType files: ${_leaked}")
+    message(FATAL_ERROR "the VellumRmlUi package installed RmlUi, FreeType or Dawn renderer files: ${_leaked}")
 endif()
 # Core redistributes RmlUi inside its shared library, so the Core package
 # carries RmlUi's licence even without Native.
