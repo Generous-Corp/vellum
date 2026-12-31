@@ -538,6 +538,7 @@ private:
     // so shape fills (rect / rrect / circle / arc / oval / polygon) render
     // gradients consistently with `fill_current_path()`.
     SkPaint current_fill_paint() const;
+    SkPaint current_image_paint() const;
 
     // Apply the sticky Canvas2D shadow* state to an
     // arbitrary paint (typically a stroke paint built via the free
@@ -676,6 +677,14 @@ private:
 
     // Blend mode
     SkBlendMode blend_mode_ = SkBlendMode::kSrcOver;
+    /// A mode set inside a save() scope reverts when that scope is restored,
+    /// kept the same way as smoothing_scopes_.
+    struct BlendScope {
+        int save_count;
+        SkBlendMode previous;
+    };
+    std::vector<BlendScope> blend_scopes_;
+    void unwind_blend_mode();
 
     // Paint-baseline matrix — captured at CanvasWidget::paint() entry so that
     // JS-driven setTransform() composes onto the inbound View transform

@@ -9,15 +9,20 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build_gpu_runtime_artifact import vellum_version
-from sdk_release_matrix import COMPANION_TARGETS, checksum_line, companion_kinds
+from sdk_release_matrix import GPU_RUNTIME_TARGETS, checksum_line, companion_kinds, gpu_runtime_available
 
 
 def build(repo: Path, output: Path, renderer: Path, target: str, commit: str, jobs: int) -> None:
-    if target not in COMPANION_TARGETS:
+    if target not in GPU_RUNTIME_TARGETS:
         raise ValueError(f"no companion build for {target}")
-    output.mkdir(parents=True, exist_ok=True)
     version = vellum_version(repo)
-    kinds = [kind.removeprefix("vellum-") for kind in companion_kinds(target)]
+    packages = companion_kinds(target)
+    if target.startswith(("linux-", "windows-")):
+        packages = ("vellum-gpu-runtime",) if gpu_runtime_available(version, target) else ()
+    if not packages:
+        raise ValueError(f"no companion build for {target} at Vellum {version}")
+    output.mkdir(parents=True, exist_ok=True)
+    kinds = [kind.removeprefix("vellum-") for kind in packages]
     for kind in kinds:
         script = kind.replace("-", "_")
         name = f"vellum-{kind}-{version}-{target}.tar.gz"
@@ -51,7 +56,7 @@ if __name__ == "__main__":
     parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--renderer-archive", type=Path, required=True)
-    parser.add_argument("--target", choices=sorted(COMPANION_TARGETS), required=True)
+    parser.add_argument("--target", choices=sorted(GPU_RUNTIME_TARGETS), required=True)
     parser.add_argument("--source-commit", required=True)
     parser.add_argument("--jobs", type=int, default=2)
     args = parser.parse_args()
