@@ -31,7 +31,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from install_core import RUNTIME_IMAGES_MANIFEST, extract_archive, runtime_images  # noqa: E402
+from install_core import RUNTIME_IMAGES_MANIFEST, extract_archive, install_manifest, runtime_images  # noqa: E402
 import ios_installed_consumer  # noqa: E402
 from sdk_release_matrix import (  # noqa: E402
     ANDROID_PLATFORMS, GPU_MIRROR_SCHEMA, IOS_PLATFORMS, RECEIPTS, assess_sdk, claimed_application_commands,
@@ -364,6 +364,18 @@ def validate_installed_mirror(
     }
 
 
+def validate_desktop_application(verification: dict, archive: Path, extracted: Path, root: Path) -> None:
+    """Make and use an application with the unpacked SDK, which records its archive as `unpack` does."""
+    import installed_desktop_application
+
+    (extracted / "install-manifest.json").write_text(
+        install_manifest(verification, archive, verification["sha256"]), encoding="utf-8")
+    try:
+        installed_desktop_application.check(extracted, root, verification["target"])
+    except (installed_desktop_application.ApplicationError, OSError, subprocess.SubprocessError) as error:
+        raise ValidationError(f"the SDK's application commands do not work: {error}") from error
+
+
 def validate_gpu_mirror_sdk(verification: dict, archive: Path, root: Path,
                             view_audio_archive: Path | None = None,
                             forbid_path: Path | None = None,
@@ -372,8 +384,8 @@ def validate_gpu_mirror_sdk(verification: dict, archive: Path, root: Path,
 
     The installer core extracts the archive it verified (and re-verifies it
     while extracting); nothing is activated, so no shell or file lock is
-    needed. The SDK must claim the GPU renderer and nothing of the native or
-    web application, and its relocatable CMake package must export
+    needed. The SDK must claim the GPU renderer and, of the native and web
+    application, exactly the commands of its profile, which are then used. Its relocatable CMake package must export
     Vellum::Gpu. The minimal scene consumer and the mirror's consumer build
     and run against it. A release run also holds the artifact and this
     receipt to the release verifier's contract for the GPU + mirror profile.
@@ -461,6 +473,9 @@ def validate_gpu_mirror_sdk(verification: dict, archive: Path, root: Path,
         checks.update(installed_x64_binaries=True, installed_cli_identity=True)
     if probed:
         checks["installed_diagnose_gpu"] = True
+    if expected_application_commands(verification["target"]):
+        validate_desktop_application(verification, archive, extracted, root)
+        checks["installed_desktop_application"] = True
     if not all(passed is True for passed in checks.values()):
         failed = sorted(name for name, passed in checks.items() if passed is not True)
         raise ValidationError(f"installed GPU + mirror SDK validation checks failed: {failed}")
