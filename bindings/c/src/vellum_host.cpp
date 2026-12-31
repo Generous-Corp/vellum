@@ -477,6 +477,17 @@ vellum_host_status vellum_host_surface_create(
         native.height = config->height;
         native.scale = config->scale;
         native.native_surface_handle = config->metal_layer;
+#if defined(__linux__)
+        vellum::graphics::SkiaDawnSurface::Config::X11NativeHandle x11;
+        if (config->metal_layer != nullptr) {
+            const auto& window = *static_cast<const vellum_host_x11_window*>(config->metal_layer);
+            if (window.display == nullptr || window.window == 0) {
+                return fail(VELLUM_HOST_ERROR_INVALID_ARGUMENT, "X11 window has no display or no id");
+            }
+            x11 = {window.display, window.window};
+            native.native_surface_handle = &x11;
+        }
+#endif
         native.vsync = config->vsync != 0;
         if (config->font_directory != nullptr) native.font_directory = config->font_directory;
         auto created = vellum::graphics::SkiaDawnSurface::create(native, &error);

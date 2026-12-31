@@ -70,6 +70,11 @@ relocatable `lib/pkgconfig/vellum-host-c.pc`, so CMake, SwiftPM and plain
   compares `std::thread::id` values, so it is best-effort: it catches a
   mistaken cross-thread call but is not a synchronization primitive, and two
   threads racing on one handle remain undefined.
+- **Native targets.** `metal_layer` is a `CAMetalLayer` on macOS, an `HWND` on
+  Windows and a pointer to a `vellum_host_x11_window` on Linux; Wayland windows
+  are not supported. The renderer draws straight into it, and no pixels pass
+  through the host. The SDK holds this library for macOS only so far; on Linux
+  and Windows it is built and tested with the repository.
 - **Surfaces.** `metal_layer` set to a `CAMetalLayer` renders to that layer; a
   `NULL` layer creates an offscreen target for deterministic capture. Creation
   fails closed with `VELLUM_HOST_ERROR_UNAVAILABLE` when the GPU target does not
