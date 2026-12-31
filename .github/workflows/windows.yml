@@ -237,7 +237,7 @@ jobs:
           required = ["vellum.foundation", "vellum.runtime", "vellum.value.feed",
                       "vellum.install-consumer", "gpu-runtime.bootstrap"]
           if os.environ["WINDOWS_MIRROR_GPU"] == "ON":
-              required.append("vellum.framework.windows-accessibility")
+              required += ["vellum.framework.windows-accessibility", "vellum.authoring-quickjs.engine"]
           for name in required:
               if name not in names:
                   sys.exit(f"::error::{name} is not registered")

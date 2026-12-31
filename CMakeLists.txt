@@ -1100,6 +1100,9 @@ if(VELLUM_BUILD_TESTS)
         endif()
         # Behavior tests of the framework units (ctest label `framework`).
         add_subdirectory(tools/framework-tests)
+        if(VELLUM_ENABLE_GRAPHICS AND CMAKE_SYSTEM_NAME MATCHES "^(Darwin|Linux|Windows)$")
+            add_subdirectory(authoring/quickjs)
+        endif()
         if(TARGET yogacore)
             # The mirror recipe builds yogacore with RTTI (as Pulp does); prove
             # it took effect in the built archive, not only in the plan.

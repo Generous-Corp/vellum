@@ -201,14 +201,17 @@ export function runtimeFooter(map) {
 ;(() => {
   "use strict";
   const map = ${encoded};
-  const framePattern = /^(?:\\s*at\\s+)?(?:(.*?)@|(?:(.*?)\\s+\\()?)(.*?):(\\d+):(\\d+)\\)?$/;
+  // QuickJS names a frame's line but not its column.
+  const framePattern = /^(?:\\s*at\\s+)?(?:(.*?)@|(?:(.*?)\\s+\\()?)(.*?):(\\d+)(?::(\\d+))?\\)?$/;
   function mappedFrame(line) {
     const match = String(line).match(framePattern);
     if (!match) return null;
     const generatedLine = Number(match[4]);
-    const generatedColumn = Number(match[5]);
     const segments = map.lines[generatedLine - 1];
     if (!Array.isArray(segments)) return null;
+    // Without a column, the first mapped token stands for the whole line.
+    const first = segments.find((segment) => segment.length >= 4);
+    const generatedColumn = match[5] ? Number(match[5]) : (first ? first[0] + 1 : 0);
     let selected = null;
     for (const segment of segments) {
       if (segment.length >= 4 && segment[0] <= generatedColumn - 1) selected = segment;

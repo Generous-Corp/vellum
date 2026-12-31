@@ -5,6 +5,10 @@
 #include <sstream>
 #include <string>
 
+#ifndef VELLUM_TEST_RUNTIME
+#define VELLUM_TEST_RUNTIME "native-javascriptcore"
+#endif
+
 namespace {
 
 const vellum::authoring::Interaction *
@@ -169,7 +173,7 @@ int main(int argc, char **argv) {
     return 1;
   }
   std::cout
-      << R"({"fixture":"authoring-phase3/src/App.tsx","runtime":"native-javascriptcore","status":"passed"})"
+      << R"({"fixture":"authoring-phase3/src/App.tsx","runtime":")" VELLUM_TEST_RUNTIME R"(","status":"passed"})"
       << '\n';
   return 0;
 }
