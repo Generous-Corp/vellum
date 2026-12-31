@@ -33,7 +33,9 @@ is the one the next release of that version would carry. The release identity
             waiting for its own dry run, which the later one would replace as
             the newest. A push whose commit release-tag.yml would
             tag starts one, because require_green holds that tag for it, unless
-            a dry run of equivalent source is already green.
+            a dry run of equivalent source is already green. `--on-push off`
+            stops every other push from starting one; it never stops the one a
+            release waits for, nor the weekly and manual ones.
 
   failures  a Markdown list of a run's failed jobs: the step, the first error
             lines and the job's URL. release-watchdog.yml puts it in its issue.
@@ -308,17 +310,23 @@ def waiting_release(root: Path, commit: str) -> str | None:
 
 
 def gate(root: Path, event: str, before: str, after: str, runs: object,
-         release_tag: str | None = None, green: str | None = None) -> tuple[bool, str]:
+         release_tag: str | None = None, green: str | None = None, on_push: str = "") -> tuple[bool, str]:
     """Whether this release-tag.yml run starts a dry run, and why.
 
     `release_tag` is the tag this push's commit would get. require_green waits
     for this run's dry run before that tag is made, so one starts unless
     `green` names a dry run that lets the tag be made at once.
+
+    `on_push` set to exactly `off` starts none on a push that makes no release.
+    It is read after `release_tag`: a release whose push started no dry run
+    would be refused.
     """
     if release_tag and green:
         return False, f"{green} already passed on source equivalent to {after}, so {release_tag} needs no other"
     if release_tag:
         return True, f"{release_tag} is waiting for a green dry run of {after}"
+    if event == "push" and on_push == "off":
+        return False, "dry runs on pushes that make no release are switched off"
     in_flight = busy(runs)
     if in_flight:
         return False, "a release run may be in flight: " + "; ".join(in_flight)
@@ -751,6 +759,7 @@ def main(argv: list[str]) -> int:
     three.add_argument("--before", default="")
     three.add_argument("--after", required=True)
     three.add_argument("--runs", type=Path, required=True, help="queued and in-progress runs, gh api --slurp pages")
+    three.add_argument("--on-push", default="", help="`off`: a push starts a dry run only for a release")
     four = sub.add_parser("failures")
     four.add_argument("--run-id", required=True)
     four.add_argument("--nightly", action="store_true", help="only the release legs and the reproducibility step")
@@ -760,7 +769,7 @@ def main(argv: list[str]) -> int:
             waiting = waiting_release(ROOT, args.after) if args.event == "push" else None
             run, reason = gate(ROOT, args.event, args.before, args.after,
                                json.loads(args.runs.read_text(encoding="utf-8")), waiting,
-                               already_green(ROOT, args.after, waiting[1:]) if waiting else None)
+                               already_green(ROOT, args.after, waiting[1:]) if waiting else None, args.on_push)
             print(f"run={'true' if run else 'false'}")
             print(reason, file=sys.stderr)
             return 0

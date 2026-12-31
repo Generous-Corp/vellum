@@ -234,7 +234,8 @@ jobs:
           # Controls: tests that must be here, so a broken selection or a
           # configure that registered nothing cannot pass.
           required = ["vellum.foundation", "vellum.runtime", "vellum.value.feed",
-                      "vellum.install-consumer", "gpu-runtime.bootstrap"]
+                      "vellum.install-consumer", "gpu-runtime.bootstrap",
+                      "vellum.framework.windows-popup-window"]
           if os.environ["WINDOWS_MIRROR_GPU"] == "ON":
               required.append("vellum.framework.windows-accessibility")
           for name in required:

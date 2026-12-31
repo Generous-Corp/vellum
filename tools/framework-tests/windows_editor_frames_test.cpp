@@ -9,11 +9,20 @@
 #include <vellum/view/text_editor.hpp>
 #include <vellum/view/view.hpp>
 
+#include <dwmapi.h>
+
+#include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <functional>
 #include <memory>
 #include <utility>
+#include <vector>
+
+#if defined(_MSC_VER)
+#pragma comment(lib, "dwmapi")
+#endif
 
 using namespace vellum::view;
 
@@ -24,19 +33,24 @@ double seconds_since(std::chrono::steady_clock::time_point start) {
 }
 
 int g_frame_timers = 0;  // frame timer messages this loop has seen
+int g_refreshes = 0;     // display refresh messages this loop has seen
+constexpr UINT refresh_message = WM_APP + 0x4A;
 
 // Runs the message loop until `done` or for `seconds`; returns whether done.
 bool run_until(const std::function<bool()>& done, double seconds) {
     const auto start = std::chrono::steady_clock::now();
     while (!done()) {
         if (seconds_since(start) > seconds) return false;
+        // One at a time: busy editors may never leave the queue empty.
         MSG message{};
-        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
-            if (message.message == WM_TIMER && message.wParam == 2) ++g_frame_timers;
-            TranslateMessage(&message);
-            DispatchMessageW(&message);
+        if (!PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            MsgWaitForMultipleObjects(0, nullptr, FALSE, 5, QS_ALLINPUT);
+            continue;
         }
-        MsgWaitForMultipleObjects(0, nullptr, FALSE, 5, QS_ALLINPUT);
+        if (message.message == WM_TIMER && message.wParam == 2) ++g_frame_timers;
+        if (message.message == refresh_message) ++g_refreshes;
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
     }
     return true;
 }
@@ -152,7 +166,9 @@ FRAMEWORK_TEST(an_editor_in_a_hidden_window_rests) {
     CHECK(polls == hidden_at);
     // The timer slows down too, so a hidden editor hardly wakes its host.
     const int timers_at = g_frame_timers;
+    const int refreshes_at = g_refreshes;
     run_for(1.0);
+    CHECK(g_refreshes - refreshes_at <= 1);
     std::printf("frame timers in a hidden second: %d\n", g_frame_timers - timers_at);
     CHECK(g_frame_timers - timers_at <= 8);
     CHECK(polls == hidden_at);
@@ -260,6 +276,102 @@ FRAMEWORK_TEST(a_drag_hears_a_modifier_pressed_in_another_window) {
     CHECK(e.pad->last_modifiers == kModShift);
     SetKeyboardState(before);
     SendMessageW(e.child, WM_LBUTTONUP, 0, MAKELPARAM(120, 120));
+}
+
+FRAMEWORK_TEST(frames_follow_the_display) {
+    Editor e;
+    int polls = 0;
+    e.host->set_idle_callback([&] { ++polls; });
+    e.attach();
+    const int refreshes_at = g_refreshes, timers_at = g_frame_timers;
+    CHECK(run_until([&] { return polls >= 60; }, 10));
+    std::printf("60 frames: %d refreshes, %d timers\n", g_refreshes - refreshes_at,
+                g_frame_timers - timers_at);
+    const HRESULT flushed = DwmFlush();
+    std::printf("DwmFlush: 0x%08lx\n", static_cast<unsigned long>(flushed));
+    if (flushed == S_OK)
+        CHECK(g_refreshes - refreshes_at >= 30);
+}
+
+FRAMEWORK_TEST(a_blocked_thread_finds_one_refresh_waiting) {
+    Editor e;
+    e.attach();
+    CHECK(run_until([] { return g_refreshes > 3; }, 5));
+    Sleep(200);
+    int waiting = 0;
+    MSG message{};
+    while (PeekMessageW(&message, e.child, refresh_message, refresh_message, PM_REMOVE)) {
+        ++waiting;
+        if (waiting > 5) break;
+    }
+    CHECK(waiting == 1);
+}
+
+FRAMEWORK_TEST(a_refresh_from_before_a_detach_starts_no_frame) {
+    Editor e;
+    int polls = 0;
+    e.host->set_idle_callback([&] { ++polls; });
+    e.attach();
+    MSG old{};
+    const auto start = std::chrono::steady_clock::now();
+    while (!PeekMessageW(&old, e.child, refresh_message, refresh_message, PM_REMOVE) &&
+           seconds_since(start) < 5)
+        Sleep(1);
+    CHECK(old.message == refresh_message);
+    e.host->detach();
+    DispatchMessageW(&old);
+    CHECK(polls == 0);
+    e.host->attach_to_parent(e.parent);
+    DispatchMessageW(&old);
+    CHECK(polls == 0);
+    CHECK(run_until([&] { return polls > 0; }, 5));
+}
+
+// Posted messages come before painting, so editors that need more time than
+// the display gives must still let the application paint and hear its user.
+FRAMEWORK_TEST(many_slow_editors_leave_room_for_the_application) {
+    std::vector<std::unique_ptr<Editor>> editors;
+    for (int i = 0; i < 10; ++i) {
+        editors.push_back(std::make_unique<Editor>());
+        editors.back()->host->set_idle_callback([] { Sleep(5); });
+        editors.back()->attach();
+    }
+    run_for(0.3);
+    HWND app = editors.front()->parent;
+    double slowest = 0;
+    for (int i = 0; i < 10; ++i) {
+        InvalidateRect(app, nullptr, TRUE);
+        const auto asked = std::chrono::steady_clock::now();
+        CHECK(run_until([&] { return !GetUpdateRect(app, nullptr, FALSE); }, 3));
+        slowest = (std::max)(slowest, seconds_since(asked));
+        run_for(0.02);
+    }
+    std::printf("slowest application paint among 10 slow editors: %.3f s\n", slowest);
+    CHECK(slowest < 1.0);
+}
+
+FRAMEWORK_TEST(twenty_open_editors_all_run) {
+    std::vector<std::unique_ptr<Editor>> editors;
+    std::vector<int> polls(20);
+    for (int& count : polls) {
+        editors.push_back(std::make_unique<Editor>());
+        editors.back()->host->set_idle_callback([&count] { ++count; });
+        editors.back()->attach();
+    }
+    const auto cpu_seconds = [] {
+        FILETIME created{}, ended{}, kernel{}, user{};
+        GetProcessTimes(GetCurrentProcess(), &created, &ended, &kernel, &user);
+        const auto count = [](FILETIME time) {
+            return static_cast<double>((ULONGLONG{time.dwHighDateTime} << 32) | time.dwLowDateTime);
+        };
+        return (count(kernel) + count(user)) * 1e-7;
+    };
+    const double before = cpu_seconds();
+    run_for(2.0);
+    const auto [fewest, most] = std::minmax_element(polls.begin(), polls.end());
+    std::printf("20 editors for 2 s: %.3f s of CPU, %d to %d frames each\n", cpu_seconds() - before,
+                *fewest, *most);
+    CHECK(*fewest >= 10);
 }
 
 }  // namespace

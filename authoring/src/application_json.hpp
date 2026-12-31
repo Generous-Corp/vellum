@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -63,6 +64,8 @@ public:
 
     /// The member named `key`, or a missing value.
     [[nodiscard]] const Value& operator[](std::string_view key) const;
+    /// A zero index would otherwise convert to a null key. Index `array()`.
+    const Value& operator[](std::nullptr_t) const = delete;
 
 private:
     std::variant<Missing, Null, bool, Number, std::string, Array, Object> storage_;
@@ -90,6 +93,36 @@ inline bool Value::is_string() const { return std::holds_alternative<std::string
 inline bool Value::is_array() const { return std::holds_alternative<Array>(storage_); }
 inline bool Value::is_object() const { return std::holds_alternative<Object>(storage_); }
 inline const Number* Value::number_parts() const { return std::get_if<Number>(&storage_); }
+
+/// Reads one document as `parse` does, but its outermost value may be of any type.
+[[nodiscard]] bool parse_any(std::string_view input, Value& output, std::string* error = nullptr);
+
+[[nodiscard]] bool valid_utf8(std::string_view text);
+
+[[nodiscard]] bool equals(const Value& value, std::string_view text);
+
+/// Whether a style switch is on. A switch is a boolean, but a number other than
+/// zero and text such as "yes", "true" or "1" have always counted too.
+[[nodiscard]] bool bool_value(const Value& value);
+
+/// A number, or a boolean as one or zero, which some fields accept.
+[[nodiscard]] std::optional<double> number_or_bool(const Value& value);
+
+/// The number of UTF-16 units in `text`, the unit of a selection.
+[[nodiscard]] std::size_t utf16_length(std::string_view text);
+
+/// The keys of `object` in code point order, so reports do not depend on the
+/// order an author wrote them in.
+[[nodiscard]] std::vector<std::string_view> sorted_keys(const Value& object);
+
+/// Up to eight hexadecimal digits. Spaces around them and a 0x prefix have
+/// always been accepted.
+[[nodiscard]] std::optional<std::uint32_t> hex_number(std::string_view text);
+
+/// The number `text` starts with, read as strtod does in the C locale whatever
+/// the process locale is. `end`, when given, receives the first character after
+/// it, or the start of `text` when there is no number.
+[[nodiscard]] double read_double(const std::string& text, char** end = nullptr);
 
 /// How many arrays and objects may be open at once.
 inline constexpr std::size_t kMaximumNesting = 513U;

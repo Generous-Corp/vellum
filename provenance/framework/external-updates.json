@@ -1,0 +1,10 @@
+[
+  {
+    "path": "framework/external/cpp-httplib/httplib.h",
+    "from_blob": "24a8f52e580d0c4cd664fe875349f7d8e15cff59",
+    "to_blob": "e3de2b6552cc9d11bdc8cc39420278198c3f642b",
+    "reason": "Local changes: a byte read while checking a TLS connection is kept for the next read, as in upstream 0.73.0; a large upload waits for the server's status line under one deadline, after upstream 91219d450816b51ac1cdbcced6a7888b4a72ac8d and d8a1d5968015b078e0ce38ca3d0eeaeaf046cd32; Linux sends pass MSG_NOSIGNAL, TLS included.",
+    "dependency": "cpp-httplib",
+    "version": "0.41.0"
+  }
+]

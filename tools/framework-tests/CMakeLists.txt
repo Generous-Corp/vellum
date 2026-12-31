@@ -299,24 +299,28 @@ add_test(NAME vellum.framework.plugin-instance-hooks
 set_tests_properties(vellum.framework.plugin-instance-hooks PROPERTIES LABELS framework)
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES plugin_instance_hooks_test.cpp)
 
-# Dropped HTTP connections. The two client sources compile here directly, because
-# the test needs the private entry points that replace the trusted certificates.
-# macOS only: the fix is a socket option that Linux does not have.
-if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET mbedtls)
-    vellum_add_direct_framework_test(http-reset
-        SOURCE http_reset_test.cpp
-        FRAMEWORK_SOURCES
-            framework/core/runtime/src/http.cpp
-            framework/core/runtime/src/model_download.cpp
-        LIBS mbedtls mbedx509 mbedcrypto "-framework Security" "-framework CoreFoundation"
-        TIMEOUT 180)
-    target_include_directories(vellum-framework-http-reset-test PRIVATE
-        "${PROJECT_SOURCE_DIR}/framework/core/runtime/src"
-        "${PROJECT_SOURCE_DIR}/framework/external/cpp-httplib")
-    target_compile_definitions(vellum-framework-http-reset-test PRIVATE CPPHTTPLIB_MBEDTLS_SUPPORT)
-else()
-    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES http_reset_test.cpp)
-endif()
+# HTTP connections that drop, answers that arrive early, and uploads that wait
+# for the server. The two client sources compile here directly, because the tests
+# need the private entry points that replace the trusted certificates. macOS only.
+foreach(_http_test IN ITEMS reset early-answer expect)
+    string(REPLACE "-" "_" _http_source "http_${_http_test}_test.cpp")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET mbedtls)
+        vellum_add_direct_framework_test(http-${_http_test}
+            SOURCE ${_http_source}
+            FRAMEWORK_SOURCES
+                framework/core/runtime/src/http.cpp
+                framework/core/runtime/src/model_download.cpp
+            LIBS mbedtls mbedx509 mbedcrypto "-framework Security" "-framework CoreFoundation"
+            TIMEOUT 180)
+        target_include_directories(vellum-framework-http-${_http_test}-test PRIVATE
+            "${PROJECT_SOURCE_DIR}/framework/core/runtime/src"
+            "${PROJECT_SOURCE_DIR}/framework/external/cpp-httplib")
+        target_compile_definitions(vellum-framework-http-${_http_test}-test PRIVATE
+            CPPHTTPLIB_MBEDTLS_SUPPORT)
+    else()
+        set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES ${_http_source})
+    endif()
+endforeach()
 
 # The offscreen switch's header is dependency-free; this test also proves ctest
 # sets VELLUM_TEST_OFFSCREEN for every registered test.
@@ -1587,9 +1591,22 @@ if(WIN32)
         PROPERTIES RESOURCE_LOCK windows-desktop)
     vellum_add_framework_test(windows-editor-keyboard
         SOURCES windows_editor_keyboard_test.cpp
-        UNITS Vellum::MirrorView_core)
+        UNITS Vellum::MirrorView_core
+        ARGS --except composition_messages_show_and_commit_the_input_methods_strings)
     set_tests_properties(vellum.framework.windows-editor-keyboard
         PROPERTIES RESOURCE_LOCK windows-desktop)
+    # On its own, since a Windows without an input method may skip it.
+    add_test(NAME vellum.framework.windows-editor-composition-strings
+        COMMAND vellum-framework-windows-editor-keyboard-test
+            --cases composition_messages_show_and_commit_the_input_methods_strings)
+    set_tests_properties(vellum.framework.windows-editor-composition-strings
+        PROPERTIES LABELS framework RESOURCE_LOCK windows-desktop SKIP_RETURN_CODE 77)
+    vellum_add_framework_test(windows-popup-window
+        SOURCES windows_popup_window_test.cpp
+        UNITS Vellum::MirrorFoundation)
+    target_link_libraries(vellum-framework-windows-popup-window-test PRIVATE comctl32)
+    set_tests_properties(vellum.framework.windows-popup-window
+        PROPERTIES RESOURCE_LOCK windows-desktop TIMEOUT 60)
     vellum_add_framework_test(windows-editor-frames
         SOURCES windows_editor_frames_test.cpp
         UNITS Vellum::MirrorView_core)
@@ -1598,7 +1615,7 @@ if(WIN32)
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         windows_accessibility_test.cpp windows_editor_pointer_test.cpp
-        windows_editor_keyboard_test.cpp windows_editor_frames_test.cpp)
+        windows_editor_keyboard_test.cpp windows_editor_frames_test.cpp windows_popup_window_test.cpp)
 endif()
 
 # The Windows editor's pointer, keyboard and surface-lifecycle logic carries no
@@ -1666,6 +1683,10 @@ target_compile_definitions(vellum-framework-js-bytecode-embed-test PRIVATE
 vellum_add_framework_test(painted-bounds
     SOURCES painted_bounds_test.cpp
     UNITS Vellum::MirrorView_core)
+
+vellum_add_framework_test(text-button-alignment
+    SOURCES text_button_alignment_test.cpp
+    UNITS Vellum::MirrorView_core Vellum::MirrorCanvas)
 
 vellum_add_framework_test(jsx-lock
     SOURCES jsx_lock_test.cpp
