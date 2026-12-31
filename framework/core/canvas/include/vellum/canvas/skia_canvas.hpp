@@ -538,6 +538,7 @@ private:
     // so shape fills (rect / rrect / circle / arc / oval / polygon) render
     // gradients consistently with `fill_current_path()`.
     SkPaint current_fill_paint() const;
+    SkPaint current_image_paint() const;
 
     // Apply the sticky Canvas2D shadow* state to an
     // arbitrary paint (typically a stroke paint built via the free
