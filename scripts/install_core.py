@@ -114,7 +114,6 @@ CONTRACT_RETAINED_FILES = {
     "ui/package.json",
     "ui/package-lock.json",
     "ui/node_modules/esbuild/package.json",
-    "ui/node_modules/@esbuild/darwin-arm64/package.json",
     "ui/node_modules/typescript/package.json",
     "web/manifest.json",
     f"web/{WEB_VIEW_INVENTORY}",
@@ -540,7 +539,15 @@ def payload_has_cmake_target(contents: dict[str, bytes], target: str) -> bool:
     )
 
 
-def validate_ui_payload(contents: dict[str, bytes]) -> bool:
+def esbuild_files(target: str) -> tuple[str, str]:
+    """The package record and the program of the bundler an SDK for `target` carries."""
+    package = {"linux-x64": "linux-x64", "linux-arm64": "linux-arm64", "windows-x64": "win32-x64",
+               "windows-arm64": "win32-arm64"}.get(target, "darwin-arm64")
+    program = "esbuild.exe" if package.startswith("win32-") else "bin/esbuild"
+    return tuple(f"ui/node_modules/@esbuild/{package}/{name}" for name in ("package.json", program))
+
+
+def validate_ui_payload(contents: dict[str, bytes], target: str) -> bool:
     if not any(name.startswith("ui/") for name in contents):
         return False
     required = {
@@ -548,8 +555,7 @@ def validate_ui_payload(contents: dict[str, bytes]) -> bool:
         "ui/package-lock.json",
         "ui/src/index.js",
         "ui/node_modules/esbuild/package.json",
-        "ui/node_modules/@esbuild/darwin-arm64/package.json",
-        "ui/node_modules/@esbuild/darwin-arm64/bin/esbuild",
+        *esbuild_files(target),
         "ui/node_modules/typescript/package.json",
     }
     if not required.issubset(contents):
@@ -677,11 +683,21 @@ def validate_node_runtime(
     return True
 
 
-NATIVE_HOST_FILES = (
-    "bin/vellum-app-host",
-    "lib/libvellum-authoring.dylib",
-    "lib/libvellum-gpu.dylib",
-)
+def native_target(target: str) -> str:
+    """The application target whose commands an SDK for `target` runs on its own system."""
+    system = target.partition("-")[0]
+    return system if system in ("linux", "windows") else "macos"
+
+
+def native_host_files(target: str) -> tuple[str, ...]:
+    """The application host and the libraries it loads that no runtime image names."""
+    return {
+        "linux": ("bin/vellum-app-host", "lib/libvellum-gpu.so"),
+        "windows": ("bin/vellum-app-host.exe", "bin/vellum-gpu.dll"),
+        "macos": ("bin/vellum-app-host", "lib/libvellum-authoring.dylib", "lib/libvellum-gpu.dylib"),
+    }[native_target(target)]
+
+
 NATIVE_HOST_IMAGES = ("provider", "foundation", "state-core")
 RUNTIME_LOG_SHARED_STATE = "VELLUM_RUNTIME_LOG_SHARED_STATE=1"
 # The definitions a runtime image manifest may give raw-path consumers. The
@@ -830,17 +846,19 @@ def derived_capabilities(
     cmake_sdk = "sdk/lib/cmake/Vellum/VellumConfig.cmake" in contents
     gpu_renderer = payload_has_cmake_target(contents, "Gpu")
     authoring_runtime = payload_has_cmake_target(contents, "Authoring")
-    ui_runtime = validate_ui_payload(contents)
+    ui_runtime = validate_ui_payload(contents, target)
     import_backend = "design-ir/bin/vellum-backend.js" in contents
     native_backend = {"vellum_native_backend.py", "vellum_png.py", "vellum_scenario.py"}.issubset(contents)
     images = declared_runtime_images(contents.get(f"sdk/{RUNTIME_IMAGES_MANIFEST}"), target,
                                      gpu_renderer=gpu_renderer, present=lambda path: f"sdk/{path}" in contents)
     native_host = images is not None and all(f"sdk/{path}" in contents for path in (
-        *NATIVE_HOST_FILES, *(images[name] for name in NATIVE_HOST_IMAGES),
+        *native_host_files(target), *(images[name] for name in NATIVE_HOST_IMAGES),
     ))
     node_runtime = validate_node_runtime(contents, payload_records, target)
-    native_ready = (gpu_renderer and authoring_runtime and ui_runtime and native_backend
-                    and native_host and node_runtime)
+    native = native_target(target)
+    # The Linux and Windows host holds the authoring runtime itself.
+    native_ready = (gpu_renderer and (authoring_runtime or native != "macos") and ui_runtime
+                    and native_backend and native_host and node_runtime)
     browser_capture_required = {
         "vellum_web_backend.py", "vellum_scenario.py", "vellum_cdp.py",
         "vellum_cdp_client.py", "vellum_browser.py", "vellum_interaction.py",
@@ -911,7 +929,7 @@ def derived_capabilities(
                 "ime_composition": native_ready or web_ready,
                 "caret_and_selection": native_ready or web_ready,
                 "clipboard_editing": False,
-                "accessibility_text": native_ready or web_ready,
+                "accessibility_text": native_ready and native == "macos" or web_ready,
                 "mobile": False,
             },
             "scenario_v1": {
@@ -937,7 +955,7 @@ def derived_capabilities(
             },
             "persistence": {
                 "state_v1": native_ready,
-                "macos_application_support": native_ready,
+                "macos_application_support": native_ready and native == "macos",
                 "atomic_snapshot_write": native_ready,
                 "migration_api": False,
                 "key_value_store": False,
@@ -945,10 +963,10 @@ def derived_capabilities(
             },
         },
         "targets": {
-            "macos": {
-                "commands": {
-                    name: native_ready for name in NATIVE_COMMANDS
-                }
+            **{
+                name: {"commands": {command: native_ready and name == native for command in NATIVE_COMMANDS}}
+                # Only an SDK with the commands names its Linux or Windows system.
+                for name in {"macos", native if native_ready else "macos"}
             },
             "web": {
                 "commands": {
@@ -1099,7 +1117,8 @@ def validate_metadata(metadata: object) -> dict[str, object]:
             isinstance(value, bool)
             for value in capabilities["commands"].values()
         )
-        or set(capabilities.get("targets", {})) != {"macos", "web"}
+        or not {"macos", "web"} <= set(capabilities.get("targets", {})) <= {
+            "macos", "web", native_target(str(metadata.get("target")))}
         or any(
             not isinstance(capabilities["targets"].get(target), dict)
             or set(capabilities["targets"][target]) != {"commands"}
@@ -1111,7 +1130,7 @@ def validate_metadata(metadata: object) -> dict[str, object]:
                     "commands"
                 ].values()
             )
-            for target in ("macos", "web")
+            for target in capabilities["targets"]
         )
     ):
         raise InstallError("SDK artifact capability claims are malformed")
@@ -1339,7 +1358,8 @@ def refused_target_capabilities(target: str, capabilities: dict) -> list[str]:
     claimed = []
     if capabilities["gpu_renderer"]:
         claimed.append("gpu_renderer")
-    if any(capabilities["targets"]["macos"]["commands"].values()):
+    if any(enabled for name, native in capabilities["targets"].items() if name != "web"
+           for enabled in native["commands"].values()):
         claimed.append("native_application")
     return [name for name in claimed if name not in allowed]
 

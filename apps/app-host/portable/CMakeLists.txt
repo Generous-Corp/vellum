@@ -1,6 +1,6 @@
 # The application host for Linux and Windows, on the framework's QuickJS engine.
 # macOS builds the parts that need no window system, to run the same tests on
-# both engines, but its own host stays the one that ships. Nothing installs this.
+# both engines, but its own host stays the one that ships.
 add_library(vellum-app-host-portable STATIC
     ../application_files.cpp
     ../component_registry.cpp
@@ -24,6 +24,39 @@ set_target_properties(vellum-app-host-portable PROPERTIES
     CXX_STANDARD_REQUIRED ON
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
 
+add_executable(vellum-app-host-quickjs main.cpp)
+target_link_libraries(vellum-app-host-quickjs PRIVATE vellum-app-host-portable)
+if(NOT APPLE)
+    target_sources(vellum-app-host-quickjs PRIVATE ../sdl_window.cpp)
+    target_link_libraries(vellum-app-host-quickjs PRIVATE SDL3-static Vellum::DawnHeaders)
+    if(WIN32)
+        # An application started from the desktop opens no console window. What
+        # it writes still reaches a program that started it with its own pipes.
+        target_link_options(vellum-app-host-quickjs PRIVATE
+            "/SUBSYSTEM:WINDOWS" "/ENTRY:wmainCRTStartup")
+    endif()
+endif()
+# A packaged Linux application has its libraries in lib, beside the program.
+set_target_properties(vellum-app-host-quickjs PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
+    BUILD_RPATH "\$ORIGIN/lib;$<TARGET_FILE_DIR:vellum-gpu>;$<TARGET_FILE_DIR:vellum-skia-dawn-provider>")
+if(VELLUM_ENABLE_DESKTOP_APPLICATION)
+    # An SDK installs it under the name the commands look for.
+    set_target_properties(vellum-app-host-quickjs PROPERTIES OUTPUT_NAME vellum-app-host)
+    vellum_set_install_rpath(vellum-app-host-quickjs "@executable_path/lib"
+        "@executable_path/../${CMAKE_INSTALL_LIBDIR}" "@executable_path/../mirror/lib")
+    install(TARGETS vellum-app-host-quickjs RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    if(WIN32)
+        install(FILES "$<TARGET_RUNTIME_DLLS:vellum-app-host-quickjs>"
+            DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    endif()
+endif()
+if(NOT VELLUM_BUILD_TESTS)
+    return()
+endif()
+
 foreach(_test IN ITEMS files packaged session steps)
     set(_target "vellum-app-host-quickjs-${_test}-test")
     if(_test STREQUAL "files")
@@ -43,25 +76,6 @@ foreach(_test IN ITEMS files packaged session steps)
         BUILD_RPATH "$<TARGET_FILE_DIR:vellum-gpu>;$<TARGET_FILE_DIR:vellum-skia-dawn-provider>")
     add_test(NAME "vellum.app-host-quickjs.${_test}" COMMAND "${_target}")
 endforeach()
-
-add_executable(vellum-app-host-quickjs main.cpp)
-target_link_libraries(vellum-app-host-quickjs PRIVATE vellum-app-host-portable)
-if(NOT APPLE)
-    target_sources(vellum-app-host-quickjs PRIVATE ../sdl_window.cpp)
-    target_link_libraries(vellum-app-host-quickjs PRIVATE SDL3-static Vellum::DawnHeaders)
-    if(WIN32)
-        # An application started from the desktop opens no console window. What
-        # it writes still reaches a program that started it with its own pipes.
-        target_link_options(vellum-app-host-quickjs PRIVATE
-            "/SUBSYSTEM:WINDOWS" "/ENTRY:wmainCRTStartup")
-    endif()
-endif()
-# A packaged Linux application has its libraries in lib, beside the program.
-set_target_properties(vellum-app-host-quickjs PROPERTIES
-    CXX_STANDARD 20
-    CXX_STANDARD_REQUIRED ON
-    MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
-    BUILD_RPATH "\$ORIGIN/lib;$<TARGET_FILE_DIR:vellum-gpu>;$<TARGET_FILE_DIR:vellum-skia-dawn-provider>")
 
 add_library(vellum-sheen-component-quickjs MODULE ../tests/sheen_component.cpp)
 target_link_libraries(vellum-sheen-component-quickjs PRIVATE Vellum::ComponentAbi)
