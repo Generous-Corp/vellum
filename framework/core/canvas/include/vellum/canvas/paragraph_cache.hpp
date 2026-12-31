@@ -93,6 +93,10 @@ class ParagraphCache {
         std::size_t max_bytes = 0;
     };
     Stats stats() const;
+    /// Entries looked at to find other sizes of a stored text. Not in Stats,
+    /// whose layout callers built with an earlier header depend on.
+    std::uint64_t size_comparisons() const;
+    /// Zero the counters of stats() and size_comparisons().
     void reset_stats();
 
     /// Drop every entry.

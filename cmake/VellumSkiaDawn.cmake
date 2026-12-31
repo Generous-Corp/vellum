@@ -429,7 +429,8 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Windows")
         d3d12 dxgi dxguid onecore user32 gdi32 shell32 ole32 advapi32 bcrypt)
 elseif(ANDROID)
     # Hide SDL's JNI load hook: the runtime would run it for an app library
-    # that depends on this one and defines none.
+    # that depends on this one and defines none. Its Java methods go too: they
+    # do nothing without that hook, and an app's own SDL must bind its own.
     set(_vellum_provider_version_script "${CMAKE_CURRENT_LIST_DIR}/skia_dawn_provider.android.version")
     target_link_options(vellum-skia-dawn-provider PRIVATE
         "LINKER:--version-script=${_vellum_provider_version_script}")

@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-716b8abd7d2921c6ac1751eff29f085bfce0bca5",
+  "kind": "resolution",
+  "created_at": "2026-12-30T05:02:34Z",
+  "resolves": "vellum-716b8abd7d2921c6ac1751eff29f085bfce0bca5",
+  "disposition": "framework-only",
+  "rationale": "Lets a click pass through a label that Vellum's browser import takes out of an inline SVG. The import marks the label, and Vellum's materializer, hit test and Mac host honour the mark. Pulp has its own browser import, and it does not have this fault: it never takes labels out of an SVG. tools/import-design/svg_shape_lowering.hpp refuses a drawing that contains <text> and keeps it as one captured picture. For other elements tools/import-design/browser_capture_styles.cpp already carries pointer-events: none, and core/view/src/design_import_native_common.cpp applies it. The new fields in hit_test.hpp and js_application.hpp have safe defaults, and Pulp includes neither header. Pulp main 85c9d7a4db450045f09606afd86bd38912b5343a, files found by git grep -IlwF: ignore_subtrees (0), pointer_transparent_nodes (0), extractBrowserSvgLabels (0); control GpuSurface (185). Ruled by the Vellum lead under the owner's 2026-11-30 delegation (pulp-planning DECISIONS 57a5c147c); any later resolution overrides it.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "716b8abd7d2921c6ac1751eff29f085bfce0bca5"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#1710"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}

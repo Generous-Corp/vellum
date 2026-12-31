@@ -23,9 +23,10 @@ from install_core import (  # noqa: E402
     payload_contamination_findings,
     should_scan_payload_content,
     verify_archive_contract,
+    web_view_twin,
 )
 
-FRAMEWORK_VERSION = "0.2.15"
+FRAMEWORK_VERSION = "0.2.16"
 CLI_VERSION = FRAMEWORK_VERSION
 
 

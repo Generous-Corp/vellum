@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-2977a5820331ea8dc7154c998599c708f6bb6727",
+  "kind": "resolution",
+  "created_at": "2026-12-30T05:02:34Z",
+  "resolves": "vellum-2977a5820331ea8dc7154c998599c708f6bb6727",
+  "disposition": "framework-only",
+  "rationale": "Corrects c8650a05e in the same pull request: a label whose text changed keeps its own box and its own pointer behaviour, instead of taking the wider alignment box. It changes only the textAnchor handling in packages/vellum-ui/src/design.js and Vellum's materializer, which Pulp does not have. Pulp main 85c9d7a4db450045f09606afd86bd38912b5343a, files found by git grep -IlwF: textAnchor (0), anchor_text_alignment (0); control GpuSurface (185). Ruled by the Vellum lead under the owner's 2026-11-30 delegation (pulp-planning DECISIONS 57a5c147c); any later resolution overrides it.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "2977a5820331ea8dc7154c998599c708f6bb6727"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#1768"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}
