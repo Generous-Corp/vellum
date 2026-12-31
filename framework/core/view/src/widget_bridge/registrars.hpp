@@ -66,8 +66,10 @@ struct BridgeRegistrars {
     static void register_platform_services_dialog_api(WidgetBridge& self);
     static void register_platform_services_clipboard_api(WidgetBridge& self);
     static void register_state_binding_api(WidgetBridge& self);
+    static void register_storage_read_api(WidgetBridge& self);
     static void register_storage_key_value_api(WidgetBridge& self);
     static void register_asset_loading_api(WidgetBridge& self);
+    static void register_font_probe_api(WidgetBridge& self);
     static void register_font_assets_api(WidgetBridge& self);
     static void register_embedded_font_api(WidgetBridge& self);
     static void register_svg_api(WidgetBridge& self);

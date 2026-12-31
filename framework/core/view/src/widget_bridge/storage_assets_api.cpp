@@ -504,6 +504,24 @@ std::string WidgetBridge::resolve_script_relative(const std::string& path) const
     return allow_unreviewed_file_paths_ ? path : refuse();
 }
 
+void BridgeRegistrars::register_storage_read_api(WidgetBridge& self) {
+    BridgeApiContext api{self.engine_};
+    register_bridge_function(api, "storageGetItem", [&self](choc::javascript::ArgumentList args) {
+        const auto key = args.get<std::string>(0, "");
+        if (key.empty())
+            return choc::value::createString("");
+        // A candidate may be discarded. Never create or cache a directory for it.
+        constexpr auto kind = detail::PrivateStoreKind::WidgetStorage;
+        const auto& dir = self.parameters_staged()
+            ? detail::resolve_private_dir(kind, self.storage_identity(), false)
+            : detail::cached_private_dir(self.private_store_dirs_, kind, self.storage_identity());
+        if (dir.empty())
+            return choc::value::createString("");
+        const auto path = dir / detail::storage_key_file_name(key);
+        return choc::value::createString(detail::read_private_file(path).value_or(""));
+    });
+}
+
 void BridgeRegistrars::register_storage_key_value_api(WidgetBridge& self) {
     BridgeApiContext api{self.engine_};
 
@@ -518,19 +536,6 @@ void BridgeRegistrars::register_storage_key_value_api(WidgetBridge& self) {
             return {};
         return dir / detail::storage_key_file_name(key);
     };
-
-    // Reads are safe during staged reload validation. Register this one
-    // without the capability guard, which is reserved for writes below.
-    self.engine_.register_function(
-        "storageGetItem", [entry_path](choc::javascript::ArgumentList args) {
-            auto key = args.get<std::string>(0, "");
-            if (key.empty())
-                return choc::value::createString("");
-            const auto path = entry_path(key);
-            if (path.empty())
-                return choc::value::createString("");
-            return choc::value::createString(detail::read_private_file(path).value_or(""));
-        });
 
     register_bridge_function(api, "storageSetItem",
                              [entry_path](choc::javascript::ArgumentList args) {
@@ -561,10 +566,7 @@ void BridgeRegistrars::register_storage_key_value_api(WidgetBridge& self) {
 void BridgeRegistrars::register_asset_loading_api(WidgetBridge& self) {
     BridgeApiContext api{self.engine_};
 
-    // A staged reload must be able to resolve the same reviewed bytes as the
-    // live realm. Only path-opening writes are effectful, so this read bypasses
-    // the reload capability guard while retaining the normal path checks.
-    self.engine_.register_function("__loadAssetSync__", [&self](choc::javascript::ArgumentList args) {
+    register_bridge_function(api, "__loadAssetSync__", [&self](choc::javascript::ArgumentList args) {
         auto url = args.get<std::string>(0, "");
         // Generated runtime packages place reviewed sidecars beside the entry
         // script. Treat that directory as the first bounded asset root, which
@@ -604,13 +606,13 @@ void BridgeRegistrars::register_asset_loading_api(WidgetBridge& self) {
     });
 }
 
-void BridgeRegistrars::register_font_assets_api(WidgetBridge& self) {
+void BridgeRegistrars::register_font_probe_api(WidgetBridge& self) {
     BridgeApiContext api{self.engine_};
 
     // Font loading: loadFont(path) -> success boolean.
     // This is an existence probe for web-compat callers; actual renderer font
     // registration is handled by registerFont(family, path) below.
-    self.engine_.register_function("loadFont", [&self](choc::javascript::ArgumentList args) {
+    register_bridge_function(api, "loadFont", [&self](choc::javascript::ArgumentList args) {
         const auto requested = args.get<std::string>(0, "");
         if (self.embedded_asset(requested) != nullptr)
             return choc::value::createBool(true);
@@ -618,6 +620,10 @@ void BridgeRegistrars::register_font_assets_api(WidgetBridge& self) {
         bool exists = !path.empty() && std::filesystem::exists(path);
         return choc::value::createBool(exists);
     });
+}
+
+void BridgeRegistrars::register_font_assets_api(WidgetBridge& self) {
+    BridgeApiContext api{self.engine_};
 
     // registerFont(family, path, weightMin?, weightMax?) - register a bundled
     // .ttf/.otf with the text renderer under `family`, so set_font() / Label
