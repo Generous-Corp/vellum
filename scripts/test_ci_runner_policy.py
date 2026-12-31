@@ -7886,7 +7886,7 @@ class ProviderDsymEvidenceWorkflowTests(unittest.TestCase):
         jobs = load_workflow_strict((WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8"))["jobs"]
         kept = [f"${{{{ runner.temp }}}}/{leg}/{name}" for leg in ("universal-leg", "universal-leg-second")
                 for name in ("*.tar.gz", "*-provider.dSYM.zip", "SHA256SUMS")]
-        kept.append("${{ runner.temp }}/universal-provider-dsym-difference.txt")
+        kept += ["${{ runner.temp }}/universal-provider-dsym-difference.txt", "${{ runner.temp }}/provider-debug-inputs/"]
         for job, upload in (("gpu-macos-arm64", "Keep both universal payload builds when they differ"),
                             ("sdk-intel-release", "Keep both Intel provider dSYMs when they differ")):
             with self.subTest(job=job):
@@ -7895,7 +7895,8 @@ class ProviderDsymEvidenceWorkflowTests(unittest.TestCase):
                 step = steps[names.index(upload)]
                 self.assertEqual(names.index(upload), names.index("Build matching universal application payload") + 1)
                 self.assertIn("failure()", step["if"])
-                self.assertEqual([path for path in step["with"]["path"].splitlines() if "universal" in path], kept)
+                self.assertEqual([path for path in step["with"]["path"].splitlines()
+                                  if "universal" in path or "provider-debug" in path], kept)
         arm = {step.get("name"): step for step in jobs["gpu-macos-arm64"]["steps"]}
         self.assertEqual(arm["Build matching universal application payload"]["id"], "universal-payload")
         self.assertTrue(arm["Keep both universal payload builds when they differ"]["if"].endswith(

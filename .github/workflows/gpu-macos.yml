@@ -2489,7 +2489,7 @@ jobs:
             python3 scripts/build_sdk_artifact.py --universal-application-leg \
               --skia-archive "$VELLUM_SKIA_ARCHIVE" --node-binary "$RUNNER_TEMP/$dist/bin/node" \
               --node-license "$RUNNER_TEMP/$dist/LICENSE" --node-provenance "$RUNNER_TEMP/$dist/provenance.json" \
-              --output-dir "$output"
+              --provider-debug-inputs "$RUNNER_TEMP/provider-debug-inputs/${output##*/}" --output-dir "$output"
           done
           archives=("$RUNNER_TEMP/universal-leg"/vellum-sdk-*.tar.gz)
           test "${#archives[@]}" = 1
@@ -2503,6 +2503,8 @@ jobs:
           # the step before the comparison that names the difference.
           if ! python3 -I scripts/compare_sdk_archives.py "$RUNNER_TEMP/universal-leg/$sidecar" "$RUNNER_TEMP/universal-leg-second/$sidecar" \
             > "$RUNNER_TEMP/universal-provider-dsym-difference.txt" 2>&1; then
+            echo "What dsymutil read (no line below: the same objects and debug map in both builds):" >> "$RUNNER_TEMP/universal-provider-dsym-difference.txt"
+            (cd "$RUNNER_TEMP/provider-debug-inputs" && diff -rq -x paths.txt universal-leg universal-leg-second) >> "$RUNNER_TEMP/universal-provider-dsym-difference.txt" 2>&1 || true
             cat "$RUNNER_TEMP/universal-provider-dsym-difference.txt"
             comparison_failed=1
           fi
@@ -2522,6 +2524,7 @@ jobs:
             ${{ runner.temp }}/universal-leg-second/*-provider.dSYM.zip
             ${{ runner.temp }}/universal-leg-second/SHA256SUMS
             ${{ runner.temp }}/universal-provider-dsym-difference.txt
+            ${{ runner.temp }}/provider-debug-inputs/
           if-no-files-found: ignore
           retention-days: 7
 
@@ -2848,7 +2851,7 @@ jobs:
           second="$RUNNER_TEMP/sdk-intel-second"
           for output in "$input" "$second"; do
             python3 scripts/build_sdk_artifact.py --skia-archive "$VELLUM_SKIA_ARCHIVE" \
-              --output-dir "$output"
+              --provider-debug-inputs "$RUNNER_TEMP/provider-debug-inputs/${output##*/}" --output-dir "$output"
           done
           archives=("$input"/vellum-sdk-*-darwin-x64.tar.gz)
           test "${#archives[@]}" = 1
@@ -2860,6 +2863,8 @@ jobs:
           python3 -I scripts/compare_sdk_archives.py "$input/$archive" "$second/$archive" || comparison_failed=1
           if ! python3 -I scripts/compare_sdk_archives.py "$input/$sidecar" "$second/$sidecar" \
             > "$RUNNER_TEMP/provider-dsym-difference.txt" 2>&1; then
+            echo "What dsymutil read (no line below: the same objects and debug map in both builds):" >> "$RUNNER_TEMP/provider-dsym-difference.txt"
+            (cd "$RUNNER_TEMP/provider-debug-inputs" && diff -rq -x paths.txt sdk-intel sdk-intel-second) >> "$RUNNER_TEMP/provider-dsym-difference.txt" 2>&1 || true
             cat "$RUNNER_TEMP/provider-dsym-difference.txt"
             comparison_failed=1
           fi
@@ -2907,6 +2912,7 @@ jobs:
             ${{ runner.temp }}/universal-leg-second/*-provider.dSYM.zip
             ${{ runner.temp }}/universal-leg-second/SHA256SUMS
             ${{ runner.temp }}/universal-provider-dsym-difference.txt
+            ${{ runner.temp }}/provider-debug-inputs/
           if-no-files-found: ignore
           retention-days: 7
 
