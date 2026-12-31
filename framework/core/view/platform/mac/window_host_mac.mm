@@ -1965,17 +1965,17 @@ public:
         // strong ref controls the final dealloc.
         delegate_.onClose = nil;
         delegate_.onResize = nil;
+        // A retained content view can still receive backing changes after close.
+        // Disconnect callbacks and pending clicks before AppKit tears it down.
+        metal_view_.backingChangedBlock = nil;
+        metal_view_.repaintBlock = nil;
+        metal_view_.pointTransform = nil;
+        [metal_view_ prepareForTeardown];
+        metal_view_.rootView = nullptr;
         detach_and_close_window(window_);
 
         skia_surface_.reset();
         gpu_surface_.reset();
-        // Cancel any queued deferred-click blocks before the
-        // captured View tree / WidgetBridge / ScriptEngine can be freed.
-        // VellumMirrorMetalView inherits -prepareForTeardown from VellumMirrorView.
-        [metal_view_ prepareForTeardown];
-        metal_view_.repaintBlock = nil;
-        metal_view_.pointTransform = nil;
-        metal_view_.rootView = nullptr;
         root_.set_window_host(nullptr);
         root_.set_frame_clock(nullptr);
 #if !__has_feature(objc_arc)
