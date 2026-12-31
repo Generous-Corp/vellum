@@ -1054,9 +1054,11 @@ private:
                 canvas->translate(tx, ty);
                 canvas->scale(sx, sy);
                 root_.paint_all(*canvas);
+                View::paint_overlays(*canvas, &root_);
                 canvas->restore_to_count(saved);
             } else {
                 root_.paint_all(*canvas);
+                View::paint_overlays(*canvas, &root_);
             }
         }
         auto outcome = skia_->present_frame(*gpu_, skia_->end_frame());

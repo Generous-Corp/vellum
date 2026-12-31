@@ -10,6 +10,7 @@
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/render/skia_surface.hpp>
 #include <vellum/view/plugin_view_host.hpp>
+#include <vellum/view/ui_components.hpp>
 #include <vellum/view/view.hpp>
 
 #include "webgpu/webgpu_cpp.h"  // before Xlib, whose macros break its names
@@ -187,6 +188,76 @@ FRAMEWORK_TEST(x11_pixels_a_larger_editor_fills_its_new_size) {
     CHECK(editor.daw.shows(499, 349, kEditor));
     CHECK(editor.daw.shows(500, 325, kDaw));
     CHECK(editor.daw.shows(150, 110, kRed));
+}
+
+// The menu starts below the field at y=42. Sample the highlighted first row
+// at (96, 54), to the right of its text and outside the field.
+void open_menu(Editor& editor) {
+    auto combo = std::make_unique<vellum::view::ComboBox>();
+    combo->set_items({"One", "Two"});
+    combo->set_color("accent.primary", Color::hex(kYellow));
+    combo->set_bounds({10, 16, 100, 24});
+    combo->set_position(vellum::view::View::Position::absolute);
+    combo->set_left(10);
+    combo->set_top(16);
+    combo->flex().preferred_width = 100;
+    combo->flex().preferred_height = 24;
+    auto* field = combo.get();
+    editor.root.add_child(std::move(combo));
+    field->restore_open_state();
+    CHECK(field->is_open());
+}
+
+void show_frame(Editor& editor) {
+    CHECK(editor.host->present_first_frame());
+    CHECK(editor.root.interaction().overlay_queue.empty());
+}
+
+FRAMEWORK_TEST(x11_pixels_a_dropdown_disappears_when_closed) {
+    Editor editor(shared_display);
+    CHECK(editor.daw.shows(96, 54, kEditor));
+    open_menu(editor);
+    show_frame(editor);
+    CHECK(editor.daw.shows(96, 54, kYellow));
+    vellum::view::ComboBox::close_active_popup(editor.root);
+    show_frame(editor);
+    CHECK(editor.daw.shows(96, 54, kEditor));
+}
+
+FRAMEWORK_TEST(x11_pixels_a_dropdown_follows_the_design_viewport) {
+    Editor editor(shared_display);
+    open_menu(editor);
+    editor.host->set_design_viewport(160, 150);  // twice the size, 40 pixels from the left
+    show_frame(editor);
+    CHECK(editor.daw.shows(232, 108, kYellow));
+    CHECK(editor.daw.shows(50, 108, kEditor));
+    vellum::view::ComboBox::close_active_popup(editor.root);
+    show_frame(editor);
+    CHECK(editor.daw.shows(232, 108, kEditor));
+}
+
+FRAMEWORK_TEST(x11_pixels_only_the_editor_with_an_open_dropdown_shows_it) {
+    Editor first(shared_display);
+    Editor second(shared_display);
+    // Keep both sample points visible to XGetImage.
+    XMoveWindow(shared_display, second.daw.window, 300, 0);
+    XSync(shared_display, False);
+    open_menu(first);
+    show_frame(first);
+    CHECK(first.daw.shows(96, 54, kYellow));
+    second.quad->color = kBlue;
+    show_frame(second);
+    CHECK(second.daw.shows(150, 110, kBlue));
+    CHECK(second.daw.shows(96, 54, kEditor));
+    CHECK(first.daw.shows(96, 54, kYellow));
+}
+
+FRAMEWORK_TEST(x11_pixels_each_frame_drains_its_dropdown_queue) {
+    Editor editor(shared_display);
+    open_menu(editor);
+    for (int i = 0; i < 3; ++i) show_frame(editor);
+    vellum::view::ComboBox::close_active_popup(editor.root);
+    show_frame(editor);
 }
 
 FRAMEWORK_TEST(x11_pixels_a_design_viewport_is_drawn_at_the_windows_size) {
