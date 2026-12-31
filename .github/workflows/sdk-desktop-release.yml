@@ -125,6 +125,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/verify_sdk_renderer_platform.sh gpu-runtime/renderer-lock.json "$SDK_PLATFORM"
 
+      - name: Download and verify the Node.js the SDK carries
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I scripts/desktop_sdk_producer.py fetch-node \
+            --platform "$SDK_PLATFORM" --directory "$RUNNER_TEMP/node"
+
       # Each platform is held to its own archive, whose name differs on Windows, so
       # later steps read the path from the receipt. The release compares this receipt
       # with the one its own fetch writes.
@@ -149,7 +156,9 @@ jobs:
           set -euo pipefail
           for output in "$RUNNER_TEMP/sdk" "$RUNNER_TEMP/sdk-second"; do
             python3 -I scripts/build_sdk_artifact.py --target "$SDK_PLATFORM" --graphics on \
-              --skia-archive "$VELLUM_SKIA_ARCHIVE" --output-dir "$output"
+              --skia-archive "$VELLUM_SKIA_ARCHIVE" --node-binary "$VELLUM_NODE_BINARY" \
+              --node-license "$VELLUM_NODE_LICENSE" --node-provenance "$VELLUM_NODE_PROVENANCE" \
+              --output-dir "$output"
           done
           archives=("$RUNNER_TEMP/sdk"/vellum-sdk-*-"$SDK_PLATFORM".tar.gz)
           test "${#archives[@]}" = 1
@@ -184,7 +193,11 @@ jobs:
       - name: Prepare the Windows check of the installed SDK
         if: startsWith(matrix.platform, 'windows-')
         shell: bash
-        run: python3 -I scripts/desktop_sdk_producer.py export-msvc --platform "$SDK_PLATFORM"
+        run: |
+          set -euo pipefail
+          python3 -I scripts/desktop_sdk_producer.py export-msvc --platform "$SDK_PLATFORM"
+          # A sign-in page of Windows can cover the window the check opens.
+          python3 -I scripts/clear_windows_screen.py
 
       - name: Install and check the SDK
         shell: bash

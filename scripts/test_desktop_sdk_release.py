@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path, PureWindowsPath
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -740,6 +741,43 @@ class ProducerHelper(unittest.TestCase):
                 mock.patch.object(producer, "download_with_retry", side_effect=lambda _, path: path.write_bytes(b"x")), \
                 self.assertRaisesRegex(ValueError, "does not match its lock row"):
             producer.fetch_renderer("windows-x64", Path(temp) / "renderer")
+
+    def test_the_node_an_sdk_carries_is_the_pinned_official_one(self) -> None:
+        notice = (ROOT / "NOTICE.md").read_text(encoding="utf-8").partition("## Node.js runtime\n")[2].partition("\n## ")[0]
+        self.assertEqual(set(re.findall(r"\b20\.\d+\.\d+\b", notice)), {producer.NODE_VERSION})
+        self.assertEqual(set(producer.NODE_ARCHIVES), set(producer.DESKTOP_RELEASE_LEGS))
+        with tempfile.TemporaryDirectory() as text:
+            temp = Path(text)
+            root = temp / f"node-v{producer.NODE_VERSION}-linux-x64"
+            (root / "bin").mkdir(parents=True)
+            (root / "bin/node").write_text(f"#!/bin/sh\necho v{producer.NODE_VERSION}\n")
+            (root / "bin/node").chmod(0o755)
+            (root / "LICENSE").write_text("license")
+            served = temp / "served.tar.gz"
+            with tarfile.open(served, "w:gz") as package:
+                package.add(root, root.name)
+            asked = []
+
+            def download(url: str, path: Path) -> None:
+                asked.append(url)
+                shutil.copyfile(served, path)
+            env = {"GITHUB_ENV": str(temp / "env"), "GITHUB_PATH": str(temp / "path")}
+            with mock.patch.object(producer, "download_with_retry", side_effect=download):
+                with self.assertRaisesRegex(ValueError, "does not match its pinned digest"):
+                    producer.fetch_node("linux-x64", temp / "refused", env)
+                self.assertFalse((temp / "env").exists() or (temp / "refused" / root.name).exists())
+                digest = producer.file_sha256(served)
+                with mock.patch.dict(producer.NODE_ARCHIVES, {"linux-x64": ("linux-x64.tar.gz", digest)}):
+                    binary = producer.fetch_node("linux-x64", temp / "node", env)
+            self.assertEqual(asked[1], f"https://nodejs.org/dist/v{producer.NODE_VERSION}/{root.name}.tar.gz")
+            self.assertEqual((temp / "path").read_text(), f"{binary.parent}\n")
+            named = dict(line.split("=", 1) for line in (temp / "env").read_text().splitlines())
+            record = json.loads(Path(named["VELLUM_NODE_PROVENANCE"]).read_text())
+            self.assertEqual((record["target"], record["source_url"], record["distribution_sha256"]),
+                             ("linux-x64", asked[1], digest))
+        build = step_script(PRODUCER, "Build the SDK twice and compare the archives")
+        for name in named:
+            self.assertIn(f'"${name}"', build)
 
     def image(self, platform: str) -> bytes:
         if platform.startswith("windows-"):

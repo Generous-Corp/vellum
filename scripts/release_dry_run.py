@@ -91,6 +91,10 @@ RELEASE_PATHS = (
     "cmake/linux-cxx-runtime/string_replace.cpp",
     "cmake/linux-cxx-runtime/to_chars_float128.cpp",
     "scripts/check_linux_x64_sdk.sh",
+    # The check of the applications the Linux and Windows SDKs make.
+    "scripts/clear_windows_screen.py",
+    "scripts/installed_desktop_application.py",
+    "apps/app-host/test_app_window.py",
     "scripts/linux_x64_sdk_check.Dockerfile",
     "tools/mirror/check_elf_cxx_floor.py",
     "scripts/pretag_checks.py",

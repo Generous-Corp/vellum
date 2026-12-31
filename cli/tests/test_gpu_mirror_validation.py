@@ -23,7 +23,7 @@ VALIDATOR = REPO / "scripts/validate_installed_sdk.py"
 CONSUMER = REPO / "scripts/sdk_installed_consumer.py"
 MATRIX = REPO / "scripts/sdk_release_matrix.py"
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_install_core_archive_rules import LAYOUTS, gpu_archive, sums  # noqa: E402
+from test_install_core_archive_rules import LAYOUTS, gpu_archive as packed_archive, sums  # noqa: E402
 sys.path.pop(0)
 
 ORIGIN = "b" * 40
@@ -104,11 +104,19 @@ class FakeToolchain:
         namespace["run"] = self.run
         namespace["subprocess"] = SimpleNamespace(run=self.subprocess_run, CompletedProcess=subprocess.CompletedProcess)
         # The iOS app and extension need Xcode; test_ios_installed_package.py covers their runner.
+        # Its commands need a real SDK; the desktop SDK producer runs them.
+        namespace["validate_desktop_application"] = lambda *arguments: self.commands.append(
+            ["desktop-application", arguments[0]["target"], *map(str, arguments[1:])])
         namespace["validate_ios_consumers"] = lambda *arguments: self.commands.append(["ios-consumers", arguments[-1]])
         namespace["shutil"] = SimpleNamespace(which=lambda name: name if name == "ninja" else None, copytree=lambda source, destination: None)
 
     def mentions(self, text: str) -> bool:
         return any(text in argument for command in self.commands for argument in command)
+
+
+def gpu_archive(root: Path, target: str, **options) -> Path:
+    """The SDK a release makes for the target: with the application commands on Linux and Windows."""
+    return packed_archive(root, target, application=target in PROBED, **options)
 
 
 def verification_of(archive: Path) -> dict:
@@ -137,6 +145,10 @@ class GpuMirrorValidation(unittest.TestCase):
                 self.assertEqual((evidence["target"], evidence["mirror"]["origin_commit"]), (target, ORIGIN))
                 self.assertEqual(toolchain.mentions("diagnose-gpu"), target in PROBED)
                 self.assertEqual("installed_diagnose_gpu" in evidence["checks"], target in PROBED)
+                self.assertEqual("installed_desktop_application" in evidence["checks"], target in PROBED)
+                self.assertEqual([command for command in toolchain.commands if command[0] == "desktop-application"],
+                                 [["desktop-application", target, str(archive), str(root / "work/extracted"),
+                                   str(root / "work")]] if target in PROBED else [])
                 if target in PROBED:
                     # It must not find a library through the caller's search path or directory.
                     self.assertTrue(toolchain.probe_directory_was_empty)
@@ -292,7 +304,7 @@ class GpuMirrorValidation(unittest.TestCase):
                 consumer["validate_ios_consumers"](Path("sdk"), Path("work"), "ios-simulator-arm64")
             self.assertEqual(output.getvalue(), "")
 
-    def test_a_gpu_mirror_sdk_needs_no_app_host_authoring_ui_or_rmlui(self):
+    def test_a_desktop_application_sdk_needs_no_authoring_or_rmlui_package(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / "archive").mkdir()
@@ -303,9 +315,8 @@ class GpuMirrorValidation(unittest.TestCase):
             (root / "work").mkdir()
             consumer["validate_gpu_mirror_sdk"](verification, archive, root / "work")
             sdk = root / "work/extracted/sdk"
-            for absent in ("bin/vellum-app-host", "lib/libvellum-authoring.dylib", "lib/cmake/VellumRmlUi"):
+            for absent in ("lib/libvellum-authoring.so", "lib/cmake/VellumRmlUi"):
                 self.assertFalse((sdk / absent).exists(), absent)
-            self.assertFalse((root / "work/extracted/ui").exists())
 
     def test_the_minimal_scene_consumer_builds_and_runs_against_the_package(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -391,13 +402,15 @@ class GpuMirrorValidation(unittest.TestCase):
             return {"targets": {name: {"commands": value} for name, value in
                                 {"macos": off, "web": off, **targets}.items()}}
 
-        plain = matrix["gpu_mirror_checks"]("linux-arm64")
-        with mock.patch.dict(expected.__globals__, DESKTOP_APPLICATION_SDKS=frozenset({"linux-arm64", "windows-x64"})):
-            self.assertEqual(claimed(claims(linux=on)), expected("linux-arm64"))
-            for wrong in (claims(), claims(windows=on), claims(linux={**on, "test": False}), claims(linux=on, macos=on)):
-                self.assertNotEqual(claimed(wrong), expected("linux-arm64"))
-            self.assertEqual(expected("linux-x64"), [])
-            self.assertEqual(matrix["gpu_mirror_checks"]("linux-arm64") - plain, {"installed_desktop_application"})
+        self.assertEqual(claimed(claims(linux=on)), expected("linux-arm64"))
+        for wrong in (claims(), claims(windows=on), claims(linux={**on, "test": False}), claims(linux=on, macos=on)):
+            self.assertNotEqual(claimed(wrong), expected("linux-arm64"))
+        self.assertEqual(expected("ios-device-arm64"), [])
+        self.assertIn("installed_desktop_application", matrix["gpu_mirror_checks"]("windows-arm64"))
+        self.assertNotIn("installed_desktop_application", matrix["gpu_mirror_checks"]("darwin-x64"))
+        profiles = runpy.run_path(str(REPO / "scripts/sdk_target_profile.py"))["PROFILES"]
+        self.assertEqual(matrix["DESKTOP_APPLICATION_SDKS"],
+                         {target for target, profile in profiles.items() if profile.desktop_application})
         for malformed in (claims(ios=on), claims(linux={**on, "build": 1}), {"targets": {"linux": {"commands": on}}}):
             with self.assertRaisesRegex(ValueError, "every target command as a boolean"):
                 claimed(malformed)
@@ -790,6 +803,22 @@ class GpuMirrorReleaseReceipt(unittest.TestCase):
                         self.assertEqual(matrix["publication_contract"](version, platform),
                                          {"companions": False, "web_payload": False})
 
+    def test_an_application_command_that_fails_ends_the_validation(self):
+        consumer = runpy.run_path(str(REPO / "scripts/sdk_installed_consumer.py"))
+        sys.path.insert(0, str(REPO / "scripts"))
+        import installed_desktop_application as journey
+
+        validate = consumer["validate_desktop_application"]
+        verification = {"sha256": "0" * 64, "target": "linux-x64"}
+        with tempfile.TemporaryDirectory() as text, \
+                mock.patch.dict(validate.__globals__, {"install_manifest": lambda *arguments: "{}"}):
+            for error in (journey.ApplicationError("no window"), OSError("no window"),
+                          subprocess.TimeoutExpired("no window", 1)):
+                with self.subTest(error=type(error).__name__), \
+                        mock.patch.object(journey, "check", side_effect=error), \
+                        self.assertRaisesRegex(consumer["ValidationError"], "commands do not work: .*no window"):
+                    validate(verification, Path(text) / "sdk.tar.gz", Path(text), Path(text))
+
     def test_the_release_verifier_refuses_a_receipt_outside_the_gpu_mirror_contract(self):
         with tempfile.TemporaryDirectory() as temporary:
             for receipt, verify, _ in self.produce(Path(temporary), "linux-x64"):
@@ -797,9 +826,12 @@ class GpuMirrorReleaseReceipt(unittest.TestCase):
                 checks.pop("installed_mirror_consumer")
                 unprobed = dict(receipt["checks"])
                 unprobed.pop("installed_diagnose_gpu")
+                unused = dict(receipt["checks"])
+                unused.pop("installed_desktop_application")
                 for record, platform, message in (
                         ({**receipt, "checks": checks}, "linux-x64", "incomplete installed checks"),
                         ({**receipt, "checks": unprobed}, "linux-x64", "incomplete installed checks"),
+                        ({**receipt, "checks": unused}, "linux-x64", "incomplete installed checks"),
                         ({**receipt, "rmlui": {"consumer_ran": True}}, "linux-x64", "fields differ"),
                         ({**receipt, "schema": "vellum.installed-sdk-validation.v1"}, "linux-x64", "differs"),
                         # The native application SDK's verifier never takes the GPU + mirror receipt.

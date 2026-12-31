@@ -8,7 +8,8 @@
 # 1. With GCC 13: the bundle's validator installs the SDK, builds its consumers
 #    and runs them. OUTPUT is its receipt; OUTPUT with .stdout.json, one line.
 # 2. Untouched, without GCC 13 or its C++ library: every library of the SDK loads,
-#    and the programs built in the first container run. GCC 13's packages replace
+#    the programs built in the first container run, and the application packaged
+#    there opens a window. GCC 13's packages replace
 #    the system's C++ library, so the first container cannot show this.
 #
 # GCC 13 comes from outside Ubuntu, so nothing of it runs on this machine. The
@@ -61,6 +62,7 @@ PY
   "$sdk/bin/vellum-gpu-adapter-probe"
   /work/consumer/consumer-build/vellum-minimal-scene
   /work/consumer/mirror-consumer-build/vellum-mirror-consumer "$(cat /work/consumer/origin)"
+  python3.11 "$2/installed_desktop_application.py" --open "/work/consumer/desktop application/desk-app"
   echo "the SDK runs on an untouched Ubuntu 22.04 with libstdc++6 $cxx_library"
   exit
 fi
@@ -83,7 +85,8 @@ contained=(docker run --rm --network none --user "$(id -u):$(id -g)" --cap-drop 
   --volume "$scripts/check_linux_x64_sdk.sh:/check.sh:ro")
 "${contained[@]}" --volume "$work:/work" --volume "$1:$1:ro" --volume "$2:$2:ro" --volume "$3:$3:ro" \
   --volume "$4:$4:ro" vellum-sdk-check-compiler bash /check.sh --in-compiler "${@:1:5}"
-"${contained[@]}" --volume "$work:/work:ro" vellum-sdk-check-untouched bash /check.sh --untouched
+"${contained[@]}" --volume "$work:/work:ro" --volume "$4:$4:ro" \
+  vellum-sdk-check-untouched bash /check.sh --untouched "$4"
 # The receipt is text that a container wrote: a plain file of a sensible size,
 # read as JSON without repeated keys and written again here.
 python3 -I - "$work/receipt.json" "$6" "${6%.json}.stdout.json" <<'PY'
