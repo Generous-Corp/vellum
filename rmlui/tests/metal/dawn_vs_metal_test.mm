@@ -46,7 +46,6 @@ std::pair<std::filesystem::path, std::filesystem::path> asset_roots(int argc, ch
                 std::filesystem::path(resource_path.UTF8String) / "fixtures"};
     return {};
 }
-
 // Premultiplied RGBA8 through ImageIO, top row first.
 bool decode(const std::vector<Rml::byte>& encoded, std::uint32_t& width, std::uint32_t& height,
             std::vector<std::uint8_t>& rgba) {
@@ -77,7 +76,6 @@ bool decode(const std::vector<Rml::byte>& encoded, std::uint32_t& width, std::ui
     CGImageRelease(image);
     return ok;
 }
-
 bool render_metal(id<MTLDevice> device, id<MTLCommandQueue> queue, MetalRenderInterface& renderer,
                   NativeContext& native, const char* document, Watchdog& watchdog,
                   std::vector<std::uint8_t>& pixels) {
@@ -121,7 +119,6 @@ bool render_metal(id<MTLDevice> device, id<MTLCommandQueue> queue, MetalRenderIn
          mipmapLevel:0];
     return true;
 }
-
 }
 int main(int argc, char** argv) {
     @autoreleasepool {
