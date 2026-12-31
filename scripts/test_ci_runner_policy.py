@@ -81,8 +81,8 @@ EXPECTED_RUNNERS = {
         "VELLUM_MACOS_RUNS_ON_JSON",
         '["macos-15"]',
     ),
-    # Hosted runners only: one selection job, and the build job whose matrix
-    # picks among four literal labels.
+    # Hosted runners only: one selection job, the browser build, and the build
+    # job whose matrix picks among four literal labels.
     "sdk-desktop-release.yml": ("__desktop__", "ubuntu-24.04"),
     "sdk-release.yml": ("__mixed__", ""),
     "sdk-mobile-qualification.yml": ("__hosted__", "ubuntu-24.04"),
@@ -1116,6 +1116,7 @@ INTEL_CONDITIONAL_RUNS_ON = {
         "matrix.platform == 'windows-x64' && '[\"windows-2022\"]' || "
         "matrix.platform == 'windows-arm64' && '[\"windows-11-arm\"]' || "
         "startsWith(matrix.platform, 'ios-') && '[\"xcode-27\"]' || "
+        "matrix.platform == 'web-wasm32' && '[\"ubuntu-24.04\"]' || "
         "vars.VELLUM_MACOS_RUNS_ON_JSON || '[\"macos-15\"]') }}",
 }
 
@@ -1483,6 +1484,7 @@ REVIEWED_JOB_NAME_TEMPLATES = {
     ("sdk-desktop-release.yml", "build"): "sdk-${{ matrix.platform }}-release",
     ("windows.yml", "windows"): "Windows MSVC (${{ matrix.arch }})",
     ("rmlui.yml", "rmlui-cpu"): "rmlui CPU renderer (${{ matrix.name }})",
+    ("rmlui.yml", "rmlui-dawn"): "rmlui Dawn renderer (${{ matrix.platform }})",
 }
 PR_CONTROLLED_EVENTS = {"pull_request", "merge_group"}
 TOKEN_SCOPES = {
@@ -2695,6 +2697,7 @@ class RunnerPolicyTests(unittest.TestCase):
         workflow = (WORKFLOWS / "windows.yml").read_text(encoding="utf-8")
         names = ["vellum.foundation", "vellum.runtime", "vellum.value.feed",
                  "vellum.install-consumer", "gpu-runtime.bootstrap",
+                 "vellum.framework.windows-popup-window",
                  "vellum.skia-dawn-platform-selection",
                  "vellum.framework.windows-accessibility"] + [f"fixture.{n}" for n in range(14)]
         tests = [{"name": name, "command": ["cmake", "-P", "fixture.cmake"]} for name in names]
@@ -3250,11 +3253,19 @@ class RunnerPolicyTests(unittest.TestCase):
                 })
                 continue
             if path.name == "rmlui.yml":
-                cpu = load_workflow_strict(text)["jobs"]["rmlui-cpu"]
+                jobs = load_workflow_strict(text)["jobs"]
+                cpu = jobs["rmlui-cpu"]
                 self.assertEqual(cpu["runs-on"], "${{ fromJSON(matrix.runs_on) }}")
                 self.assertCountEqual(cpu["strategy"]["matrix"]["include"], [
                     {"name": "Linux", "runs_on": '["ubuntu-24.04"]'},
                     {"name": "Windows", "runs_on": '["windows-2022"]'},
+                ])
+                dawn = jobs["rmlui-dawn"]
+                self.assertEqual(dawn["runs-on"], "${{ fromJSON(matrix.runs_on) }}")
+                self.assertCountEqual(dawn["strategy"]["matrix"]["include"], [
+                    {"platform": "linux-x64", "runs_on": '["ubuntu-24.04"]'},
+                    {"platform": "linux-arm64", "runs_on": '["ubuntu-24.04-arm"]'},
+                    {"platform": "windows-x64", "runs_on": '["windows-2022"]'},
                 ])
             runs_on_lines = [
                 line.strip()
@@ -3269,7 +3280,7 @@ class RunnerPolicyTests(unittest.TestCase):
                 })
                 continue
             if variable == "__desktop__":
-                self.assertEqual(runs_on_lines, [f"runs-on: {fallback}", f"runs-on: {DESKTOP_RUNS_ON}"])
+                self.assertEqual(runs_on_lines, [f"runs-on: {fallback}"] * 2 + [f"runs-on: {DESKTOP_RUNS_ON}"])
                 continue
             for line in runs_on_lines:
                 with self.subTest(workflow=path.name, selector=line):
@@ -4634,8 +4645,6 @@ class RunnerPolicyTests(unittest.TestCase):
     # Jobs of the queue's workflows without a time limit, and why.
     NO_TIME_LIMIT = {
         ("gpu-macos.yml", "sterile-consumer"): "a Mac job; how long it takes varies too much for a limit",
-        ("release-policy.yml", "release-policy"): "the base's RUN_ALLOWLIST judges its settings, so the policy "
-                                                  "lists the limit before the workflow can set it",
     }
 
     def jobs_without_a_time_limit(self, workflows: dict[str, str]) -> set[tuple[str, str]]:
@@ -5307,7 +5316,7 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
         text = (WORKFLOWS / "windows.yml").read_text(encoding="utf-8")
         return module.step_script(text, "windows", name)
 
-    def test_only_windows_x64_builds_the_mirror_with_gpu(self) -> None:
+    def test_both_windows_legs_build_the_mirror_with_gpu(self) -> None:
         text = (WORKFLOWS / "windows.yml").read_text(encoding="utf-8")
         job = workflow_jobs(text)["windows"]
         legs = re.findall(r"(?m)^          - arch: (\w+)\n"
@@ -5316,7 +5325,7 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
                           r"            mirror_gpu: '(ON|OFF)'$", job)
         self.assertCountEqual(legs, [
             ("x64", '["windows-2022"]', "windows-x64", "ON"),
-            ("ARM64", '["windows-11-arm"]', "windows-arm64", "OFF"),
+            ("ARM64", '["windows-11-arm"]', "windows-arm64", "ON"),
         ])
         # Both legs test the installed gpu-runtime package with the locked archive.
         download = job.split("- name: Download and verify the locked Skia and Dawn archive\n", 1)[1]
@@ -5479,7 +5488,8 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
 
     def test_ctest_selection_requires_the_uia_test_on_the_mirror_leg(self) -> None:
         base = ["vellum.foundation", "vellum.runtime", "vellum.value.feed",
-                "vellum.install-consumer", "gpu-runtime.bootstrap"]
+                "vellum.install-consumer", "gpu-runtime.bootstrap",
+                "vellum.framework.windows-popup-window"]
         base += [f"vellum.filler-{i}" for i in range(20)]
         uia = "vellum.framework.windows-accessibility"
         missing = self.run_ctest_step("ON", base)
@@ -5528,6 +5538,7 @@ class NonInteractiveGitTests(unittest.TestCase):
         ("rmlui-metal", "Configure Vellum's default build, recording dependency requests"): 10,
         ("rmlui-metal", "Control - Vellum with the RmlUi module must request RmlUi"): 10,
         ("rmlui-cpu", "Configure"): 10,
+        ("rmlui-dawn", "Configure"): 10,
     }
 
     @staticmethod
@@ -7803,17 +7814,17 @@ class WebEmsdkPinTests(unittest.TestCase):
                 versions.append(version)
 
         self.assertEqual(len(set(versions)), 1, "locked wasm archives require different Emscripten versions")
-        step = extract_workflow_step.step_script(
-            (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8"),
-            "gpu-macos-arm64", "Install the pinned Emscripten SDK",
-        )
-        lines = [line.strip() for line in step.splitlines()]
-        fetch = 'git -C "$emsdk" fetch --depth=1 origin \\'
-        self.assertEqual(lines.count(fetch), 1)
-        self.assertEqual(lines[lines.index(fetch) + 1], "1693ce7359fc9694f198694f902a2cc061239b86")
-        self.assertEqual(lines.count('git -C "$emsdk" checkout --detach FETCH_HEAD'), 1)
-        commands = re.findall(r'^\s*"\$emsdk/emsdk" (install|activate) (\S+)$', step, re.MULTILINE)
-        self.assertEqual(commands, [("install", versions[0]), ("activate", versions[0])])
+        for name, job in (("gpu-macos.yml", "gpu-macos-arm64"), ("sdk-desktop-release.yml", "web")):
+            with self.subTest(name):
+                step = extract_workflow_step.step_script(
+                    (WORKFLOWS / name).read_text(encoding="utf-8"), job, "Install the pinned Emscripten SDK")
+                lines = [line.strip() for line in step.splitlines()]
+                fetch = 'git -C "$emsdk" fetch --depth=1 origin \\'
+                self.assertEqual(lines.count(fetch), 1)
+                self.assertEqual(lines[lines.index(fetch) + 1], "1693ce7359fc9694f198694f902a2cc061239b86")
+                self.assertEqual(lines.count('git -C "$emsdk" checkout --detach FETCH_HEAD'), 1)
+                commands = re.findall(r'^\s*"\$emsdk/emsdk" (install|activate) (\S+)$', step, re.MULTILINE)
+                self.assertEqual(commands, [("install", versions[0]), ("activate", versions[0])])
 
 
 class ChocParserStepTests(unittest.TestCase):
@@ -7881,6 +7892,26 @@ class ProviderDsymEvidenceWorkflowTests(unittest.TestCase):
         intel = jobs["sdk-intel-release"]
         self.assertLess(intel.index('"$input/$sidecar" "$second/$sidecar"'),
                         intel.index('cmp "$input/SHA256SUMS" "$second/SHA256SUMS"'))
+
+    def test_a_failed_universal_payload_keeps_both_builds(self) -> None:
+        jobs = load_workflow_strict((WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8"))["jobs"]
+        kept = [f"${{{{ runner.temp }}}}/{leg}/{name}" for leg in ("universal-leg", "universal-leg-second")
+                for name in ("*.tar.gz", "*-provider.dSYM.zip", "SHA256SUMS")]
+        kept += ["${{ runner.temp }}/universal-provider-dsym-difference.txt", "${{ runner.temp }}/provider-debug-inputs/"]
+        for job, upload in (("gpu-macos-arm64", "Keep both universal payload builds when they differ"),
+                            ("sdk-intel-release", "Keep both Intel provider dSYMs when they differ")):
+            with self.subTest(job=job):
+                steps = jobs[job]["steps"]
+                names = [step.get("name") for step in steps]
+                step = steps[names.index(upload)]
+                self.assertEqual(names.index(upload), names.index("Build matching universal application payload") + 1)
+                self.assertIn("failure()", step["if"])
+                self.assertEqual([path for path in step["with"]["path"].splitlines()
+                                  if "universal" in path or "provider-debug" in path], kept)
+        arm = {step.get("name"): step for step in jobs["gpu-macos-arm64"]["steps"]}
+        self.assertEqual(arm["Build matching universal application payload"]["id"], "universal-payload")
+        self.assertTrue(arm["Keep both universal payload builds when they differ"]["if"].endswith(
+            "failure() && steps.universal-payload.outcome == 'failure'"))
 
 
 if __name__ == "__main__":

@@ -38,6 +38,9 @@ import renderer_platform_evidence as evidence  # noqa: E402
 import ios_renderer_evidence as ios  # noqa: E402
 
 DATA = ROOT / "scripts" / "testdata" / "renderer_platform"
+# The receipt that chrome/m161-attested.3 publishes for its scalar wasm archive, byte for byte.
+EMSDK_RECEIPT = ("skia-build-wasm-wasm32-gpu-release.emsdk-toolchain.sha256-"
+                 "4890c170cf4e805fe20c71aec0c311d5b5f1028cd6be8cd4229ee8c347c15f5c.json")
 COPIED = (drift.LOCK, drift.WORKAROUNDS,
           "framework/core/render/src/gpu_surface_dawn.cpp",
           "gpu-runtime/src/gpu_surface_dawn.cpp",
@@ -429,12 +432,12 @@ class FakeRelease:
 
 class WasmRelease(FakeRelease):
     """A release carrying scalar and SIMD wasm rows plus emsdk manifests."""
-    def __init__(self, toolchain: str = "emsdk-6.0.2"):
+    def __init__(self, receipt: bytes | None = None):
         super().__init__({k: v for k, v in evidence.PLATFORM_ASSETS.items()
                           if k in evidence.TOOLCHAIN_PLATFORMS})
         for asset in list(self.keys.values()):
             stem = asset.removesuffix(".zip")
-            data = json.dumps({"schema": 1, "toolchain": toolchain}).encode()
+            data = receipt or (DATA / EMSDK_RECEIPT).read_bytes()
             digest = hashlib.sha256(data).hexdigest()
             name = f"{stem}.emsdk-toolchain.sha256-{digest}.json"
             self.files[name], self.digests[name] = data, digest
@@ -443,6 +446,10 @@ class WasmRelease(FakeRelease):
                                  for n, d in self.digests.items()
                                  if ".provenance-attestation." not in n]
         self.set_statement(statement)
+
+
+def changed_receipt(**fields: object) -> bytes:
+    return json.dumps({**json.loads((DATA / EMSDK_RECEIPT).read_bytes()), **fields}).encode()
 
 
 class WasmRowsTest(unittest.TestCase):
@@ -467,7 +474,11 @@ class WasmRowsTest(unittest.TestCase):
             record = result["platforms"][key]
             self.assertIn("toolchain_manifest", record)
             self.assertIn(".emsdk-toolchain.sha256-", record["toolchain_manifest"]["name"])
-            self.assertEqual(record["toolchain_manifest"]["emscripten_version"], "6.0.2")
+            self.assertEqual(record["toolchain_manifest"]["emscripten_version"], "7.0.0")
+
+    def test_the_receipt_is_the_published_one(self) -> None:
+        digest = hashlib.sha256((DATA / EMSDK_RECEIPT).read_bytes()).hexdigest()
+        self.assertIn(f".sha256-{digest}.json", EMSDK_RECEIPT)
 
     def test_explicit_wasm_selection_cannot_report_zero_verified_subjects(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -495,7 +506,7 @@ class WasmRowsTest(unittest.TestCase):
         record = json.loads((DATA / "wasm-rows.json").read_text(encoding="utf-8"))["platforms"]["wasm32"]
         for value in ("", "latest", "7.0", "7.0.0\n", "7.0.0-git"):
             with self.subTest(value=value):
-                self.fake = WasmRelease("emsdk-" + value)
+                self.fake = WasmRelease(changed_receipt(emsdk={"version": value}))
                 with self.assertRaisesRegex(evidence.DeriveError, "missing emsdk toolchain version"):
                     self.derive()
                 record["toolchain_manifest"]["emscripten_version"] = value
@@ -503,6 +514,14 @@ class WasmRowsTest(unittest.TestCase):
                 evidence.check_evidence_record("wasm32", record, problems)
                 self.assertEqual(problems, [f"{evidence.EVIDENCE}: wasm32 emsdk toolchain version "
                                             "is missing or malformed"])
+
+    def test_a_receipt_of_another_shape_is_refused(self) -> None:
+        for fields in ({"schema": "skia-builder.emsdk-toolchain-receipt.v2"}, {"emsdk": {}}, {"emsdk": "7.0.0"},
+                       {"emsdk": {"version": 7}}):
+            with self.subTest(fields=fields):
+                self.fake = WasmRelease(changed_receipt(**fields))
+                with self.assertRaisesRegex(evidence.DeriveError, "missing emsdk toolchain version"):
+                    self.derive()
 
     def test_wrong_toolchain_digest_is_refused(self) -> None:
         name = next(n for n in self.fake.digests if ".emsdk-toolchain." in n)
