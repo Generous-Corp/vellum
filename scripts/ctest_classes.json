@@ -19,6 +19,8 @@
       "gpu-runtime.windows-std-exceptions",
       "vellum-notices-manifest",
       "vellum.animation",
+      "vellum.app-host-quickjs.steps",
+      "vellum.app-host-steps",
       "vellum.application-json",
       "vellum.application-json-foundation",
       "vellum.authoring",
