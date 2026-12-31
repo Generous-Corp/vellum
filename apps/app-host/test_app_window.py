@@ -19,12 +19,15 @@ import time
 
 TITLE = "Vellum Application"
 WIDTH, HEIGHT = 240, 160
-DONE, PRESSED, IDLE, TYPED = 0x30A030, 0xF0D020, 0xC02010, 0x1040F0
+DONE, PRESSED, IDLE = 0x30A030, 0xF0D020, 0xC02010
 # Rows of 40 points: the timer, a text field, what was typed, and a button.
 BUNDLE = r"""
 (() => {
   let fired = false, dirty = false, name = "", cursor = 0, pressed = false;
   setTimeout(() => { fired = true; dirty = true; }, 200);
+  // The first three letters of the field, as the parts of a color.
+  const letters = () => "#" + [0, 1, 2].map(
+    (index) => (name.charCodeAt(index) || 0).toString(16).padStart(2, "0")).join("");
   const row = (id, backgroundColor, events = {}) => ({ type: "stack", id, children: [], events,
     style: { width: 240, height: 40, backgroundColor } });
   const tree = () => { dirty = false; return JSON.stringify({
@@ -34,7 +37,7 @@ BUNDLE = r"""
         { type: "text-input", id: "name", primitiveVersion: 1, value: name, placeholder: "",
           selection: { start: cursor, end: cursor }, style: { width: 240, height: 40 },
           children: [], events: { change: "change" } },
-        row("typed", name === "ab" ? "#1040F0" : "#C02010"),
+        row("typed", name === "" ? "#C02010" : letters()),
         row("button", pressed ? "#F0D020" : "#C02010", { press: "press" })] } }); };
   globalThis.__vellum = {
     protocol: "vellum.authoring-host.v1", renderJSON: tree, pumpJSON: tree, isDirty: () => dirty,
@@ -225,8 +228,9 @@ class Win32:
         """The click on the window gave it the keyboard."""
 
     def key(self, name: str) -> None:
+        # With the scan code, as from a keyboard.
         for released in (0, 2):
-            self.user.keybd_event(self.KEYS[name], 0, released, 0)
+            self.user.keybd_event(self.KEYS[name], self.user.MapVirtualKeyW(self.KEYS[name], 0), released, 0)
 
     def close(self) -> None:
         self.user.PostMessageW(self.window, 0x10, 0, 0)
@@ -286,10 +290,15 @@ def main() -> int:
                     screen.focus()
                     # The window takes text only once it has seen the click.
                     time.sleep(0.5)
-                    # The field holds "ab" only if Backspace took the x.
-                    for key in ("a", "x", "Backspace", "b"):
+                    if sys.platform == "win32":
+                        screen.user.GetForegroundWindow.restype = ctypes.c_void_p
+                        front = screen.user.GetForegroundWindow()
+                        title = ctypes.create_unicode_buffer(200)
+                        screen.user.GetWindowTextW(ctypes.c_void_p(front), title, 200)
+                        print(f"PROBE foreground {front} {title.value!r} ours {screen.window}", flush=True)
+                    for key, field in (("a", 0x610000), ("x", 0x617800), ("Backspace", 0x610000), ("b", 0x616200)):
                         screen.key(key)
-                    shows(2, TYPED, "typing reaches the field")
+                        shows(2, field, f"the key {key} reaches the field", 5)
                     expect(process.poll() is None, "the application runs until its window closes")
                     screen.close()
                     try:
