@@ -12,19 +12,20 @@
 #endif
 
 namespace vellum::authoring::application_json {
-namespace {
 
 // strtod reads the process locale's decimal point, and the standard library's
 // from_chars for double is missing from some supported toolchains.
-double parse_double(const std::string& text) {
+double read_double(const std::string& text, char** end) {
 #if defined(_WIN32)
     static const _locale_t locale = _create_locale(LC_ALL, "C");
-    return _strtod_l(text.c_str(), nullptr, locale);
+    return _strtod_l(text.c_str(), end, locale);
 #else
     static const locale_t locale = newlocale(LC_ALL_MASK, "C", static_cast<locale_t>(nullptr));
-    return strtod_l(text.c_str(), nullptr, locale);
+    return strtod_l(text.c_str(), end, locale);
 #endif
 }
+
+namespace {
 
 bool is_digit(char character) { return character >= '0' && character <= '9'; }
 
@@ -105,10 +106,18 @@ class Parser final {
 public:
     explicit Parser(std::string_view input) : input_(input) {}
 
-    bool parse(Value& output) {
+    bool parse(Value& output, bool any_type) {
         if (input_.starts_with("\xEF\xBB\xBF")) position_ = 3U;
         skip_space();
-        if (!at('[') && !at('{')) return fail("the document must be an array or an object");
+        if (!at('[') && !at('{')) {
+            if (!any_type) return fail("the document must be an array or an object");
+            Value value;
+            if (!scalar(value)) return false;
+            skip_space();
+            if (position_ != input_.size()) return fail("text follows the document");
+            output = std::move(value);
+            return true;
+        }
         std::vector<Open> open;
         for (;;) {
             // Here a value, a member or the end of the innermost container is due.
@@ -238,7 +247,7 @@ private:
             if (parsed.negative) parsed.value = -parsed.value;
         } else {
             parsed.magnitude = 0U;
-            parsed.value = parse_double(std::string(input_.substr(start, position_ - start)));
+            parsed.value = read_double(std::string(input_.substr(start, position_ - start)));
             parsed.negative = std::signbit(parsed.value);
             if (!std::isfinite(parsed.value)) return fail("a number is out of range");
         }
@@ -449,6 +458,14 @@ const Type& stored_or_empty(const Storage& storage) {
     return stored != nullptr ? *stored : empty;
 }
 
+bool read(std::string_view input, Value& output, bool any_type, std::string* error) {
+    if (error != nullptr) error->clear();
+    Parser parser(input);
+    if (parser.parse(output, any_type)) return true;
+    if (error != nullptr) *error = parser.error();
+    return false;
+}
+
 }  // namespace
 
 bool Value::boolean() const { return stored_or_empty<bool>(storage_); }
@@ -465,12 +482,74 @@ const Value& Value::operator[](std::string_view key) const {
     return missing;
 }
 
+bool equals(const Value& value, std::string_view text) {
+    return value.is_string() && value.string() == text;
+}
+
+bool bool_value(const Value& value) {
+    if (value.is_bool()) return value.boolean();
+    if (value.is_number()) return value.number() != 0.0;
+    std::string_view text = value.string();
+    text.remove_prefix(std::min(text.find_first_not_of(" \t\n\r"), text.size()));
+    if (!text.empty() && (text.front() == '+' || text.front() == '-')) text.remove_prefix(1);
+    text.remove_prefix(std::min(text.find_first_not_of('0'), text.size()));
+    return !text.empty() && std::string_view("123456789YyTt").find(text.front()) !=
+                                std::string_view::npos;
+}
+
+std::optional<double> number_or_bool(const Value& value) {
+    if (value.is_number()) return value.number();
+    if (value.is_bool()) return value.boolean() ? 1.0 : 0.0;
+    return std::nullopt;
+}
+
+std::size_t utf16_length(std::string_view text) {
+    std::size_t length = 0;
+    for (const char character : text) {
+        const auto byte = static_cast<unsigned char>(character);
+        if ((byte & 0xC0U) != 0x80U) length += byte >= 0xF0U ? 2U : 1U;
+    }
+    return length;
+}
+
+std::vector<std::string_view> sorted_keys(const Value& object) {
+    std::vector<std::string_view> keys;
+    keys.reserve(object.object().size());
+    for (const auto& member : object.object()) keys.push_back(member.key);
+    std::sort(keys.begin(), keys.end());
+    return keys;
+}
+
+std::optional<std::uint32_t> hex_number(std::string_view text) {
+    constexpr std::string_view kSpace = " \t\n\v\f\r";
+    text.remove_prefix(std::min(text.find_first_not_of(kSpace), text.size()));
+    if (const auto last = text.find_last_not_of(kSpace); last != std::string_view::npos) {
+        text = text.substr(0, last + 1U);
+    }
+    if (text.starts_with("0x") || text.starts_with("0X")) text.remove_prefix(2);
+    std::uint32_t number = 0;
+    const auto result = std::from_chars(text.data(), text.data() + text.size(), number, 16);
+    if (text.empty() || result.ec != std::errc{} || result.ptr != text.data() + text.size()) {
+        return std::nullopt;
+    }
+    return number;
+}
+
+bool valid_utf8(std::string_view text) {
+    while (!text.empty()) {
+        const std::size_t length = utf8_length(text);
+        if (length == 0U) return false;
+        text.remove_prefix(length);
+    }
+    return true;
+}
+
 bool parse(std::string_view input, Value& output, std::string* error) {
-    if (error != nullptr) error->clear();
-    Parser parser(input);
-    if (parser.parse(output)) return true;
-    if (error != nullptr) *error = parser.error();
-    return false;
+    return read(input, output, false, error);
+}
+
+bool parse_any(std::string_view input, Value& output, std::string* error) {
+    return read(input, output, true, error);
 }
 
 std::string write_sorted(const Value& value) {

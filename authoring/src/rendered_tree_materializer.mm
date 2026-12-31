@@ -1,7 +1,8 @@
 #include "rendered_tree_materializer.hpp"
 
+#include "application_json.hpp"
+
 #import <Foundation/Foundation.h>
-#include <xlocale.h>
 
 #include <vellum/graphics/animation.hpp>
 #include <vellum/graphics/paint_command.hpp>
@@ -42,10 +43,10 @@ namespace {
 constexpr std::size_t kMaximumJsonBytes = 16U * 1024U * 1024U;
 constexpr std::size_t kMaximumNodes = vellum::graphics::kMaxDesignNodes;
 constexpr std::size_t kMaximumDepth = vellum::graphics::kMaxDesignDepth;
-constexpr NSUInteger kMaximumGradientStops = vellum::graphics::kMaxGradientStops;
-constexpr NSUInteger kMaximumTokens = vellum::graphics::kMaxDesignTokens;
-constexpr NSUInteger kMaximumTextInputBytes = vellum::graphics::kMaxTextInputBytes;
-constexpr NSUInteger kMaximumPlaceholderBytes = 4U * 1024U;
+constexpr std::size_t kMaximumGradientStops = vellum::graphics::kMaxGradientStops;
+constexpr std::size_t kMaximumTokens = vellum::graphics::kMaxDesignTokens;
+constexpr std::size_t kMaximumTextInputBytes = vellum::graphics::kMaxTextInputBytes;
+constexpr std::size_t kMaximumPlaceholderBytes = 4U * 1024U;
 // Retained-tree consumers share these defaults across native and web. Controls
 // retain the established 44-point density; zero keeps an unspecified generic
 // child eligible for the parent stack's remaining-axis fill behavior.
@@ -73,6 +74,7 @@ const std::array<NSString*, 4> kBorderColors{
 constexpr std::size_t kMaximumTransformBytes = 1024U;
 constexpr std::size_t kMaximumTransformFunctions = 32U;
 
+using application_json::hex_number;
 using vellum::graphics::LoweringDiagnostic;
 
 template <std::size_t Size>
@@ -215,25 +217,24 @@ bool number_field(
 // as CSS does, so `#fff` and `#ffffff` are the same colour.
 std::optional<vellum::graphics::Color> parse_color(id value) {
     if (![value isKindOfClass:NSString.class]) return std::nullopt;
-    NSString* text = static_cast<NSString*>(value);
-    if (![text hasPrefix:@"#"]) return std::nullopt;
-    if (text.length == 4 || text.length == 5) {
-        NSMutableString* expanded = [NSMutableString stringWithString:@"#"];
-        for (NSUInteger index = 1; index < text.length; ++index) {
-            const unichar digit = [text characterAtIndex:index];
-            [expanded appendFormat:@"%C%C", digit, digit];
+    std::string text = cpp_string(value);
+    if (!text.starts_with('#')) return std::nullopt;
+    if (text.size() == 4U || text.size() == 5U) {
+        std::string expanded = "#";
+        for (std::size_t index = 1; index < text.size(); ++index) {
+            expanded.append(2U, text[index]);
         }
-        text = expanded;
+        text = std::move(expanded);
     }
-    if (text.length != 7 && text.length != 9) return std::nullopt;
-    unsigned long long encoded = 0;
-    NSScanner* scanner = [NSScanner scannerWithString:[text substringFromIndex:1]];
-    if (![scanner scanHexLongLong:&encoded] || !scanner.isAtEnd) return std::nullopt;
-    if (text.length == 7) {
-        return vellum::graphics::Color::hex(static_cast<std::uint32_t>(encoded));
+    if (text.size() != 7U && text.size() != 9U) return std::nullopt;
+    const auto digits = hex_number(std::string_view(text).substr(1));
+    if (!digits) return std::nullopt;
+    const std::uint32_t encoded = *digits;
+    if (text.size() == 7U) {
+        return vellum::graphics::Color::hex(encoded);
     }
     return vellum::graphics::Color::hex(
-        static_cast<std::uint32_t>(encoded >> 8U),
+        encoded >> 8U,
         static_cast<float>(encoded & 0xFFU) / 255.0F);
 }
 
@@ -619,13 +620,10 @@ std::optional<float> transform_argument(
     std::string_view text, TransformUnit unit, float reference) {
     text = trimmed(text);
     if (text.empty()) return std::nullopt;
-    // strtod reads the process locale's decimal point; a fixed C locale keeps
-    // "1.5" meaning one and a half under a comma-decimal locale.
-    static const locale_t c_locale = newlocale(LC_ALL_MASK, "C", nullptr);
     const std::string copy(text);
     char* end = nullptr;
-    const double number = strtod_l(copy.c_str(), &end, c_locale);
-    if (c_locale == nullptr || end == copy.c_str() || !std::isfinite(number)) {
+    const double number = application_json::read_double(copy, &end);
+    if (end == copy.c_str() || !std::isfinite(number)) {
         return std::nullopt;
     }
     std::string suffix(end);
