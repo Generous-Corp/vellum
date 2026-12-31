@@ -155,8 +155,12 @@ def main() -> int:
         package.rename(away)
         sdk.rename(root / "sdk-gone")
         project.rename(root / "project-gone")
+        # The libraries of a build tree look for each other there first; installed
+        # ones look beside themselves. The check below still names any that the
+        # package lacks.
+        alone = {**os.environ, **({} if os.name == "nt" else {"LD_LIBRARY_PATH": str(away / "lib")})}
         with open(root / "output", "w+", encoding="utf-8") as output:
-            application = subprocess.Popen([str(away / f"{package.name}{SUFFIX}")], cwd=root,
+            application = subprocess.Popen([str(away / f"{package.name}{SUFFIX}")], cwd=root, env=alone,
                                            stdout=output, stderr=subprocess.STDOUT)
             try:
                 screen.window = 0
