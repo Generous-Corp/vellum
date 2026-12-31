@@ -14,4 +14,10 @@ namespace vellum::app_host {
 /// letters.
 [[nodiscard]] std::size_t last_grapheme_start(const std::string& text);
 
+/// The byte one character after `byte_offset` of valid UTF-8 `text`, or before
+/// it unless `forward`. The hosts whose window this repository draws use it;
+/// macOS moves its cursor through Foundation.
+[[nodiscard]] std::size_t grapheme_step(const std::string& text, std::size_t byte_offset,
+                                        bool forward);
+
 }  // namespace vellum::app_host
