@@ -61,11 +61,6 @@ void session_ended(id self, SEL, NSDraggingSession*, NSPoint screen_point,
     // done with the session when it reports the end, so the source outlives the
     // report before giving up the +1 it was created with.
     id source = self;
-    if (drag_test_switch("VELLUM_TEST_DRAG_RELEASE_AT_END")) {
-        drop_drag_objects(state->hold.get());
-        [source release];
-        return;
-    }
     const std::shared_ptr<DragHold> hold = state->hold;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                  std::chrono::nanoseconds(drag_hold_times().linger).count()),
@@ -143,11 +138,6 @@ std::shared_ptr<DragHold> hold_drag_objects(void* session, void* items, void* vi
     if (session != nullptr)
         [hold->objects addObject:(__bridge id)session];
     NSView* view = (__bridge NSView*)view_handle;
-    if (view != nil && drag_test_switch("VELLUM_TEST_DRAG_HOLD_VIEW")) {
-        [hold->objects addObject:view];
-        if (view.window != nil)
-            [hold->objects addObject:view.window];
-    }
     // A drag whose end is never reported must not keep these for good.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                  std::chrono::nanoseconds(drag_hold_times().limit).count()),
@@ -178,9 +168,6 @@ void* shared_drag_storage(std::size_t bytes) {
 }
 
 bool drag_button_down(void* event_handle) {
-    // A harness that posts made-up mouse events never has a real button down.
-    if (drag_test_switch("VELLUM_TEST_DRAG_SKIP_BUTTON"))
-        return true;
     NSEvent* event = (__bridge NSEvent*)event_handle;
     const auto button = event.buttonNumber;
     // Any button, not only the event's own: with left and right swapped it is
@@ -192,10 +179,6 @@ bool drag_button_down(void* event_handle) {
     const NSUInteger appkit = [NSEvent pressedMouseButtons];
     const bool system = down(kCGMouseButtonLeft) || down(kCGMouseButtonRight) ||
                         down(static_cast<CGMouseButton>(button));
-#if defined(VELLUM_DRAG_TEST_SWITCHES)
-    NSLog(@"pulp drag: button %ld pressed: AppKit %lu, event source %d", (long)button,
-          (unsigned long)appkit, system);
-#endif
     // Refuse only when both say nothing is down: a host process that cannot read
     // one of them must not lose dragging altogether.
     return appkit != 0 || system;
@@ -317,10 +300,6 @@ FileDragError begin_native_file_drag(MainThreadScope::Handle handle, NativeViewH
         if (state->claim == 0) {
             // An earlier drag is still open: nothing starts, and this request is
             // reported the way a real end is, on a later run loop turn.
-#if defined(VELLUM_DRAG_TEST_SWITCHES)
-            NSLog(@"pulp drag: refused, an earlier drag is still open (press %ld)",
-                  (long)event.eventNumber);
-#endif
             if (state->on_end)
                 state->on_end(FileDragEnd{});
             [source release];

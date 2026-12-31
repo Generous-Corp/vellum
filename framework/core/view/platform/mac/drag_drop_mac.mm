@@ -182,11 +182,6 @@ static std::unordered_map<void*, vellum::view::DropTarget*> g_drop_targets;
     namespace drag = vellum::platform::detail;
     VellumMirrorFileDragSource* source = self;
     const std::shared_ptr<drag::DragHold> hold = _hold;
-    if (drag::drag_test_switch("VELLUM_TEST_DRAG_RELEASE_AT_END")) {
-        drag::drop_drag_objects(hold.get());
-        source.keepAlive = nil;
-        return;
-    }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                  std::chrono::nanoseconds(drag::drag_hold_times().linger).count()),
                    dispatch_get_main_queue(), ^{
@@ -254,10 +249,6 @@ static bool begin_file_drag_with(void* native_view, const FileDragRequest& reque
             vellum::platform::detail::claim_system_drag(std::chrono::steady_clock::now(),
                                                        event.eventNumber);
         if (claim == 0) {
-#if defined(VELLUM_DRAG_TEST_SWITCHES)
-            NSLog(@"pulp drag: refused, an earlier drag is still open (press %ld)",
-                  (long)event.eventNumber);
-#endif
             return true;
         }
 

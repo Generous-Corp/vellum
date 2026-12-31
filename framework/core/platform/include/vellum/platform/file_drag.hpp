@@ -144,8 +144,7 @@ struct DragHoldTimes {
 DragHoldTimes& drag_hold_times() noexcept;
 /// macOS: the session and items of one drag, retained because the system may
 /// still message them after it reports the end. The view and its window are
-/// NOT held (test-switch builds can, with VELLUM_TEST_DRAG_HOLD_VIEW): the
-/// window belongs to the host.
+/// NOT held: the window belongs to the host.
 class DragHold;
 /// Retains them until drop(), and in any case no longer than
 /// drag_hold_times().limit. `session` is an NSDraggingSession*, `items` an
@@ -160,10 +159,6 @@ void* shared_drag_storage(std::size_t bytes);
 /// system_drag_expiry after the drag last moved, or system_drag_press_expiry
 /// for a request from that drag's own press.
 std::uint64_t claim_system_drag(std::chrono::steady_clock::time_point now, std::int64_t press);
-/// Whether a test build turned one of the drag safeguards off by setting the
-/// named environment variable. Always false unless compiled with
-/// VELLUM_DRAG_TEST_SWITCHES, which no release is.
-bool drag_test_switch(const char* name) noexcept;
 /// Drag `claim` moved. Ignored unless it still holds the claim.
 void refresh_system_drag(std::uint64_t claim, std::chrono::steady_clock::time_point now);
 /// Drag `claim` ended or never started. Ignored unless it still holds the claim.

@@ -150,7 +150,6 @@ FRAMEWORK_TEST(one_system_drag_at_a_time_until_it_ends_or_expires) {
     CHECK(last != 0);
     // A reported end frees the next one at once.
     release_system_drag(last);
-    CHECK(!detail::drag_test_switch("VELLUM_TEST_DRAG_NO_WAIT")); // not a test-switch build
     const auto after = claim_system_drag(start + 2000s, 6);
     CHECK(after != 0);
     release_system_drag(after);

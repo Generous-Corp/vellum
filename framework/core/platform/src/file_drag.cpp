@@ -3,7 +3,6 @@
 
 #include <vellum/platform/file_drag.hpp>
 
-#include <cstdlib>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -54,16 +53,6 @@ SharedRecorder g_recorder;
 
 namespace detail {
 
-bool drag_test_switch(const char* name) noexcept {
-#if defined(VELLUM_DRAG_TEST_SWITCHES)
-    const char* value = std::getenv(name);
-    return value != nullptr && value[0] == '1';
-#else
-    (void)name;
-    return false;
-#endif
-}
-
 DragHoldTimes& drag_hold_times() noexcept {
     static DragHoldTimes times;
     return times;
@@ -71,8 +60,7 @@ DragHoldTimes& drag_hold_times() noexcept {
 
 std::uint64_t claim_system_drag(std::chrono::steady_clock::time_point now, std::int64_t press) {
     SystemDrag& drag = system_drag();
-    const bool unguarded = drag_test_switch("VELLUM_TEST_DRAG_NO_WAIT");
-    if (system_drag().claim != 0 && !unguarded) {
+    if (system_drag().claim != 0) {
         const auto still = now - system_drag().moved;
         if (still < system_drag_expiry ||
             (press == system_drag().press && still < system_drag_press_expiry))
