@@ -14,6 +14,7 @@
 #include <vellum/graphics/dawn_native_bootstrap.hpp>
 
 #include <vellum/app_host/application_host.hpp>
+#include "application_files.hpp"
 #include "component_registry.hpp"
 #include "frame_failure_log_policy.hpp"
 #include "macos_accessibility.hpp"
@@ -49,7 +50,11 @@ using vellum::app_host::ComponentRegistry;
 using vellum::app_host::MacAccessibilityBridge;
 using vellum::app_host::AutomationStep;
 using vellum::app_host::Options;
+using vellum::app_host::load_bundle_images;
 using vellum::app_host::parse_options;
+using vellum::app_host::persist_state;
+using vellum::app_host::read_file;
+using vellum::app_host::restore_persisted_state;
 using namespace vellum::app_host::text_semantics;
 
 std::string cpp_string(NSString* value) {
@@ -70,7 +75,6 @@ bool dispatch_payload(JsApplication& application, RenderedApplication& rendered,
         action, {static_cast<const char*>(data.bytes), data.length}, rendered, error);
 }
 
-constexpr std::size_t kMaximumStateBytes = 16U * 1024U * 1024U;
 std::filesystem::path bundled_application_script() {
     NSString* resource = [NSBundle.mainBundle pathForResource:@"app" ofType:@"js"];
     return resource == nil ? std::filesystem::path{} :
@@ -96,65 +100,6 @@ std::vector<ComponentModuleSpec> bundled_component_modules() {
         return left.component_id < right.component_id;
     });
     return output;
-}
-
-bool read_file(const std::filesystem::path& path, std::string& output) {
-    std::ifstream input(path, std::ios::binary);
-    std::ostringstream contents;
-    contents << input.rdbuf();
-    if (!input || contents.str().empty()) return false;
-    output = contents.str();
-    return true;
-}
-
-bool load_bundle_images(const std::filesystem::path& bundle,
-                        vellum::authoring::JsApplicationOptions& options, std::string& error) {
-    auto sidecar = bundle;
-    sidecar += ".images.json";
-    std::error_code filesystem_error;
-    const auto size = std::filesystem::file_size(sidecar, filesystem_error);
-    if (filesystem_error == std::errc::no_such_file_or_directory) return true;
-    if (filesystem_error || size > 96U * 1024U * 1024U) {
-        error = "could not read native bundle images within the encoded size limit";
-        return false;
-    }
-    NSString* path = [NSString stringWithUTF8String:sidecar.c_str()];
-    NSData* data = [NSData dataWithContentsOfFile:path];
-    id catalog = data == nil ? nil
-        : [NSJSONSerialization JSONObjectWithData:data options:0 error:nullptr];
-    if (![catalog isKindOfClass:NSDictionary.class]) {
-        error = "native bundle image catalog must be a JSON object";
-        return false;
-    }
-    NSDictionary* images = static_cast<NSDictionary*>(catalog);
-    std::size_t decoded_bytes = 0;
-    for (NSString* name in [images.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
-        id encoded = images[name];
-        NSData* bytes = [encoded isKindOfClass:NSString.class]
-            ? [[NSData alloc] initWithBase64EncodedString:encoded options:0] : nil;
-        if (bytes == nil) {
-            error = "native bundle image is not base64";
-            return false;
-        }
-        const std::span<const std::uint8_t> input{
-            static_cast<const std::uint8_t*>(bytes.bytes), bytes.length};
-        const auto dimensions = vellum::graphics::png_header_dimensions(input);
-        if (!dimensions || !vellum::graphics::image_dimensions_fit(
-                dimensions->width, dimensions->height) ||
-            (decoded_bytes += std::size_t{dimensions->width} * dimensions->height * 4U) >
-                vellum::graphics::kMaxImageBytes) {
-            error = "native bundle image exceeds the decoded size limit or has an invalid header";
-            return false;
-        }
-        if (!vellum::graphics::normalize_content_hash(name.UTF8String)) {
-            error = "native bundle image key must be a SHA-256 content hash";
-            return false;
-        }
-        auto asset = SkiaDawnSurface::decode_image_asset(input, name.UTF8String, &error);
-        if (!asset) return false;
-        options.images.push_back(std::move(asset));
-    }
-    return true;
 }
 
 CAMetalLayer* make_metal_layer(std::uint32_t width, std::uint32_t height, float scale) {
@@ -183,61 +128,6 @@ bool load_components(const std::vector<ComponentModuleSpec>& specs,
         if (!registry.load(spec, error)) return false;
     }
     return true;
-}
-
-bool read_state_file(const std::filesystem::path& path, std::string& output,
-                     std::string* error) {
-    if (path.empty() || !std::filesystem::exists(path)) return true;
-    std::error_code filesystem_error;
-    if (!std::filesystem::is_regular_file(path, filesystem_error) || filesystem_error ||
-        std::filesystem::file_size(path, filesystem_error) > kMaximumStateBytes ||
-        filesystem_error) {
-        if (error) *error = "persisted state is not a regular file within 16 MiB";
-        return false;
-    }
-    std::ifstream input(path, std::ios::binary);
-    std::ostringstream contents;
-    contents << input.rdbuf();
-    if (!input || contents.str().empty()) {
-        if (error) *error = "could not read persisted state";
-        return false;
-    }
-    output = contents.str();
-    return true;
-}
-
-bool persist_state(JsApplication& application, const std::filesystem::path& path,
-                   std::string* error) {
-    if (path.empty()) return true;
-    std::string snapshot;
-    if (!application.snapshot_state(snapshot, error) || snapshot.size() > kMaximumStateBytes) {
-        if (error && error->empty()) *error = "state snapshot exceeds 16 MiB";
-        return false;
-    }
-    std::error_code filesystem_error;
-    if (!path.parent_path().empty()) {
-        std::filesystem::create_directories(path.parent_path(), filesystem_error);
-    }
-    if (filesystem_error) {
-        if (error) *error = "could not create persisted state directory";
-        return false;
-    }
-    NSData* data = [NSData dataWithBytes:snapshot.data() length:snapshot.size()];
-    NSURL* url = [NSURL fileURLWithPath:
-        [[NSString alloc] initWithUTF8String:path.string().c_str()]];
-    NSError* write_error = nil;
-    if (![data writeToURL:url options:NSDataWritingAtomic error:&write_error]) {
-        if (error) *error = "could not atomically write persisted state";
-        return false;
-    }
-    return true;
-}
-
-bool restore_persisted_state(JsApplication& application, RenderedApplication& rendered,
-                             const std::filesystem::path& path, std::string* error) {
-    std::string snapshot;
-    if (!read_state_file(path, snapshot, error)) return false;
-    return snapshot.empty() || application.restore_state(snapshot, rendered, error);
 }
 
 bool write_png(SkiaDawnSurface& surface, const std::filesystem::path& output,
