@@ -1039,6 +1039,7 @@ class VerifyExtractionTests(unittest.TestCase):
         self.assertEqual(verify_extraction.RENAMED_MIRROR_EXEMPT_PREFIXES, ("authoring/design_pipeline/", "rmlui/plugin_view/", "web/host/"))
         self.assertEqual(verify_extraction.FRAMEWORK_TEST_ROOT, "tools/framework-tests/")
         self.assertEqual(verify_extraction.RENAMED_MIRROR_EXEMPT_PATHS, {
+            "apps/app-host/grapheme_portable.cpp",
             "authoring/src/js_application_quickjs.cpp",
             "tools/mirror/consumer/android-installed/app.cpp",
             "tools/mirror/consumer/android-installed/window_host.cpp",

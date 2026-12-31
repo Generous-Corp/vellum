@@ -231,9 +231,10 @@ FRAMEWORK_TEST_QUALIFIED_DEFINITION = re.compile(
     r"(?ms)^[ \t]*(?:[\w:<>,*&\t ]+[\s*&])?(?:::)?\w+(?:[ \t]*::[ \t]*~?\w+)+[ \t]*"
     r"\([^;{}]*\)[^;{}]*\{")
 RENAMED_MIRROR_EXEMPT_PATHS = {
-    # The application runtime on the framework's script engine, whose header and
-    # namespace it names.
+    # The application runtime on the framework's script engine, and the text
+    # step that uses its grapheme rule: each names the header it calls.
     "authoring/src/js_application_quickjs.cpp",
+    "apps/app-host/grapheme_portable.cpp",
     # The consumer built against the installed mirror, file by file: a new
     # file under tools/mirror/consumer/ is scanned like any other.
     "tools/mirror/consumer/android-installed/app.cpp",

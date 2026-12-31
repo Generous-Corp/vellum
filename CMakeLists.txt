@@ -1102,6 +1102,7 @@ if(VELLUM_BUILD_TESTS)
         add_subdirectory(tools/framework-tests)
         if(VELLUM_ENABLE_GRAPHICS AND CMAKE_SYSTEM_NAME MATCHES "^(Darwin|Linux|Windows)$")
             add_subdirectory(authoring/quickjs)
+            add_subdirectory(apps/app-host/portable)
         endif()
         if(TARGET yogacore)
             # The mirror recipe builds yogacore with RTTI (as Pulp does); prove

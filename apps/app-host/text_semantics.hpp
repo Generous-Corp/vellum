@@ -5,25 +5,11 @@
 #include <string>
 #include <string_view>
 
-#ifdef __OBJC__
-@class NSDictionary;
-@class NSString;
-#else
-class NSDictionary;
-class NSString;
-#endif
-
+/// The steps of a scenario, and what the window host shares with them.
 namespace vellum::app_host::text_semantics {
 
 const authoring::TextInputControl* find_text_input(
     const authoring::RenderedApplication& rendered, std::string_view node_id);
-
-bool dispatch_payload(
-    authoring::JsApplication& application,
-    authoring::RenderedApplication& rendered,
-    std::string_view action,
-    NSDictionary* payload,
-    std::string* error);
 
 bool press_node(
     authoring::JsApplication& application,
@@ -36,7 +22,7 @@ bool input_node(
     authoring::RenderedApplication& rendered,
     std::string_view node_id,
     std::string_view value,
-    NSString* source,
+    std::string_view source,
     std::string* error);
 
 bool key_node(
@@ -44,7 +30,7 @@ bool key_node(
     authoring::RenderedApplication& rendered,
     std::string_view node_id,
     std::string_view key,
-    NSString* source,
+    std::string_view source,
     std::string* error);
 
 bool focus_node(

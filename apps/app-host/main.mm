@@ -58,6 +58,18 @@ std::string cpp_string(NSString* value) {
     return utf8 == nullptr ? std::string{} : std::string{utf8};
 }
 
+// The window's events are Foundation values.
+bool dispatch_payload(JsApplication& application, RenderedApplication& rendered,
+                      std::string_view action, NSDictionary* payload, std::string* error) {
+    NSData* data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+    if (data == nil || data.length > 68U * 1024U) {
+        if (error) *error = "event payload could not be serialized within its bound";
+        return false;
+    }
+    return application.dispatch(
+        action, {static_cast<const char*>(data.bytes), data.length}, rendered, error);
+}
+
 constexpr std::size_t kMaximumStateBytes = 16U * 1024U * 1024U;
 std::filesystem::path bundled_application_script() {
     NSString* resource = [NSBundle.mainBundle pathForResource:@"app" ofType:@"js"];
@@ -388,12 +400,12 @@ int run_headless(const Options& options, std::string_view bundle,
                 case AutomationStep::Kind::input:
                     succeeded = input_node(
                         *application, rendered, step.node_id, step.value,
-                        @"scenario", &error);
+                        "scenario", &error);
                     break;
                 case AutomationStep::Kind::key:
                     succeeded = key_node(
                         *application, rendered, step.node_id, step.value,
-                        @"scenario", &error);
+                        "scenario", &error);
                     break;
                 case AutomationStep::Kind::key_down:
                 case AutomationStep::Kind::key_up:
@@ -1091,7 +1103,7 @@ bool drag_node(JsApplication& application, RenderedApplication& rendered,
                    value:(const std::string&)value {
     std::string error;
     if (!input_node(
-            *_application, _rendered, nodeId, value, @"accessibility", &error) ||
+            *_application, _rendered, nodeId, value, "accessibility", &error) ||
         ![self finishMutation:&error]) {
         NSLog(@"Vellum accessibility value change failed: %s", error.c_str());
         return NO;
@@ -1584,7 +1596,7 @@ bool drag_node(JsApplication& application, RenderedApplication& rendered,
     } else {
         std::string error;
         if (key_node(*_application, _rendered, _focusedInputId,
-                     cpp_string(key), @"keyboard", &error) &&
+                     cpp_string(key), "keyboard", &error) &&
             [self finishMutation:&error]) {
             const TextInputControl* current = [self focusedTextInput];
             if (current != nullptr) {
