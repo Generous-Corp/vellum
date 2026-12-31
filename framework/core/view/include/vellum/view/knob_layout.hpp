@@ -44,7 +44,8 @@ struct KnobLayout {
             return KnobLayoutError::invalid_mark_count;
         if (grip_count < 1)
             return KnobLayoutError::invalid_grip_count;
-        if (!(cap_radius >= 0.0f) || !(ring_radius >= cap_radius))
+        if (!std::isfinite(ring_radius) || !std::isfinite(cap_radius)
+            || !(cap_radius >= 0.0f) || !(ring_radius >= cap_radius))
             return KnobLayoutError::cap_outside_ring;
         if (uneven_grips)
             return KnobLayoutError::none;

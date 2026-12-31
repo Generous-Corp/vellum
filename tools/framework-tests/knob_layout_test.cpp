@@ -2,6 +2,7 @@
 
 #include <cassert>
 #include <cmath>
+#include <limits>
 
 using vellum::view::KnobLayout;
 using vellum::view::KnobLayoutError;
@@ -23,5 +24,12 @@ int main() {
     KnobLayout overlap = good;
     overlap.cap_radius = 1.1f;
     assert(overlap.validate() == KnobLayoutError::cap_outside_ring);
+
+    KnobLayout nonfinite = good;
+    nonfinite.ring_radius = std::numeric_limits<float>::infinity();
+    assert(nonfinite.validate() == KnobLayoutError::cap_outside_ring);
+    nonfinite = good;
+    nonfinite.cap_radius = std::numeric_limits<float>::infinity();
+    assert(nonfinite.validate() == KnobLayoutError::cap_outside_ring);
     return 0;
 }
