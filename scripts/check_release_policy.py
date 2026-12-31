@@ -3129,16 +3129,24 @@ fi'''),
          '  -c user.email=vellum-version-at-land@users.noreply.github.com am --quiet "$patch"\n'
          'test "$(git rev-parse HEAD^)" = "$MAIN"\n'
          'paths="$RUNNER_TEMP/bump/paths"\n'
-         'git -c core.hooksPath=/dev/null diff --name-only -z --no-renames --ignore-submodules=none "$MAIN" HEAD > '
-         '"$paths"\n'
-         "while IFS= read -r -d '' path; do\n"
+         'git -c core.hooksPath=/dev/null diff --raw -z --no-renames --ignore-submodules=none "$MAIN" HEAD > "$paths"\n'
+         'changed_mode=""\n'
+         "while IFS= read -r -d '' meta && IFS= read -r -d '' path; do\n"
          '  ok=false\n'
          '  for entry in "${allowed[@]}"; do [ "$path" = "$entry" ] && ok=true; done\n'
          '  if [ "$ok" != true ]; then\n'
          '    echo "::error::the planned bump touches $path, which is not a version surface"\n'
          '    exit 1\n'
          '  fi\n'
-         'done < "$paths"'},
+         '  case "$meta" in\n'
+         "    ':100644 100644 '* | ':100755 100755 '*) ;;\n"
+         '    *) changed_mode="$path" ;;\n'
+         '  esac\n'
+         'done < "$paths"\n'
+         'if [ -n "$changed_mode" ]; then\n'
+         '  echo "::error::the planned bump must keep $changed_mode a regular file with its mode"\n'
+         '  exit 1\n'
+         'fi'},
  {'id': 'bump-token',
   'uses': 'actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3',
   'with': {'app-id': '${{ secrets.SHIPYARD_APP_ID }}',
@@ -3164,15 +3172,18 @@ fi'''),
          '  exit 0\n'
          'fi\n'
          'lease="$(clean git -c core.hooksPath=/dev/null -c "$auth" ls-remote "$remote" "refs/heads/$BUMP_BRANCH" | cut -f1)"\n'
-         'clean git -c core.hooksPath=/dev/null -c "$auth" push \\\n'
-         '  --force-with-lease="refs/heads/$BUMP_BRANCH:$lease" "$remote" "HEAD:refs/heads/$BUMP_BRANCH"\n'
          'title="chore(release): bump version to $VERSION"\n'
+         '# A standing pull request is updated before its branch.\n'
          'if [ -n "$NUMBER" ]; then\n'
          '  identity="$(clean /usr/bin/gh pr view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json number,state,baseRefName,headRefName,headRefOid,headRepository)"\n'
-         '  printf \'%s\' "$identity" | jq -e --arg number "$NUMBER" --arg branch "$BUMP_BRANCH" --arg head "$(git rev-parse --verify --quiet HEAD^{commit})" \\\n'
-         '    \'.number == ($number | tonumber) and .state == "OPEN" and .baseRefName == "main" and .headRefName == $branch and .headRefOid == $head and .headRepository.nameWithOwner == \"Generous-Corp/vellum\"\' > /dev/null\n'
+         '  printf \'%s\' "$identity" | jq -e --arg number "$NUMBER" --arg branch "$BUMP_BRANCH" --arg head "$lease" \\\n'
+         '    \'.number == ($number | tonumber) and .state == "OPEN" and .baseRefName == "main" and .headRefName == $branch and .headRefOid == $head and .headRepository.nameWithOwner == "Generous-Corp/vellum"\' > /dev/null\n'
          '  clean /usr/bin/gh api --method PATCH "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" -f title="$title" \\\n'
          '    -F body=@"$RUNNER_TEMP/bump/body.md" > /dev/null\n'
+         'fi\n'
+         'clean git -c core.hooksPath=/dev/null -c "$auth" push \\\n'
+         '  --force-with-lease="refs/heads/$BUMP_BRANCH:$lease" "$remote" "HEAD:refs/heads/$BUMP_BRANCH"\n'
+         'if [ -n "$NUMBER" ]; then\n'
          '  echo "updated #$NUMBER to propose $VERSION" >> "$GITHUB_STEP_SUMMARY"\n'
          'else\n'
          '  clean /usr/bin/gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BUMP_BRANCH" \\\n'
