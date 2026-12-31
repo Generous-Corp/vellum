@@ -121,12 +121,17 @@ RELEASE_PATHS = (
     "scripts/build_sterile_acceptance_bundle.py",
     "scripts/compare_sdk_archives.py",
     "scripts/extract_workflow_step.py",
+    "scripts/ios_simulator_checks.py",
     "scripts/renderer_platform_evidence.py",
     "scripts/scan_sdk_builder_paths.py",
     "scripts/sdk_native_binaries.py",
     "scripts/sdk_target_profile.py",
+    "scripts/test_skia_dawn_platform_selection.cmake",
     "scripts/verify_sdk_artifact.py",
     "scripts/verify_sdk_renderer_platform.sh",
+    "scripts/web_sdk_producer.py",
+    "scripts/fetch_pinned_renderer.py",
+    "scripts/create_browser_provenance.py",
     "tools/mirror/fetch_view_audio_archive.py",
 )
 # The jobs a dry-run tag's own runs must pass before the release tag is made: a
@@ -469,7 +474,7 @@ def stale_validations(root: Path, desktop: dict | None, finalizer: dict, rows: l
         return []
     import sdk_release_matrix as sdk  # noqa: PLC0415
 
-    platforms = {name: platform for platform in sdk.DESKTOP_RELEASE_LEGS
+    platforms = {name: platform for platform in sdk.PRODUCER_LEGS
                  if (name := f"{VALIDATE_JOB}{platform})") in required}
     attempts = [[{"jobs": attempt_jobs({**desktop, "run_attempt": number}, read)}]
                 for number in range(1, desktop["run_attempt"] + 1)]
@@ -589,7 +594,7 @@ def required_jobs(root: Path, commit: str, timeout: float = READ_SECONDS) -> dic
     """The jobs a dry run of `commit` must pass, by workflow; refuses a legacy or unreadable source.
 
     REQUIRED_JOBS and FINALIZER_JOBS, the job that installs each leg the
-    finalizer selects, and the job that builds each desktop leg.
+    finalizer selects, and the producers for the selected iOS and desktop legs.
 
     The legs come from the table in that commit, which the release itself
     reads, so enabling a leg makes it required without a second edit here.
@@ -602,8 +607,10 @@ def required_jobs(root: Path, commit: str, timeout: float = READ_SECONDS) -> dic
     except (subprocess.CalledProcessError, ValueError) as error:
         raise DryRunError(f"the desktop release legs of {commit} cannot be read: {error}") from error
     desktop = {sdk.DESKTOP_WORKFLOW: tuple(sdk.desktop_job(platform) for platform in platforms)} if platforms else {}
+    ios = tuple(f"sdk-{platform.removesuffix('-arm64')}-release" for platform in sdk.IOS_PLATFORMS
+                if f"{VALIDATE_JOB}{platform})" in selected)
     checks = (*FINALIZER_JOBS, *selected, *(f"{VALIDATE_JOB}{platform})" for platform in platforms))
-    return {**REQUIRED_JOBS, **desktop, FINALIZER_PATH: tuple(dict.fromkeys(checks))}
+    return {**REQUIRED_JOBS, GPU_PATH: (*REQUIRED_JOBS[GPU_PATH], *ios), **desktop, FINALIZER_PATH: tuple(dict.fromkeys(checks))}
 
 
 def already_green(root: Path, commit: str, version: str,

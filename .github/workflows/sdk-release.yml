@@ -181,8 +181,9 @@ jobs:
             value = YAML.safe_load(STDIN.read, aliases: false)
             jobs = value.is_a?(Hash) && value["jobs"]
             names = %w[sdk-ios-device-release sdk-ios-simulator-release]
-            present = names.select { |name| jobs.is_a?(Hash) && jobs[name].is_a?(Hash) }
+            present = names.select { |name| jobs.key?(name) }
             abort "iOS release jobs must be declared together" if present.length == 1
+            abort "iOS release job declaration is unreadable" unless present.all? { |name| jobs[name].is_a?(Hash) }
             puts present.length == names.length ? "both" : "none"
           ')"
           desktop="$(python3 -I "$GITHUB_WORKSPACE/scripts/sdk_release_matrix.py" desktop-legs --source "$SOURCE_COMMIT")"
@@ -268,7 +269,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.release-platforms.outputs.matrix) }}
-    runs-on: ${{ fromJSON(startsWith(matrix.platform, 'android-') && '["ubuntu-24.04"]' || matrix.platform == 'darwin-x64' && '["macos-15-intel"]' || matrix.platform == 'linux-x64' && '["ubuntu-24.04"]' || matrix.platform == 'linux-arm64' && '["ubuntu-24.04-arm"]' || matrix.platform == 'windows-x64' && '["windows-2022"]' || matrix.platform == 'windows-arm64' && '["windows-11-arm"]' || vars.VELLUM_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
+    runs-on: ${{ fromJSON(startsWith(matrix.platform, 'android-') && '["ubuntu-24.04"]' || matrix.platform == 'darwin-x64' && '["macos-15-intel"]' || matrix.platform == 'linux-x64' && '["ubuntu-24.04"]' || matrix.platform == 'linux-arm64' && '["ubuntu-24.04-arm"]' || matrix.platform == 'windows-x64' && '["windows-2022"]' || matrix.platform == 'windows-arm64' && '["windows-11-arm"]' || startsWith(matrix.platform, 'ios-') && '["xcode-27"]' || matrix.platform == 'web-wasm32' && '["ubuntu-24.04"]' || vars.VELLUM_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
     timeout-minutes: 60
     env:
       RELEASE_PLATFORM: ${{ matrix.platform }}
@@ -318,14 +319,14 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Install the pinned Chrome browser
-        if: matrix.platform != 'darwin-x64' && !startsWith(matrix.platform, 'linux-') && !startsWith(matrix.platform, 'windows-')
+        if: matrix.platform != 'darwin-x64' && matrix.platform != 'web-wasm32' && !startsWith(matrix.platform, 'linux-') && !startsWith(matrix.platform, 'windows-')
         id: setup-chrome
         uses: browser-actions/setup-chrome@2e1d749697dd1612b833dba4a722266286fbefcd
         with:
           chrome-version: 151.0.7922.47
 
       - name: Export the pinned Chrome browser path
-        if: matrix.platform != 'darwin-x64' && !startsWith(matrix.platform, 'linux-') && !startsWith(matrix.platform, 'windows-')
+        if: matrix.platform != 'darwin-x64' && matrix.platform != 'web-wasm32' && !startsWith(matrix.platform, 'linux-') && !startsWith(matrix.platform, 'windows-')
         env:
           CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
         run: |
@@ -412,7 +413,7 @@ jobs:
           ).write_bytes((json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode())
           PY
 
-      # A Linux or Windows SDK comes from the desktop producer's run, which is
+      # A Linux, Windows or browser SDK comes from the desktop producer's run, which is
       # held to the same tag and commit before anything is downloaded from it.
       - name: Download the exact source-run GPU artifact
         id: source-sdk
@@ -424,7 +425,7 @@ jobs:
         run: |
           set -euo pipefail
           case "$RELEASE_PLATFORM" in
-            linux-*|windows-*) python3 -I scripts/desktop_sdk_producer.py verify-selected-run --platform "$RELEASE_PLATFORM" ;;
+            linux-*|windows-*|web-wasm32) python3 -I scripts/desktop_sdk_producer.py verify-selected-run --platform "$RELEASE_PLATFORM" ;;
           esac
           python3 -I scripts/sdk_release_matrix.py download-source --platform "$RELEASE_PLATFORM"
 
@@ -433,6 +434,18 @@ jobs:
         shell: bash
         run: |
           true
+
+      # The browser SDK has no mirror or installer, so it skips the installed
+      # journey below. This step reads the archive and the producer's browser
+      # run, and runs nothing from either.
+      - name: Check the web SDK and its browser run
+        if: matrix.platform == 'web-wasm32'
+        shell: bash
+        env:
+          RELEASE_MATRIX: ${{ needs.release-platforms.outputs.matrix }}
+        run: |
+          set -euo pipefail
+          python3 -I scripts/sdk_release_matrix.py validate-web-sdk --platform "$RELEASE_PLATFORM"
 
       # The pinned verifier reads the tagged commit's view-audio pin because
       # that pin was used to build the SDK archive.
@@ -468,6 +481,16 @@ jobs:
         shell: bash
         run: python3 -I scripts/desktop_sdk_producer.py export-msvc --platform "$RELEASE_PLATFORM"
 
+      # An iOS SDK promises to refuse an app's second Skia. Linkers before Xcode 27
+      # only warn about one, so the check of that promise needs this Xcode.
+      - name: Show the Xcode that checks an iOS SDK
+        if: startsWith(matrix.platform, 'ios-')
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun ld -version_details | grep '"version"'
+
       - name: Check the machine type of a desktop SDK
         if: startsWith(matrix.platform, 'linux-') || startsWith(matrix.platform, 'windows-')
         shell: bash
@@ -477,6 +500,7 @@ jobs:
             --platform "$RELEASE_PLATFORM" --directory "$RUNNER_TEMP/gpu"
 
       - name: Rebuild trusted controls and run the complete installed journey
+        if: matrix.platform != 'web-wasm32'
         shell: bash
         run: |
           set -euo pipefail
@@ -1231,8 +1255,10 @@ jobs:
           # verify.
           legs="$(python3 -I scripts/sdk_release_matrix.py legs)"
           while read -r platform _; do
+            # The lock and its evidence name the browser's renderer by its machine.
+            if [ "$platform" = web-wasm32 ]; then platform=wasm32; fi
             case "$platform" in
-              ios-device-arm64|ios-simulator-arm64|android-arm64-v8a|android-x86_64|linux-x64|linux-arm64|windows-x64|windows-arm64)
+              ios-device-arm64|ios-simulator-arm64|android-arm64-v8a|android-x86_64|linux-x64|linux-arm64|windows-x64|windows-arm64|wasm32)
                 IFS=$'\t' read -r platform_release platform_digest < <(python3 -I - "$lock_root/renderer-lock.json" "$platform" <<'PY'
           import json, re, sys
           lock = json.load(open(sys.argv[1]))
@@ -1280,6 +1306,8 @@ jobs:
           # A Linux or Windows leg was built by the desktop producer's run.
           legs="$(python3 -I scripts/sdk_release_matrix.py legs)"
           while read -r platform _; do
+            # verify-sdk held the browser SDK's own receipt to its lock row above.
+            if [ "$platform" = web-wasm32 ]; then continue; fi
             leg_root="$RUNNER_TEMP/gpu/$platform"
             case "$platform" in
               linux-*|windows-*) jobs="$RUNNER_TEMP/desktop-run-jobs.json" ;;

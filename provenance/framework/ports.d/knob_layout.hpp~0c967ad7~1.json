@@ -1,0 +1,10 @@
+{
+  "change": "added",
+  "framework_blob": null,
+  "framework_path": "framework/core/view/include/vellum/view/knob_layout.hpp",
+  "origin": "native",
+  "pulp_commits": [],
+  "pulp_path": null,
+  "reason": "Vellum-owned knob geometry contract shared by rotary artwork generation, rendering and hit testing.",
+  "target": null
+}
