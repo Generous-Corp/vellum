@@ -555,7 +555,12 @@ def build_app(context: dict[str, Any], sdk: Path, dev_reload: bool = False) -> d
         if retired.exists():
             shutil.rmtree(retired)
         try:
-            # Windows moves no folder that a running program was loaded from.
+            running = built_app(context)["executable"]
+            if target == "windows" and running.is_file():
+                # A running program's folder can be renamed there but not
+                # deleted; its file cannot be opened for writing.
+                with running.open("r+b"):
+                    pass
             app.rename(retired)
         except PermissionError as error:
             raise BackendFailure(

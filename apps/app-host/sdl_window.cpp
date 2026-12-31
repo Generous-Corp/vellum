@@ -158,6 +158,13 @@ private:
     [[nodiscard]] Point at(float x, float y) const { return {x / units_, y / units_}; }
 
     void handle(const SDL_Event& event) {
+        if (event.type != SDL_EVENT_MOUSE_MOTION)
+            std::cout << "PROBE event 0x" << std::hex << event.type << std::dec << " focus "
+                      << (SDL_GetKeyboardFocus() == window_) << " input " << SDL_TextInputActive(window_)
+                      << " field " << (session_.focused_input() != nullptr)
+                      << " key " << (event.type == SDL_EVENT_KEY_DOWN ? event.key.key : 0)
+                      << " text " << (event.type == SDL_EVENT_TEXT_INPUT ? event.text.text : "")
+                      << " t " << SDL_GetTicks() << std::endl;
         std::string error;
         const auto held = modifiers(SDL_GetModState());
         bool succeeded = true;
@@ -226,7 +233,8 @@ private:
     void update_text_input() {
         const bool wanted = session_.focused_input() != nullptr;
         if (wanted == SDL_TextInputActive(window_)) return;
-        if (wanted) SDL_StartTextInput(window_);
+        std::cout << "PROBE wanted " << wanted << " t " << SDL_GetTicks() << std::endl;
+        if (wanted) std::cout << "PROBE start " << SDL_StartTextInput(window_) << " " << SDL_GetError() << std::endl;
         else SDL_StopTextInput(window_);
     }
 

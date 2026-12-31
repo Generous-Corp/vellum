@@ -205,7 +205,7 @@ jobs:
           # of each project in parallel too. Each project uses all cores, so keep
           # it to hosted machines. Git Bash would rewrite /MP as a path.
           CL: ${{ matrix.arch == 'x64' && '-MP' || '' }}
-        run: cmake --build build-windows --config Release --parallel 4 --target vellum-app-host-quickjs vellum-sheen-component-quickjs vellum-host-c-quickjs-test vellum-host-c-quickjs-window-test
+        run: cmake --build build-windows --config Release --parallel 4 --target vellum-app-host-quickjs vellum-sheen-component-quickjs vellum-host-c-quickjs-test vellum-host-c-quickjs-window-test vellum-skia-icu-data
 
       - name: Probe
         shell: bash
