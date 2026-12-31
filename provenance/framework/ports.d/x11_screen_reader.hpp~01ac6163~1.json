@@ -1,0 +1,10 @@
+{
+  "framework_path": "framework/core/view/platform/linux/x11_screen_reader.hpp",
+  "change": "added",
+  "target": null,
+  "origin": "native",
+  "pulp_path": null,
+  "pulp_commits": [],
+  "framework_blob": null,
+  "reason": "Connects the X11 editor host of an application to the existing AT-SPI provider without waiting for the desktop on the UI thread. Pulp's X11 host has no accessibility to port."
+}

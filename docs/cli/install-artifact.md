@@ -8,7 +8,7 @@ example. Choose another published, immutable SDK release from the
 `vMAJOR.MINOR.PATCH` tag and the required assets (`install.sh`, `install_core.py`,
 `SHA256SUMS`, and the target SDK archive). Use the full tag for `gh release`
 and the same version without the `v` for `install.sh --version`. The source
-tree identifies as `0.2.15`.
+tree identifies as `0.2.16`.
 The name `v0.1.7` is retired and is never reused; [`provenance/retired-release-tags.json`](../../provenance/retired-release-tags.json)
 records why, and `scripts/verify_release_tag.py` refuses any retired tag.
 `v0.1.8` and `v0.1.9` are retired too: their tags stay in place, frozen, but no
@@ -245,6 +245,16 @@ refuses x64, ARM64EC and ARM64X ones. No SDK archive exists for `wasm32`, whose
 pinned renderer has no Dawn. The browser runtime is the `--web-payload` of a host
 SDK.
 
+The payload's top level is a fixed list of files. It may also hold `web/view/`,
+the View library for WebAssembly, which is all or nothing: every archive and
+CMake file it must have is named in `scripts/install_core.py`, headers may sit
+only in its named include folders, and anything else is refused. The builder lists
+the headers in `web/view/include/HEADERS.txt`, and a missing or an extra one is
+refused. The Skia and CHOC headers must match the digest in
+`scripts/build_web_payload.py`. The Skia archives must be the ones
+`gpu-runtime/renderer-lock.json` pins for `wasm32`, and every member of an
+archive must be a WebAssembly object.
+
 `node-provenance.json` uses `vellum.node-runtime-provenance.v1` and contains
 exactly `schema`, `name` (`Node.js`), `version`, SDK `target`, HTTPS
 `source_url`, `distribution_sha256`, `binary_sha256`, `license_file`
@@ -360,10 +370,10 @@ Build and validate the artifact:
 ```sh
 python3 scripts/build_sdk_artifact.py --output-dir dist --json
 python3 scripts/verify_sdk_artifact.py \
-  --archive dist/vellum-sdk-0.2.15-darwin-arm64.tar.gz \
+  --archive dist/vellum-sdk-0.2.16-darwin-arm64.tar.gz \
   --checksums dist/SHA256SUMS --json
 python3 scripts/validate_installed_sdk.py \
-  --archive dist/vellum-sdk-0.2.15-darwin-arm64.tar.gz \
+  --archive dist/vellum-sdk-0.2.16-darwin-arm64.tar.gz \
   --checksums dist/SHA256SUMS \
   --output dist/installed-validation.json --json
 ```
@@ -374,7 +384,7 @@ toolchain, the matching ABI and API 26. It refuses a missing toolchain or an
 unsupported ABI before configuring. The `sdk-android-release` job
 of `sdk-mobile-qualification.yml` builds both targets twice on Ubuntu each night
 and on dispatch, compares the archives and retains separate per-ABI evidence.
-Releases carry no Android or iOS SDK yet. These archives do not prove
+Releases carry no Android SDK yet. These archives do not prove
 installed consumption, lifecycle, input or Vulkan readback on a device.
 
 An Android SDK contains no emoji font. Color emoji therefore need a font from the
@@ -385,6 +395,18 @@ SDL is not a supported Android host. The SDK's libraries export no
 start without the one it defines. Drive the view from an Android `Surface`
 instead. The SDL window host also registers no accessibility provider on
 Android or iOS, so TalkBack and VoiceOver find nothing in it.
+
+An Android app declares these static native methods to reach the libraries. The SDK
+ships no Java classes, and no released name is removed:
+
+| Class | Methods |
+| --- | --- |
+| `com.vellum.VellumFileProvider` | `nativeInitAssets(Context)`, `nativeSetAppDataDir(String)` |
+| `com.vellum.VellumPermissions` | `nativeOnPermissionResult(int, boolean)` |
+| `com.vellum.render.VellumGpuSurface` | `nativeCreate(Surface, int, int, float)`, `nativeResize(int, int)`, `nativeDestroy()` |
+
+The libraries also export three `com.pulp` names. They are for Pulp's own app and
+are not public API.
 
 The Android libraries ship without debug information. The builder writes it to
 `vellum-sdk-<version>-<target>-symbols.zip` beside the SDK archive, with one
@@ -455,7 +477,7 @@ release attestation is required and verified. See
 [Immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)
 and [GitHub security features](https://docs.github.com/en/code-security/getting-started/github-security-features#artifact-attestations).
 
-These are release gates, not claims that `v0.2.15` exists before the tag workflow
+These are release gates, not claims that `v0.2.16` exists before the tag workflow
 has completed. The local artifact flow exercises the same archive verification
 and transactional installation logic but cannot claim hosted release
 immutability or GitHub asset digests.
@@ -467,11 +489,11 @@ You need Python 3.9 or newer. Download the SDK archive for your machine,
 this in PowerShell in that folder:
 
 ```powershell
-python install_core.py unpack --archive vellum-sdk-0.2.15-windows-x64.tar.gz --checksums SHA256SUMS --directory "$HOME\vellum"
+python install_core.py unpack --archive vellum-sdk-0.2.16-windows-x64.tar.gz --checksums SHA256SUMS --directory "$HOME\vellum"
 ```
 
 This checks the archive as `verify-archive` does and unpacks it to
-`$HOME\vellum\vellum-sdk-0.2.15-windows-x64`. Nothing is written if the check
+`$HOME\vellum\vellum-sdk-0.2.16-windows-x64`. Nothing is written if the check
 fails. A folder that already exists is refused, never changed: versions stay
 side by side, and removing one means deleting its folder. Nothing is added to
 `PATH`. Put the `sdk` folder in `CMAKE_PREFIX_PATH`, and `sdk\bin` in `PATH`
@@ -484,6 +506,22 @@ In a source checkout, `scripts\install.ps1` does the same:
 ```
 
 Without `-InstallDir` it uses `$HOME\.local`.
+
+## iOS SDKs
+
+Releases with iOS support provide `vellum-sdk-<version>-ios-device-arm64.tar.gz`
+for devices and `vellum-sdk-<version>-ios-simulator-arm64.tar.gz` for the
+simulator on Apple silicon. Both contain static libraries and require iOS 16.3
+or later. Download and verify the matching archive before extracting it.
+
+Set `-DVellum_DIR=<extracted>/sdk/lib/cmake/Vellum` so CMake can find the
+package outside Apple's SDK. Each package checks the target SDK. An app must
+use the bundled Skia and Dawn. The
+[installed iOS consumers](../../tools/mirror/consumer/ios-installed/README.md)
+show how to link an app and an AUv3 extension.
+
+The release checks link an app and an extension against each archive. They
+do not run on a physical device. Editor text input and VoiceOver are unavailable.
 
 ## Native plug-in editors that use the GPU
 

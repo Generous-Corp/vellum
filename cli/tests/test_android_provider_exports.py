@@ -1,4 +1,5 @@
-"""The Android provider links the real VellumSkiaDawn.cmake and exports no JNI load hook.
+"""The Android provider links the real VellumSkiaDawn.cmake and exports no JNI load hook
+or Java method of SDL.
 
 The locked archives are replaced by stubs, one defining the hooks SDL defines.
 A Linux host links with its own compiler, any other host with an Android NDK.
@@ -67,6 +68,8 @@ def configure(tmp: Path, cxx: str, drop: str = "") -> str:
     (tmp / "CMakeLists.txt").write_text(PROJECT, encoding="utf-8")
     (tmp / "stub.c").write_text("int vellum_stub;\n", encoding="utf-8")
     (tmp / "hooks.c").write_text("int JNI_OnLoad(void) { return 1; }\nvoid JNI_OnUnload(void) {}\n"
+                                 "void Java_org_libsdl_app_SDLActivity_nativeQuit(void) {}\n"
+                                 "void Java_com_vellum_probe(void) {}\n"
                                  "int skia_probe(void) { return 2; }\n", encoding="utf-8")
     cc = cxx.removesuffix("++") if cxx.endswith("clang++") else shutil.which("cc")
     assert cc, "no C compiler"
@@ -117,13 +120,14 @@ class AndroidProviderExportsTest(unittest.TestCase):
         configure(self.tmp, tools[0], drop)
         return provider_exports(self.tmp, tools[1])
 
-    def test_the_provider_keeps_the_jni_load_hooks_to_itself(self) -> None:
+    def test_the_provider_keeps_sdls_hooks_and_java_methods_to_itself(self) -> None:
         exports = self.exports()
-        self.assertLessEqual({"skia_probe", "vellum_provider_probe"}, exports)
-        self.assertEqual({name for name in exports if name.startswith("JNI_")}, set())
+        self.assertLessEqual({"skia_probe", "vellum_provider_probe", "Java_com_vellum_probe"}, exports)
+        self.assertEqual({name for name in exports if name.startswith(("JNI_", "Java_org_libsdl"))}, set())
 
     def test_control_without_the_filter_the_hooks_are_exported(self) -> None:
-        self.assertLessEqual({"skia_probe", "JNI_OnLoad", "JNI_OnUnload"}, self.exports(FILTER))
+        self.assertLessEqual({"skia_probe", "JNI_OnLoad", "JNI_OnUnload", "Java_org_libsdl_app_SDLActivity_nativeQuit"},
+                             self.exports(FILTER))
 
     def test_the_link_is_given_a_filter_that_hides_the_hooks(self) -> None:
         # Needs no ELF linker, so it judges the module on every host.
@@ -132,7 +136,7 @@ class AndroidProviderExportsTest(unittest.TestCase):
         scripts = [option.split("=", 1)[1] for option in options if option.startswith("LINKER:--version-script=")]
         self.assertEqual(len(scripts), 1, options)
         text = re.sub(r"/\*.*?\*/", "", Path(scripts[0]).read_text(encoding="utf-8"), flags=re.S)
-        self.assertEqual("".join(text.split()), "{local:JNI_On*;};")
+        self.assertEqual("".join(text.split()), "{local:JNI_On*;Java_org_libsdl_app_*;};")
 
 
 if __name__ == "__main__":

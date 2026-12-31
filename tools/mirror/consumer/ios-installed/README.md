@@ -10,17 +10,22 @@ compile no Vellum implementation source and set no mirror build macro.
 - `vellum-installed-ios-extension` is an AUv3 `.appex` built with
   `APPLICATION_EXTENSION_API_ONLY`. Only its Info.plist names the SDK's controller
   class, so the runner checks that the class is in the binary.
+- `vellum-installed-ios-second-skia-first` and `-last` also link another
+  `SkCanvas`. The link must fail with a duplicate symbol.
 
 The runner links all of them for the device and the simulator, and checks that no
-binary loads a library that iOS does not provide. The package rejects an iPhoneOS
-archive when the consumer targets the simulator, even when both are arm64.
+binary loads a library that iOS does not provide. Each package must refuse a build for
+the other iOS SDK, even though both are arm64. `scripts/validate_installed_sdk.py` makes
+the same checks on one release archive and records them as linked, not run.
 
 An app that links Vellum needs iOS 16.3 or later and must not link its own Skia or
 Dawn. CMake looks for iOS packages only inside Apple's SDK, so pass `Vellum_DIR` or
 `NO_CMAKE_FIND_ROOT_PATH` to `find_package`. The CMake package names the system frameworks. An app that links the archives
 by path instead must list those frameworks itself and pass
 `-Wl,-duplicate_symbols,error`: without it a Release link accepts a second Skia and
-mixes the two copies. An extension imports `<vellum/view/platform/ios_au_editor_controller.h>` before
+mixes the two copies. The linker has this option from Xcode 27 on. With an older Xcode the
+package prints a CMake warning instead, the linker only warns, and the app links; the runner
+fails there, because it requires the refusal. An extension imports `<vellum/view/platform/ios_au_editor_controller.h>` before
 `<integrations/vellum-auv3-ios/ios_au_editor_controller.h>`, and must also pass `-Wl,-u,_vellum_ios_auv3_anchor`.
 
 ## `ld: N duplicate symbols`
