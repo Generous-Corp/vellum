@@ -181,7 +181,7 @@ def main() -> int:
                    "a link is followed", through)
             printed = run("--dump-tree", "/dev/stdout")
             expect(printed.returncode == 0 and '"nodes"' in printed.stdout, "a dump can be printed", printed)
-        if "--no-window-code" in sys.argv:
+        if "--no-window-code" in sys.argv and sys.platform == "darwin":
             refused("pass --no-window")
     for failure in failures:
         sys.stderr.write(f"FAILED: {failure}\n")
