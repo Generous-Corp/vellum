@@ -2195,7 +2195,8 @@ class TargetProfiles(unittest.TestCase):
         ])
 
     def test_gpu_mirror_targets_build_without_authoring(self):
-        for target in ("darwin-x64", "linux-x64", "linux-arm64", "windows-x64", "windows-arm64"):
+        for target in ("darwin-x64", "windows-x64", "windows-arm64",
+                       "ios-device-arm64", "ios-simulator-arm64", "android-arm64-v8a", "android-x86_64"):
             with self.subTest(target=target):
                 profile = builder.sdk_profile(target)
                 self.assertFalse(profile.application)
@@ -2203,6 +2204,17 @@ class TargetProfiles(unittest.TestCase):
                     "-DVELLUM_ENABLE_GPU=ON", "-DVELLUM_REQUIRE_GPU=ON",
                     "-DVELLUM_ENABLE_AUTHORING=OFF", "-DVELLUM_SKIA_ARCHIVE=/s.tar.gz",
                     "-DVELLUM_ENABLE_MIRROR=ON",
+                ])
+
+    def test_linux_sdk_enables_draco_without_the_application_runtime(self):
+        for target in ("linux-x64", "linux-arm64"):
+            with self.subTest(target=target):
+                profile = builder.sdk_profile(target)
+                self.assertFalse(profile.application)
+                self.assertEqual(profile.configure_options(Path("/s.tar.gz")), [
+                    "-DVELLUM_ENABLE_GPU=ON", "-DVELLUM_REQUIRE_GPU=ON",
+                    "-DVELLUM_ENABLE_AUTHORING=OFF", "-DVELLUM_SKIA_ARCHIVE=/s.tar.gz",
+                    "-DVELLUM_ENABLE_MIRROR=ON", "-DVELLUM_ENABLE_DRACO=ON",
                 ])
 
     def test_a_target_without_a_profile_is_refused(self):
@@ -2548,10 +2560,47 @@ class ProfileInstallChecks(unittest.TestCase):
                 provider = Path(text) / layout[1] / f"provider{layout[0]}"
                 provider.parent.mkdir(parents=True, exist_ok=True)
                 provider.write_bytes(b"\x7fELF __dispatch__")
-                builder.check_profile_install(Path(text), builder.sdk_profile(target), target)
+                if target.startswith("linux-"):
+                    license_path = touch(Path(text), builder.DRACO_LICENSE_PATH)
+                    with mock.patch.object(
+                        builder, "DRACO_LICENSE_SHA256",
+                        hashlib.sha256(license_path.read_bytes()).hexdigest(),
+                    ):
+                        builder.check_profile_install(Path(text), builder.sdk_profile(target), target)
+                else:
+                    builder.check_profile_install(Path(text), builder.sdk_profile(target), target)
                 provider.write_bytes(b"\x7fELF __dispatch__ PULP_SKP_CAPTURE_DIR")
                 with self.assertRaisesRegex(builder.ArtifactError, "carries the development hook PULP_SKP"):
-                    builder.check_profile_install(Path(text), builder.sdk_profile(target), target)
+                    if target.startswith("linux-"):
+                        with mock.patch.object(
+                            builder, "DRACO_LICENSE_SHA256",
+                            hashlib.sha256(license_path.read_bytes()).hexdigest(),
+                        ):
+                            builder.check_profile_install(Path(text), builder.sdk_profile(target), target)
+                    else:
+                        builder.check_profile_install(Path(text), builder.sdk_profile(target), target)
+
+    def test_a_linux_sdk_requires_the_draco_license(self):
+        for target in ("linux-x64", "linux-arm64"):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as text:
+                tree = Path(text)
+                gpu_mirror_tree(tree)
+                provider = tree / "lib/libvellum-skia-dawn-provider-abc123.so"
+                provider.write_bytes(b"\x7fELF __dispatch__")
+                notice = "mirror/share/licenses/draco/LICENSE"
+                with self.assertRaisesRegex(builder.ArtifactError, notice):
+                    builder.check_profile_install(tree, builder.sdk_profile(target), target)
+                touch(tree, notice).write_bytes(b"")
+                with self.assertRaisesRegex(builder.ArtifactError, "does not match the pinned"):
+                    builder.check_profile_install(tree, builder.sdk_profile(target), target)
+                (tree / notice).write_text("Apache License", encoding="utf-8")
+                with self.assertRaisesRegex(builder.ArtifactError, "does not match the pinned"):
+                    builder.check_profile_install(tree, builder.sdk_profile(target), target)
+                with mock.patch.object(
+                    builder, "DRACO_LICENSE_SHA256",
+                    hashlib.sha256(b"Apache License").hexdigest(),
+                ):
+                    builder.check_profile_install(tree, builder.sdk_profile(target), target)
 
     def test_a_gpu_mirror_tree_without_a_unit_image_is_refused(self):
         with tempfile.TemporaryDirectory() as text:

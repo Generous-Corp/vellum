@@ -911,7 +911,7 @@ This release does not claim to match Pulp's own UI.
         self.assertEqual(release_notes.NO_PARITY_CLAIM,
                          {tag for tag in MIRROR_PROMOTION_RELEASE_TAGS if version(tag) > (0, 2, 12)})
         disclaimers = ("This release does not claim that Vellum matches Pulp's own UI", "This release does not claim to match Pulp's own UI.")
-        for tag, stated in (("v0.2.13", True), ("v0.2.14", True), ("v0.2.15", True), ("v0.2.16", True), ("v0.2.17", False)):
+        for tag, stated in (("v0.2.13", True), ("v0.2.14", True), ("v0.2.15", True), ("v0.2.16", True), ("v0.2.17", True), ("v0.2.18", False)):
             with self.subTest(tag=tag):
                 assets = {name.replace("0.2.8", tag[1:]) for name in self.DARWIN_ASSETS}
                 page = self.render_fixture(tag, assets)
@@ -1011,7 +1011,7 @@ This release does not claim to match Pulp's own UI.
         for tag in sorted(release_notes.NO_PARITY_CLAIM):
             with self.subTest(tag=tag):
                 notes = self.render_fixture(tag, {name.replace("0.2.8", tag[1:]) for name in self.DARWIN_ASSETS})
-                if tag != "v0.2.16":
+                if tag not in {"v0.2.16", "v0.2.17"}:
                     self.assertEqual(notes.count("Known limits on macOS:"), 1)
                     continue
                 self.assertEqual(notes.count("- **macOS**: "), 3)
