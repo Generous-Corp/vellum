@@ -181,6 +181,7 @@
       "vellum.framework.selection-empty-except-list-fails",
       "vellum.framework.selection-without-names-fails",
       "vellum.framework.shader-widget-placeholder",
+      "vellum.framework.text-button-alignment",
       "vellum.framework.singleton-across-images",
       "vellum.framework.skp-capture",
       "vellum.framework.stationary-hover",
