@@ -25,7 +25,7 @@ from vellum_image_compare import Crop, compare_paths
 from vellum_png import PngError, read_png
 
 from vellum_manifest import (
-    APP_MANIFEST_NAME, LOCK_NAME, LOCK_SCHEMA, ManifestError,
+    APP_MANIFEST_NAME, DESKTOP_TARGETS, HOST_TARGET, LOCK_NAME, LOCK_SCHEMA, ManifestError,
     load_app_manifest, load_components_manifest,
 )
 from vellum_interaction import InteractionPlanError, validate_interaction_plan
@@ -718,7 +718,7 @@ def create_project(args: argparse.Namespace) -> dict[str, Any]:
             )
         import_request = (source_type, source_path, args.source_key)
     target_capabilities = sdk[1]["capabilities"].get("targets", {}) if sdk else {}
-    runnable_target = next((target for target in ("macos", "web") if all(
+    runnable_target = next((target for target in (HOST_TARGET, "web") if all(
         target_capabilities.get(target, {}).get("commands", {}).get(name)
         for name in ("build", "run", "test")
     )), None)
@@ -1115,6 +1115,10 @@ def node_version(executable: str | None = None) -> tuple[bool, str]:
 
 
 def component_compiler_status() -> tuple[bool, str]:
+    if HOST_TARGET != "macos":
+        names = ("cl",) if HOST_TARGET == "windows" else ("c++", "g++", "clang++")
+        found = next(filter(None, map(shutil.which, names)), None)
+        return found is not None, found or f"{names[0]} not found"
     xcrun = shutil.which("xcrun")
     if not xcrun:
         return False, "xcrun not found"
@@ -1304,10 +1308,12 @@ def doctor(args: argparse.Namespace) -> dict[str, Any]:
             required=component_count > 0,
             available=compiler_available,
             detail=compiler_detail,
-            fix=(
-                "Install the Xcode Command Line Tools with "
-                "`xcode-select --install`, then accept any required Xcode license."
-            ),
+            fix={
+                "macos": "Install the Xcode Command Line Tools with "
+                         "`xcode-select --install`, then accept any required Xcode license.",
+                "linux": "Install a C++20 compiler, such as g++.",
+                "windows": "Run vellum from a Developer Command Prompt for Visual Studio.",
+            }[HOST_TARGET],
         ),
     ]
     required_ok = all(item["available"] for item in checks if item["required"])
@@ -1916,7 +1922,7 @@ def parser() -> argparse.ArgumentParser:
     doctor_parser.add_argument("--fix", action="store_true", help="create safe project-local cache/state directories")
     doctor_parser.add_argument("--project")
     doctor_parser.add_argument(
-        "--require-target", choices=["macos", "web"],
+        "--require-target", choices=[*DESKTOP_TARGETS, "web"],
         help="fail unless the installed SDK provides the complete requested application lane",
     )
 
@@ -1926,7 +1932,7 @@ def parser() -> argparse.ArgumentParser:
 
     dev = commands.add_parser("dev", help="watch portable app sources and reload a native or web app")
     dev.add_argument("--project")
-    dev.add_argument("--target", choices=["macos", "web"], default="macos")
+    dev.add_argument("--target", choices=[*DESKTOP_TARGETS, "web"], default=HOST_TARGET)
     dev.add_argument("--transcript", help="write the versioned JSONL dev-loop transcript here")
     dev.add_argument("--poll-interval", type=float, default=0.2, help=argparse.SUPPRESS)
     dev.add_argument("--debounce", type=float, default=0.1, help=argparse.SUPPRESS)
@@ -2051,23 +2057,23 @@ def parser() -> argparse.ArgumentParser:
             ("--fail-on-unresolved-svg", {"action": "store_true",
                 "help": "refuse a browser import with unresolved SVG paint, filters or label order"}),
         ],
-        "build": [("--target", {"default": "macos"})],
+        "build": [("--target", {"default": HOST_TARGET})],
         "run": [
-            ("--target", {"default": "macos"}),
+            ("--target", {"default": HOST_TARGET}),
             ("--no-build", {"action": "store_true"}),
             ("--self-test", {"action": "store_true"}),
             ("--no-window", {"action": "store_true"}),
         ],
         "test": [
             ("--scenario", {}), ("--interaction-plan", {}),
-            ("--target", {"default": "macos"}),
+            ("--target", {"default": HOST_TARGET}),
         ],
         "capture": [
             ("--scenario", {}), ("--matrix", {}), ("--montage", {"action": "store_true"}),
             ("--interaction-plan", {}),
-            ("--output", {}), ("--target", {"default": "macos"}),
+            ("--output", {}), ("--target", {"default": HOST_TARGET}),
         ],
-        "package": [("--target", {"default": "macos"}), ("--output", {})],
+        "package": [("--target", {"default": HOST_TARGET}), ("--output", {})],
     }
     for name, arguments in backend_specs.items():
         command = commands.add_parser(name, help=f"{name} through the installed Vellum SDK backend")
