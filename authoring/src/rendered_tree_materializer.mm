@@ -779,15 +779,11 @@ TransformStatus parse_transform(
 const Value kEmpty;
 
 const Value& dictionary_or_empty(const Value& value) {
-    return value.is_object()
-        ? value
-        : kEmpty;
+    return value.is_object() ? value : kEmpty;
 }
 
 const Value& array_or_empty(const Value& value) {
-    return value.is_array()
-        ? value
-        : kEmpty;
+    return value.is_array() ? value : kEmpty;
 }
 
 struct MaterializeContext final {
@@ -3014,6 +3010,7 @@ bool materialize_node(
     float cursor = padding;
     float cross_cursor = padding;
     float line_extent = 0.0F;
+    const auto label_color = parse_color(style["color"]).value_or(vellum::graphics::Color::hex(0x041412));
     for (const Value& child_value : children.array()) {
         if (!child_value.is_object()) {
             set_error(error, "authoring node children must be retained-tree objects");
@@ -3023,10 +3020,7 @@ bool materialize_node(
         if (skipped_text_run(type, child)) {
             if (!validate_attributed_run(child, identity, depth, context, error)) return false;
             if (equals(type, "button") &&
-                !check_dropped_run_token_refs(
-                    child,
-                    parse_color(style["color"]).value_or(vellum::graphics::Color::hex(0x041412)),
-                    context, output.id, error)) {
+                !check_dropped_run_token_refs(child, label_color, context, output.id, error)) {
                 return false;
             }
             report_dropped_style(dictionary_or_empty(child["style"]), cpp_string(child["id"]),
