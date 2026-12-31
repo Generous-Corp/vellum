@@ -1583,6 +1583,12 @@ if(WIN32)
         SOURCES windows_accessibility_test.cpp
         UNITS Vellum::MirrorView_core)
     target_link_libraries(vellum-framework-windows-accessibility-test PRIVATE ole32 oleaut32)
+    vellum_add_framework_test(windows-editor-overlays
+        SOURCES windows_editor_overlays_test.cpp
+        UNITS Vellum::MirrorView_core)
+    target_link_libraries(vellum-framework-windows-editor-overlays-test PRIVATE ole32 windowscodecs)
+    set_tests_properties(vellum.framework.windows-editor-overlays
+        PROPERTIES RESOURCE_LOCK windows-desktop TIMEOUT 90)
     vellum_add_framework_test(windows-editor-pointer
         SOURCES windows_editor_pointer_test.cpp
         UNITS Vellum::MirrorView_core)
@@ -1608,6 +1614,7 @@ if(WIN32)
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         windows_accessibility_test.cpp windows_editor_pointer_test.cpp
+        windows_editor_overlays_test.cpp
         windows_editor_keyboard_test.cpp windows_editor_frames_test.cpp windows_popup_window_test.cpp)
 endif()
 
