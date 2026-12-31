@@ -220,6 +220,51 @@ def target_architecture(target: str) -> str:
     return architecture
 
 
+def require_native_windows(target: str) -> None:
+    machine = {"windows-x64": "AMD64", "windows-arm64": "ARM64"}[target]
+    if platform.system() != "Windows" or platform.machine().upper() != machine:
+        raise ValueError(f"{target} needs a native Windows {machine} host")
+
+
+def require_windows_object(data: bytes, name: str, target: str) -> None:
+    """Accept a COFF object or bigobj, excluding short import records."""
+    expected = PE_MACHINES[target_architecture(target)]
+    big = data.startswith(b"\0\0\xff\xff")
+    header = 56 if big else 20
+    if len(data) < header or struct.unpack_from("<H", data, 6 if big else 0)[0] != expected:
+        raise ValueError(f"{name} is not a COFF object for {target}")
+    if big:
+        if data[4:6] != b"\x02\0" or data[12:28] != bytes.fromhex("c7a1bad1eebaa94baf20faf66aa4dcb8"):
+            raise ValueError(f"{name} is not a COFF bigobj")
+        count, = struct.unpack_from("<I", data, 44)
+    else:
+        if data[16:18] != b"\0\0":
+            raise ValueError(f"{name} has an unexpected COFF optional header")
+        count, = struct.unpack_from("<H", data, 2)
+    if not count or header + count * 40 > len(data):
+        raise ValueError(f"{name} has a malformed COFF section table")
+    for offset in range(header, header + count * 40, 40):
+        size, start = struct.unpack_from("<II", data, offset + 16)
+        if start and start + size > len(data):
+            raise ValueError(f"{name} has a truncated COFF section")
+        if data[offset:offset + 8] == b".drectve":
+            directives = data[start:start + size].upper()
+            if re.search(rb'/DEFAULTLIB:"?(?:MSVCRT|MSVCPRT|LIBCMTD|LIBCPMTD)|RUNTIMELIBRARY=MD', directives):
+                raise ValueError(f"{name} requires a different runtime than /MT")
+
+
+def require_windows_library(data: bytes, name: str, target: str) -> None:
+    count = 0
+    try:
+        for obj in archive_members(data, Path(name)):
+            require_windows_object(obj, name, target)
+            count += 1
+    except ArtifactError as error:
+        raise ValueError(str(error)) from error
+    if not count:
+        raise ValueError(f"{name} contains no COFF objects")
+
+
 def require_native_linux(target: str) -> None:
     machine = {"x64": "x86_64", "arm64": "aarch64"}[target_architecture(target)]
     if platform.system() != "Linux" or platform.machine() != machine:
