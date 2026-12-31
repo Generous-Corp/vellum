@@ -132,12 +132,11 @@ public:
     ~DragHold() { drop(); }
 };
 
-std::shared_ptr<DragHold> hold_drag_objects(void* session, void* items, void* view_handle) {
+std::shared_ptr<DragHold> hold_drag_objects(void* session, void* items, void*) {
     auto hold = std::make_shared<DragHold>();
     hold->objects = [[NSMutableArray alloc] initWithArray:(__bridge NSArray*)items];
     if (session != nullptr)
         [hold->objects addObject:(__bridge id)session];
-    NSView* view = (__bridge NSView*)view_handle;
     // A drag whose end is never reported must not keep these for good.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                  std::chrono::nanoseconds(drag_hold_times().limit).count()),
