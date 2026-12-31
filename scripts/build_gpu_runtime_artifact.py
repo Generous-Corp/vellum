@@ -34,7 +34,7 @@ sys.path.insert(0, str(REPO / "scripts"))
 
 import pinned_cmake  # noqa: E402
 import sdk_native_binaries  # noqa: E402
-from sdk_release_matrix import GPU_RUNTIME_TARGETS, gpu_runtime_available  # noqa: E402
+from sdk_release_matrix import COMPANION_TARGETS, GPU_RUNTIME_TARGETS, gpu_runtime_available  # noqa: E402
 from build_sdk_artifact import (  # noqa: E402
     ArtifactError,
     build_root,
@@ -66,7 +66,7 @@ WINDOWS_OBJECT = f"{PACKAGE_DIR}/windows_std_exceptions.obj"
 DOC_DIR = "share/doc/VellumGpuRuntime"
 DOC_FILES = (f"{DOC_DIR}/LICENSE.md", f"{DOC_DIR}/NOTICE.md")
 DAWN_ARCHIVE = "libdawn_combined.a"
-MACOS_ARCHITECTURES = {target: row[0] for target, row in GPU_RUNTIME_TARGETS.items()
+MACOS_ARCHITECTURES = {target: row[0] for target, row in COMPANION_TARGETS.items()
                        if target.startswith("darwin-")}
 MACOS_LOCK_PLATFORM = "macos-arm64"
 APACHE_HEADING = "Apache License, Version 2.0"
