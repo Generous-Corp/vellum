@@ -12,7 +12,8 @@ add_library(vellum-app-host-portable STATIC
 set_source_files_properties(../text_semantics.mm PROPERTIES LANGUAGE CXX)
 target_include_directories(vellum-app-host-portable
     PUBLIC ..
-    PRIVATE "${PROJECT_SOURCE_DIR}/authoring/src")
+    PRIVATE "${PROJECT_SOURCE_DIR}/authoring/src"
+        "${PROJECT_SOURCE_DIR}/framework/core/canvas/include")
 target_link_libraries(vellum-app-host-portable
     PUBLIC vellum-authoring-quickjs Vellum::Gpu
     PRIVATE Vellum::ComponentAbi Vellum::DawnHeaders Vellum::MirrorCanvas ${CMAKE_DL_LIBS})
