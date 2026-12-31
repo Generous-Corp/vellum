@@ -81,8 +81,8 @@ EXPECTED_RUNNERS = {
         "VELLUM_MACOS_RUNS_ON_JSON",
         '["macos-15"]',
     ),
-    # Hosted runners only: one selection job, and the build job whose matrix
-    # picks among four literal labels.
+    # Hosted runners only: one selection job, the browser build, and the build
+    # job whose matrix picks among four literal labels.
     "sdk-desktop-release.yml": ("__desktop__", "ubuntu-24.04"),
     "sdk-release.yml": ("__mixed__", ""),
     "sdk-mobile-qualification.yml": ("__hosted__", "ubuntu-24.04"),
@@ -1116,6 +1116,7 @@ INTEL_CONDITIONAL_RUNS_ON = {
         "matrix.platform == 'windows-x64' && '[\"windows-2022\"]' || "
         "matrix.platform == 'windows-arm64' && '[\"windows-11-arm\"]' || "
         "startsWith(matrix.platform, 'ios-') && '[\"xcode-27\"]' || "
+        "matrix.platform == 'web-wasm32' && '[\"ubuntu-24.04\"]' || "
         "vars.VELLUM_MACOS_RUNS_ON_JSON || '[\"macos-15\"]') }}",
 }
 
@@ -3272,7 +3273,7 @@ class RunnerPolicyTests(unittest.TestCase):
                 })
                 continue
             if variable == "__desktop__":
-                self.assertEqual(runs_on_lines, [f"runs-on: {fallback}", f"runs-on: {DESKTOP_RUNS_ON}"])
+                self.assertEqual(runs_on_lines, [f"runs-on: {fallback}"] * 2 + [f"runs-on: {DESKTOP_RUNS_ON}"])
                 continue
             for line in runs_on_lines:
                 with self.subTest(workflow=path.name, selector=line):
@@ -5310,7 +5311,7 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
         text = (WORKFLOWS / "windows.yml").read_text(encoding="utf-8")
         return module.step_script(text, "windows", name)
 
-    def test_only_windows_x64_builds_the_mirror_with_gpu(self) -> None:
+    def test_both_windows_legs_build_the_mirror_with_gpu(self) -> None:
         text = (WORKFLOWS / "windows.yml").read_text(encoding="utf-8")
         job = workflow_jobs(text)["windows"]
         legs = re.findall(r"(?m)^          - arch: (\w+)\n"
@@ -5319,7 +5320,7 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
                           r"            mirror_gpu: '(ON|OFF)'$", job)
         self.assertCountEqual(legs, [
             ("x64", '["windows-2022"]', "windows-x64", "ON"),
-            ("ARM64", '["windows-11-arm"]', "windows-arm64", "OFF"),
+            ("ARM64", '["windows-11-arm"]', "windows-arm64", "ON"),
         ])
         # Both legs test the installed gpu-runtime package with the locked archive.
         download = job.split("- name: Download and verify the locked Skia and Dawn archive\n", 1)[1]
@@ -7807,17 +7808,17 @@ class WebEmsdkPinTests(unittest.TestCase):
                 versions.append(version)
 
         self.assertEqual(len(set(versions)), 1, "locked wasm archives require different Emscripten versions")
-        step = extract_workflow_step.step_script(
-            (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8"),
-            "gpu-macos-arm64", "Install the pinned Emscripten SDK",
-        )
-        lines = [line.strip() for line in step.splitlines()]
-        fetch = 'git -C "$emsdk" fetch --depth=1 origin \\'
-        self.assertEqual(lines.count(fetch), 1)
-        self.assertEqual(lines[lines.index(fetch) + 1], "1693ce7359fc9694f198694f902a2cc061239b86")
-        self.assertEqual(lines.count('git -C "$emsdk" checkout --detach FETCH_HEAD'), 1)
-        commands = re.findall(r'^\s*"\$emsdk/emsdk" (install|activate) (\S+)$', step, re.MULTILINE)
-        self.assertEqual(commands, [("install", versions[0]), ("activate", versions[0])])
+        for name, job in (("gpu-macos.yml", "gpu-macos-arm64"), ("sdk-desktop-release.yml", "web")):
+            with self.subTest(name):
+                step = extract_workflow_step.step_script(
+                    (WORKFLOWS / name).read_text(encoding="utf-8"), job, "Install the pinned Emscripten SDK")
+                lines = [line.strip() for line in step.splitlines()]
+                fetch = 'git -C "$emsdk" fetch --depth=1 origin \\'
+                self.assertEqual(lines.count(fetch), 1)
+                self.assertEqual(lines[lines.index(fetch) + 1], "1693ce7359fc9694f198694f902a2cc061239b86")
+                self.assertEqual(lines.count('git -C "$emsdk" checkout --detach FETCH_HEAD'), 1)
+                commands = re.findall(r'^\s*"\$emsdk/emsdk" (install|activate) (\S+)$', step, re.MULTILINE)
+                self.assertEqual(commands, [("install", versions[0]), ("activate", versions[0])])
 
 
 class ChocParserStepTests(unittest.TestCase):
