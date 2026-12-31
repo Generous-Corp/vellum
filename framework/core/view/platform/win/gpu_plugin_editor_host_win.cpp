@@ -72,10 +72,11 @@ public:
         wc.hCursor = load_cursor(View::CursorStyle::default_);
         wc.lpszClassName = name();
         wc.style = CS_OWNDC;
-        registered_ = RegisterClassW(&wc) != 0;
+        registered_ = RegisterClassW(&wc) != 0 || replace_leftover(wc);
         if (!registered_) --users();
     }
-    // The window must be gone.
+    // An editor that closes while Windows destroys its window goes before that
+    // window does. The class then stays, for replace_leftover().
     ~HostWindowClass() {
         if (!registered_) return;
         std::lock_guard lock(mutex());
@@ -104,6 +105,15 @@ public:
     }
 
 private:
+    static bool replace_leftover(const WNDCLASSW& wc) {
+        if (GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
+        UnregisterClassW(name(), module());
+        if (RegisterClassW(&wc)) return true;
+        // Its last window may still be on the way out. Only a class of this
+        // module will do.
+        WNDCLASSW found{};
+        return GetClassInfoW(module(), name(), &found) && found.lpfnWndProc == host_wnd_proc;
+    }
     static std::mutex& mutex() {
         static std::mutex lock;
         return lock;
