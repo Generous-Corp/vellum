@@ -225,18 +225,19 @@ python3 scripts/build_sdk_artifact.py \
   --output-dir dist --json
 ```
 
-On `linux-x64`, `linux-arm64`, `windows-x64` and `windows-arm64` the same option composes the GPU + mirror SDK:
+On `linux-x64`, `linux-arm64`, `windows-x64` and `windows-arm64` the same option composes the SDK with
 `Vellum::Gpu`, the Skia/Dawn provider and the mirror's units for CMake consumers,
 installed where `share/vellum/runtime-images.json` names them (`lib/` on Linux;
 `bin/` on Windows, with their import libraries in `lib/`). On Linux and Windows it also carries
 `bin/vellum-gpu-adapter-probe` (`.exe` on Windows), which `vellum diagnose-gpu` runs;
 on Windows the DLLs it loads are installed beside it. The package check needs a
 Vulkan adapter on Linux and a Direct3D 12 adapter on Windows, and a software
-driver is enough. It carries no
-Authoring, app host, `@vellum/ui` or RmlUi package, so it takes no Node runtime:
-only the macOS application profile, or a `--web-payload`, needs one. Build it
-with the command above, without the `--node-*` options, on a host of that
-target: `--skia-archive` names the verified pinned Skia/Dawn archive built for
+driver is enough. It also carries the application host, `@vellum/ui` and Node, so
+`vellum create`, `build`, `run`, `test`, `capture` and `package` make applications
+for that system. The package check uses them all: it opens the packaged
+application in a window, clicks it and closes it, on Linux on a virtual display
+(Xvfb) when there is no other. This SDK has no Authoring or RmlUi package for
+CMake. Build it with the command above on a host of that target: `--skia-archive` names the verified pinned Skia/Dawn archive built for
 that target (`scripts/fetch_pinned_renderer.py` fetches the macOS one), and
 `VELLUM_MIRROR_DEPS_DIR` may name the mirror's prebuilt dependencies.
 
@@ -431,8 +432,8 @@ The mirror, inertness and native-journey checks each run only when the
 artifact claims the capability they cover. The release lanes therefore pass
 `--require-gpu-claims`, which fails unless the artifact claims what its
 profile releases: a macOS SDK the GPU renderer and every native macOS
-command, a Linux or Windows GPU + mirror SDK the GPU renderer and no
-application command. The lanes also pass the provenance-pinned
+command, a Linux or Windows SDK the GPU renderer and every command for its own
+system. The lanes also pass the provenance-pinned
 `--view-audio-archive` the mirror inertness proof needs.
 
 The template gate uses only the installed launcher and SDK bytes:

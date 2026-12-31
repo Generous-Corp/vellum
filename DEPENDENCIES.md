@@ -13,7 +13,9 @@ audio-device dependencies.
 
 The macOS arm64 GPU SDK carries esbuild 0.28.1 and its matching
 `@esbuild/darwin-arm64` binary so a created application can bundle TS, JS, and
-JSX without installing project-local packages. Both packages are MIT licensed.
+JSX without installing project-local packages. The Linux and Windows SDKs carry
+the same versions of what this section names, each with the binaries of its own
+system. Both packages are MIT licensed.
 Their exact npm tarball integrities are locked by
 `packages/vellum-ui/package-lock.json` and repeated in
 `provenance/third-party-lock.json`. The SDK builder installs them with
