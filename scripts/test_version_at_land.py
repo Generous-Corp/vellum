@@ -685,6 +685,181 @@ class Workflow(unittest.TestCase):
         listed = apply.split("allowed=(\n", 1)[1].split("\n          )", 1)[0].split()
         self.assertEqual(listed, [*val.VERSION_SURFACES, val.INSTALLER_SUMS])
 
+    def run_apply_step(self, change, *, fail_listing: bool = False) -> subprocess.CompletedProcess[str]:
+        """Run the committed apply step on a real patch in a throwaway repository."""
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root, runner = Path(temporary.name) / "repo", Path(temporary.name) / "runner"
+        root.mkdir()
+        (runner / "bump").mkdir(parents=True)
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+               "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
+
+        def git(*args: str) -> str:
+            return subprocess.run(["git", *args], cwd=root, env=env, check=True,
+                                  capture_output=True, text=True).stdout.strip()
+
+        git("init", "-q", "-b", "main")
+        (root / "CMakeLists.txt").write_text("version 1\n")
+        (root / "forbidden.txt").write_text("not a version surface\n")
+        (root / ".gitmodules").write_text(
+            '[submodule "vendor"]\n\tpath = vendor\n\turl = ./vendor\n\tignore = all\n')
+        (root / "vendor").mkdir()
+        git("add", "CMakeLists.txt", "forbidden.txt", ".gitmodules")
+        git("update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},vendor")
+        git("commit", "-qm", "base")
+        main = git("rev-parse", "HEAD")
+        change(root, git)
+        git("commit", "-qm", "planned bump")
+        patch = subprocess.run(["git", "format-patch", "-1", "--stdout", "--ignore-submodules=none"],
+                               cwd=root, env=env, check=True, capture_output=True).stdout
+        (runner / "bump" / "bump.patch").write_bytes(patch)
+        git("reset", "-q", "--hard", main)
+        script = textwrap.dedent(self.step(self.push_job, "Apply the planned bump").split("run: |\n", 1)[1])
+        if fail_listing:
+            # Whatever lists the paths fails; applying the patch still works.
+            script = ('git() { case " $* " in *" diff "*|*" apply --numstat "*) return 73 ;; esac; '
+                      'command git "$@"; }\n') + script
+        return subprocess.run(["/bin/bash", "--noprofile", "--norc", "-c", script],
+                              cwd=root, env={**env, "MAIN": main, "RUNNER_TEMP": str(runner)},
+                              capture_output=True, text=True)
+
+    def assert_refused(self, result: subprocess.CompletedProcess[str], path: str) -> None:
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"the planned bump touches {path}, which is not a version surface", result.stdout)
+
+    def test_the_apply_step_accepts_a_version_surface_change(self) -> None:
+        def change(root: Path, git) -> None:
+            (root / "CMakeLists.txt").write_text("version 2\n")
+            git("add", "CMakeLists.txt")
+
+        result = self.run_apply_step(change)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_the_apply_step_checks_both_sides_of_a_rename(self) -> None:
+        for source, destination, refused in (("forbidden.txt", "README.md", "forbidden.txt"),
+                                             ("CMakeLists.txt", "elsewhere.txt", "elsewhere.txt")):
+            with self.subTest(source=source, destination=destination):
+                result = self.run_apply_step(lambda root, git: git("mv", source, destination))
+                self.assert_refused(result, refused)
+
+    def test_the_apply_step_sees_a_submodule_that_git_is_told_to_ignore(self) -> None:
+        def change(root: Path, git) -> None:
+            git("update-index", "--cacheinfo", f"160000,{'2' * 40},vendor")
+
+        self.assert_refused(self.run_apply_step(change), "vendor")
+
+    def test_the_apply_step_checks_the_mode_of_each_path(self) -> None:
+        def link(root: Path, git) -> None:
+            (root / "CMakeLists.txt").unlink()
+            (root / "CMakeLists.txt").symlink_to("forbidden.txt")
+            git("add", "CMakeLists.txt")
+
+        def executable(root: Path, git) -> None:
+            git("update-index", "--chmod=+x", "CMakeLists.txt")
+
+        for name, change in (("link", link), ("executable", executable)):
+            with self.subTest(name):
+                result = self.run_apply_step(change)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("must keep CMakeLists.txt a regular file", result.stdout)
+
+    def test_a_failed_path_listing_stops_the_apply_step(self) -> None:
+        def change(root: Path, git) -> None:
+            (root / "CMakeLists.txt").write_text("version 2\n")
+            git("add", "CMakeLists.txt")
+
+        result = self.run_apply_step(change, fail_listing=True)
+        self.assertEqual(result.returncode, 73, result.stdout + result.stderr)
+
+    def run_push_step(self, outcome: str) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+        """Run the committed push step with isolated git and gh command stubs."""
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        log = root / "calls.log"
+        main = "a" * 40
+        lease = "b" * 40
+        body = root / "body.md"
+        body.write_text("bump body\n")
+
+        (bin_dir / "git").write_text(textwrap.dedent(f"""\
+            #!/bin/sh
+            printf 'git %s\\n' "$*" >> {log}
+            case "$*" in
+              *"refs/heads/main"*) printf '%s\\n' {main} ;;
+              *"ls-remote"*) printf '%s\\n' {lease} ;;
+              *) exit 0 ;;
+            esac
+            case "$*" in *" push "*) exit 0 ;; esac
+        """))
+        (bin_dir / "git").chmod(0o755)
+        identity = {
+            "number": 42,
+            "state": "OPEN",
+            "baseRefName": "main",
+            "headRefName": "automation/version-bump",
+            "headRefOid": lease,
+            "headRepository": {"nameWithOwner": "Generous-Corp/vellum"},
+        }
+        if outcome == "mismatching identity":
+            identity["headRefOid"] = "c" * 40
+        identity_json = json.dumps(identity)
+        gh_view = "" if outcome == "failing gh pr view" else f"printf '%s\\n' {json.dumps(identity_json)}"
+        gh_view_exit = "exit 17" if outcome == "failing gh pr view" else ""
+        patch_exit = "exit 18" if outcome == "failing PATCH" else ""
+        (bin_dir / "gh").write_text(textwrap.dedent(f"""\
+            #!/bin/sh
+            printf 'gh %s\\n' "$*" >> {log}
+            case "$1" in
+              pr) {gh_view}; {gh_view_exit} ;;
+              api) {patch_exit} ;;
+            esac
+        """))
+        (bin_dir / "gh").chmod(0o755)
+
+        script = textwrap.dedent(self.step(
+            self.push_job, "Push the bump branch and open its pull request"
+        ).split("run: |\n", 1)[1])
+        script = script.replace("PATH=/usr/bin:/bin", f"PATH={bin_dir}:/usr/bin:/bin")
+        script = script.replace("/usr/bin/gh", "gh")
+        result = subprocess.run(
+            ["/bin/bash", "--noprofile", "--norc", "-c", script],
+            cwd=root,
+            env={
+                "PATH": "/usr/bin:/bin",
+                "GH_TOKEN": "token",
+                "MAIN": main,
+                "VERSION": "1.2.3",
+                "NUMBER": "42",
+                "BUMP_BRANCH": "automation/version-bump",
+                "GITHUB_REPOSITORY": "Generous-Corp/vellum",
+                "RUNNER_TEMP": str(root),
+                "GITHUB_STEP_SUMMARY": str(root / "summary.md"),
+                "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_CONFIG_NOSYSTEM": "1",
+            },
+            capture_output=True,
+            text=True,
+        )
+        return result, log.read_text().splitlines() if log.exists() else []
+
+    def test_the_standing_pr_is_updated_before_its_branch_is_pushed(self) -> None:
+        for outcome in ("failing gh pr view", "mismatching identity", "failing PATCH"):
+            with self.subTest(outcome):
+                result, calls = self.run_push_step(outcome)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertFalse(any(" push " in call for call in calls))
+
+        result, calls = self.run_push_step("success")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        patch = next(index for index, call in enumerate(calls) if call.startswith("gh api"))
+        push = next(index for index, call in enumerate(calls) if " push " in call)
+        self.assertLess(patch, push)
+
     def test_a_standing_bump_is_kept_only_when_it_is_this_exact_patch(self) -> None:
         # An extra file (or commit) on automation/version-bump changes the
         # patch id or the commit count, so the branch is rewritten.

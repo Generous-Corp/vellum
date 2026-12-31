@@ -96,6 +96,9 @@ build graph for that platform, with no file content. The provenance lane
 accepts a new or changed record only when its manifests are the bytes of the
 artifact Pulp's `vellum-platform-closure.yml` run uploaded at the record's
 Pulp commit, as GitHub serves that artifact.
+`tools/mirror/write_platform_record.py` writes such a record from the ZIP a run
+uploaded, makes the same check, and stages the result in a new directory to
+copy into the checkout.
 A `pulp_*` name a file defines with C linkage survives the rename and would clash
 with Pulp's copy at link time, so it is spelled the Vellum way through
 [`provenance/framework/respell.json`](../provenance/framework/respell.json),

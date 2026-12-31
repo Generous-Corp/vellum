@@ -1,0 +1,14 @@
+{
+  "framework_path": "framework/core/platform/platform/win/popup_window_win.cpp",
+  "change": "added",
+  "target": "pulp-platform",
+  "origin": "native",
+  "pulp_path": null,
+  "pulp_commits": [],
+  "framework_blob": null,
+  "reason": "Win32 owned non-activating popup windows for plug-in editors, including monitor work-area placement, DPI scaling, dismissal and scope-safe teardown.",
+  "platforms": [
+    "windows-arm64",
+    "windows-x64"
+  ]
+}
