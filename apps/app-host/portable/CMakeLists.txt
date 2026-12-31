@@ -8,6 +8,7 @@ add_library(vellum-app-host-portable STATIC
     ../grapheme_portable.cpp
     ../headless.cpp
     ../options.cpp
+    ../packaged_application.cpp
     ../pointer_events.cpp
     ../text_semantics.mm
     ../window_session.cpp)
@@ -24,10 +25,12 @@ set_target_properties(vellum-app-host-portable PROPERTIES
     CXX_STANDARD_REQUIRED ON
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
 
-foreach(_test IN ITEMS files session steps)
+foreach(_test IN ITEMS files packaged session steps)
     set(_target "vellum-app-host-quickjs-${_test}-test")
     if(_test STREQUAL "files")
         add_executable("${_target}" ../tests/application_files_test.cpp)
+    elseif(_test STREQUAL "packaged")
+        add_executable("${_target}" ../tests/packaged_application_test.cpp)
     elseif(_test STREQUAL "session")
         add_executable("${_target}" ../tests/window_session_test.cpp)
     else()
@@ -47,6 +50,12 @@ target_link_libraries(vellum-app-host-quickjs PRIVATE vellum-app-host-portable)
 if(NOT APPLE)
     target_sources(vellum-app-host-quickjs PRIVATE ../sdl_window.cpp)
     target_link_libraries(vellum-app-host-quickjs PRIVATE SDL3-static Vellum::DawnHeaders)
+    if(WIN32)
+        # An application started from the desktop opens no console window. What
+        # it writes still reaches a program that started it with its own pipes.
+        target_link_options(vellum-app-host-quickjs PRIVATE
+            "/SUBSYSTEM:WINDOWS" "/ENTRY:wmainCRTStartup")
+    endif()
 endif()
 set_target_properties(vellum-app-host-quickjs PROPERTIES
     CXX_STANDARD 20

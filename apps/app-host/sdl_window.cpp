@@ -15,6 +15,7 @@
 #include <iostream>
 #include <memory>
 #include <string>
+#include <utility>
 
 namespace vellum::app_host {
 
@@ -55,7 +56,8 @@ std::string key_name(SDL_Keycode key) {
 
 class AppWindow final {
 public:
-    explicit AppWindow(WindowSession& session) : session_(session) {}
+    AppWindow(WindowSession& session, std::string title)
+        : session_(session), title_(std::move(title)) {}
     AppWindow(const AppWindow&) = delete;
     AppWindow& operator=(const AppWindow&) = delete;
     ~AppWindow() {
@@ -73,7 +75,7 @@ public:
         // The click that activates a window also counts, as in other windows here.
         SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
         if (!SDL_Init(SDL_INIT_VIDEO)) return sdl_failed("the window system", error);
-        window_ = SDL_CreateWindow("Vellum Application", points(session_.scene().width),
+        window_ = SDL_CreateWindow(title_.c_str(), points(session_.scene().width),
                                    points(session_.scene().height),
                                    SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
         if (window_ == nullptr) return sdl_failed("a window", error);
@@ -252,6 +254,7 @@ private:
     }
 
     WindowSession& session_;
+    std::string title_;
     SDL_Window* window_ = nullptr;
     std::unique_ptr<SkiaDawnSurface> surface_;
     std::unique_ptr<FrameDriver> driver_;
@@ -267,6 +270,7 @@ private:
 }  // namespace
 
 int run_window(const Options& options, std::string_view bundle,
+               const std::optional<PackagedApplication>& packaged,
                const authoring::JsApplicationOptions& application_options) {
     if (!options.service_capabilities.empty()) {
         std::cerr << "service capabilities need a run without a window\n";
@@ -274,12 +278,16 @@ int run_window(const Options& options, std::string_view bundle,
     }
     std::string error;
     const auto session = WindowSession::create(bundle, application_options, options.components,
-                                               options.state_file, &error);
+                                               packaged ? packaged->state_file : options.state_file,
+                                               &error);
     if (!session) {
         std::cerr << error << '\n';
         return 1;
     }
-    AppWindow window(*session);
+    if (packaged)
+        SDL_SetAppMetadata(packaged->name.c_str(), packaged->version.c_str(),
+                           packaged->identifier.c_str());
+    AppWindow window(*session, packaged ? packaged->name : "Vellum Application");
     if (!window.open(&error)) {
         std::cerr << error << '\n';
         return 1;
