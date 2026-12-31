@@ -1607,6 +1607,20 @@ else()
         windows_editor_keyboard_test.cpp windows_editor_frames_test.cpp windows_popup_window_test.cpp)
 endif()
 
+if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # The shared libraries do not export SDL, so this links its own copy.
+    vellum_add_framework_test(sdl-quit-hint
+        SOURCES sdl_quit_hint_test.cpp
+        UNITS SDL3-static)
+    target_include_directories(vellum-framework-sdl-quit-hint-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/view/src")
+    set_tests_properties(vellum.framework.sdl-quit-hint
+        PROPERTIES RESOURCE_LOCK windows-desktop TIMEOUT 60)
+else()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+        sdl_quit_hint_test.cpp)
+endif()
+
 # The Windows editor's pointer, keyboard and surface-lifecycle logic carries no
 # <windows.h>, so these run on every platform rather than only on Windows.
 vellum_add_framework_test(win-plugin-input-router
