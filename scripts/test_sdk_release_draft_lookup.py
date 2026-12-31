@@ -660,12 +660,13 @@ This release does not claim to match Pulp's own UI.
                       "use `PluginViewHost::close()`", "Call `set_size()`", "`PluginViewHost::set_idle_callback()` does nothing",
                       "`acceptsMouseMovedEvents`", "something else causes a repaint", "cannot be reloaded", "until the process ends"),
             "Linux and Windows": ("no app host, JavaScript app runtime", "import HTML or Claude Design files", "C interface to the app host",
-                                  "packaged Node runtime", "design debug runner", "timeline editor library", "Draco-compressed meshes",
+                                  "packaged Node runtime", "design debug runner", "timeline editor library",
                                   "no design import tools"),
-            "Linux": ("does not accept dropped files", "about two seconds", "not tested in a DAW or on graphics hardware", "glibc 2.35",
+            "Linux": ("does not accept dropped files", "about two seconds", "not tested in a DAW or on graphics hardware", "glibc 2.35", "glibc 2.38",
                       "ppa:ubuntu-toolchain-r/test", "display scale 1", "libdbus-1.so.3", "RTLD_GLOBAL", "no color emoji font",
                       "while `avahi-daemon` runs"),
-            "Windows": ("python install_core.py unpack --archive", "`MSVC_RUNTIME_LIBRARY` property to `MultiThreaded`",
+            "Windows": ("cannot decode Draco-compressed meshes", "python install_core.py unpack --archive",
+                        "`MSVC_RUNTIME_LIBRARY` property to `MultiThreaded`",
                         "`vellum_copy_windows_runtime` copies them", "set `Options::use_gpu`, or it stays white", "takes no dropped files",
                         "`SdlWindowHost` opens windows. `WindowHost::create()` returns null", "(`/MD`)", "Apple's Bonjour for Windows",
                         "software graphics adapter", "Windows Server 2022", "did not run on ARM64", "exception can pass through", "`exceptions()`"),
@@ -674,6 +675,9 @@ This release does not claim to match Pulp's own UI.
             for limit in said:
                 with self.subTest(section=section, limit=limit):
                     self.assertEqual(sections[section].count(limit), 1)
+        # The Linux SDK decodes them.
+        for section in ("Linux and Windows", "Linux"):
+            self.assertNotIn("Draco", sections[section])
 
     def test_the_page_passes_the_text_check(self) -> None:
         import crisp_writing_check
