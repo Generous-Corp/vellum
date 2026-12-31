@@ -41,6 +41,7 @@ class SdkProfile:
     # The native application: Authoring, the app host, @vellum/ui, the RmlUi
     # editor package and the native commands, which need a packaged Node.
     application: bool
+    draco: bool = False
 
     def configure_options(self, skia_archive: Path) -> list[str]:
         """The CMake options of this profile's build on the pinned Skia/Dawn archive."""
@@ -54,27 +55,25 @@ class SdkProfile:
             # landed mirror (Decision 0010).
             "-DVELLUM_ENABLE_MIRROR=ON",
         ]
+        if self.draco:
+            options.append("-DVELLUM_ENABLE_DRACO=ON")
         if self.application:
             options += [
-                # decode_draco decodes in the SDK (the pinned Draco decoder is
-                # linked into the provider) instead of reporting itself
-                # unavailable.
-                "-DVELLUM_ENABLE_DRACO=ON",
-                # And the RmlUi editor package, with its renderer on Vellum's GPU path.
                 "-DVELLUM_ENABLE_RMLUI=ON",
                 "-DVELLUM_RMLUI_VELLUM_RENDERER=ON",
             ]
         return options
 
 
-NATIVE_APPLICATION = SdkProfile("native-application", application=True)
+NATIVE_APPLICATION = SdkProfile("native-application", application=True, draco=True)
 GPU_MIRROR = SdkProfile("gpu-mirror", application=False)
+LINUX_GPU_MIRROR = SdkProfile("gpu-mirror", application=False, draco=True)
 PROFILES = {
     "darwin-arm64": NATIVE_APPLICATION,
     "darwin-x64": GPU_MIRROR,
     "darwin-universal": NATIVE_APPLICATION,
-    "linux-x64": GPU_MIRROR,
-    "linux-arm64": GPU_MIRROR,
+    "linux-x64": LINUX_GPU_MIRROR,
+    "linux-arm64": LINUX_GPU_MIRROR,
     "windows-x64": GPU_MIRROR,
     "windows-arm64": GPU_MIRROR,
     "ios-device-arm64": GPU_MIRROR,

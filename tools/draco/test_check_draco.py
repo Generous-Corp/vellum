@@ -2,6 +2,7 @@
 """Negative controls for check_draco.py's source and symbol checks."""
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -163,7 +164,7 @@ class SymbolChecks(unittest.TestCase):
 
 
 class PlatformGate(unittest.TestCase):
-    """The universal SDK's two legs each build Draco for one macOS architecture; nothing else may."""
+    """Draco admits only supported native architectures."""
 
     def configure(self, system: str, processor: str, architectures: str = "") -> subprocess.CompletedProcess:
         temporary = tempfile.TemporaryDirectory()
@@ -188,13 +189,20 @@ class PlatformGate(unittest.TestCase):
                 done = self.configure(*arguments)
                 self.assertEqual(done.returncode, 0, done.stderr)
 
+    def test_linux_x64_and_arm64_are_admitted(self) -> None:
+        for processor in ("x86_64", "aarch64", "arm64"):
+            with self.subTest(processor=processor):
+                done = self.configure("Linux", processor)
+                self.assertEqual(done.returncode, 0, done.stderr)
+
     def test_other_platforms_and_a_two_architecture_build_are_refused(self) -> None:
-        for arguments in (("Linux", "x86_64"), ("Windows", "AMD64"), ("iOS", "arm64"), ("Darwin", "i386"),
+        for arguments in (("Linux", "i686"), ("Android", "aarch64"), ("Windows", "AMD64"),
+                          ("iOS", "arm64"), ("Darwin", "i386"),
                           ("Darwin", "arm64", "arm64;x86_64"), ("Darwin", "arm64", "arm64e")):
             with self.subTest(arguments=arguments):
                 done = self.configure(*arguments)
                 self.assertNotEqual(done.returncode, 0)
-                self.assertIn("VELLUM_ENABLE_DRACO is supported only on macOS", " ".join(done.stderr.split()))
+                self.assertIn("VELLUM_ENABLE_DRACO is supported only on macOS and Linux", " ".join(done.stderr.split()))
 
 
 @unittest.skipUnless(shutil.which("c++") and shutil.which("nm"), "requires a C++ compiler and nm")
@@ -224,6 +232,249 @@ class BuildChecks(unittest.TestCase):
         self.assertTrue(any("libvellum-mirror-canvas" in e for e in cd.build_errors(self.build, "off")))
         self.library("libvellum-skia-dawn-provider", self.DRACO)
         self.assertTrue(any("libvellum-skia-dawn-provider" in e for e in cd.build_errors(self.build, "off")))
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("cmake"),
+                         "requires the Linux linker and CMake")
+    def test_linux_enabled_provider_hides_draco_exports(self) -> None:
+        """Build the production Linux mirror wiring and inspect its ELF images.
+
+        The temporary plan keeps the test small, but the targets and link
+        options come from the production VellumDraco and VellumMirror modules.
+        A second provider deliberately omits the production option so the
+        export check has a planted negative control.
+        """
+        repo = REPO
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            mirror = root / "mirror"
+            (mirror / "tools/cmake").mkdir(parents=True)
+            (mirror / "tools/cmake/PulpEmbedData.cmake").write_text("", encoding="utf-8")
+            # canvas_provider_anchor.cpp compiles against the real canvas unit.
+            shutil.copytree(repo / "framework/core/canvas/include", mirror / "core/canvas/include")
+
+            (root / "draco").mkdir()
+            (root / "draco/CMakeLists.txt").write_text(
+                "add_library(draco_static STATIC draco.cpp)\n"
+                "set_target_properties(draco_static PROPERTIES POSITION_INDEPENDENT_CODE ON)\n",
+                encoding="utf-8")
+            (root / "draco/draco.cpp").write_text(
+                "namespace draco { int decode() { return 7; } }\n", encoding="utf-8")
+            (root / "render.cpp").write_text(
+                "#ifndef PULP_HAS_DRACO\n#error production Draco enablement is missing\n#endif\n"
+                "namespace draco { int decode(); }\n"
+                "extern \"C\" int mirror_render_decode() { return draco::decode(); }\n",
+                encoding="utf-8")
+            for name in ("foundation", "state_core"):
+                (root / f"{name}.cpp").write_text(
+                    f"extern \"C\" int mirror_{name}_probe() {{ return 0; }}\n", encoding="utf-8")
+            (root / "provider.cpp").write_text(
+                "extern \"C\" int mirror_render_decode();\n"
+                "extern \"C\" int provider_decode() { return mirror_render_decode(); }\n",
+                encoding="utf-8")
+            (root / "image_probe.cpp").write_text(
+                "extern \"C\" int mirror_render_decode();\n"
+                "extern \"C\" int mirror_image_decoder_probe() { return mirror_render_decode(); }\n",
+                encoding="utf-8")
+            (root / "mirror_package_stub.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
+
+            # Use the production module verbatim except for the package-planner
+            # executable, which is replaced by a no-op because this fixture
+            # supplies its own minimal generated plan below.
+            module_dir = root / "tools/mirror"
+            module_dir.mkdir(parents=True)
+            for name in ("VellumMirror.cmake", "VellumMirrorPlatform.cmake",
+                         "VellumProviderLink.cmake", "VellumWindowsExports.cmake",
+                         "VellumRuntimeSource.cmake", "runtime_source_untracked.py"):
+                source = repo / "tools/mirror" / name
+                text = source.read_text(encoding="utf-8")
+                if name == "VellumMirror.cmake":
+                    text = text.replace(
+                        '"${PROJECT_SOURCE_DIR}/tools/mirror/mirror_package.py"',
+                        '"' + str(root / "mirror_package_stub.py") + '"')
+                (module_dir / name).write_text(text, encoding="utf-8")
+
+            generated = root / "build/generated/vellum-mirror"
+            generated.mkdir(parents=True)
+            plan = generated / "plan.cmake"
+            plan.write_text(
+                "set(VELLUM_MIRROR_SOURCE_DIR \"" + str(mirror) + "\")\n"
+                "set(VELLUM_MIRROR_ROOT_NAMESPACE vellum)\n"
+                "set(VELLUM_MIRROR_RECEIPT provenance/mirror/receipts/20261025-46cee5e4e6e2.json)\n"
+                "set(VELLUM_MIRROR_CLOSURES)\n"
+                "set(VELLUM_MIRROR_BUILD_INFO_DIR framework)\n"
+                "set(VELLUM_MIRROR_CHOC_ROOT \"\")\n"
+                "set(VELLUM_MIRROR_CHOC_HEADERS)\n"
+                "set(VELLUM_MIRROR_LICENSED_DEPENDENCIES)\n"
+                "set(VELLUM_MIRROR_DEPENDENCIES)\n"
+                "set(VELLUM_MIRROR_BINARY_DATA_TARGETS)\n"
+                "set(VELLUM_MIRROR_GPU_GUARD_CONFIG_DIR \"\")\n"
+                "set(VELLUM_MIRROR_GPU_GUARD_MANIFEST \"" + str(repo / "framework/tools/cmake/PulpEmbedData.cmake") + "\")\n"
+                "set(VELLUM_MIRROR_GPU_GUARD_COUNT 0)\n"
+                "set(VELLUM_MIRROR_UNITS render-2d canvas foundation state-core)\n"
+                "set(VELLUM_MIRROR_EXECUTABLES)\n"
+                "set(VELLUM_MIRROR_UNIT_RENDER_2D_TARGETS pulp-render)\n"
+                "set(VELLUM_MIRROR_UNIT_CANVAS_TARGETS pulp-canvas)\n"
+                "set(VELLUM_MIRROR_UNIT_FOUNDATION_TARGETS pulp-foundation)\n"
+                "set(VELLUM_MIRROR_UNIT_STATE_CORE_TARGETS pulp-state-core)\n"
+                "set(VELLUM_MIRROR_UNIT_RENDER_2D_DEFINITIONS)\n"
+                "set(VELLUM_MIRROR_UNIT_CANVAS_DEFINITIONS)\n"
+                "set(VELLUM_MIRROR_UNIT_FOUNDATION_DEFINITIONS)\n"
+                "set(VELLUM_MIRROR_UNIT_STATE_CORE_DEFINITIONS)\n"
+                "set(VELLUM_MIRROR_TARGET_PULP_RENDER_SOURCES \"" + str(root / "render.cpp") + "\")\n"
+                "set(VELLUM_MIRROR_TARGET_PULP_RENDER_INCLUDE_DIRS)\n"
+                "set(VELLUM_MIRROR_TARGET_PULP_RENDER_DEFINITIONS)\n"
+                "set(VELLUM_MIRROR_TARGET_PULP_RENDER_INTERNAL_LINKS)\n"
+                "set(VELLUM_MIRROR_TARGET_PULP_RENDER_EXTERNAL_LINKS)\n"
+                "set(VELLUM_MIRROR_TARGET_PULP_RENDER_SKIA ON)\n"
+                "set(VELLUM_MIRROR_TARGET_PULP_RENDER_IN_TREE_INTERFACES)\n"
+                "set(VELLUM_MIRROR_TARGET_PULP_RENDER_OPTION_SOURCE_COUNT 0)\n"
+                "set(VELLUM_MIRROR_TARGET_PULP_RENDER_UNIT render-2d)\n"
+                "set(VELLUM_MIRROR_TARGET_PULP_RENDER_TYPE STATIC_LIBRARY)\n"
+                "set(VELLUM_MIRROR_TARGET_PULP_RENDER_DECLARED OFF)\n",
+                encoding="utf-8")
+            plan.write_text(
+                plan.read_text(encoding="utf-8")
+                + "set(VELLUM_MIRROR_TARGET_PULP_CANVAS_SOURCES \"" + str(repo / "framework/core/canvas/src/color.cpp") + "\")\n"
+                + "set(VELLUM_MIRROR_TARGET_PULP_CANVAS_INCLUDE_DIRS \"" + str(mirror / "core/canvas/include") + "\")\n"
+                + "set(VELLUM_MIRROR_TARGET_PULP_CANVAS_DEFINITIONS)\n"
+                + "set(VELLUM_MIRROR_TARGET_PULP_CANVAS_INTERNAL_LINKS)\n"
+                + "set(VELLUM_MIRROR_TARGET_PULP_CANVAS_EXTERNAL_LINKS)\n"
+                + "set(VELLUM_MIRROR_TARGET_PULP_CANVAS_SKIA ON)\n"
+                + "set(VELLUM_MIRROR_TARGET_PULP_CANVAS_IN_TREE_INTERFACES)\n"
+                + "set(VELLUM_MIRROR_TARGET_PULP_CANVAS_OPTION_SOURCE_COUNT 0)\n"
+                + "set(VELLUM_MIRROR_TARGET_PULP_CANVAS_UNIT canvas)\n"
+                + "set(VELLUM_MIRROR_TARGET_PULP_CANVAS_TYPE STATIC_LIBRARY)\n"
+                + "set(VELLUM_MIRROR_TARGET_PULP_CANVAS_DECLARED OFF)\n",
+                encoding="utf-8")
+            plan.write_text(
+                plan.read_text(encoding="utf-8")
+                + "set(VELLUM_MIRROR_TARGET_PULP_FOUNDATION_SOURCES \"" + str(root / "foundation.cpp") + "\")\n"
+                + "set(VELLUM_MIRROR_TARGET_PULP_FOUNDATION_INCLUDE_DIRS)\n"
+                + "set(VELLUM_MIRROR_TARGET_PULP_FOUNDATION_DEFINITIONS)\n"
+                + "set(VELLUM_MIRROR_TARGET_PULP_FOUNDATION_INTERNAL_LINKS)\n"
+                + "set(VELLUM_MIRROR_TARGET_PULP_FOUNDATION_EXTERNAL_LINKS)\n"
+                + "set(VELLUM_MIRROR_TARGET_PULP_FOUNDATION_SKIA ON)\n"
+                + "set(VELLUM_MIRROR_TARGET_PULP_FOUNDATION_IN_TREE_INTERFACES)\n"
+                + "set(VELLUM_MIRROR_TARGET_PULP_FOUNDATION_OPTION_SOURCE_COUNT 0)\n"
+                + "set(VELLUM_MIRROR_TARGET_PULP_FOUNDATION_UNIT foundation)\n"
+                + "set(VELLUM_MIRROR_TARGET_PULP_FOUNDATION_TYPE STATIC_LIBRARY)\n"
+                + "set(VELLUM_MIRROR_TARGET_PULP_FOUNDATION_DECLARED OFF)\n"
+                + "set(VELLUM_MIRROR_TARGET_PULP_STATE_CORE_SOURCES \"" + str(root / "state_core.cpp") + "\")\n"
+                + "set(VELLUM_MIRROR_TARGET_PULP_STATE_CORE_INCLUDE_DIRS)\n"
+                + "set(VELLUM_MIRROR_TARGET_PULP_STATE_CORE_DEFINITIONS)\n"
+                + "set(VELLUM_MIRROR_TARGET_PULP_STATE_CORE_INTERNAL_LINKS)\n"
+                + "set(VELLUM_MIRROR_TARGET_PULP_STATE_CORE_EXTERNAL_LINKS)\n"
+                + "set(VELLUM_MIRROR_TARGET_PULP_STATE_CORE_SKIA ON)\n"
+                + "set(VELLUM_MIRROR_TARGET_PULP_STATE_CORE_IN_TREE_INTERFACES)\n"
+                + "set(VELLUM_MIRROR_TARGET_PULP_STATE_CORE_OPTION_SOURCE_COUNT 0)\n"
+                + "set(VELLUM_MIRROR_TARGET_PULP_STATE_CORE_UNIT state-core)\n"
+                + "set(VELLUM_MIRROR_TARGET_PULP_STATE_CORE_TYPE STATIC_LIBRARY)\n"
+                + "set(VELLUM_MIRROR_TARGET_PULP_STATE_CORE_DECLARED OFF)\n",
+                encoding="utf-8")
+
+            (root / "CMakeLists.txt").write_text(
+                "cmake_minimum_required(VERSION 3.24)\n"
+                "set(CMAKE_SYSTEM_NAME Linux)\n"
+                "set(CMAKE_SYSTEM_PROCESSOR x86_64)\n"
+                "project(draco_visibility LANGUAGES CXX)\n"
+                "set(CMAKE_BUILD_TYPE Release)\n"
+                "set(CMAKE_INSTALL_LIBDIR lib)\nset(CMAKE_INSTALL_BINDIR bin)\nset(CMAKE_INSTALL_DATADIR share)\n"
+                "set(VELLUM_BUILD_TESTS OFF)\nset(VELLUM_ENABLE_MIRROR ON)\n"
+                "set(VELLUM_ENABLE_DRACO ON)\nset(VELLUM_ENABLE_V8 OFF)\n"
+                "set(VELLUM_ENABLE_TRACING OFF)\nset(VELLUM_ENABLE_GRAPHICS OFF)\n"
+                "set(VELLUM_ENABLE_GPU OFF)\nset(VELLUM_ENABLE_DEV_HOOKS OFF)\n"
+                "set(VELLUM_ENABLE_ADDRESS_SANITIZER OFF)\n"
+                "set(CMAKE_BUILD_WITH_INSTALL_RPATH ON)\n"
+                "set(VELLUM_MACOS_DEPLOYMENT_TARGET 13.3)\n"
+                "set(PROJECT_SOURCE_DIR \"" + str(repo) + "\")\n"
+                "set(VELLUM_MIRROR_SOURCE_DIR \"" + str(mirror) + "\")\n"
+                "set(VELLUM_MIRROR_PLATFORM_RECORD_ROOT \"" + str(repo / "provenance/framework/platforms") + "\")\n"
+                "set(VELLUM_MIRROR_DEPS_DIR \"${CMAKE_BINARY_DIR}/deps\")\n"
+                "set(VELLUM_SKIA_DIR \"${CMAKE_BINARY_DIR}/skia\")\n"
+                "set(VELLUM_HAS_SKIA_DAWN ON)\nset(_vellum_expected_archive_sha256 probe)\n"
+                "set(VELLUM_PROVIDER_CODE vellum-skia-dawn-provider)\n"
+                "add_library(vellum-value INTERFACE)\n"
+                "add_library(Vellum::Value ALIAS vellum-value)\n"
+                "add_library(vellum-skia-dawn-provider SHARED provider.cpp)\n"
+                "add_library(Vellum::SkiaDawnProvider ALIAS vellum-skia-dawn-provider)\n"
+                "install(TARGETS vellum-value vellum-skia-dawn-provider EXPORT VellumMirrorTargets)\n"
+                "include(\"" + str(repo / "cmake/VellumDraco.cmake") + "\")\n"
+                "include(\"" + str(module_dir / "VellumMirror.cmake") + "\")\n"
+                "target_sources(vellum-mirror-render-2d PRIVATE \"" + str(root / "image_probe.cpp") + "\")\n"
+                "add_library(vellum-skia-dawn-provider-negative SHARED provider.cpp)\n"
+                "target_link_libraries(vellum-skia-dawn-provider-negative PRIVATE pulp-render vellum-draco)\n",
+                encoding="utf-8")
+
+            configured = subprocess.run(
+                ["cmake", "-S", str(root), "-B", str(root / "build"), "-G", "Ninja",
+                 f"-DFETCHCONTENT_SOURCE_DIR_VELLUM_DRACO={root / 'draco'}"],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(configured.returncode, 0, configured.stderr)
+            built = subprocess.run(
+                ["cmake", "--build", str(root / "build"), "--target",
+                 "vellum-skia-dawn-provider", "vellum-mirror-render-2d",
+                 "vellum-skia-dawn-provider-negative"],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            providers = [path for path in (root / "build").glob("libvellum-skia-dawn-provider-*.so")
+                         if path.name != "libvellum-skia-dawn-provider-negative.so"]
+            self.assertEqual(len(providers), 1, providers)
+            provider = providers[0]
+            image = next((root / "build").glob("libvellum-mirror-render-2d-*.so"))
+            negative = root / "build/libvellum-skia-dawn-provider-negative.so"
+
+            def nm(*arguments: str) -> str:
+                done = subprocess.run(["nm", *arguments], capture_output=True, text=True, check=False)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                return done.stdout.lower()
+
+            provider_exports = nm("-D", "--defined-only", str(provider))
+            self.assertIn("mirror_render_decode", provider_exports)
+            self.assertNotIn("draco", provider_exports)
+            provider_symbols = nm("--defined-only", str(provider))
+            self.assertIn("mirror_render_decode", provider_symbols)
+            self.assertIn("draco", provider_symbols)
+            image_exports = nm("-D", "--defined-only", str(image))
+            self.assertNotIn("draco", image_exports)
+            image_undefined = nm("-D", "--undefined-only", str(image))
+            self.assertIn("mirror_render_decode", image_undefined)
+            self.assertNotIn("draco", image_undefined)
+            needed = subprocess.run(["readelf", "-d", str(image)], capture_output=True, text=True, check=False)
+            self.assertEqual(needed.returncode, 0, needed.stderr)
+            self.assertIn(provider.name, needed.stdout)
+            negative_exports = nm("-D", "--defined-only", str(negative))
+            self.assertIn("draco", negative_exports)
+
+            # The production condition must be causal, rather than merely
+            # present in the copied module.  Disable that exact Linux branch,
+            # rebuild the same provider, and require the private Draco symbol
+            # to become visible as the negative control.
+            module_path = module_dir / "VellumMirror.cmake"
+            module_text = module_path.read_text(encoding="utf-8")
+            linux_option = (
+                'if(CMAKE_SYSTEM_NAME STREQUAL "Linux")\n'
+                '        target_link_options(vellum-skia-dawn-provider PRIVATE\n'
+                '            "LINKER:--exclude-libs,$<TARGET_FILE_NAME:draco_static>")\n'
+                '    endif()'
+            )
+            self.assertEqual(module_text.count(linux_option), 1)
+            module_path.write_text(module_text.replace(linux_option, "if(FALSE)\n    endif()", 1),
+                                   encoding="utf-8")
+            reconfigured = subprocess.run(
+                ["cmake", "-S", str(root), "-B", str(root / "build"), "-G", "Ninja"],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(reconfigured.returncode, 0, reconfigured.stderr)
+            rebuilt = subprocess.run(
+                ["cmake", "--build", str(root / "build"), "--target",
+                 "vellum-skia-dawn-provider"],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(rebuilt.returncode, 0, rebuilt.stdout + rebuilt.stderr)
+            exposed = nm("-D", "--defined-only", str(provider))
+            self.assertIn("draco", exposed)
 
 
 if __name__ == "__main__":

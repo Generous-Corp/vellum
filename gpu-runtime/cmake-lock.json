@@ -6,6 +6,14 @@
     "macos-arm64": {
       "asset": "cmake-4.3.3-macos-universal.tar.gz",
       "sha256": "5221a13450c7a0219a2a0d1b6c9085eb06489721fafd8488ccebc1584175d2fb"
+    },
+    "linux-x64": {
+      "asset": "cmake-4.3.3-linux-x86_64.tar.gz",
+      "sha256": "927b2368a946c37269c3a66225ab00544e756459cdd0b5d0da438694fb9ff802"
+    },
+    "linux-arm64": {
+      "asset": "cmake-4.3.3-linux-aarch64.tar.gz",
+      "sha256": "9ea38356dbd3e32e51029a3e09a0f2f8e117ef4fbcaad7a21ffb36409bbd5cb4"
     }
   }
 }
