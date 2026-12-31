@@ -156,6 +156,8 @@ vellum_add_direct_framework_test(binary-unique-name
 # Knob geometry validation is pure and shared by rendering and hit testing.
 vellum_add_direct_framework_test(knob-layout
     SOURCE knob_layout_test.cpp)
+target_include_directories(vellum-framework-knob-layout-test PRIVATE
+    "${PROJECT_SOURCE_DIR}/framework/core/view/include")
 # Popup placement and focus decisions are pure arithmetic in popup_window.cpp.
 vellum_add_direct_framework_test(popup-placement
     SOURCE popup_placement_test.cpp
