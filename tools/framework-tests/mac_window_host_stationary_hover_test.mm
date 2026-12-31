@@ -193,7 +193,7 @@ FRAMEWORK_TEST(a_layout_callback_that_destroys_the_host_ends_the_draw) {
         g_watched_block = dynamic_cast<void*>(host.get());
         g_watched_block_kept = false;
         g_keep_freed_blocks = true;
-        WindowHost::close(std::move(host));
+        host.reset();
         g_keep_freed_blocks = false;
     };
     CHECK(root.move_child_to_index(b, 0));
@@ -263,6 +263,28 @@ FRAMEWORK_TEST(a_frame_callback_may_close_the_window) {
 
 FRAMEWORK_TEST(an_idle_callback_may_close_the_window) {
     close_window_from_timer(/*idle=*/true);
+}
+
+FRAMEWORK_TEST(window_close_defers_destruction_until_the_idle_callback_returns) {
+    [NSApplication sharedApplication];
+    View root;
+    WindowOptions options;
+    options.initially_hidden = true;
+    options.use_gpu = false;
+    auto host = WindowHost::create(root, options);
+    CHECK(host != nullptr);
+    if (!host) return;
+    bool inside = false;
+    host->set_idle_callback([&] {
+        WindowHost::close(std::move(host));
+        inside = root.frame_clock() != nullptr;
+    });
+    NSDate* deadline = [NSDate dateWithTimeIntervalSinceNow:2];
+    while (host && deadline.timeIntervalSinceNow > 0)
+        [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:deadline];
+    CHECK(!host);
+    CHECK(inside);
+    CHECK(root.frame_clock() == nullptr);
 }
 
 } // namespace

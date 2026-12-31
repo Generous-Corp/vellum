@@ -787,21 +787,42 @@ public:
         paint();
     }
     Size get_size() const override { return size_; }
+    void set_resize_callback(std::function<void(uint32_t, uint32_t)> callback) override {
+        resize_callback_ = std::move(callback);
+    }
     void set_idle_callback(std::function<void()> callback) override {
         idle_callback_ = std::move(callback);
         has_idle_callback_.store(static_cast<bool>(idle_callback_), std::memory_order_release);
+        if (idle_callback_) start_frame_link();
     }
     void handle_external_view_resize() {
-        if (view_ == nil) return;
-        const auto width = static_cast<uint32_t>(std::max<CGFloat>(0, view_.bounds.size.width));
-        const auto height = static_cast<uint32_t>(std::max<CGFloat>(0, view_.bounds.size.height));
+        const ScopedKeepAlive keep(view_);
+        const auto alive = alive_;
+        const auto bounds = view_.bounds.size;
+        const auto dimension = [](CGFloat value) -> uint32_t {
+            return value > 0 ? static_cast<uint32_t>(std::min<CGFloat>(value, UINT32_MAX)) : 0;
+        };
+        const auto width = dimension(bounds.width);
+        const auto height = dimension(bounds.height);
+        // set_size updates size_ before it asks AppKit to change the frame.
         if (width == size_.width && height == size_.height) return;
         size_ = {width, height};
-        root_.set_bounds({0, 0, static_cast<float>(width), static_cast<float>(height)});
-        root_.layout_children_if_needed();
-        resize_surfaces();
+        const auto current = [&] {
+            return alive->load(std::memory_order_acquire) &&
+                   size_.width == width && size_.height == height;
+        };
+        if (width && height) resize_surfaces();
+        else surfaces_stale_ = true;
+        if (!current()) return;
+        if (!has_design_viewport()) {
+            root_.set_bounds({0, 0, static_cast<float>(width), static_cast<float>(height)});
+            if (!current()) return;
+            root_.layout_children_if_needed();
+            if (!current()) return;
+        }
+        if (width && height) queue_paint();
+        if (!current()) return;
         if (const auto resized = resize_callback_) resized(width, height);
-        queue_paint();
     }
     void set_fixed_aspect_ratio(float ratio) override {
         // The plug-in format negotiates the editor size with the DAW.
@@ -1286,7 +1307,7 @@ public:
     void update_frame_link() {
         const bool continuous = clock_wants_ticks() || needs_continuous_frames(&root_);
         continuous_frames_.store(continuous, std::memory_order_relaxed);
-        if (continuous) start_frame_link();
+        if (continuous || idle_callback_) start_frame_link();
     }
     void start_frame_link() {
         if (frame_link_.is_open() || frame_link_unavailable_) return;
@@ -1448,7 +1469,7 @@ public:
     void stop_frame_link_if_idle() {
         frame_link_stop_queued_.store(false, std::memory_order_release);
         if (!needs_repaint_.load(std::memory_order_relaxed) &&
-            !continuous_frames_.load(std::memory_order_relaxed))
+            !continuous_frames_.load(std::memory_order_relaxed) && !idle_callback_)
             stop_frame_link();
     }
     // One refresh on the main run loop: tick the clock, its subscribers and
@@ -1470,7 +1491,7 @@ public:
         if (view == nil || view.window == nil) {
             if (view != nil &&
                 (needs_repaint_.load(std::memory_order_relaxed) ||
-                 continuous_frames_.load(std::memory_order_relaxed)))
+                 continuous_frames_.load(std::memory_order_relaxed) || idle_callback_))
                 mark_waiting_for_window(view);
             stop_frame_link();
             return;
@@ -1782,6 +1803,7 @@ private:
     mac_frame_timing::MacDisplayLinkDriver frame_link_;
     std::atomic<bool> needs_repaint_{false};
     std::atomic<bool> continuous_frames_{false};
+    std::function<void(uint32_t, uint32_t)> resize_callback_;
     std::function<void()> idle_callback_;
     std::atomic<bool> has_idle_callback_{false};
     std::atomic<bool> frame_tick_queued_{false};
@@ -1880,13 +1902,6 @@ Class make_host_class(const char* name, bool shares_keyboard) {
     add_typed_method(x, @selector(setNeedsDisplay:), std::string("v@:") + @encode(BOOL),
                      ^(VellumMirrorMetalView* view, BOOL needs) {
                          if (needs && view.repaintBlock) view.repaintBlock();
-                     });
-    add_typed_method(x, @selector(setFrameSize:), "v@:{CGSize=dd}",
-                     ^(VellumMirrorMetalView* view, NSSize size) {
-                         objc_super sup{view, [VellumMirrorMetalView class]};
-                         reinterpret_cast<void (*)(objc_super*, SEL, NSSize)>(objc_msgSendSuper)(
-                             &sup, @selector(setFrameSize:), size);
-                         if (view.frameChangedBlock) view.frameChangedBlock();
                      });
     if (shares_keyboard) install_key_ownership(x);
     objc_registerClassPair(x);

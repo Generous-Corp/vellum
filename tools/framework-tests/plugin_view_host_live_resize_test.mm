@@ -266,6 +266,13 @@ FRAMEWORK_TEST(a_host_view_resize_updates_size_and_calls_the_callback) {
     CHECK(host->get_size().width == 211 && host->get_size().height == 133);
     CHECK(callbacks == 1);
     CHECK(reported.width == 211 && reported.height == 133);
+    CHECK(root.bounds().width == 211 && root.bounds().height == 133);
+    [view setFrameSize:NSMakeSize(211, 133)];
+    host->set_size(180, 120);
+    CHECK(callbacks == 1);
+    host->set_resize_callback([&](uint32_t, uint32_t) { PluginViewHost::close(std::move(host)); });
+    [view setFrameSize:NSMakeSize(212, 134)];
+    CHECK(!host);
 }
 
 FRAMEWORK_TEST(a_mac_plugin_host_runs_its_idle_callback) {
@@ -274,11 +281,13 @@ FRAMEWORK_TEST(a_mac_plugin_host_runs_its_idle_callback) {
     CHECK(host != nullptr);
     if (!host) return;
     int calls = 0;
-    host->set_idle_callback([&] { ++calls; });
     NSWindow* window = hidden_window(160, 100);
     host->attach_to_parent((__bridge void*)window.contentView);
-    host->repaint();
-    NSDate* deadline = [NSDate dateWithTimeIntervalSinceNow:1.0];
+    host->set_idle_callback([&] {
+        ++calls;
+        host->set_idle_callback({});
+    });
+    NSDate* deadline = [NSDate dateWithTimeIntervalSinceNow:2.0];
     while (calls == 0 && deadline.timeIntervalSinceNow > 0)
         [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
                                  beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];

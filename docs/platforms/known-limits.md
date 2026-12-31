@@ -11,10 +11,8 @@ This version does not claim that Vellum matches Pulp's own UI in every respect: 
 - Plug-ins that use different Vellum versions older than v0.2.13 can mix up each other's graphics code in one host until they are rebuilt with v0.2.13 or later. The GPU editor can be lost, or the host can crash.
 - Different Vellum versions in one host were tested with small test plug-ins and with AU plug-ins, not with VST3 or CLAP. They were not tested in a DAW, on an Intel Mac or with editors built with RmlUi. Intel plug-ins were tested only under Rosetta and only beside v0.2.12.
 - If the GPU hangs while an editor closes, the host can freeze until the system resets the GPU ([issue 1585](https://github.com/Generous-Corp/vellum/issues/1585)).
-- To close a plug-in editor from inside one of its own callbacks, use `PluginViewHost::close()`; do not destroy the host object there, because the program can crash. Close a window after its callback has returned.
-- If the host resizes the editor's `NSView` itself, the editor keeps its old size and `set_resize_callback()` is not called. Call `set_size()`.
-- `PluginViewHost::set_idle_callback()` does nothing. Use your own timer for periodic work.
-- Mouse-move events that a program sends through `-[NSWindow sendEvent:]` do not reach an editor unless the window sets `acceptsMouseMovedEvents`. Real pointer movement is not affected.
+- To close a plug-in editor or window inside its own callback, use `PluginViewHost::close()` or `WindowHost::close()`. Destroying the host directly can crash the program.
+- Vellum windows accept mouse moves sent through `-[NSWindow sendEvent:]`. If you supply the window, enable `acceptsMouseMovedEvents` for these events. Real pointer movement is unaffected.
 - A style changed only in `onParamChanged()`, `bindEvents()` or `setTimeout()` appears only when something else causes a repaint.
 - A script that reads an asset, a font or a stored value at its top level opens, but cannot be reloaded.
 - A hidden editor keeps GPU memory it no longer needs until it is destroyed, and a closed `WindowHost` window stays in memory until the process ends.

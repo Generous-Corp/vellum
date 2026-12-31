@@ -172,6 +172,12 @@ SHORT_LIMITS = {
         ("iOS", "You cannot type into text fields in editors yet, and VoiceOver does not work yet."),
     ),
 }
+SHORT_LIMITS[(0, 2, 18)] = tuple(
+    (family, text.replace("Do not destroy an editor or close a window inside its own callback: the program can crash. ",
+                          "Use `PluginViewHost::close()` or `WindowHost::close()` inside callbacks. "))
+    if family == "macOS" else (family, text)
+    for family, text in SHORT_LIMITS[(0, 2, 16)]
+)
 PACKAGES = (
     ("vellum-sdk", "Vellum SDK", "the `vellum` CLI and libraries for apps and plug-ins, with Skia and [Dawn](https://dawn.googlesource.com/dawn) for GPU rendering and your own GPU work."),
     ("vellum-gpu-runtime", "GPU runtime", "Dawn with a simple surface and compute API, safe to share across plug-ins in one host. For GPU work without Vellum, such as an audio plug-in that processes on the GPU and has no UI."),

@@ -1616,6 +1616,7 @@ public:
             // floating inspector) opt in via WindowOptions::secondary_window.
             delegate_.isSecondaryWindow = options.secondary_window ? YES : NO;
             delegate_.onResize = ^(float w, float h) {
+                const EditorCallScope call;
                 // Belt-and-suspenders relayout: VellumMirrorView's
                 // setFrameSize: already pushes new bounds + relayouts when
                 // AppKit resizes the content view, but if a host changed
@@ -1903,6 +1904,7 @@ public:
             // WindowOptions::secondary_window.
             delegate_.isSecondaryWindow = options.secondary_window ? YES : NO;
             delegate_.onResize = ^(float w, float h) {
+                const EditorCallScope call;
                 handle_resize(w, h);
             };
             [window_ setDelegate:delegate_];
