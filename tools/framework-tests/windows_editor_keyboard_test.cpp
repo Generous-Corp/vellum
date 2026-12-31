@@ -10,12 +10,24 @@
 #include <vellum/view/ui_components.hpp>
 #include <vellum/view/view.hpp>
 
+#include <imm.h>
+#if __has_include(<immdev.h>)
+#include <immdev.h>
+#define VELLUM_TEST_HAS_IMMDEV 1
+#endif
+
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <utility>
 #include <vector>
+
+#if defined(_MSC_VER)
+#pragma comment(lib, "imm32")
+#endif
 
 using namespace vellum::view;
 
@@ -398,6 +410,187 @@ FRAMEWORK_TEST(an_editor_that_owns_the_keyboard_keeps_plain_keys) {
     CHECK(g_parent_keys.empty());
 }
 
+// The window's input-method context; one of the test's own on a desktop that
+// gives its windows none.
+struct InputContext {
+    explicit InputContext(HWND w) : window(w), context(ImmGetContext(w)) {
+        if (context) return;
+        own = ImmCreateContext();
+        if (!own) return;
+        ImmAssociateContext(window, own);
+        context = ImmGetContext(window);
+    }
+    ~InputContext() {
+        if (context) ImmReleaseContext(window, context);
+        if (!own) return;
+        ImmAssociateContext(window, nullptr);
+        ImmDestroyContext(own);
+    }
+    HWND window;
+    HIMC context;
+    HIMC own = nullptr;
+};
+
+// Puts strings where an input method puts them. Returns whether Windows then
+// reports them to the window.
+bool put_strings(HIMC context, const std::wstring& composing, const std::wstring& committed) {
+#ifdef VELLUM_TEST_HAS_IMMDEV
+    auto* input = ImmLockIMC(context);
+    if (!input) return false;
+    const auto composing_bytes = static_cast<DWORD>(composing.size() * sizeof(wchar_t));
+    const auto committed_bytes = static_cast<DWORD>(committed.size() * sizeof(wchar_t));
+    const DWORD size = sizeof(COMPOSITIONSTRING) + composing_bytes + committed_bytes;
+    HIMCC memory = input->hCompStr ? ImmReSizeIMCC(input->hCompStr, size) : ImmCreateIMCC(size);
+    if (memory) {
+        input->hCompStr = memory;
+        if (auto* strings = static_cast<COMPOSITIONSTRING*>(ImmLockIMCC(memory))) {
+            std::memset(strings, 0, size);
+            strings->dwSize = size;
+            strings->dwCompStrOffset = sizeof(COMPOSITIONSTRING);
+            strings->dwCompStrLen = static_cast<DWORD>(composing.size());
+            strings->dwCursorPos = static_cast<DWORD>(composing.size());
+            strings->dwResultStrOffset = sizeof(COMPOSITIONSTRING) + composing_bytes;
+            strings->dwResultStrLen = static_cast<DWORD>(committed.size());
+            auto* bytes = reinterpret_cast<char*>(strings);
+            std::memcpy(bytes + strings->dwCompStrOffset, composing.data(), composing_bytes);
+            std::memcpy(bytes + strings->dwResultStrOffset, committed.data(), committed_bytes);
+            ImmUnlockIMCC(memory);
+        }
+    }
+    ImmUnlockIMC(context);
+    const auto reported = [&](DWORD which, const std::wstring& expected) {
+        std::wstring read(expected.size() + 1, L'\0');
+        const LONG bytes = ImmGetCompositionStringW(
+            context, which, read.data(), static_cast<DWORD>(read.size() * sizeof(wchar_t)));
+        read.resize(expected.size());
+        return bytes == static_cast<LONG>(expected.size() * sizeof(wchar_t)) && read == expected;
+    };
+    return memory && reported(GCS_COMPSTR, composing) && reported(GCS_RESULTSTR, committed);
+#else
+    (void)context;
+    (void)composing;
+    (void)committed;
+    return false;
+#endif
+}
+
+FRAMEWORK_TEST(a_composition_message_without_strings_cancels_the_text) {
+    Editor e;
+    e.click_field();
+    SendMessageW(e.child, WM_IME_STARTCOMPOSITION, 0, 0);
+    e.field->set_marked_text_utf16("draft", 5, 0);
+    SendMessageW(e.child, WM_IME_COMPOSITION, 0, 0);
+    CHECK(!e.field->has_marked_text());
+    CHECK(e.field->text().empty());
+}
+
+FRAMEWORK_TEST(composition_messages_show_and_commit_the_input_methods_strings) {
+    Editor e;
+    e.click_field();
+    const InputContext input(e.child);
+    CHECK(input.context != nullptr);
+    if (!input.context) return;
+    SendMessageW(e.child, WM_IME_STARTCOMPOSITION, 0, 0);
+    if (!put_strings(input.context, L"\uD55C", L"")) {
+        framework_test::skip_case("Windows reports no strings for this input context");
+        return;
+    }
+    SendMessageW(e.child, WM_IME_COMPOSITION, 0, GCS_COMPSTR | GCS_CURSORPOS);
+    CHECK(e.field->has_marked_text());
+    CHECK(e.field->text() == "\xED\x95\x9C");
+    // One character beyond the first 65536, and the next one already begun.
+    CHECK(put_strings(input.context, L"\uAE00", L"\uD55C\U0001D11E"));
+    SendMessageW(e.child, WM_IME_COMPOSITION, 0, GCS_RESULTSTR | GCS_COMPSTR | GCS_CURSORPOS);
+    CHECK(e.field->text() == "\xED\x95\x9C\xF0\x9D\x84\x9E\xEA\xB8\x80");
+    CHECK(e.field->has_marked_text());
+    SendMessageW(e.child, WM_IME_ENDCOMPOSITION, 0, 0);
+    CHECK(e.field->text() == "\xED\x95\x9C\xF0\x9D\x84\x9E");
+    CHECK(!e.field->has_marked_text());
+}
+
+// Text composed at the end; then the user clicks at the start of the same field.
+FRAMEWORK_TEST(a_click_in_the_field_keeps_the_composed_text_and_ends_the_composition) {
+    Editor e;
+    e.field->set_text("ab");
+    e.click_field();
+    e.field->set_caret_pos(2);
+    SendMessageW(e.child, WM_IME_STARTCOMPOSITION, 0, 0);
+    e.field->set_marked_text_utf16("\xED\x95\x9C", 1, 0);
+    CHECK(e.field->text() == "ab\xED\x95\x9C");
+    e.click(12, 25);
+    CHECK(!e.field->has_marked_text());
+    CHECK(e.field->text() == "ab\xED\x95\x9C");
+    // The next message of the old composition changes nothing.
+    SendMessageW(e.child, WM_IME_COMPOSITION, 0, 0);
+    CHECK(e.field->text() == "ab\xED\x95\x9C");
+}
+
+FRAMEWORK_TEST(a_composition_in_a_field_ends_with_the_input_methods_word) {
+    Editor e;
+    e.click_field();
+    CHECK(GetFocus() == e.child);
+    SendMessageW(e.child, WM_IME_STARTCOMPOSITION, 0, 0);
+    e.field->set_marked_text_utf16("draft", 5, 0);
+    CHECK(e.field->has_marked_text());
+    SendMessageW(e.child, WM_IME_ENDCOMPOSITION, 0, 0);
+    CHECK(!e.field->has_marked_text());
+    CHECK(e.field->text().empty());
+}
+
+FRAMEWORK_TEST(composed_text_stays_when_the_keyboard_leaves) {
+    Editor e;
+    e.click_field();
+    SendMessageW(e.child, WM_IME_STARTCOMPOSITION, 0, 0);
+    e.field->set_marked_text_utf16("draft", 5, 0);
+    SetFocus(e.sibling);
+    CHECK(!e.field->has_marked_text());
+    CHECK(e.field->text() == "draft");
+}
+
+FRAMEWORK_TEST(composed_text_stays_when_its_editor_closes) {
+    Editor e;
+    e.click_field();
+    SendMessageW(e.child, WM_IME_STARTCOMPOSITION, 0, 0);
+    e.field->set_marked_text_utf16("draft", 5, 0);
+    e.host.reset();
+    CHECK(!e.field->has_marked_text());
+    CHECK(e.field->text() == "draft");
+}
+
+FRAMEWORK_TEST(the_candidate_list_goes_below_the_painted_caret) {
+    Editor e;
+    e.host->set_scale_factor(1.5f);
+    e.host->set_design_viewport(200, 150);  // drawn at twice its size
+    // A design viewport lays its root out, so the field needs a place in it.
+    e.field->set_position(View::Position::absolute);
+    e.field->set_left(20);
+    e.field->set_top(40);
+    e.field->flex().preferred_width = 150;
+    e.field->flex().preferred_height = 30;
+    e.field->set_text("abc");
+    // Posted mouse messages come before the paint that would do this.
+    e.root.layout_children();
+    CHECK(e.field->bounds().x == 20 && e.field->bounds().y == 40);
+    // 30, 55 in the design is 60, 110 in the window and 90, 165 in pixels.
+    e.click(90, 165);
+    CHECK(GetFocus() == e.child);
+    const InputContext input(e.child);
+    HIMC context = input.context;
+    CHECK(context != nullptr);
+    if (!context) return;
+    SendMessageW(e.child, WM_IME_STARTCOMPOSITION, 0, 0);
+    CANDIDATEFORM form{};
+    form.dwIndex = 0;
+    CHECK(ImmGetCandidateWindow(context, 0, &form));
+    CHECK(e.field->bounds().x == 20 && e.field->bounds().y == 40);
+    const Rect caret = e.field->caret_rect();
+    const auto within_a_pixel = [](LONG at, float expected) { return std::abs(at - expected) <= 1.0f; };
+    CHECK(form.dwStyle == CFS_EXCLUDE);
+    CHECK(within_a_pixel(form.ptCurrentPos.x, 3 * (20 + caret.x)));
+    CHECK(within_a_pixel(form.ptCurrentPos.y, 3 * (40 + caret.y + caret.height)));
+    CHECK(within_a_pixel(form.rcArea.top, 3 * (40 + caret.y)));
+}
+
 }  // namespace
 
-int main() { return framework_test::run_all(); }
+int main(int argc, char** argv) { return framework_test::run_all(argc, argv); }
