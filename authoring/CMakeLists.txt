@@ -52,6 +52,10 @@ if(VELLUM_BUILD_TESTS)
     add_test(NAME vellum.application-json-foundation
         COMMAND vellum-application-json-foundation-test)
 
+    add_executable(vellum-authoring-engine-test tests/js_application_engine_test.cpp)
+    target_link_libraries(vellum-authoring-engine-test PRIVATE Vellum::Authoring)
+    add_test(NAME vellum.authoring-engine COMMAND vellum-authoring-engine-test)
+
     add_executable(vellum-clock-and-source-test
         tests/clock_and_source_test.cpp)
     target_include_directories(vellum-clock-and-source-test PRIVATE src)

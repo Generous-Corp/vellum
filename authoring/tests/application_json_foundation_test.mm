@@ -17,6 +17,10 @@ namespace json = vellum::authoring::application_json;
 namespace {
 
 constexpr int kDocuments = 20000;
+constexpr const char* kNote =
+    "Foundation is the reference here. A macOS update can change what it accepts, such as one\n"
+    "trailing comma. If this began with a new macOS and no change to application_json, Foundation\n"
+    "changed: decide whether to follow it.\n";
 
 bool same(id expected, const json::Value& actual) {
     if ([expected isKindOfClass:NSNull.class]) return actual.is_null();
@@ -129,7 +133,7 @@ int main() {
                 std::string error;
                 const bool parsed = json::parse(text, actual, &error);
                 if (parsed != (expected != nil) || (parsed && !same(expected, actual))) {
-                    std::cerr << "FAILED: the readers differ on document " << index << ": " << text
+                    std::cerr << kNote << "FAILED: the readers differ on document " << index << ": " << text
                               << "\nportable: " << (parsed ? "accepted" : error) << '\n';
                     return 1;
                 }
@@ -140,7 +144,7 @@ int main() {
                                                                    error:nil];
                 const std::string written = json::write_sorted(actual);
                 if (written != std::string_view(static_cast<const char*>(sorted.bytes), sorted.length)) {
-                    std::cerr << "FAILED: the writers differ on document " << index << ": " << text
+                    std::cerr << kNote << "FAILED: the writers differ on document " << index << ": " << text
                               << "\nportable:   " << written << "\nFoundation: "
                               << std::string(static_cast<const char*>(sorted.bytes), sorted.length)
                               << '\n';

@@ -124,6 +124,25 @@ test('native IIFE maps the Phase 3 TSX exception to its exact source location', 
     }
 });
 
+test('a stack without columns, as QuickJS writes it, maps to the line', () => {
+    const { fixture, output } = buildFixture('iife');
+    try {
+        const context = vm.createContext({ clearTimeout() {}, setTimeout() { return 1; } });
+        const bundle = readFileSync(output, 'utf8');
+        vm.runInContext(bundle, context, { filename: output });
+        const line = bundle.split('\n').findIndex((text) => text.includes('phase3-source-map-proof')) + 1;
+        const map = (stack) => JSON.parse(context.__vellumMapExceptionJSON({ message: 'm', stack }));
+        const value = map(`    at throwMappedError (<input>:${line})\n    at apply (native)\n    at <eval> ()\n`);
+        assert.equal(value.source.file, 'vellum://app/src/App.tsx');
+        assert.equal(value.source.line, 40);
+        assert.equal(value.source.function, 'throwMappedError');
+        assert.equal(value.stack.length, 1);
+        assert.throws(() => map('    at foo (<input>)\n    at bar (native)\n'), /NO_APPLICATION_FRAME/);
+    } finally {
+        removeFixture(fixture);
+    }
+});
+
 test('browser ESM maps the same Phase 3 TSX exception', () => {
     const { fixture, output } = buildFixture('esm');
     try {
