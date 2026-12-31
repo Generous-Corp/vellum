@@ -816,6 +816,8 @@ LINKED_GPU_MIRROR_CHECKS = (GPU_MIRROR_CHECKS - {"sterile_consumer_test", "insta
                             | {"installed_mirror_consumer_linked"})
 IOS_GPU_MIRROR_CHECKS = LINKED_GPU_MIRROR_CHECKS | {
     "installed_app_and_extension_linked", "installed_second_skia_refused", "other_ios_sdk_refused"}
+ANDROID_GPU_MIRROR_CHECKS = LINKED_GPU_MIRROR_CHECKS | {
+    "installed_android_app_linked", "installed_android_runtime_dependencies_available"}
 NATIVE_RELEASE_COMMANDS = ("build", "run", "test", "capture", "package")
 INERT_CHECKS = set("""no-widgets-gate-definition no-audio-headers no-audio-symbols
 name-only-forward-declarations no-pulp-kept-references plugin-view-host-exports""".split())
@@ -903,7 +905,7 @@ def gpu_mirror_checks(platform: str) -> set[str]:
     if platform in IOS_PLATFORMS:
         return IOS_GPU_MIRROR_CHECKS
     if platform in ANDROID_PLATFORMS:
-        return LINKED_GPU_MIRROR_CHECKS
+        return ANDROID_GPU_MIRROR_CHECKS
     if platform.startswith(("linux-", "windows-")):
         return PROBED_GPU_MIRROR_CHECKS
     return INTEL_GPU_MIRROR_CHECKS if platform == "darwin-x64" else GPU_MIRROR_CHECKS
