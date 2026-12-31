@@ -55,6 +55,7 @@ struct DawnRenderInterface::State {
     int depth = 0;
     unsigned width = 0, height = 0, reference = 0;
     float scale = 1;
+    unsigned max_texture = 0;
     bool scissor_enabled = false, clip_enabled = false;
     Rml::Rectanglei scissor{};
     Rml::Matrix4f projection, transform;
@@ -246,8 +247,13 @@ void DawnRenderInterface::restore_device(gpu_runtime::GpuSurface& runtime) {
     require(!s.encoder, "cannot replace the Dawn device during a frame");
     require(runtime.is_initialized() && runtime.dawn_device_handle(), "Dawn runtime is not initialized");
     auto replacement = *static_cast<wgpu::Device*>(runtime.dawn_device_handle());
-    if (s.device && s.device.Get() != replacement.Get()) Rml::ReleaseTextures(this);
+    // Saved layer textures have no source pixels, so keep them on the same device.
+    if (s.device && s.device.Get() == replacement.Get()) return;
+    wgpu::Limits limits{};
+    require(replacement.GetLimits(&limits) == wgpu::Status::Success, "Dawn device limits are unavailable");
+    if (s.device) Rml::ReleaseTextures(this);
     s.device = replacement;
+    s.max_texture = limits.maxTextureDimension2D;
     s.queue = s.device.GetQueue();
     s.pipelines.clear();
     s.layers.clear();
@@ -329,6 +335,10 @@ void DawnRenderInterface::end_frame() {
     auto& s = *state_;
     require(s.depth == 1, "unbalanced Dawn layer stack");
     s.full(s.target, s.layers[0], "copy", {}, s.whole());
+    abandon_frame();
+}
+void DawnRenderInterface::abandon_frame() noexcept {
+    auto& s = *state_;
     s.encoder = nullptr; s.target = nullptr; s.depth = 0;
 }
 std::size_t DawnRenderInterface::unsupported_calls() const noexcept { return state_->unsupported; }
@@ -352,6 +362,8 @@ void DawnRenderInterface::RenderGeometry(Rml::CompiledGeometryHandle handle, Rml
 void DawnRenderInterface::ReleaseGeometry(Rml::CompiledGeometryHandle handle) { state_->geometries.erase(handle); }
 Rml::TextureHandle DawnRenderInterface::GenerateTexture(Rml::Span<const Rml::byte> bytes, Rml::Vector2i size) {
     if (size.x <= 0 || size.y <= 0 || bytes.size() != std::size_t(size.x) * std::size_t(size.y) * 4) return 0;
+    // Dawn would return an error texture, and drawing it would fail the whole frame.
+    if (unsigned(std::max(size.x, size.y)) > state_->max_texture) return 0;
     Image image{{}, size, {bytes.begin(), bytes.end()}};
     state_->upload(image);
     auto handle = state_->next++;
@@ -405,9 +417,15 @@ void DawnRenderInterface::PopLayer() { require(state_->depth > 1, "cannot pop th
 void DawnRenderInterface::CompositeLayers(Rml::LayerHandle source, Rml::LayerHandle destination,
                                           Rml::BlendMode blend, Rml::Span<const Rml::CompiledFilterHandle> filters) {
     auto& s = *state_;
-    require(source < std::size_t(s.depth) && destination < std::size_t(s.depth) && source != destination,
+    require(source < std::size_t(s.depth) && destination < std::size_t(s.depth),
             "invalid Dawn composite layers");
     auto image = s.filtered(s.layers[source], filters);
+    // RmlUi allows a layer to be drawn onto itself. Dawn cannot sample the
+    // texture it draws to, so read a copy; with filters, image already is one.
+    if (source == destination && filters.empty()) {
+        image = s.temporary();
+        s.copy(s.layers[source], image, s.whole());
+    }
     s.full(s.layers[destination], image, "copy", {}, s.region(), blend != Rml::BlendMode::Replace,
            s.clip_enabled ? 1 : 0);
 }

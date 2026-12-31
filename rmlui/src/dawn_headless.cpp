@@ -58,6 +58,13 @@ void DawnHeadless::end_frame() {
     s.encoder = nullptr;
     s.runtime->end_frame();
 }
+void DawnHeadless::abandon_frame() {
+    auto& s = *state_;
+    s.renderer->abandon_frame();
+    if (!s.encoder) return;
+    s.encoder = nullptr;
+    s.runtime->end_frame();
+}
 std::vector<Rml::byte> DawnHeadless::readback() {
     auto& s = *state_;
     if (s.encoder) throw std::logic_error("Dawn readback needs a submitted frame");

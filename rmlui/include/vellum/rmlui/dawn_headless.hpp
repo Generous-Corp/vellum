@@ -11,6 +11,8 @@ class DawnHeadless {
     DawnRenderInterface& renderer();
     void begin_frame(float scale = 1);
     void end_frame();
+    // Drop an open frame, so the next begin_frame() can start a new one.
+    void abandon_frame();
     // Rejects Null and returns tightly packed premultiplied RGBA8 pixels.
     std::vector<Rml::byte> readback();
     bool null_backend() const;

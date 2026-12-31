@@ -26,9 +26,13 @@ class DawnRenderInterface final : public Rml::RenderInterface {
     // Rebuild GPU resources after the runtime replaces a lost device. RmlUi's
     // geometry retains its CPU source data. Registered RmlUi contexts release
     // their textures so the next render regenerates them on the new device.
+    // Does nothing when the runtime still has the same device.
     void restore_device(gpu_runtime::GpuSurface& device);
     void begin_frame(const DawnFrameTarget& frame);
     void end_frame();
+    // Drop an open frame, for example after a call in it threw. The caller must
+    // not submit its encoder. Does nothing when no frame is open.
+    void abandon_frame() noexcept;
     std::size_t unsupported_calls() const noexcept;
     Rml::CompiledGeometryHandle CompileGeometry(Rml::Span<const Rml::Vertex>, Rml::Span<const int>) override;
     void RenderGeometry(Rml::CompiledGeometryHandle, Rml::Vector2f, Rml::TextureHandle) override;

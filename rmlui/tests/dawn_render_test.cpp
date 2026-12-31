@@ -25,6 +25,49 @@ void validate(wgpu::Device device, wgpu::Instance instance) {
     }
     check(result->done && result->valid, "Dawn validation failed");
 }
+// None of these calls may cost the frame that follows it.
+void check_recoverable_calls(DawnRenderInterface& renderer, gpu_runtime::GpuSurface& runtime,
+                             wgpu::Device device, Rml::CompiledGeometryHandle geometry) {
+    wgpu::TextureDescriptor td{};
+    td.size = {64, 64, 1};
+    td.format = wgpu::TextureFormat::RGBA8Unorm;
+    td.usage = wgpu::TextureUsage::RenderAttachment;
+    auto target = device.CreateTexture(&td);
+    auto frame = [&](auto draw) {
+        auto encoder = device.CreateCommandEncoder();
+        renderer.begin_frame({&encoder, &target});
+        draw();
+        renderer.end_frame();
+        auto commands = encoder.Finish();
+        device.GetQueue().Submit(1, &commands);
+    };
+    wgpu::Limits limits{};
+    check(device.GetLimits(&limits) == wgpu::Status::Success, "device limits missing");
+    const int over = int(limits.maxTextureDimension2D) + 1;
+    const std::vector<Rml::byte> bytes(std::size_t(over) * 4);
+    for (Rml::Vector2i size : {Rml::Vector2i(over, 1), Rml::Vector2i(1, over)})
+        check(renderer.GenerateTexture({bytes.data(), bytes.size()}, size) == 0, "oversized texture accepted");
+    Rml::TextureHandle saved = 0;
+    frame([&] {
+        renderer.EnableScissorRegion(true);
+        renderer.SetScissorRegion(Rml::Rectanglei::FromSize({64, 64}));
+        auto layer = renderer.PushLayer();
+        renderer.RenderGeometry(geometry, {}, 0);
+        for (auto blend : {Rml::BlendMode::Blend, Rml::BlendMode::Replace})
+            renderer.CompositeLayers(layer, layer, blend, {});
+        saved = renderer.SaveLayerAsTexture();
+        renderer.PopLayer();
+    });
+    renderer.restore_device(runtime);
+    frame([&] { renderer.RenderGeometry(geometry, {}, saved); });
+    bool refused = false;
+    try { frame([&] { renderer.PushLayer(); }); }
+    catch (const std::runtime_error&) { refused = true; }
+    check(refused, "unbalanced layer stack accepted");
+    renderer.abandon_frame();
+    frame([&] { renderer.RenderGeometry(geometry, {}, saved); });
+    renderer.ReleaseTexture(saved);
+}
 int main(int argc, char**) {
     try {
         auto runtime = gpu_runtime::GpuSurface::create_dawn();
@@ -117,6 +160,7 @@ int main(int argc, char**) {
                 runtime = std::move(replacement);
             }
         }
+        check_recoverable_calls(renderer, *runtime, device, geometry);
         check(renderer.unsupported_calls() == 0, "supported feature was refused");
         // A validation error must make the same check fail.
         if (argc > 1) {
