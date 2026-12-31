@@ -62,7 +62,7 @@ jobs:
           - arch: ARM64
             runs_on: '["windows-11-arm"]'
             renderer_platform: windows-arm64
-            mirror_gpu: 'OFF'
+            mirror_gpu: 'ON'
     runs-on: ${{ fromJSON(matrix.runs_on) }}
     timeout-minutes: 120
     env:
