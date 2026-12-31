@@ -48,6 +48,19 @@ COMPANION_TARGETS = {
     "linux-arm64": ("aarch64", "linux-arm64", None),
 }
 LINUX_GPU_RUNTIME_MIN_VERSION = (0, 2, 17)
+WINDOWS_GPU_RUNTIME_MIN_VERSION = (0, 2, 18)
+GPU_RUNTIME_TARGETS = {
+    **COMPANION_TARGETS,
+    "windows-x64": ("AMD64", "windows-x64", None),
+    "windows-arm64": ("ARM64", "windows-arm64", None),
+}
+
+
+def gpu_runtime_available(version: str, target: str) -> bool:
+    if target.startswith("windows-"):
+        return target in GPU_RUNTIME_TARGETS and tuple(map(int, version.split("."))) >= WINDOWS_GPU_RUNTIME_MIN_VERSION
+    return "vellum-gpu-runtime" in publication_companions(version, target)
+
 
 
 INSTALLERS = ("install.sh", "install_core.py")

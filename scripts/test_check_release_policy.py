@@ -1479,11 +1479,11 @@ class RunAllowlist(unittest.TestCase):
     def test_version_at_land_replacement_variants_match_fixed_workflow(self) -> None:
         fixed = (ROOT / "scripts/fixtures/version-at-land.fixed.yml").read_text(encoding="utf-8")
         expected = policy.allowlist_entries(policy.VERSION_WORKFLOW, fixed)
-        for job in ("plan", "push"):
-            with self.subTest(job=job):
-                variants = policy.RUN_ALLOWLIST[(policy.VERSION_WORKFLOW, job)]
-                self.assertEqual(variants[1], expected[job])
-                self.assertNotEqual(variants[0], expected[job])
+        # The plan job still runs its first sequence; the push job runs the fixed one.
+        plan = policy.RUN_ALLOWLIST[(policy.VERSION_WORKFLOW, "plan")]
+        self.assertEqual(plan[1], expected["plan"])
+        self.assertNotEqual(plan[0], expected["plan"])
+        self.assertEqual(policy.RUN_ALLOWLIST[(policy.VERSION_WORKFLOW, "push")], [expected["push"]])
 
     def test_standing_bump_requires_parent_and_tree_equality(self) -> None:
         with tempfile.TemporaryDirectory(prefix="standing-bump-") as directory:

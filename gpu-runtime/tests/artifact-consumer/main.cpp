@@ -38,7 +38,25 @@ int main() {
         std::fprintf(stderr, "no GPU adapter, and GPU_RUNTIME_REQUIRE_ADAPTER is set\n");
         return 1;
     }
+#if defined(_WIN32)
+    const auto adapter = compute->capabilities();
+    if (!up || !adapter.adapter_info_authentic || adapter.backend != "D3D12" ||
+        adapter.adapter_type != "cpu") {
+        std::fprintf(stderr, "expected a D3D12 software adapter, got %s %s\n",
+                     adapter.backend.c_str(), adapter.adapter_type.c_str());
+        return 1;
+    }
+    const float pair[] = {3.0f, 4.0f};
+    float magnitude = 0.0f;
+    if (!compute->compute_magnitude(pair, &magnitude, 1) || magnitude != 5.0f) {
+        std::fprintf(stderr, "magnitude readback failed, got %g\n", magnitude);
+        return 1;
+    }
+    std::printf("gpu-runtime artifact consumer: ok (Dawn %s, compute up, D3D12 cpu, magnitude 5)\n",
+                record->revision.c_str());
+#else
     std::printf("gpu-runtime artifact consumer: ok (Dawn %s, compute %s)\n", record->revision.c_str(),
                 up ? "up" : "no adapter");
+#endif
     return 0;
 }
