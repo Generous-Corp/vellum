@@ -237,11 +237,9 @@ With `VELLUM_ENABLE_DRACO=ON` (default OFF; it needs `VELLUM_ENABLE_MIRROR=ON`)
 the mirror's render-2d unit compiles `framework/core/render/src/draco_decoder.cpp`
 with its Draco switch on, so `decode_draco` decodes
 `KHR_draco_mesh_compression` meshes and `draco_decoder_available()` reports
-true. With it OFF the decoder is a stub that returns an empty mesh and reports
-itself unavailable, which is what every default build and the SDKs published
-before this option carried. The SDK build (`scripts/build_sdk_artifact.py`)
-turns the option on, so the SDK published after this change carries Draco's
-decoder; only a plain `cmake` configure stays off. The configure step
+true. A default configure builds the stub. The macOS application and Linux
+x64 and ARM64 SDK profiles enable the decoder and install its license at
+`mirror/share/licenses/draco/LICENSE`. The configure step
 (`cmake/VellumDraco.cmake`) downloads the source archive and refuses any other
 SHA-256. Draco's static library is built whole, as a position-independent
 archive, with the transcoder, tools and tests off (Draco 1.5.9 has no

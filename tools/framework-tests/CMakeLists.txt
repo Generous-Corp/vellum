@@ -925,6 +925,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET
     target_include_directories(vellum-framework-canvas-path-raster-test PRIVATE
         "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
     vellum_framework_gpu_probe(canvas-path-raster)
+    # Pictures take the active blend mode, and restore() brings it back.
+    vellum_add_framework_test(canvas-image-blend
+        SOURCES canvas_image_blend_test.cpp
+        UNITS Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+    target_include_directories(vellum-framework-canvas-image-blend-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+    vellum_framework_gpu_probe(canvas-image-blend)
     # The glyph preblend every surface is created with, and that text agrees
     # across the surface, its retained layers and its scene target.
     vellum_add_framework_test(text-raster-policy
@@ -1213,7 +1220,7 @@ else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         "text_raster_policy_test.cpp" "paragraph_cache_sizes_test.cpp")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
-        "canvas_path_raster_test.cpp")
+        "canvas_path_raster_test.cpp" "canvas_image_blend_test.cpp")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         "skia_surface_frames_test.cpp")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
