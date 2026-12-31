@@ -740,6 +740,9 @@ check_release_rehearsal() {
 # touches a file it reads. The other such tests run in the product-quality lane.
 PLATFORM_SELECTION_RE='^(CMakeLists\.txt|(apps/gpu-adapter-probe|apps/gpu-native|graphics|graphics/tests)/CMakeLists\.txt|cmake/[^/]*[Ss]kia_?[Dd]awn[^/]*|cmake/VellumIosStaticProvider\.cmake|gpu-runtime/.*|scripts/framework_test_architecture/.*|scripts/test_skia_dawn_[^/]*\.cmake|tools/framework-tests/.*|tools/mirror/VellumMirror\.cmake)$'
 MIRROR_MAC_RE='^(cmake/.*|gpu-runtime/.*|graphics/CMakeLists\.txt|integrations/.*|provenance/framework/platforms/.*|tools/framework-tests/.*|tools/mirror/.*|tools/provenance/mirror_edge_patterns\.json)$'
+# Source-only mirror checks run before the merge queue.  Their selector always
+# includes the cheap structural modules and adds slower modules by input path.
+MIRROR_SOURCE_RE='^(framework/.*|tools/mirror/.*)$'
 DRACO_RE='^(CMakeLists\.txt|DEPENDENCIES\.md|provenance/third-party-lock\.json|tools/draco/.*)$'
 
 check_platform_selection() {
@@ -750,6 +753,10 @@ check_platform_selection() {
 check_mirror_mac() {
   python3 -m unittest tools.mirror.test_check_libcxx_availability tools.mirror.test_mirror_platform_targets \
     tools.mirror.test_unexports_relink tools.mirror.test_verify_mirror_inertness
+}
+
+check_mirror_source() {
+  python3 -I scripts/run_mirror_source_tests.py --base "$GIT_BASE"
 }
 
 check_draco() {
@@ -790,6 +797,7 @@ run_or_skip_check release-policy check_release_policy_lane
 run_or_skip_check release-policy-base check_release_policy_base
 run_when_touched platform-selection check_platform_selection "$PLATFORM_SELECTION_RE"
 run_when_touched mirror-mac check_mirror_mac "$MIRROR_MAC_RE"
+run_when_touched mirror-source check_mirror_source "$MIRROR_SOURCE_RE"
 run_when_touched draco-check check_draco "$DRACO_RE"
 if [[ $FULL -eq 1 ]]; then
   run_or_skip_check forbidden-deps check_forbidden_deps

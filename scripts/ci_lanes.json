@@ -564,6 +564,10 @@
         "isolated": true
       },
       {
+        "script": "scripts/test_mirror_source_tests.py",
+        "isolated": true
+      },
+      {
         "script": "scripts/test_pr_batch_advisor.py",
         "isolated": true
       },
