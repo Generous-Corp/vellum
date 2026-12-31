@@ -1636,6 +1636,13 @@ FRAMEWORK_TEST(codegen_registers_a_font_beside_the_script_by_its_sealed_name) {
     CHECK(woff_js.find("registerFont") == std::string::npos);
 }
 
+FRAMEWORK_TEST(reloadable_reads_still_require_their_capabilities) {
+    Harness h(view::CapabilitySet{});
+    CHECK(h.js_string("typeof storageGetItem") == "undefined");
+    CHECK(h.js_string("typeof __loadAssetSync__") == "undefined");
+    CHECK(h.js_string("typeof loadFont") == "undefined");
+}
+
 FRAMEWORK_TEST(top_level_read_apis_survive_script_reload) {
     const auto dir = fresh_temp_dir("reload-reads");
     write_file(dir / "asset.txt", "reload asset");
