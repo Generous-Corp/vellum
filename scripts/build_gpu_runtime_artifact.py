@@ -33,7 +33,8 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
 
 import pinned_cmake  # noqa: E402
-from sdk_release_matrix import COMPANION_TARGETS  # noqa: E402
+import sdk_native_binaries  # noqa: E402
+from sdk_release_matrix import COMPANION_TARGETS, publication_companions  # noqa: E402
 from build_sdk_artifact import (  # noqa: E402
     ArtifactError,
     normalize_static_archive,
@@ -59,7 +60,8 @@ DAWN_LIBRARY = "lib/libdawn_combined.a"
 DOC_DIR = "share/doc/VellumGpuRuntime"
 DOC_FILES = (f"{DOC_DIR}/LICENSE.md", f"{DOC_DIR}/NOTICE.md")
 DAWN_ARCHIVE = "libdawn_combined.a"
-MACOS_ARCHITECTURES = {target: row[0] for target, row in COMPANION_TARGETS.items()}
+MACOS_ARCHITECTURES = {target: row[0] for target, row in COMPANION_TARGETS.items()
+                       if target.startswith("darwin-")}
 MACOS_LOCK_PLATFORM = "macos-arm64"
 APACHE_HEADING = "Apache License, Version 2.0"
 SKIA_HEADING = "Skia and skcms"
@@ -117,7 +119,7 @@ def require_architecture(path: Path, architecture: str) -> None:
                             f"not {architecture}: {completed.stderr.strip()}")
 
 
-def toolchain_identity(build_dir: Path) -> dict[str, str]:
+def toolchain_identity(build_dir: Path, *, linux: bool = False) -> dict[str, str]:
     """The compiler, SDK and CMake this build actually used, read from the
     configured build rather than from whatever is first on PATH."""
     cache = (build_dir / "CMakeCache.txt").read_text(encoding="utf-8")
@@ -135,7 +137,7 @@ def toolchain_identity(build_dir: Path) -> dict[str, str]:
     identity = {
         "compiler": cached("CMAKE_CXX_COMPILER"),
         "compiler_version": version,
-        "sysroot": cached("CMAKE_OSX_SYSROOT"),
+        "sysroot": cached("CMAKE_SYSROOT" if linux else "CMAKE_OSX_SYSROOT"),
         "cmake": f"{cached('CMAKE_CACHE_MAJOR_VERSION')}.{cached('CMAKE_CACHE_MINOR_VERSION')}."
                  f"{cached('CMAKE_CACHE_PATCH_VERSION')}",
         "generator": cached("CMAKE_GENERATOR"),
@@ -146,7 +148,7 @@ def toolchain_identity(build_dir: Path) -> dict[str, str]:
 
 
 def configure_command(repo: Path, renderer_archive: Path, build_dir: Path, prefix: Path,
-                      flags: str = "", *, architecture: str) -> list[str]:
+                      flags: str = "", *, architecture: str, linux: bool = False) -> list[str]:
     """The one configure both the builder and the verifier's regeneration use,
     so the generated package files they produce are comparable byte for byte.
     Both run it through pinned_cmake.use(), with the CMake the source pins."""
@@ -154,8 +156,10 @@ def configure_command(repo: Path, renderer_archive: Path, build_dir: Path, prefi
         "cmake", "-S", str(repo / "gpu-runtime"), "-B", str(build_dir),
         "-G", GENERATOR,
         "-DCMAKE_BUILD_TYPE=Release",
-        f"-DCMAKE_OSX_ARCHITECTURES={architecture}",
-        "-DCMAKE_OSX_DEPLOYMENT_TARGET=13.3",
+        *(["-DCMAKE_INSTALL_LIBDIR=lib"] if linux else [
+            f"-DCMAKE_OSX_ARCHITECTURES={architecture}",
+            "-DCMAKE_OSX_DEPLOYMENT_TARGET=13.3",
+        ]),
         "-DGPU_RUNTIME_BUILD_TESTS=OFF",
         "-DGPU_RUNTIME_INSTALL=ON",
         "-DGPU_RUNTIME_REQUIRE_DEVICE=ON",
@@ -163,7 +167,7 @@ def configure_command(repo: Path, renderer_archive: Path, build_dir: Path, prefi
         f"-DCMAKE_INSTALL_PREFIX={prefix}",
     ]
     if flags:
-        for language in ("CXX", "OBJCXX"):
+        for language in (("CXX",) if linux else ("CXX", "OBJCXX")):
             command.append(f"-DCMAKE_{language}_FLAGS={flags}")
     return command
 
@@ -258,6 +262,14 @@ def dawn_notice(repo: Path) -> str:
     return "\n".join(parts)
 
 
+def artifact_notice(repo: Path, target: str) -> str:
+    notice = dawn_notice(repo)
+    if target.startswith("linux-"):
+        title, body = notice.split("\n\n", 1)
+        return f"{title}\n\nLinux release qualification target: software graphics.\n\n{body}"
+    return notice
+
+
 def build(args: argparse.Namespace) -> dict[str, object]:
     repo = args.repo.resolve()
     renderer_archive = args.renderer_archive.resolve()
@@ -266,7 +278,14 @@ def build(args: argparse.Namespace) -> dict[str, object]:
     commit, clean = source_identity(repo, args.source_commit, args.allow_dirty)
     version = vellum_version(repo)
     target = args.target or target_name()
-    architecture = macos_architecture(target, "gpu-runtime")
+    linux = target.startswith("linux-")
+    if linux:
+        if target not in COMPANION_TARGETS or not publication_companions(version, target):
+            raise ArtifactError(f"gpu-runtime is unavailable for {target} at Vellum {version}")
+        sdk_native_binaries.require_native_linux(target)
+        architecture = COMPANION_TARGETS[target][0]
+    else:
+        architecture = macos_architecture(target, "gpu-runtime")
     output_dir = args.output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -284,20 +303,25 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             maps.append(f"-f{flag}-prefix-map={repo}={canonical_source}")
         flags = " ".join(maps)
         env = dict(os.environ, ZERO_AR_DATE="1")
-        cmake, cmake_version = pinned_cmake.provide(repo, temporary / "cmake")
+        cmake_platform = target if linux else pinned_cmake.PLATFORM
+        cmake, cmake_version = pinned_cmake.provide(repo, temporary / "cmake", platform=cmake_platform)
         configure = configure_command(repo, renderer_archive, build_dir, payload, flags,
-                                      architecture=architecture)
+                                      architecture=architecture, linux=linux)
         run(pinned_cmake.use(configure, cmake), env=env)
         jobs = str(max(1, min(args.jobs, os.cpu_count() or 1)))
         run([str(cmake), "--build", str(build_dir), "--parallel", jobs], env=env)
         run([str(cmake), "--install", str(build_dir)], env=env)
-        toolchain = toolchain_identity(build_dir)
+        toolchain = toolchain_identity(build_dir, linux=linux)
         if toolchain["cmake"] != cmake_version:
             raise ArtifactError(f"the build was configured by CMake {toolchain['cmake']}, "
                                 f"not the pinned {cmake_version}")
         for relative in LIBRARIES:
-            require_architecture(payload / relative, architecture)
-            normalize_library(payload / relative)
+            library = payload / relative
+            if linux:
+                sdk_native_binaries.require_linux_archive(library.read_bytes(), library.name, target)
+            else:
+                require_architecture(library, architecture)
+            normalize_library(library)
         for name, data in generated_package_files(build_dir).items():
             if (payload / name).read_bytes() != data:
                 raise ArtifactError(f"installed {name} differs from the generated one")
@@ -308,7 +332,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         docs = payload / DOC_DIR
         docs.mkdir(parents=True, exist_ok=True)
         (docs / "LICENSE.md").write_bytes((repo / "LICENSE.md").read_bytes())
-        (docs / "NOTICE.md").write_text(dawn_notice(repo), encoding="utf-8")
+        (docs / "NOTICE.md").write_text(artifact_notice(repo, target), encoding="utf-8")
 
         lock_bytes = (repo / LOCK).read_bytes()
         if (payload / PACKAGE_DIR / "renderer-lock.json").read_bytes() != lock_bytes:
@@ -352,8 +376,8 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--renderer-archive", type=Path, required=True,
                         help="the locked skia-builder asset named by gpu-runtime/renderer-lock.json")
     result.add_argument("--output-dir", type=Path, required=True)
-    result.add_argument("--target", choices=sorted(MACOS_ARCHITECTURES),
-                        help="the Mac to build for (default: this one)")
+    result.add_argument("--target", choices=sorted(COMPANION_TARGETS),
+                        help="the target to build for (default: this host)")
     result.add_argument("--source-commit", help="require HEAD to be exactly this commit")
     result.add_argument("--allow-dirty", action="store_true",
                         help="development only: attribute a dirty tree to HEAD")
@@ -366,7 +390,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     args = parser().parse_args(list(argv) if argv is not None else None)
     try:
         result = build(args)
-    except (ArtifactError, pinned_cmake.PinnedCMakeError) as error:
+    except (ArtifactError, OSError, ValueError, pinned_cmake.PinnedCMakeError) as error:
         print(f"vellum-gpu-runtime-artifact: {error}", file=sys.stderr)
         return 1
     if args.json:
