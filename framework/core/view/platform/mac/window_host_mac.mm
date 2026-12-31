@@ -1547,6 +1547,15 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 namespace vellum::view {
 
 namespace {
+// Destruction inside a callback bypasses windowShouldClose:. Only the
+// primary host running NSApp owns a stop, and a normal close already marks
+// its dispatcher as stopping. The host need not survive [NSApp run].
+void stop_owned_loop(const std::weak_ptr<std::atomic<bool>>& loop) {
+    if (auto alive = loop.lock(); alive && alive->load(std::memory_order_acquire)
+                                     && [NSApp isRunning])
+        mac_lifecycle::request_cocoa_app_stop();
+}
+
 // Shared NSScreen-backed DPI / monitor queries used by BOTH the CPU
 // (MacWindowHost) and GPU (MacGpuWindowHost) window hosts. Before this the CPU
 // host inherited the base-class placeholders — dpi_scale() 1.0 (wrong on every
@@ -1636,6 +1645,7 @@ public:
     }
 
     ~MacWindowHost() override {
+        stop_owned_loop(primary_loop_);
         if (idle_timer_) {
             [idle_timer_ invalidate];
             idle_timer_ = nil;
@@ -1819,6 +1829,7 @@ public:
                 show();
                 [NSApp activateIgnoringOtherApps:YES];
             }
+            if (!delegate_.isSecondaryWindow) primary_loop_ = dispatcher_alive;
             [NSApp run];
             vellum::view::mac_lifecycle::pump_cocoa_main_thread_until(ready_to_return);
             dispatcher_alive->store(false, std::memory_order_release);
@@ -1834,6 +1845,7 @@ private:
     NSWindow* window_ = nil;
     VellumMirrorView* view_ = nil;
     VellumMirrorWindowDelegate* delegate_ = nil;
+    std::weak_ptr<std::atomic<bool>> primary_loop_;
     NSTimer* idle_timer_ = nil;
     std::function<void()> close_callback_;
     std::function<void()> idle_callback_;
@@ -1933,6 +1945,7 @@ public:
     }
 
     ~MacGpuWindowHost() override {
+        stop_owned_loop(primary_loop_);
         if (key_monitor_) { [NSEvent removeMonitor:key_monitor_]; key_monitor_ = nil; }
         app_key_handler_ = nullptr;
         if (render_dispatch_alive_)
@@ -2326,6 +2339,7 @@ public:
                 [window_ makeFirstResponder:metal_view_];
                 [NSApp activateIgnoringOtherApps:YES];
             }
+            if (!delegate_.isSecondaryWindow) primary_loop_ = dispatcher_alive;
             [NSApp run];
             vellum::view::mac_lifecycle::pump_cocoa_main_thread_until(ready_to_return);
             dispatcher_alive->store(false, std::memory_order_release);
@@ -2453,6 +2467,7 @@ private:
     NSWindow* window_ = nil;
     VellumMirrorMetalView* metal_view_ = nil;
     VellumMirrorWindowDelegate* delegate_ = nil;
+    std::weak_ptr<std::atomic<bool>> primary_loop_;
     std::function<void()> close_callback_;
     id key_monitor_ = nil;                                       // NSEvent app key monitor
     std::function<bool(const vellum::view::KeyEvent&)> app_key_handler_;
