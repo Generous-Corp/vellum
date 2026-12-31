@@ -6,6 +6,7 @@
 #include <vellum/view/window_host.hpp>
 #include <vellum/view/frame_clock.hpp>
 #include <vellum/view/host_frame_pump.hpp>
+#include <vellum/view/view_lifecycle.hpp>
 #include <vellum/events/main_thread_dispatcher.hpp>
 
 #if TARGET_OS_IOS
@@ -62,6 +63,8 @@ static vellum::events::MainThreadDispatcher::Backend make_uikit_main_thread_back
 }
 
 - (void)drawRect:(CGRect)rect {
+    const vellum::view::EditorCallScope call;
+    [[self retain] autorelease];  // a callback may close the host, which lets go of this view
     CGContextRef ctx = UIGraphicsGetCurrentContext();
     if (!ctx) return;
 
@@ -89,10 +92,11 @@ static vellum::events::MainThreadDispatcher::Backend make_uikit_main_thread_back
         float sw = static_cast<float>(bounds.size.width - insets.left - insets.right);
         float sh = static_cast<float>(bounds.size.height - insets.top - insets.bottom);
 
+        // Layout runs widget callbacks, and one may close the window, which clears rootView.
         self.rootView->set_bounds({sx, sy, sw, sh});
-        self.rootView->layout_children();
-        self.rootView->paint_all(canvas);
-        vellum::view::View::paint_overlays(canvas, self.rootView);
+        if (self.rootView) self.rootView->layout_children();
+        if (self.rootView) self.rootView->paint_all(canvas);
+        if (self.rootView) vellum::view::View::paint_overlays(canvas, self.rootView);
     }
 
     CGContextRestoreGState(ctx);
@@ -104,6 +108,7 @@ static vellum::events::MainThreadDispatcher::Backend make_uikit_main_thread_back
 }
 
 - (void)layoutSubviews {
+    [[self retain] autorelease];  // a callback may close the window, which lets go of this view
     [super layoutSubviews];
     if (self.onResize) {
         CGRect bounds = self.bounds;
@@ -117,12 +122,14 @@ static vellum::events::MainThreadDispatcher::Backend make_uikit_main_thread_back
 - (void)setupHoverIfAvailable {
     if (@available(iOS 13.0, *)) {
         UIHoverGestureRecognizer *hover =
-            [[UIHoverGestureRecognizer alloc] initWithTarget:self action:@selector(handleHover:)];
+            [[[UIHoverGestureRecognizer alloc] initWithTarget:self action:@selector(handleHover:)] autorelease];
         [self addGestureRecognizer:hover];
     }
 }
 
 - (void)handleHover:(UIHoverGestureRecognizer *)recognizer API_AVAILABLE(ios(13.0)) {
+    const vellum::view::EditorCallScope call;
+    [[self retain] autorelease];  // a callback may close the host, which lets go of this view
     if (!self.rootView) return;
     CGPoint loc = [recognizer locationInView:self];
     vellum::view::Point pt = {static_cast<float>(loc.x), static_cast<float>(loc.y)};
@@ -187,11 +194,15 @@ public:
             if (root_view_) {
                 root_view_.onResize = nil;
                 root_view_.rootView = nullptr;
+                // This pool frees the view at once unless one of its methods is running: each
+                // that can close the window keeps the view until it has returned.
+                [root_view_ autorelease];
                 root_view_ = nil;
             }
             if (window_) {
                 [window_ setHidden:YES];
                 window_.rootViewController = nil;
+                [window_ autorelease];
                 window_ = nil;
             }
         }
@@ -236,8 +247,9 @@ public:
             root_view_.onResize = ^(float w, float h) {
                 if (!alive_token || !alive_token->load(std::memory_order_acquire))
                     return;
-                if (host->resize_callback_) {
-                    host->resize_callback_(
+                const EditorCallScope call;
+                if (const auto resized = host->resize_callback_) {
+                    resized(
                         static_cast<uint32_t>(w > 0 ? w : 0),
                         static_cast<uint32_t>(h > 0 ? h : 0));
                 }
@@ -273,14 +285,15 @@ public:
             root_view_.onResize = ^(float w, float h) {
                 if (!alive_token || !alive_token->load(std::memory_order_acquire))
                     return;
-                if (host->resize_callback_) {
-                    host->resize_callback_(
+                const EditorCallScope call;
+                if (const auto resized = host->resize_callback_) {
+                    resized(
                         static_cast<uint32_t>(w > 0 ? w : 0),
                         static_cast<uint32_t>(h > 0 ? h : 0));
                 }
             };
 
-            UIViewController *vc = [[UIViewController alloc] init];
+            UIViewController *vc = [[[UIViewController alloc] init] autorelease];
             // The tree fills the safe area. Its root stays at 0,0 there, which overlays
             // and hit testing rely on.
             vc.view.backgroundColor = [UIColor colorWithRed:30 / 255.0 green:30 / 255.0 blue:46 / 255.0 alpha:1];
@@ -357,6 +370,7 @@ class IOSGpuWindowHost;
 + (Class)layerClass { return [CAMetalLayer class]; }
 - (CAMetalLayer *)metalLayer { return (CAMetalLayer *)self.layer; }
 - (void)layoutSubviews {
+    [[self retain] autorelease];  // a callback may close the window, which lets go of this view
     [super layoutSubviews];
     if (self.onResize) {
         CGRect bounds = self.bounds;
@@ -396,10 +410,13 @@ public:
             metal_view_.onResize = nil;
             metal_view_.rootView = nullptr;
             metal_view_.pointTransform = nil;
+            // Later, because a touch in the view may be what closes the window.
+            [metal_view_ autorelease];
         }
         if (window_) {
             [window_ setHidden:YES];
             window_.rootViewController = nil;
+            [window_ autorelease];
             window_ = nil;
         }
         if (display_link_target_)
@@ -466,17 +483,20 @@ public:
     /// `frame_time` is the CADisplayLink's targetTimestamp (when this frame is
     /// actually presented), in the CACurrentMediaTime timebase.
     void tick(double frame_time) {
+        const EditorCallScope call;
         // vellum #1402 / #1387 (iOS parity with macOS) — pump JS rAF /
         // setTimeout / async-result queues each vsync. Without this,
         // requestAnimationFrame(cb) callbacks queue forever and only fire
         // when an unrelated touch event triggers a poll. Run the idle
         // callback first so any request_repaint it triggers arms
         // needs_repaint_ for the same vsync tick.
-        auto alive_token = host_liveness_;
-        if (idle_callback_) {
-            idle_callback_();
-            if (!alive_token || !alive_token->load(std::memory_order_acquire))
-                return;
+        const auto alive_token = host_liveness_;  // outlives a host that a callback destroys
+        const auto closed = [&alive_token] {
+            return !alive_token || !alive_token->load(std::memory_order_acquire);
+        };
+        if (const auto idle = idle_callback_) {
+            idle();
+            if (closed()) return;
         }
         // One measured dt to every consumer — the same contract the macOS hosts
         // use (host_frame_pump.hpp). This host used to advance nothing but the
@@ -484,8 +504,10 @@ public:
         const auto tick_result = begin_host_frame(
             &root_, frame_clock_, frame_pump_, frame_time,
             needs_repaint_.load(std::memory_order_relaxed));
+        if (closed()) return;
         if (tick_result.should_render) {
             advance_host_frame(&root_, frame_clock_, tick_result.dt);
+            if (closed()) return;
             needs_repaint_.store(true, std::memory_order_relaxed);
         }
         const auto now = render::FrameRetry::Clock::now();
@@ -495,8 +517,11 @@ public:
         const bool draw = take_frame_request(needs_repaint_, retry_, now);
         render::apply_display_rate_change((__bridge void*)display_link_,
                                           rate_boost_.on_vsync(draw));
-        if (draw)
-            settle_retry(retry_, render_frame(), now);
+        if (draw && gpu_surface_ && skia_surface_) {
+            lay_out();
+            if (closed()) return;
+        }
+        if (draw) settle_retry(retry_, render_frame(), now);
     }
 
     void set_close_callback(std::function<void()> cb) override {
@@ -566,7 +591,7 @@ public:
 
             gpu_start_.attempt(render::GpuStart::Clock::now(), [this] { return start_gpu(); });
 
-            UIViewController *vc = [[UIViewController alloc] init];
+            UIViewController *vc = [[[UIViewController alloc] init] autorelease];
             vc.view = metal_view_;
             window_.rootViewController = vc;
             [window_ makeKeyAndVisible];
@@ -644,6 +669,7 @@ private:
                 [display_link_ invalidate];
                 display_link_ = nil;
             }
+            [display_link_target_ autorelease];  // its tick may be running
             display_link_target_ = nil;
         }
     }
@@ -706,14 +732,26 @@ private:
             restart_frames(needs_repaint_, retry_);
     }
 
+    // Runs widget callbacks, and one may destroy this host. So it comes before the frame.
+    void lay_out() {
+        const auto alive_token = host_liveness_;
+        // Keep bounds aligned with logical window size, not the
+        // pixel-scaled GPU surface. paint_all() handles content scale.
+        const CGSize logical = window_.bounds.size;
+        float sx, sy, tx, ty;
+        if (design_transform(sx, sy, tx, ty))
+            root_.set_bounds({0, 0, design_viewport_w_, design_viewport_h_});
+        else
+            root_.set_bounds({0, 0, static_cast<float>(logical.width), static_cast<float>(logical.height)});
+        if (alive_token->load(std::memory_order_acquire)) root_.layout_children();
+    }
+
     render::FrameOutcome render_frame() {
         if (!gpu_surface_ || !skia_surface_) return render::FrameOutcome::failed;
         if (!gpu_surface_->begin_frame()) return render::FrameOutcome::failed;
 
         auto* canvas = skia_surface_->begin_frame();
         if (canvas) {
-            // Keep bounds aligned with logical window size, not the
-            // pixel-scaled GPU surface. paint_all() handles content scale.
             CGSize logical = window_.bounds.size;
             const float win_w = static_cast<float>(logical.width);
             const float win_h = static_cast<float>(logical.height);
@@ -724,12 +762,6 @@ private:
             // whole window first so the bars match the design background.
             float sx, sy, tx, ty;
             const bool has_viewport = design_transform(sx, sy, tx, ty);
-            if (has_viewport) {
-                root_.set_bounds({0, 0, design_viewport_w_, design_viewport_h_});
-            } else {
-                root_.set_bounds({0, 0, win_w, win_h});
-            }
-            root_.layout_children();
 
             canvas->set_fill_color(canvas::Color::rgba8(30, 30, 46));
             canvas->fill_rect(0, 0, win_w, win_h);
@@ -759,6 +791,7 @@ private:
     }
 
     void handle_resize(float width, float height) {
+        const EditorCallScope call;
         const CGFloat scale = UIScreen.mainScreen.scale;
         const uint32_t logical_w = static_cast<uint32_t>(width > 0 ? width : 0);
         const uint32_t logical_h = static_cast<uint32_t>(height > 0 ? height : 0);
@@ -771,9 +804,9 @@ private:
         if (skia_surface_) {
             skia_surface_->resize(logical_w, logical_h, static_cast<float>(scale));
         }
-        if (resize_callback_) {
+        if (const auto resized = resize_callback_) {
             auto alive_token = host_liveness_;
-            resize_callback_(logical_w, logical_h);
+            resized(logical_w, logical_h);
             if (!alive_token || !alive_token->load(std::memory_order_acquire))
                 return;
         }

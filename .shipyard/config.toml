@@ -27,6 +27,17 @@ flake_max_requeues = 1
 known_flaky_tests = ["vellum.app-host-agent-workflow"]
 # shadow records the merge-queue stall recovery the steward would take, with no reads or writes added; it does not act.
 mq_stall_recover = "shadow"
+# Two pull request checks that are not required but whose failure is a broken
+# build. web-linux builds the browser payload that the required macOS job builds
+# too, and also runs headless Chrome tests that mostly run nowhere else, so a
+# failure of those alone holds a pull request as well. Not listed: a check that
+# also fails on good heads (rmlui + Metal (macOS), CodeQL, actionlint), or one
+# whose failure must not block a macOS landing (android-framework, the Linux and
+# Windows rmlui renderers). scripts/test_ci_runner_policy.py ties each name to
+# its workflow and job. Shipyard defines what both keys do:
+# https://github.com/danielraffel/Shipyard/blob/v0.553.1/docs/automated-draining.md#named-checks-that-are-not-required
+must_not_be_red = ["web-linux", "ios-simulator"]
+must_not_be_red_wait_minutes = 20
 
 [queue.environment_requeue]
 # Re-enqueue an approved head once when its merge-queue ejection was not the

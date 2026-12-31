@@ -21,7 +21,8 @@ import zipfile
 from sdk_native_binaries import check_elf_image, elf_build_id_offsets
 from sdk_target_profile import ArtifactError
 
-SHT_PROGBITS, SHT_SYMTAB, SHT_DYNSYM = 1, 2, 11
+SHT_PROGBITS, SHT_SYMTAB, SHT_DYNAMIC, SHT_DYNSYM = 1, 2, 6, 11
+DT_NEEDED = 1
 STB_LOCAL, STB_WEAK = 0, 2
 
 # No Android library may export these. The runtime looks JNI_OnLoad up through
@@ -33,6 +34,29 @@ JNI_ENTRY = re.compile(r"JNI_On(?:Load|Unload)(?:_.*)?")
 # linked in, or that the host calls one that does not exist.
 ACCESSIBILITY_ENTRY = re.compile(
     r"_ZN6vellum4view(?:18init_accessibility|22shutdown_accessibility)E")
+# An SDK that installs this header has the Android window host, and must export
+# everything below. Without it, WindowHost::create is only the stub.
+WINDOW_HOST_HEADER = "mirror/include/vellum/view/android_window_host.hpp"
+WINDOW_HOST_INSTALL = ("_ZN6vellum4view27install_android_window_hostEPNSt6__ndk112basic_string"
+                       "IcNS1_11char_traitsIcEENS1_9allocatorIcEEEE")
+# Android has no plug-in editor host, so PluginViewHost::create logs an error and
+# returns null. The SDK must still export both overloads, or a caller gets a link
+# error instead of the refusal.
+WINDOW_HOST_CREATE = "_ZN6vellum4view10WindowHost6createERNS0_4ViewERKNS0_13WindowOptionsE"
+EDITOR_HOST_CREATE = ("_ZN6vellum4view14PluginViewHost6createERNS0_4ViewENS1_4SizeE",
+                      "_ZN6vellum4view14PluginViewHost6createERNS0_4ViewERKNS1_7OptionsE")
+# The Java names the SDK's libraries bind. Every one stays once released. The com.pulp
+# names are for Pulp's own app and are not documented.
+JAVA_METHODS = frozenset({
+    "Java_com_pulp_PulpActivity_nativeOnPermissionResult",
+    "Java_com_pulp_PulpFileProvider_nativeInitAssets",
+    "Java_com_pulp_PulpFileProvider_nativeSetAppDataDir",
+    "Java_com_vellum_VellumFileProvider_nativeInitAssets",
+    "Java_com_vellum_VellumFileProvider_nativeSetAppDataDir",
+    "Java_com_vellum_VellumPermissions_nativeOnPermissionResult",
+    "Java_com_vellum_render_VellumGpuSurface_nativeCreate",
+    "Java_com_vellum_render_VellumGpuSurface_nativeDestroy",
+    "Java_com_vellum_render_VellumGpuSurface_nativeResize"})
 VELLUM_SYMBOL = re.compile(r"_Z.*(?:6vellum|11gpu_runtime)")
 
 
@@ -93,16 +117,44 @@ def elf_symbols(data: bytes, sections: list[tuple[int, int, int, int]], path: Pa
     return symbols
 
 
+def elf_needed_libraries(data: bytes, sections: list[tuple[int, int, int, int]], path: Path) -> list[str]:
+    """The names of the libraries the file asks the loader for."""
+
+    names = []
+    for kind, offset, size, link in sections:
+        if kind != SHT_DYNAMIC:
+            continue
+        if link >= len(sections) or size % 16:
+            raise ArtifactError(f"installed ELF file has a malformed dynamic section: {path}")
+        strings, strings_end = sections[link][1], sections[link][1] + sections[link][2]
+        for tag, value in struct.iter_unpack("<QQ", data[offset:offset + size]):
+            if tag != DT_NEEDED:
+                continue
+            end = data.find(b"\0", strings + value, strings_end)
+            if end < 0:
+                raise ArtifactError(f"installed ELF file has an unterminated library name: {path}")
+            names.append(data[strings + value:end].decode("utf-8", "replace"))
+    return names
+
+
 def check_android_libraries(install_tree: Path, target: str) -> None:
     """Refuse an Android tree whose libraries do not resolve one another.
 
-    Every Vellum symbol a library needs must be exported by an installed
-    library. No library may export a JNI load hook, or define or need an
-    accessibility provider entry point.
+    Every Vellum symbol a library needs must be exported by itself or by an
+    installed library it loads, directly or through another. No library may
+    export a JNI load hook, or define or need an accessibility provider entry
+    point.
+
+    A tree with WINDOW_HOST_HEADER must also export the window and editor hosts'
+    entry points, and exactly the Java methods in JAVA_METHODS. A tree without it
+    predates the window host, and exports the Java methods of the SDL inside the
+    renderer as well.
     """
 
     exported: set[str] = set()
     needed: dict[str, set[str]] = {}
+    by_name: dict[str, set[str]] = {}
+    loads: dict[str, list[str]] = {}
     for path in shared_libraries(install_tree):
         relative = path.relative_to(install_tree).as_posix()
         data = path.read_bytes()
@@ -118,14 +170,36 @@ def check_android_libraries(install_tree: Path, target: str) -> None:
             raise ArtifactError(f"{relative} names an accessibility provider entry point "
                                 f"{target} does not have: {', '.join(provider)}")
         exported |= exports
+        if path.name in by_name:
+            raise ArtifactError(f"{target} install tree carries two libraries named {path.name}")
+        by_name[path.name] = exports
+        loads[path.name] = elf_needed_libraries(data, sections, path)
         needed[relative] = {name for name, binding, defined in dynamic
                             if not defined and binding != STB_WEAK and VELLUM_SYMBOL.match(name)}
     if not needed:
         raise ArtifactError(f"{target} install tree carries no shared library")
     for relative, names in needed.items():
-        if missing := sorted(names - exported):
-            raise ArtifactError(f"{relative} needs symbols no installed library exports: "
+        reached, pending = set(), [PurePosixPath(relative).name]
+        while pending:
+            if (name := pending.pop()) in by_name and name not in reached:
+                reached.add(name)
+                names = names - by_name[name]
+                pending += loads[name]
+        if missing := sorted(names):
+            raise ArtifactError(f"{relative} needs symbols no installed library it loads exports: "
                                 f"{', '.join(missing[:5])}")
+    has_window_host = (install_tree / WINDOW_HOST_HEADER).is_file()
+    if has_window_host and (absent := sorted({WINDOW_HOST_INSTALL, WINDOW_HOST_CREATE} - exported)):
+        raise ArtifactError(f"{target} libraries do not export the Android window host: "
+                            f"{', '.join(absent)}")
+    if has_window_host and (absent := sorted(set(EDITOR_HOST_CREATE) - exported)):
+        raise ArtifactError(f"{target} libraries do not export PluginViewHost::create: "
+                            f"{', '.join(absent)}")
+    methods = {name for name in exported if name.startswith("Java_")}
+    if has_window_host and (extra := sorted(methods - JAVA_METHODS)):
+        raise ArtifactError(f"{target} libraries export unlisted Java methods: {', '.join(extra)}")
+    if has_window_host and (absent := sorted(JAVA_METHODS - methods)):
+        raise ArtifactError(f"{target} libraries do not export Java methods: {', '.join(absent)}")
 
 
 def check_no_builder_paths(install_tree: Path, directories: Iterable[Path]) -> None:
