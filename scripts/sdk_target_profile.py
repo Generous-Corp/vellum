@@ -42,6 +42,14 @@ class SdkProfile:
     # The native application: Authoring, the app host, @vellum/ui, the RmlUi
     # editor package and the native commands, which need a packaged Node.
     application: bool
+    # A Linux or Windows application SDK: the application host, @vellum/ui, a
+    # packaged Node and the native commands, without a C++ package of Authoring.
+    desktop_application: bool = False
+
+    @property
+    def commands(self) -> bool:
+        """Whether the SDK carries the native commands for its own system."""
+        return self.application or self.desktop_application
 
     def configure_options(self, skia_archive: Path) -> list[str]:
         """The CMake options of this profile's build on the pinned Skia/Dawn archive."""
@@ -65,11 +73,15 @@ class SdkProfile:
                 "-DVELLUM_ENABLE_RMLUI=ON",
                 "-DVELLUM_RMLUI_VELLUM_RENDERER=ON",
             ]
+        if self.desktop_application:
+            options.append("-DVELLUM_ENABLE_DESKTOP_APPLICATION=ON")
         return options
 
 
 NATIVE_APPLICATION = SdkProfile("native-application", application=True)
 GPU_MIRROR = SdkProfile("gpu-mirror", application=False)
+# No target has this profile yet.
+DESKTOP_APPLICATION = SdkProfile("desktop-application", application=False, desktop_application=True)
 PROFILES = {
     "darwin-arm64": NATIVE_APPLICATION,
     "darwin-x64": GPU_MIRROR,

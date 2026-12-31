@@ -11,6 +11,8 @@ there. The functions of cmake/linux-cxx-runtime must stay inside each library: a
 exported one could replace the C++ library's own for the whole process.
 --any-glibc leaves glibc out, for a build on a newer system, which needs that
 system's; the SDK is checked without it.
+A program linked without any shared library, such as esbuild, needs neither and is
+named as such.
 --expect-refusal is the control: it succeeds only when the check refuses that
 library.
 """
@@ -18,6 +20,7 @@ library.
 from __future__ import annotations
 
 import re
+import struct
 import subprocess
 import sys
 
@@ -65,6 +68,22 @@ def too_new(headers: str, any_glibc: bool = False) -> list[str]:
     return refused
 
 
+def without_shared_libraries(path: str) -> bool:
+    """Whether this is a 64-bit little-endian ELF program that asks for no loader
+    and names no shared library. A shared library itself never is one."""
+    with open(path, "rb") as stream:
+        header = stream.read(64)
+        if len(header) < 64 or header[:6] != b"\x7fELF\x02\x01" or header[16:18] != b"\x02\0":
+            return False
+        start, (size, count) = struct.unpack_from("<Q", header, 32)[0], struct.unpack_from("<HH", header, 54)
+        stream.seek(start)
+        table = stream.read(size * count)
+    if not count or size < 4 or len(table) < size * count:
+        return False
+    dynamic, interpreter = 2, 3
+    return not {struct.unpack_from("<I", table, size * index)[0] for index in range(count)} & {dynamic, interpreter}
+
+
 def main(arguments: list[str]) -> int:
     any_glibc = arguments[:1] == ["--any-glibc"]
     arguments = arguments[any_glibc:]
@@ -74,6 +93,9 @@ def main(arguments: list[str]) -> int:
         raise SystemExit(__doc__)
     refused_any = False
     for library in libraries:
+        if without_shared_libraries(library):
+            print(f"{library}: uses no shared library")
+            continue
         symbols = subprocess.run(["objdump", "-p", "-T", library], check=True, capture_output=True, text=True).stdout
         if "DYNAMIC SYMBOL TABLE" not in symbols:
             print(f"{library}: no dynamic symbols, so the check saw nothing")
