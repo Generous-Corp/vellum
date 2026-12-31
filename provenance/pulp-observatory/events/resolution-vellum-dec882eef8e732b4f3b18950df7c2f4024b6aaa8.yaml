@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-dec882eef8e732b4f3b18950df7c2f4024b6aaa8",
+  "kind": "resolution",
+  "created_at": "2026-12-24T18:30:00Z",
+  "resolves": "vellum-dec882eef8e732b4f3b18950df7c2f4024b6aaa8",
+  "disposition": "framework-only",
+  "rationale": "Updates a Vellum source check to the X11 editor's renamed retry function. Test code only. In Pulp d8441b6eaf0ef29e77f034f41aaeb2f1ca03c9b9, git grep finds 0 files for test_dawn_bootstrap_source, retry_contract_errors, retry_failed_frame; the control begin_host_frame finds 19 files.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "dec882eef8e732b4f3b18950df7c2f4024b6aaa8"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}

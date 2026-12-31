@@ -16,8 +16,10 @@
 
 #include "visual_common.hpp"
 
+#include <chrono>
 #include <cstdio>
 #include <string>
+#include <thread>
 #include <type_traits>
 #include <vector>
 
@@ -40,6 +42,22 @@ constexpr int kSkip = 77;
             return 1;                                                                    \
         }                                                                                \
     } while (false)
+
+// Metal drops a command buffer's own references on another thread, and
+// waitUntilCompleted can return first. What a frame used therefore goes a
+// moment after the frame completes. A reference that somebody keeps never
+// goes, so the bound only limits how long such a failure takes.
+template <typename Condition>
+bool eventually(Condition condition) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    for (;;) {
+        @autoreleasepool {
+            if (condition()) return true;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
 
 } // namespace
 
@@ -152,22 +170,26 @@ int main(int argc, char** argv) {
             weak_target = scratch_target;
             weak_commands = scratch_commands;
         }
-        CHECK(weak_target == nil);
-        CHECK(weak_commands == nil);
+        CHECK(eventually([&] { return weak_target == nil; }));
+        CHECK(eventually([&] { return weak_commands == nil; }));
 
         // The memory really goes back to the device, measured apart from the
-        // renderer's own count. The test drops its references to the last
-        // command buffer, so what still holds the layers is the renderer.
+        // renderer's own count. The last command buffer is gone before the
+        // first reading, so what still holds the layers is the renderer.
         @autoreleasepool {
             draw(true, commands);
+            weak_commands = commands;
             commands = nil;
         }
+        CHECK(eventually([&] { return weak_commands == nil; }));
         const NSUInteger allocated_before = device.currentAllocatedSize;
         const std::size_t released = renderer.trim();
         CHECK(released > 0);
-        const NSUInteger allocated_after = device.currentAllocatedSize;
-        CHECK(allocated_before > allocated_after);
-        CHECK(allocated_before - allocated_after >= released / 2);
+        CHECK(eventually([&] {
+            const NSUInteger allocated_after = device.currentAllocatedSize;
+            return allocated_before > allocated_after &&
+                   allocated_before - allocated_after >= released / 2;
+        }));
 
         // A control of the assumption the documentation rests on: a command
         // buffer from -[MTLCommandQueue commandBuffer] retains what it uses, so

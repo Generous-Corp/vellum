@@ -12,13 +12,17 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import struct
 import sys
 import tarfile
+import zipfile
 import zlib
 from pathlib import Path
 
 # Every tar header field a reproducible build must pin, plus the content digest.
 MEMBER_FIELDS = ("type", "mode", "uid", "gid", "uname", "gname", "mtime", "size", "linkname")
+MAX_ZIP_MEMBERS = 256
+MAX_ZIP_MEMBER_SIZE = 512 * 1024 * 1024
 
 
 def member_rows(path: Path) -> list[tuple[str, dict[str, object]]]:
@@ -46,7 +50,92 @@ def gzip_header(path: Path) -> dict[str, object]:
     }
 
 
+def _macho_location(data: bytes, offset: int) -> str:
+    """Name the first changed Mach-O load command or section, if present."""
+    if len(data) < 32 or data[:4] != b"\xcf\xfa\xed\xfe":
+        return "Mach-O byte"
+    command_count, command_bytes = struct.unpack_from("<II", data, 16)
+    command_end = min(len(data), 32 + command_bytes)
+    cursor = 32
+    for index in range(command_count):
+        if cursor + 8 > command_end:
+            break
+        command, size = struct.unpack_from("<II", data, cursor)
+        if size < 8 or cursor + size > command_end:
+            break
+        if cursor <= offset < cursor + size:
+            return f"load command {index} (0x{command:x}) at offset {cursor}"
+        if command == 0x19 and size >= 72:
+            segment = data[cursor + 8:cursor + 24].split(b"\0", 1)[0].decode("ascii", "replace")
+            section_cursor = cursor + 72
+            for section in range(struct.unpack_from("<I", data, cursor + 64)[0]):
+                if section_cursor + 80 > cursor + size:
+                    break
+                name = data[section_cursor:section_cursor + 16].split(b"\0", 1)[0].decode("ascii", "replace")
+                section_offset = struct.unpack_from("<I", data, section_cursor + 48)[0]
+                section_size = struct.unpack_from("<Q", data, section_cursor + 40)[0]
+                if section_offset <= offset < section_offset + section_size:
+                    return f"section {segment},{name} at offset {section_offset}"
+                section_cursor += 80
+        cursor += size
+    return "Mach-O byte"
+
+
+def _hex_excerpt(data: bytes, offset: int) -> str:
+    start = max(0, offset - 8)
+    return f"{start}: {data[start:start + 16].hex()}"
+
+
+def _zip_rows(path: Path) -> dict[str, bytes | None]:
+    with zipfile.ZipFile(path) as archive:
+        infos = archive.infolist()
+        if len(infos) > MAX_ZIP_MEMBERS:
+            raise ValueError("ZIP has too many members")
+        rows: dict[str, bytes | None] = {}
+        for info in infos:
+            name = info.filename
+            parts = name.rstrip("/").split("/")
+            if (not name or name.startswith(("/", "\\")) or "\\" in name
+                    or any(part in ("", ".", "..") for part in parts)):
+                raise ValueError(f"unsafe ZIP member {name!r}")
+            if info.external_attr >> 16 & 0o170000 == 0o120000:
+                raise ValueError(f"ZIP contains symlink {name!r}")
+            if info.file_size > MAX_ZIP_MEMBER_SIZE:
+                raise ValueError(f"ZIP member is too large {name!r}")
+            if name in rows:
+                raise ValueError(f"ZIP contains duplicate member {name!r}")
+            rows[name] = None if info.is_dir() else archive.read(info)
+        return rows
+
+
+def zip_differences(first: Path, second: Path) -> list[str]:
+    try:
+        rows_a, rows_b = _zip_rows(first), _zip_rows(second)
+    except (OSError, ValueError, zipfile.BadZipFile) as error:
+        return [f"cannot read both provider dSYM ZIPs: {error}"]
+    found: list[str] = []
+    for name in sorted(set(rows_a) | set(rows_b)):
+        if name not in rows_a or name not in rows_b:
+            found.append(f"{name}: only in {'second' if name not in rows_a else 'first'}")
+            continue
+        one, two = rows_a[name], rows_b[name]
+        if one == two:
+            continue
+        if one is None or two is None:
+            found.append(f"{name}: member type differs")
+            continue
+        offset = next((index for index, (a, b) in enumerate(zip(one, two)) if a != b), min(len(one), len(two)))
+        location = _macho_location(one, offset)
+        found.append(
+            f"{name}: {location}; offset {offset}; first {_hex_excerpt(one, offset)}; "
+            f"second {_hex_excerpt(two, offset)}"
+        )
+    return found or ["provider dSYM ZIP members are byte-identical"]
+
+
 def differences(first: Path, second: Path) -> list[str]:
+    if first.suffix == ".zip" or second.suffix == ".zip":
+        return zip_differences(first, second)
     found: list[str] = []
     header_a, header_b = gzip_header(first), gzip_header(second)
     if header_a != header_b:

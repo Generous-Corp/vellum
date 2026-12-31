@@ -188,6 +188,16 @@
         }
       },
       {
+        "script": "scripts/test_build_web_payload.py",
+        "linux_covered": {
+          "events": [
+            "pull_request",
+            "merge_group"
+          ],
+          "lane": "product-quality"
+        }
+      },
+      {
         "script": "scripts/readme_exec.py",
         "args": [
           "--lint"
@@ -439,6 +449,10 @@
         "isolated": true
       },
       {
+        "script": "scripts/ios_static_provider_test.py",
+        "isolated": true
+      },
+      {
         "script": "tools/mirror/consumer/ios-auv3/test_metal_ios_runtime_contract.py",
         "isolated": true
       },
@@ -641,6 +655,9 @@
       },
       {
         "script": "scripts/test_fetch_pinned_renderer.py"
+      },
+      {
+        "script": "scripts/test_build_web_payload.py"
       },
       {
         "script": "scripts/test_download_limits.py"

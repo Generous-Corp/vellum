@@ -74,15 +74,10 @@ static bool screen_transform(const UiaSession& session, UiaScreenTransform& tran
 }
 
 static UiaRect view_to_screen_rect(const UiaScreenTransform& transform, const View& view) {
-    double rx = 0, ry = 0;
-    for (auto* v = &view; v; v = v->parent()) {
-        rx += v->bounds().x;
-        ry += v->bounds().y;
-    }
-    const auto bounds = view.bounds();
-    return {transform.client.screen_x(rx, transform.origin.x),
-            transform.client.screen_y(ry, transform.origin.y),
-            bounds.width * transform.client.sx, bounds.height * transform.client.sy};
+    const auto painted = view.painted_bounds_in_root();
+    return {transform.client.screen_x(painted.x, transform.origin.x),
+            transform.client.screen_y(painted.y, transform.origin.y),
+            painted.width * transform.client.sx, painted.height * transform.client.sy};
 }
 
 // ── PulpFragmentProvider method bodies ────────────────────────────────────

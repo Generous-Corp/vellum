@@ -26,12 +26,29 @@ concurrency:
   # trusted main/tag runs remain serialized and non-cancelable.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# A checkout of Pulp's full history takes about a minute, but its fetch has
+# hung for 45 minutes and more, with the merge queue waiting behind it. A fetch
+# of this repository has hung too. So each checkout may take 5 minutes and is
+# tried once more: the first try's failure counts only through the second.
+# The jobs take up to 17 minutes.
 jobs:
   forbidden-deps:
     name: forbidden-deps
     runs-on: ${{ fromJSON(vars.VELLUM_LINUX_RUNS_ON_JSON || '["ubuntu-latest"]') }}
+    timeout-minutes: 30
     steps:
       - name: Check out the exact source tree
+        id: source-checkout
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out the exact source tree, second try
+        if: steps.source-checkout.outcome == 'failure'
+        timeout-minutes: 5
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
@@ -123,6 +140,20 @@ jobs:
 
       - name: Check out Pulp main with full history for mirror identity
         if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == '' && steps.mirror-receipts.outputs.present == 'true'
+        id: mirror-pulp-checkout
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Generous-Corp/pulp
+          ref: main
+          path: .mirror-pulp
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out Pulp main with full history for mirror identity, second try
+        if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == '' && steps.mirror-receipts.outputs.present == 'true' && steps.mirror-pulp-checkout.outcome == 'failure'
+        timeout-minutes: 5
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Generous-Corp/pulp
@@ -234,12 +265,24 @@ jobs:
     needs: observatory-verify
     if: ${{ !cancelled() }}
     runs-on: ${{ fromJSON(vars.VELLUM_LINUX_RUNS_ON_JSON || '["ubuntu-latest"]') }}
+    timeout-minutes: 30
     env:
       VELLUM_TARGET_SHA: ${{ github.sha }}
       # A queue entry's base is set by the step below, from main's tip.
       VELLUM_GIT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
     steps:
       - name: Check out full preserved history
+        id: source-checkout
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out full preserved history, second try
+        if: steps.source-checkout.outcome == 'failure'
+        timeout-minutes: 5
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
@@ -275,6 +318,20 @@ jobs:
 
       - name: Check out Pulp main with full history for mirror identity
         if: steps.mirror-receipts.outputs.present == 'true'
+        id: mirror-pulp-checkout
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Generous-Corp/pulp
+          ref: main
+          path: .mirror-pulp
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out Pulp main with full history for mirror identity, second try
+        if: steps.mirror-receipts.outputs.present == 'true' && steps.mirror-pulp-checkout.outcome == 'failure'
+        timeout-minutes: 5
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Generous-Corp/pulp
@@ -547,6 +604,20 @@ jobs:
         # runs pin this checkout to the committed observatory cursor below;
         # push and tag runs intentionally retain the live-main read.
         if: steps.expansion-evidence.outputs.pulp-sha != ''
+        id: exact-boundary-pulp-checkout
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Generous-Corp/pulp
+          ref: main
+          path: .exact-boundary-pulp
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out authoritative Pulp with full history, second try
+        if: steps.expansion-evidence.outputs.pulp-sha != '' && steps.exact-boundary-pulp-checkout.outcome == 'failure'
+        timeout-minutes: 5
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Generous-Corp/pulp
@@ -1052,6 +1123,20 @@ jobs:
 
       - name: Check out the exact Pulp activation candidate
         if: steps.authority-phase.outputs.phase == 'tagged-pending'
+        id: activation-pulp-checkout
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Generous-Corp/pulp
+          ref: ${{ steps.authority-record.outputs.pulp-candidate }}
+          path: .authority-pulp
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out the exact Pulp activation candidate, second try
+        if: steps.authority-phase.outputs.phase == 'tagged-pending' && steps.activation-pulp-checkout.outcome == 'failure'
+        timeout-minutes: 5
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Generous-Corp/pulp
@@ -1112,12 +1197,24 @@ jobs:
     # skip it and each reports its own status.
     name: observatory-verify
     runs-on: ${{ fromJSON(vars.VELLUM_LINUX_RUNS_ON_JSON || '["ubuntu-latest"]') }}
+    timeout-minutes: 30
     env:
       VELLUM_TARGET_SHA: ${{ github.sha }}
       # A queue entry's base is set by the step below, from main's tip.
       VELLUM_GIT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
     steps:
       - name: Check out full preserved history
+        id: source-checkout
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out full preserved history, second try
+        if: steps.source-checkout.outcome == 'failure'
+        timeout-minutes: 5
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
@@ -1197,6 +1294,20 @@ jobs:
           python3 -I tools/provenance/observatory.py check-receiver-tail --target "$RECEIVER_PR_HEAD"
 
       - name: Check out exact observed Pulp cursor
+        id: observatory-pulp-checkout
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Generous-Corp/pulp
+          ref: ${{ steps.observatory-cursor.outputs.pulp-sha }}
+          path: .observatory-pulp
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out exact observed Pulp cursor, second try
+        if: steps.observatory-pulp-checkout.outcome == 'failure'
+        timeout-minutes: 5
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Generous-Corp/pulp

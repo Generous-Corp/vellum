@@ -927,12 +927,8 @@ public:
     // invalidating is a correctness bug, so the counter is deliberately eager.
     //
     // Starts at 1 so a reader initialised to 0 always lays out once.
-    static std::uint64_t layout_generation() noexcept {
-        return layout_generation_.load(std::memory_order_relaxed);
-    }
-    static void bump_layout_generation() noexcept {
-        layout_generation_.fetch_add(1, std::memory_order_relaxed);
-    }
+    static std::uint64_t layout_generation() noexcept;
+    static void bump_layout_generation() noexcept;
 
     /// Number of `layout_children()` calls since process start. A test seam:
     /// the property under test is "how many tree walks did that read loop
@@ -944,16 +940,10 @@ public:
     /// when the work marked its own damage and left nothing unmarked, the
     /// marks already scheduled the repaint and a blanket whole-surface request
     /// would only widen it.
-    static std::uint64_t damage_request_count() noexcept {
-        return damage_request_count_.load(std::memory_order_relaxed);
-    }
-    static std::uint64_t unmarked_paint_mutation_count() noexcept {
-        return unmarked_paint_mutation_count_.load(std::memory_order_relaxed);
-    }
+    static std::uint64_t damage_request_count() noexcept;
+    static std::uint64_t unmarked_paint_mutation_count() noexcept;
     /// Record a paint change that requested no repaint of its own.
-    static void note_unmarked_paint_mutation() noexcept {
-        unmarked_paint_mutation_count_.fetch_add(1, std::memory_order_relaxed);
-    }
+    static void note_unmarked_paint_mutation() noexcept;
 
     /// Map a rect in this view's local (painted) coordinates through the
     /// paint transforms this view applies -- the scalar translate/rotate/
@@ -963,19 +953,20 @@ public:
     /// not painted on the scalar path and is ignored here for the same reason.
     Rect map_rect_through_own_transform(const Rect& local) const;
 
-    static std::uint64_t layout_pass_count() noexcept {
-        return layout_pass_count_.load(std::memory_order_relaxed);
-    }
+    /// Where this view is painted, in the root's coordinates: its box carried
+    /// through every render transform and scroll offset up to the root. A
+    /// rotated view reports the axis-aligned bounds of its corners. Clipping is
+    /// not applied, so a row scrolled out of sight lies outside its scroller.
+    /// Accessibility providers report this rect to screen readers.
+    Rect painted_bounds_in_root() const;
+
+    static std::uint64_t layout_pass_count() noexcept;
 
     /// Views constructed and destroyed since process start. A lifetime seam:
     /// a measurement that builds a tree and tears it down must leave the two
     /// advanced by the same amount, which no memory reading can prove.
-    static std::uint64_t constructed_count() noexcept {
-        return constructed_count_.load(std::memory_order_relaxed);
-    }
-    static std::uint64_t destroyed_count() noexcept {
-        return destroyed_count_.load(std::memory_order_relaxed);
-    }
+    static std::uint64_t constructed_count() noexcept;
+    static std::uint64_t destroyed_count() noexcept;
 
     /// Mark layout as needing recalculation (auto-invalidation)
     void invalidate_layout() {
@@ -3166,6 +3157,7 @@ private:
     bool layout_dirty_ = false;
     std::uint64_t applied_layout_generation_ = 0;
     std::uint64_t tree_layout_generation_ = 1;
+    // Read and written only in view.cpp: a program that links the Windows DLL cannot reach these from an inline body.
     static std::atomic<std::uint64_t> layout_generation_;
     static std::atomic<std::uint64_t> layout_pass_count_;
     static std::atomic<std::uint64_t> damage_request_count_;
@@ -3284,6 +3276,9 @@ private:
     /// Scroll offset in px, meaningful only while `overflow_ == scroll` and
     /// clamped into `[0, max_scroll_offset_*]` by set_scroll_offset.
     float scroll_offset_x_ = 0.0f, scroll_offset_y_ = 0.0f;
+
+    /// map_rect_through_own_transform() without its anti-aliasing margin.
+    Rect exact_rect_through_own_transform(const Rect& local) const;
     /// Import-only circle-marker clip tolerance (see set_clip_marker_tolerance).
     /// Default OFF: native trees clip strictly and skip the per-frame scan.
     bool clip_marker_tolerance_ = false;

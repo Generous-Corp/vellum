@@ -68,8 +68,85 @@ links every object of the library, which fails if a listed source needs one that
 is not. The archive carries its own ICU data, so no `icudtl.dat` is shipped or
 loaded.
 
-`vellum.web.skia-surface` draws through Skia on WebGL2 in headless Chrome, and
-covers resizing, two canvases on a page, and context loss and recovery.
+Three more run in headless Chrome:
+
+- `vellum.web.skia-surface` draws through Skia on WebGL2, and covers resizing,
+  two canvases on a page, and context loss and recovery.
+- `vellum.web.window-host` runs an editor through `WindowHost` and checks what
+  the page shows, when it asks for frames, and what closing it leaves behind.
+- `vellum.web.input-web` sends real input to the page listeners, along with
+  compositions, pastes and changes of focus, size and pixel ratio.
+
+The last two take the browser from `VELLUM_CHROME_PATH` and skip without it.
+
+### What the window host does
+
+`install_browser_window_host("#canvas")` makes `WindowHost::create()` open its
+window in that canvas. The page sizes the canvas in CSS and the tree follows.
+Frames are requested only while something needs one and the page displays the
+canvas. `run_event_loop()` returns
+at once, because the page owns the event loop.
+
+Known limits:
+
+- Tested with Chrome on macOS.
+- An Android keyboard deletes text without sending a key, which is not handled.
+- Files and text cannot be dropped on the canvas.
+- A page can read the system clipboard only during a paste. A paste the program
+  starts itself, such as from a menu it draws, gets the text last copied or
+  pasted in the page.
+- The tree is not exposed to screen readers.
+- The canvas must be in the document itself, not in a shadow root.
+- The canvas must have no border or padding, and a CSS transform on it may only
+  move and scale it.
+
+### Using it from an SDK
+
+An SDK with the web payload carries the library in `web/view/`, with its
+headers, the Skia, Yoga and font archives it links, and a CMake package. Point
+CMake at the folder:
+
+```cmake
+find_package(VellumWebView CONFIG REQUIRED
+    PATHS "/path/to/sdk/web/view" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+vellum_add_web_editor(editor
+    SOURCES editor.cpp
+    EXPORTED_FUNCTIONS editor_open
+    ASSETS impulse.wav)
+```
+
+This builds `editor.js`, `editor.wasm` and `editor.data`. The page imports the
+first, and calls the functions named, which must be `extern "C"`:
+
+```js
+const { default: create } = await import("./editor.js");
+const editor = await create();
+editor.ccall("editor_open", null, ["string"], ["#canvas"]);
+```
+
+Which files a build writes besides `editor.js` may change between releases, so
+publish them all. They must stay in one folder, which need not be the page's. A
+page that keeps them apart passes its own `locateFile` to `create`. The module's
+`HEAPU8`, `HEAP32` and `HEAPF32` are views of memory that any call may replace:
+read them again from the module after each call instead of keeping them.
+
+Each asset opens as `/<file name>`. An editor is single-threaded, with a 512 KB stack
+that `-sSTACK_SIZE` in its own link options changes. SDKs carry only
+Skia's scalar build, so an editor cannot be built against its SIMD one. To link the
+library into some other kind of target, use `Vellum::WebView` directly.
+
+`web/host/tests/consumer` is a complete example. `scripts/build_web_payload.py`
+builds it against the folder it is about to ship and runs it in Node, so a
+missing header or symbol fails the payload. The package refuses other Emscripten
+releases.
+
+Not in the folder: headers of the Dawn device (`render/gpu_surface.hpp`,
+`render/skia_surface.hpp` and those around them), the script engine's headers (`js_engine.hpp`,
+`js_engine_recommend.hpp`, `script_engine.hpp`, `scripted_ui.hpp`,
+`widget_bridge.hpp`, `hot_reload.hpp`), `parameter_binding.hpp`,
+`param_json.hpp`, the two `value_channel_json.hpp` files, and two headers for
+iOS and Android. Some shipped headers declare services a page does not have, such as
+sockets and child processes; using one is a link error.
 
 ## Installed application lane
 
@@ -78,7 +155,8 @@ source-commit-bound Wasm payload with an activated Emscripten SDK. Then compose
 that payload and an explicit pinned Node executable into the host SDK artifact:
 
 ```sh
-python3 scripts/build_web_payload.py \
+web_skia="$(python3 scripts/fetch_pinned_renderer.py --platform wasm32)" &&
+python3 scripts/build_web_payload.py --skia-archive "$web_skia" \
   --output /tmp/vellum-web-payload --source-commit "$(git rev-parse HEAD)"
 python3 scripts/build_sdk_artifact.py \
   --web-payload /tmp/vellum-web-payload \

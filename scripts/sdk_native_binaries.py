@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Validate and normalize the native binaries of an SDK install tree.
 
-Linux and Windows install trees carry ELF and PE images. Each one must be
-built for the target's format and machine; Vellum's own images are given an
-identity derived from their install path, the source commit and the target,
-so two builds of one commit produce the same bytes. A signed vendor image is
+Linux and Android install trees carry ELF images, Windows ones PE images.
+Each one must be built for the target's format and machine; Vellum's own
+images are given an identity derived from their install path, the source
+commit and the target, so two builds of one commit produce the same bytes. A signed vendor image is
 kept verbatim once it passes the same format and machine checks and matches
 its pinned digest. The payload copy follows symlinks, so a link must resolve
 to a file the scan reads, inside the install tree.
@@ -17,7 +17,7 @@ import os
 from pathlib import Path
 import re
 import struct
-from typing import Iterable
+from typing import Iterable, Iterator
 
 from sdk_target_profile import ArtifactError
 
@@ -388,14 +388,11 @@ def refuse_arm64ec_image(data: bytes, path: Path, target: str, optional: int, di
         raise ArtifactError(f"installed PE file holds ARM64EC code and is not built for {target}: {path}")
 
 
-def check_coff_archive(data: bytes, path: Path, target: str) -> None:
-    """Refuse a static or import library with a member built for another machine.
+def archive_members(data: bytes, path: Path) -> Iterator[bytes]:
+    """The objects of a static or import library, without the linker's tables."""
 
-    A short import and an extended object start with 0x0000 0xFFFF and carry
-    the machine at offset 6; a plain object starts with it.
-    """
-
-    expected = PE_MACHINES[target_architecture(target)]
+    if not data.startswith(b"!<arch>\n"):
+        raise ArtifactError(f"installed library is not an archive: {path}")
     offset = 8
     while offset < len(data):
         header = data[offset:offset + 60]
@@ -411,6 +408,18 @@ def check_coff_archive(data: bytes, path: Path, target: str) -> None:
         # whose long name lives in one of them.
         if name.startswith("/") and not name[1:].isdigit():
             continue
+        yield member
+
+
+def check_coff_archive(data: bytes, path: Path, target: str) -> None:
+    """Refuse a static or import library with a member built for another machine.
+
+    A short import and an extended object start with 0x0000 0xFFFF and carry
+    the machine at offset 6; a plain object starts with it.
+    """
+
+    expected = PE_MACHINES[target_architecture(target)]
+    for member in archive_members(data, path):
         at = 6 if member[:4] == b"\0\0\xff\xff" else 0
         if len(member) < at + 2 or struct.unpack_from("<H", member, at)[0] != expected:
             raise ArtifactError(f"installed library has a member not built for {target}: {path}")
@@ -512,9 +521,18 @@ NATIVE_LEADING_BYTES = (
 )
 
 
-def check_web_payload_file(path: Path) -> None:
-    """Refuse a native image or library in the browser payload, and a .wasm file that is no module."""
+def check_web_payload_file(path: Path, *, archive: bool = False) -> None:
+    """Refuse a native image or library in the browser payload, and a .wasm file that is no module.
 
+    With `archive`, the file is a declared static library, and each member must
+    be a WebAssembly object.
+    """
+
+    if archive:
+        members = list(archive_members(path.read_bytes(), path))
+        if not members or any(not member.startswith(WEBASSEMBLY_MODULE) for member in members):
+            raise ArtifactError(f"web payload library has a member that is not WebAssembly: {path.name}")
+        return
     with path.open("rb") as handle:
         leading = handle.read(8)
     if leading.startswith(NATIVE_LEADING_BYTES):
@@ -527,6 +545,7 @@ def check_web_payload_file(path: Path) -> None:
 # its leading bytes, the check of its format and machine, and its normalizer.
 NATIVE_FORMATS = {
     "linux": ("an ELF", b"\x7fELF", check_elf_image, normalize_elf_binary),
+    "android": ("an ELF", b"\x7fELF", check_elf_image, normalize_elf_binary),
     "windows": ("a PE", b"MZ", check_pe_image, normalize_pe_binary),
 }
 
@@ -554,9 +573,9 @@ def normalize_native_binaries(install_tree: Path, commit: str, target: str,
     Each real file whose leading bytes mark it as an ELF or PE image must be
     the target's format, built for its machine, and is normalized once under
     its install path. A symlink (a versioned shared-object name) is not
-    normalized again, but must resolve inside the tree. A Linux tree may carry
-    no PE file and a Windows tree no ELF file. A signed vendor binary (install
-    path to SHA-256, from signed_vendor_binaries) passes the same format and
+    normalized again, but must resolve inside the tree. A Linux or Android
+    tree may carry no PE file and a Windows tree no ELF file. A signed vendor
+    binary (install path to SHA-256, from signed_vendor_binaries) passes the same format and
     machine checks and must match its digest; only then is it kept verbatim
     instead of normalized. A windows-arm64 tree's static and import libraries
     must also hold only ARM64 members. Returns the normalized paths.
@@ -572,7 +591,7 @@ def normalize_native_binaries(install_tree: Path, commit: str, target: str,
         if pdbs := sorted(path.relative_to(install_tree).as_posix()
                           for path in install_tree.rglob("*.pdb")):
             raise ArtifactError(f"{target} install tree carries program databases: {', '.join(pdbs)}")
-    _, _, check, normalize = NATIVE_FORMATS[operating_system]
+    expected, _, check, normalize = NATIVE_FORMATS[operating_system]
     normalized = []
     for path in sorted(install_tree.rglob("*"), key=lambda item: item.as_posix()):
         relative = path.relative_to(install_tree).as_posix()
@@ -586,14 +605,14 @@ def normalize_native_binaries(install_tree: Path, commit: str, target: str,
         if target == "windows-arm64" and magic == b"!<arch>\n":
             check_coff_archive(path.read_bytes(), path, target)
             continue
-        found = next((system for system, (_, leading, _, _) in NATIVE_FORMATS.items()
+        found = next((name for name, leading, _, _ in NATIVE_FORMATS.values()
                       if magic.startswith(leading)), None)
         if found is None:
             if relative in signed_vendor:
                 raise ArtifactError(f"listed signed vendor binary is not an ELF or PE image: {relative}")
             continue
-        if found != operating_system:
-            raise ArtifactError(f"{target} install tree carries {NATIVE_FORMATS[found][0]} file: {relative}")
+        if found != expected:
+            raise ArtifactError(f"{target} install tree carries {found} file: {relative}")
         if relative in signed_vendor:
             data = path.read_bytes()
             check(data, path, target)

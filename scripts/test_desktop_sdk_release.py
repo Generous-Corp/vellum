@@ -83,12 +83,24 @@ class FakeApi(unittest.TestCase):
                         "sys.exit(f'no answer for {sys.argv[-1]}') if not path.is_file() else "
                         "sys.stdout.buffer.write(path.read_bytes())\n")
         tool.chmod(0o755)
+        # The release source, which no checkout has, names each leg's runner in its own table.
+        self.table = self.root / "table.py"
+        self.source_table()
+        git = tool.parent / "git"
+        git.write_text(f'#!/bin/sh\nif [ "$*" = "show {SOURCE}:{release.DESKTOP_TABLE_SOURCE}" ]; then '
+                       f"exec cat '{self.table}'; fi\nPATH=${{PATH#*:}} exec git \"$@\"\n")
+        git.chmod(0o755)
         self.temp = self.root / "runner"
         self.temp.mkdir()
         self.env = {**os.environ, "PATH": f"{tool.parent}:{os.environ['PATH']}", "RUNNER_TEMP": str(self.temp),
                     "GITHUB_REPOSITORY": REPOSITORY, "RELEASE_TAG": TAG, "SOURCE_COMMIT": SOURCE,
                     "GITHUB_OUTPUT": str(self.root / "output"),
                     "SOURCE_RUN_ID": str(GPU_RUN), "DESKTOP_RUN_ID": str(RUN), "LEGACY_ONLY": "false"}
+
+    def source_table(self, **runners: str) -> None:
+        table = {name: {**row, "runner": runners.get(name.replace("-", "_"), row["runner"])}
+                 for name, row in release.DESKTOP_RELEASE_LEGS.items()}
+        self.table.write_text(f"DESKTOP_RELEASE_LEGS = {table!r}\n")
 
     def answer(self, endpoint: str, value: object) -> None:
         data = value if isinstance(value, bytes) else json.dumps(value).encode()
@@ -133,9 +145,11 @@ class Selection(unittest.TestCase):
                                         "-C", str(self.root), *args], text=True).strip()
 
     def enable(self, *platforms: str) -> str:
+        """Return a fixture table with exactly the requested legs enabled."""
         text = self.profile
-        for platform in platforms:
-            text, count = re.subn(rf'("{platform}": {{"enabled": )(?:True|False)', r"\g<1>True", text)
+        for platform in PLATFORMS:
+            text, count = re.subn(rf'("{platform}": {{"enabled": )(?:True|False)',
+                                  rf"\g<1>{platform in platforms}", text)
             self.assertEqual(count, 1)
         return text
 
@@ -166,7 +180,7 @@ class Selection(unittest.TestCase):
     def test_disabled_legs_leave_the_release_as_it_was_before_the_producer(self) -> None:
         done = self.select(table=re.sub(r'"enabled": True', '"enabled": False', self.profile))
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual([name for name, _ in self.platforms()], ["darwin-arm64", "darwin-x64"])
+        self.assertEqual([name for name, _ in self.platforms()], ["darwin-arm64", "darwin-x64", *release.IOS_PLATFORMS])
 
     def test_only_a_source_proven_to_predate_the_policy_may_lack_it(self) -> None:
         def commit(start: str | None = None, **changes: str | None) -> str:
@@ -201,6 +215,15 @@ class Selection(unittest.TestCase):
                 desktop = [row for row in self.platforms() if row[0] in PLATFORMS]
                 self.assertEqual(desktop, [(name, f"vellum-gpu-{name}-evidence") for name in platforms])
 
+    def test_the_checked_in_table_releases_both_linux_and_both_windows_sdks(self) -> None:
+        table = (ROOT / release.DESKTOP_TABLE_SOURCE).read_text(encoding="utf-8")
+        expected = [(name, f"vellum-gpu-{name}-evidence")
+                    for name in ("linux-x64", "linux-arm64", "windows-x64", "windows-arm64")]
+        self.assertEqual(release.desktop_legs_from_table(table), expected)
+        done = self.select(table=table)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([row for row in self.platforms() if row[0] in PLATFORMS], expected)
+
     def test_a_tagged_table_must_name_every_leg_this_workflow_enables(self) -> None:
         with_all = {name: {**row, "enabled": name == "windows-arm64"} for name, row in release.DESKTOP_RELEASE_LEGS.items()}
         with mock.patch.object(release, "DESKTOP_RELEASE_LEGS", with_all):
@@ -226,7 +249,7 @@ class Selection(unittest.TestCase):
                  "unknown platform"),
                 ("a repeated platform",
                  {"table": enabled.replace('"linux-arm64": {"enabled"', '"linux-x64": {"enabled"')}, "repeats a key"),
-                ("another runner", {"table": enabled.replace('"runner": "ubuntu-24.04"}', '"runner": "mine"}')}, "malformed"),
+                ("another runner", {"table": enabled.replace('"runner": "ubuntu-22.04"}', '"runner": "mine"}')}, "malformed"),
                 ("a word for enabled", {"table": enabled.replace('"enabled": True', '"enabled": "True"', 1)}, "malformed")):
             with self.subTest(name):
                 done = self.select(**changes)
@@ -244,6 +267,22 @@ class ProducerRun(FakeApi):
         jobs = json.loads((self.temp / "desktop-run-jobs.json").read_text())
         self.assertEqual(len(jobs[0]["jobs"]), len(PLATFORMS))
         self.assertEqual(json.loads((self.temp / "desktop-run-attempts.json").read_text()), [jobs])
+
+    def test_the_release_source_names_the_image_its_leg_ran_on(self) -> None:
+        old, new = "ubuntu-24.04", "ubuntu-22.04"
+        for named, ran, message in ((new, new, None), (old, old, None), (new, old, f"hosted runner {new}"),
+                                    (old, new, f"hosted runner {old}"), ("ubuntu-20.04", "ubuntu-20.04", "malformed")):
+            with self.subTest(named=named, ran=ran):
+                self.source_table(linux_x64=named)
+                self.answer_run(producer_run(), producer_job("linux-x64", labels=[ran]))
+                done = self.command("verify-desktop-run", RELEASE_MATRIX=matrix_of("linux-x64"))
+                self.assertRegex(done.stderr, message or r"\A\Z")
+                self.assertEqual(done.returncode == 0, message is None)
+                shown = self.command("desktop-runner", "--platform", "linux-x64", "--source", SOURCE)
+                self.assertEqual(shown.stdout, "" if message == "malformed" else f"{named}\n")
+        self.table.write_text("DESKTOP_RELEASE_LEGS = {'linux-arm64': {'enabled': True, 'runner': 'ubuntu-24.04-arm'}}\n")
+        self.refused(self.command("desktop-runner", "--platform", "linux-x64", "--source", SOURCE), "no linux-x64 row")
+        self.refused(self.command("desktop-runner", "--platform", "linux-x64", "--source", "b" * 40), "cannot read")
 
     def test_a_partial_rerun_is_accepted_only_with_its_own_listing(self) -> None:
         ran = producer_job("linux-x64")
@@ -957,12 +996,68 @@ class SourcePin(unittest.TestCase):
         self.assertIn("lvp_icd*.json", script)
 
 
+class PinnedCompiler(unittest.TestCase):
+    """select_gcc13.sh on fake commands: only the files the reviewed list names are installed."""
+
+    LOCK = ROOT / "scripts/linux_x64_gcc13.sha256"
+
+    def test_the_list_names_every_package_by_a_permanent_address(self) -> None:
+        rows = self.LOCK.read_text().splitlines()
+        self.assertEqual(len(rows), len(set(rows)))
+        for row in rows:
+            self.assertRegex(row, r"\A[0-9a-f]{64}  https://launchpadlibrarian\.net/[0-9]+/[a-z0-9+.~_-]+_(amd64|all)\.deb\Z")
+        names = {row.rsplit("/", 1)[1].split("_")[0] for row in rows}
+        self.assertLessEqual({"gcc-13", "g++-13", "libstdc++-13-dev", "libgcc-13-dev", "libstdc++6", "libgcc-s1"}, names)
+
+    def install(self, served: dict[str, bytes], rows: str) -> tuple[subprocess.CompletedProcess, str]:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "bin").mkdir()
+            (root / "served").mkdir()
+            for name, data in served.items():
+                (root / "served" / name).write_bytes(data)
+            (root / "linux_x64_gcc13.sha256").write_text(rows)
+            (root / "os-release").write_text('ID=ubuntu\nVERSION_ID="22.04"\n')
+            script = (ROOT / "scripts/select_gcc13.sh").read_text()
+            self.assertEqual(script.count(". /etc/os-release"), 1)
+            (root / "select.sh").write_text(script.replace(". /etc/os-release", f'. "{root}/os-release"'))
+            for name, body in (
+                    ("sudo", 'exec "$@"'), ("apt-get", ":"), ("update-alternatives", ":"), ("dpkg-query", ":"),
+                    ("dpkg", f'for file in "$@"; do echo "${{file##*/}}" >> "{root}/installed"; done'),
+                    # select_gcc13.sh ends its curl call with `-o FILE ADDRESS`.
+                    ("curl", f'address="${{@: -1}}"; cp "{root}/served/${{address##*/}}" "${{@: -2:1}}"'),
+                    ("cc", "echo 13.4.0"), ("c++", "echo 13.4.0"),
+                    ("sha256sum", "exec shasum -a 256 --check --status")):
+                (root / "bin" / name).write_text(f"#!/bin/bash\n{body}\n")
+                (root / "bin" / name).chmod(0o755)
+            done = subprocess.run(["bash", str(root / "select.sh")], capture_output=True, text=True,
+                                  env={**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}"})
+            log = root / "installed"
+            return done, log.read_text() if log.exists() else ""
+
+    def test_a_file_with_another_hash_stops_before_anything_is_installed(self) -> None:
+        good = {"a_1_amd64.deb": b"one", "b_1_amd64.deb": b"two"}
+        rows = "".join(f"{hashlib.sha256(data).hexdigest()}  https://launchpadlibrarian.net/1/{name}\n"
+                       for name, data in good.items())
+        done, installed = self.install(good, rows)
+        self.assertEqual((done.returncode, installed), (0, "--install\na_1_amd64.deb\nb_1_amd64.deb\n"), done.stderr)
+        done, installed = self.install({**good, "b_1_amd64.deb": b"changed"}, rows)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(installed, "")
+        done, installed = self.install(good, "")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(installed, "")
+
+
 class Workflows(unittest.TestCase):
-    def test_the_validator_runs_each_leg_on_the_runner_that_built_it(self) -> None:
+    def test_each_leg_runs_on_its_reviewed_runner(self) -> None:
         for workflow in (FINALIZER, PRODUCER):
             line = next(line for line in workflow.read_text().splitlines()
                         if "runs-on:" in line and "matrix.platform == 'linux-x64'" in line)
             for platform, row in release.DESKTOP_RELEASE_LEGS.items():
+                if workflow == FINALIZER and platform == "linux-x64":
+                    # This one is checked in containers, on a runner that gets no foreign package.
+                    row = {"runner": "ubuntu-24.04"}
                 with self.subTest(workflow=workflow.name, platform=platform):
                     if workflow == PRODUCER and platform == "windows-arm64":
                         self.assertIn(f"""|| '["{row['runner']}"]')""", line)
@@ -1030,8 +1125,8 @@ class Workflows(unittest.TestCase):
         for platform, runner in (("linux-x64", "ubuntu-24.04"), ("linux-arm64", "ubuntu-24.04-arm")):
             with self.subTest(platform=platform):
                 self.assertIn(f"""matrix.platform == '{platform}' && '["{runner}"]'""", job)
-                self.assertFalse(release.DESKTOP_RELEASE_LEGS[platform]["enabled"])
-                self.assertFalse(producer.DESKTOP_RELEASE_LEGS[platform]["enabled"])
+                self.assertTrue(release.DESKTOP_RELEASE_LEGS[platform]["enabled"])
+                self.assertTrue(producer.DESKTOP_RELEASE_LEGS[platform]["enabled"])
         for name in ("Install the pinned Chrome browser", "Export the pinned Chrome browser path"):
             step = job.split(f"      - name: {name}\n", 1)[1].split("\n      - name: ", 1)[0]
             self.assertIn("!startsWith(matrix.platform, 'linux-')", step)
@@ -1045,6 +1140,47 @@ class Workflows(unittest.TestCase):
                      "validation-release-trust.json"):
             self.assertIn(name, retained)
 
+    def test_the_validator_checks_each_linux_generation_its_own_way(self) -> None:
+        # From the journey: which check runs for the image that the release source names.
+        script = step_script(FINALIZER, "Rebuild trusted controls and run the complete installed journey")
+        choice = script[script.index("built_on=\n"):script.index("\nfi\n", script.index('if [ "$built_on" = ')) + 4]
+        for platform, image, expected in (("linux-x64", "ubuntu-22.04", "bash scripts/check_linux_x64_sdk.sh"),
+                                          ("linux-x64", "ubuntu-24.04", "python3 /sterile/validate.py"),
+                                          ("linux-arm64", "ubuntu-22.04", "python3 /sterile/validate.py")):
+            with self.subTest(platform=platform, image=image), tempfile.TemporaryDirectory() as temp:
+                fakes = ('python3() { case "$*" in *desktop-runner*) echo "$IMAGE" ;; *) echo "python3 $*" >&2 ;; esac; }\n'
+                         'bash() { echo "bash $*" >&2; }\n')
+                done = subprocess.run(["bash", "-euo", "pipefail", "-c", fakes + choice], capture_output=True, text=True,
+                                      env={**os.environ, "RELEASE_PLATFORM": platform, "IMAGE": image, "RUNNER_TEMP": temp,
+                                           "SOURCE_COMMIT": SOURCE, "RELEASE_ARCHIVE": "a.tar.gz", "input": "/gpu",
+                                           "GITHUB_WORKSPACE": "/work", "view_audio": "/va.a",
+                                           "validator": "/sterile/validate.py"})
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(len(done.stderr.splitlines()), 1, done.stderr)
+                self.assertTrue(done.stderr.startswith(expected), done.stderr)
+
+    def test_no_foreign_compiler_reaches_the_release_runner(self) -> None:
+        # The validator's setup leaves out GCC 13, and the containers get no network, root or credential.
+        setup = (ROOT / "scripts/install_linux_sdk_deps.sh").read_text()
+        guard = next(line for line in setup.splitlines() if "VERSION_ID" in line)
+        self.assertIn('"${2:-}" != --validate', guard)
+        self.assertNotIn("select_gcc13", FINALIZER.read_text())
+        check = (ROOT / "scripts/check_linux_x64_sdk.sh").read_text()
+        run = check[check.index("contained=("):check.index(")\n", check.index("--volume \"$scripts/check"))]
+        for option in ("--network none", "--cap-drop ALL", "--security-opt no-new-privileges", "--read-only",
+                       '--user "$(id -u):$(id -g)"'):
+            self.assertIn(option, run)
+        self.assertNotRegex(check, r"docker\.sock|--privileged|GH_TOKEN|GITHUB_TOKEN")
+        self.assertEqual(re.findall(r'--volume "\$[1-9]:\$[1-9]"', check), [])
+        image = (ROOT / "scripts/linux_x64_sdk_check.Dockerfile").read_text()
+        self.assertRegex(image, r"(?m)^FROM ubuntu:22\.04@sha256:[0-9a-f]{64} AS untouched$")
+
+    def test_the_container_check_covers_the_producer_too(self) -> None:
+        step = self.step("Check the SDK on an untouched Ubuntu 22.04")
+        self.assertTrue(step.startswith("        if: matrix.platform == 'linux-x64'\n"))
+        self.assertIn("bash scripts/check_linux_x64_sdk.sh ", step)
+        self.assertNotIn("continue-on-error", step)
+
     def test_every_validator_step_names_bash(self) -> None:
         # A Windows runner's default shell is PowerShell.
         job = FINALIZER.read_text().split("\n  validate-sdk-artifacts:\n", 1)[1].split("\n  validate-universal-sdk:\n", 1)[0]
@@ -1052,6 +1188,26 @@ class Workflows(unittest.TestCase):
             if re.search(r"(?m)^        run:", step) and "Export the pinned Chrome" not in step:
                 with self.subTest(step=step.splitlines()[0]):
                     self.assertIn("\n        shell: bash\n", step)
+
+    def test_the_validator_unpacks_the_sterile_bundle_below_a_windows_path(self) -> None:
+        script = step_script(FINALIZER, "Rebuild trusted controls and run the complete installed journey")
+        start = script.index('mkdir "$RUNNER_TEMP/trusted-sterile"\n')
+        unpack = script[start:script.index("view_audio=", start)]
+        with tempfile.TemporaryDirectory() as directory:
+            temp, commands = Path(directory) / r"D:\a\_temp", Path(directory) / "bin"
+            temp.mkdir()
+            commands.mkdir()
+            with tarfile.open(temp / "trusted-sterile-acceptance.tar.gz", "w:gz") as bundle:
+                bundle.addfile(tarfile.TarInfo("vellum-sterile-acceptance/validate.py"), io.BytesIO())
+            # GNU tar reads a drive letter as a host name and a backslash as an escape.
+            fake = commands / "tar"
+            fake.write_text("#!/bin/sh\ncase \"$*\" in *:*|*\\\\*) echo \"tar: $*: Cannot open\" >&2; exit 2;; esac\n"
+                            "PATH=${PATH#*:} exec tar \"$@\"\n")
+            fake.chmod(0o755)
+            done = subprocess.run(["bash", "-euo", "pipefail", "-c", unpack], capture_output=True, text=True,
+                                  env={**os.environ, "RUNNER_TEMP": str(temp), "PATH": f"{commands}:{os.environ['PATH']}"})
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertTrue((temp / "trusted-sterile/vellum-sterile-acceptance/validate.py").is_file())
 
     def test_the_finalizer_verifies_every_desktop_renderer_signature(self) -> None:
         script = step_script(FINALIZER, "Require renderer release eligibility at the release source")

@@ -761,6 +761,15 @@ std::atomic<std::uint64_t> View::unmarked_paint_mutation_count_{0};
 std::atomic<std::uint64_t> View::constructed_count_{0};
 std::atomic<std::uint64_t> View::destroyed_count_{0};
 
+std::uint64_t View::layout_generation() noexcept { return layout_generation_.load(std::memory_order_relaxed); }
+std::uint64_t View::damage_request_count() noexcept { return damage_request_count_.load(std::memory_order_relaxed); }
+std::uint64_t View::unmarked_paint_mutation_count() noexcept { return unmarked_paint_mutation_count_.load(std::memory_order_relaxed); }
+std::uint64_t View::layout_pass_count() noexcept { return layout_pass_count_.load(std::memory_order_relaxed); }
+std::uint64_t View::constructed_count() noexcept { return constructed_count_.load(std::memory_order_relaxed); }
+std::uint64_t View::destroyed_count() noexcept { return destroyed_count_.load(std::memory_order_relaxed); }
+void View::bump_layout_generation() noexcept { layout_generation_.fetch_add(1, std::memory_order_relaxed); }
+void View::note_unmarked_paint_mutation() noexcept { unmarked_paint_mutation_count_.fetch_add(1, std::memory_order_relaxed); }
+
 std::uint64_t View::tree_layout_generation() const noexcept {
     auto* root = this;
     while (root->parent_) root = root->parent_;
@@ -2618,6 +2627,28 @@ void View::request_repaint(const Rect& local_dirty) {
 }
 
 Rect View::map_rect_through_own_transform(const Rect& local) const {
+    const Rect exact = exact_rect_through_own_transform(local);
+    // One pixel more on every side: a scaled or rotated edge anti-aliases
+    // into the pixel past its exact bound.
+    return {exact.x - 1.0f, exact.y - 1.0f, exact.width + 2.0f, exact.height + 2.0f};
+}
+
+Rect View::painted_bounds_in_root() const {
+    Rect mapped{0.0f, 0.0f, bounds_.width, bounds_.height};
+    for (const View* v = this; v; v = v->parent()) {
+        if (v->has_render_transform()) mapped = v->exact_rect_through_own_transform(mapped);
+        mapped.x += v->bounds_.x;
+        mapped.y += v->bounds_.y;
+        if (const View* parent = v->parent()) {
+            const Point offset = parent->child_paint_offset(*v);
+            mapped.x += offset.x;
+            mapped.y += offset.y;
+        }
+    }
+    return mapped;
+}
+
+Rect View::exact_rect_through_own_transform(const Rect& local) const {
     // Paint applies the scalar transform first and the affine matrix second
     // (apply_canvas_transforms), so a point in this view's painted space maps
     // to its box space as scalar(matrix(p)).
@@ -2652,9 +2683,7 @@ Rect View::map_rect_through_own_transform(const Rect& local) const {
         x1 = std::max(x1, x);
         y1 = std::max(y1, y);
     }
-    // One pixel more on every side: a scaled or rotated edge anti-aliases
-    // into the pixel past its exact bound.
-    return {x0 - 1.0f, y0 - 1.0f, (x1 - x0) + 2.0f, (y1 - y0) + 2.0f};
+    return {x0, y0, x1 - x0, y1 - y0};
 }
 
 bool View::start_file_drag(const FileDragRequest& request) {

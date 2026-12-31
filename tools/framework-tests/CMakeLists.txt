@@ -34,11 +34,12 @@ set(_vellum_framework_test_includes
     "${VELLUM_MIRROR_BUILD_INFO_DIR}"
     "${VELLUM_MIRROR_CHOC_ROOT}")
 
-# vellum_add_framework_test(<name> SOURCES <file>... UNITS <Vellum::Mirror target>... [ARGS <arg>...])
+# vellum_add_framework_test(<name> SOURCES <file>... UNITS <Vellum::Mirror target>... [ARGS <arg>...]
+#                           [LAUNCHER <command> <arg>...])
 # Builds one test executable and registers it as `vellum.framework.<name>`
-# with the `framework` label.
+# with the `framework` label. CTest runs it through LAUNCHER if there is one.
 function(vellum_add_framework_test name)
-    cmake_parse_arguments(PARSE_ARGV 1 _test "" "" "SOURCES;UNITS;ARGS")
+    cmake_parse_arguments(PARSE_ARGV 1 _test "" "" "SOURCES;UNITS;ARGS;LAUNCHER")
     if(NOT _test_SOURCES OR NOT _test_UNITS)
         message(FATAL_ERROR "vellum_add_framework_test(${name}) needs SOURCES and UNITS")
     endif()
@@ -57,7 +58,11 @@ function(vellum_add_framework_test name)
         CXX_STANDARD_REQUIRED ON
         MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
         BUILD_RPATH "$<TARGET_FILE_DIR:vellum-skia-dawn-provider>")
-    add_test(NAME "vellum.framework.${name}" COMMAND "${_target}" ${_test_ARGS})
+    set(_command "${_target}")
+    if(_test_LAUNCHER)
+        set(_command ${_test_LAUNCHER} "$<TARGET_FILE:${_target}>")
+    endif()
+    add_test(NAME "vellum.framework.${name}" COMMAND ${_command} ${_test_ARGS})
     set_tests_properties("vellum.framework.${name}" PROPERTIES LABELS framework)
     foreach(_source IN LISTS _test_SOURCES)
         get_filename_component(_source "${_source}" NAME)
@@ -148,6 +153,11 @@ vellum_add_direct_framework_test(binary-unique-name
     SOURCE binary_unique_name_test.cpp
     FRAMEWORK_SOURCES framework/core/platform/src/binary_unique_name.cpp)
 
+# Knob geometry validation is pure and shared by rendering and hit testing.
+vellum_add_direct_framework_test(knob-layout
+    SOURCE knob_layout_test.cpp)
+target_include_directories(vellum-framework-knob-layout-test PRIVATE
+    "${PROJECT_SOURCE_DIR}/framework/core/view/include")
 # Popup placement and focus decisions are pure arithmetic in popup_window.cpp.
 vellum_add_direct_framework_test(popup-placement
     SOURCE popup_placement_test.cpp
@@ -410,6 +420,11 @@ vellum_add_framework_test(text-shaper-break-anywhere
 # window.
 vellum_add_framework_test(host-pointer-session
     SOURCES host_pointer_session_test.cpp
+    UNITS Vellum::MirrorView_core)
+
+# The Android host's touch routing, without Android.
+vellum_add_framework_test(android-touch-router
+    SOURCES android_touch_router_test.cpp
     UNITS Vellum::MirrorView_core)
 
 vellum_add_framework_test(pointer-input
@@ -764,6 +779,10 @@ vellum_add_framework_test(knob-fine-drag
     SOURCES knob_fine_drag_test.cpp
     UNITS Vellum::MirrorView_core)
 
+vellum_add_framework_test(shader-widget-placeholder
+    SOURCES shader_widget_placeholder_test.cpp
+    UNITS Vellum::MirrorView_core Vellum::MirrorCanvas)
+
 # The view-script unit runs the sealed V8 provider (VELLUM_ENABLE_V8). Without
 # V8 the same test is the control: it must still run to completion and fail
 # exactly its eight V8 cases while its QuickJS case passes, which proves the
@@ -790,6 +809,26 @@ if(VELLUM_ENABLE_DRACO)
 else()
     target_compile_definitions(vellum-framework-draco-decoder-test PRIVATE VELLUM_TEST_EXPECT_DRACO=0)
 endif()
+
+# A GPU probe skips (exit 77) without a device, except in the GPU lane
+# (VELLUM_REQUIRE_GPU=ON), where the same condition fails and a negative
+# control forces it to prove the probe reports a failure, not a skip.
+function(vellum_framework_gpu_probe name)
+    set(_target "vellum-framework-${name}-test")
+    if(VELLUM_REQUIRE_GPU)
+        target_compile_definitions(${_target} PRIVATE VELLUM_REQUIRE_GPU_DEVICE=1)
+        add_test(NAME vellum.framework.${name}-required-failure
+            COMMAND "${CMAKE_COMMAND}"
+                -DTEST_EXECUTABLE=$<TARGET_FILE:${_target}>
+                -DTEST_ENVIRONMENT=VELLUM_TEST_FORCE_GPU_UNAVAILABLE=1
+                -DEXPECTED_OUTPUT=FAIL
+                -P "${PROJECT_SOURCE_DIR}/cmake/CheckRequiredGpuFailure.cmake")
+        set_tests_properties(vellum.framework.${name}-required-failure
+            PROPERTIES LABELS framework)
+    else()
+        set_tests_properties(vellum.framework.${name} PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
+endfunction()
 
 # The scripted WebGPU binding against a headless Dawn device (the Null
 # adapter). The provider exports the gpu_runtime surface ABI, so these tests
@@ -852,25 +891,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET
     else()
         set_tests_properties(vellum.framework.headless-surface-gpu PROPERTIES SKIP_RETURN_CODE 77)
     endif()
-    # A GPU probe skips (exit 77) without a device, except in the GPU lane
-    # (VELLUM_REQUIRE_GPU=ON), where the same condition fails and a negative
-    # control forces it to prove the probe reports a failure, not a skip.
-    function(vellum_framework_gpu_probe name)
-        set(_target "vellum-framework-${name}-test")
-        if(VELLUM_REQUIRE_GPU)
-            target_compile_definitions(${_target} PRIVATE VELLUM_REQUIRE_GPU_DEVICE=1)
-            add_test(NAME vellum.framework.${name}-required-failure
-                COMMAND "${CMAKE_COMMAND}"
-                    -DTEST_EXECUTABLE=$<TARGET_FILE:${_target}>
-                    -DTEST_ENVIRONMENT=VELLUM_TEST_FORCE_GPU_UNAVAILABLE=1
-                    -DEXPECTED_OUTPUT=FAIL
-                    -P "${PROJECT_SOURCE_DIR}/cmake/CheckRequiredGpuFailure.cmake")
-            set_tests_properties(vellum.framework.${name}-required-failure
-                PROPERTIES LABELS framework)
-        else()
-            set_tests_properties(vellum.framework.${name} PROPERTIES SKIP_RETURN_CODE 77)
-        endif()
-    endfunction()
     # SkiaSurface frames, retained layers, the persistent scene and readback.
     vellum_add_framework_test(skia-surface-frames
         SOURCES skia_surface_frames_test.cpp
@@ -1015,7 +1035,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET
             "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
         target_link_libraries(vellum-framework-gpu-surface-swapchain-macos-test PRIVATE
             "-framework QuartzCore")
-        set_tests_properties(vellum.framework.gpu-surface-swapchain-macos PROPERTIES TIMEOUT 120)
+        set_tests_properties(vellum.framework.gpu-surface-swapchain-macos PROPERTIES TIMEOUT 120 LABELS "framework;gui")
         vellum_framework_gpu_probe(gpu-surface-swapchain-macos)
         # The GPU window host settles hover under a still pointer between a
         # frame's layout and its paint, and survives a hover callback that
@@ -1042,7 +1062,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET
         target_link_libraries(vellum-framework-gpu-window-host-paint-request-test PRIVATE
             "-framework AppKit")
         set_tests_properties(vellum.framework.gpu-window-host-paint-request PROPERTIES
-            TIMEOUT 60)
+            TIMEOUT 60 LABELS "framework;gui")
         vellum_framework_gpu_probe(gpu-window-host-paint-request)
         # A plug-in editor that repaints from its own paint() is painted one
         # queued frame per display refresh and never inside its own paint. The
@@ -1239,6 +1259,60 @@ else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES webgpu_multi_draw_test.cpp)
 endif()
 
+# The framework's own Dawn surface, which Windows and Linux ship. On macOS the
+# mirror uses gpu-runtime's surface instead, so the test compiles the
+# framework's sources itself, with its own Dawn, and never loads the provider.
+# Elsewhere it uses the mirrored libraries and SkiaSurface on top.
+if(TARGET VellumGpuRuntime::Dawn AND
+   (CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR WIN32))
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        set(_vellum_render_src "${PROJECT_SOURCE_DIR}/framework/core/render/src")
+        add_executable(vellum-framework-dawn-surface-errors-test
+            dawn_surface_errors_test.cpp
+            "${_vellum_render_src}/gpu_surface_dawn.cpp"
+            "${_vellum_render_src}/gpu_diagnostics.cpp"
+            "${_vellum_render_src}/gpu_proc_installer.cpp"
+            "${_vellum_render_src}/gpu_proc_installer_native.cpp"
+            "${_vellum_render_src}/gpu_startup_report.cpp")
+        # Not LANGUAGE OBJCXX: a project that does not enable it reads this file too.
+        set_source_files_properties(dawn_surface_errors_test.cpp PROPERTIES
+            COMPILE_OPTIONS "-xobjective-c++;-fobjc-arc")
+        target_include_directories(vellum-framework-dawn-surface-errors-test PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}" ${_vellum_framework_test_includes})
+        target_compile_definitions(vellum-framework-dawn-surface-errors-test PRIVATE
+            VELLUM_GPU_RUNTIME=0 VELLUM_HAS_DAWN=1)
+        # Not the diagnostics, which would then need Skia's log handler.
+        set_source_files_properties("${_vellum_render_src}/gpu_surface_dawn.cpp"
+            PROPERTIES COMPILE_DEFINITIONS VELLUM_HAS_SKIA=1)
+        target_link_libraries(vellum-framework-dawn-surface-errors-test PRIVATE
+            VellumGpuRuntime::Dawn "-framework QuartzCore")
+        set_target_properties(vellum-framework-dawn-surface-errors-test PROPERTIES
+            CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON
+            MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
+        if(TARGET vellum-tracing)
+            target_link_libraries(vellum-framework-dawn-surface-errors-test PRIVATE vellum-tracing)
+        endif()
+        add_test(NAME vellum.framework.dawn-surface-errors
+            COMMAND vellum-framework-dawn-surface-errors-test)
+        set_tests_properties(vellum.framework.dawn-surface-errors PROPERTIES LABELS framework)
+        set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES dawn_surface_errors_test.cpp)
+    else()
+        vellum_add_framework_test(dawn-surface-errors
+            SOURCES dawn_surface_errors_test.cpp
+            UNITS Vellum::MirrorRender_2d Vellum::DawnHeaders)
+        target_compile_definitions(vellum-framework-dawn-surface-errors-test PRIVATE
+            VELLUM_TEST_SKIA_SURFACE=1)
+    endif()
+    if(VELLUM_REQUIRE_GPU)
+        target_compile_definitions(vellum-framework-dawn-surface-errors-test PRIVATE
+            VELLUM_REQUIRE_GPU_DEVICE=1)
+    else()
+        set_tests_properties(vellum.framework.dawn-surface-errors PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
+else()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES dawn_surface_errors_test.cpp)
+endif()
+
 # The frame-level render pass manager is header-only; any render unit gives the
 # test the include root.
 vellum_add_framework_test(render-pass
@@ -1352,9 +1426,10 @@ vellum_add_framework_test(widget-bridge-param-model
 # that must also pass (an unexported path, and a run with the resize and the
 # click left out).
 set(_vellum_linux_host_sources linux_atspi_tree_test.cpp linux_sdl_window_x11_test.cpp
-    linux_plugin_view_host_x11_test.cpp)
+    linux_plugin_view_host_x11_test.cpp linux_plugin_view_host_x11_accessibility_test.cpp
+    linux_plugin_view_host_x11_pixels_test.cpp linux_plugin_view_host_x11_unload_test.cpp)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET Vellum::MirrorView_core)
-    find_package(X11 REQUIRED COMPONENTS Xtst)
+    find_package(X11 REQUIRED COMPONENTS Xfixes Xtst)
     vellum_add_framework_test(linux-atspi-tree
         SOURCES linux_atspi_tree_test.cpp
         UNITS Vellum::MirrorView_core)
@@ -1364,7 +1439,53 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET Vellum::MirrorView_core)
     vellum_add_framework_test(linux-plugin-view-host-x11
         SOURCES linux_plugin_view_host_x11_test.cpp
         UNITS Vellum::MirrorView_core)
-    target_link_libraries(vellum-framework-linux-plugin-view-host-x11-test PRIVATE X11::X11 X11::Xtst)
+    target_link_libraries(vellum-framework-linux-plugin-view-host-x11-test PRIVATE
+        X11::X11 X11::Xfixes X11::Xtst)
+    # Plays the desktop's accessibility bus. An earlier test can have started the
+    # real one on the session bus they share, so this test gets a bus of its own.
+    # That bus names no service directory, so the real one cannot start there.
+    set(_vellum_test_bus "${CMAKE_CURRENT_BINARY_DIR}/session_bus_without_services.conf")
+    file(WRITE "${_vellum_test_bus}" [=[
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir=/tmp</listen>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+]=])
+    vellum_add_framework_test(linux-plugin-view-host-x11-accessibility
+        SOURCES linux_plugin_view_host_x11_accessibility_test.cpp
+        UNITS Vellum::MirrorView_core
+        LAUNCHER dbus-run-session "--config-file=${_vellum_test_bus}" --)
+    target_link_libraries(vellum-framework-linux-plugin-view-host-x11-accessibility-test PRIVATE
+        X11::X11)
+    # Loads the editor's library and lets go of it again, so it links none of it.
+    vellum_add_framework_test(linux-plugin-view-host-x11-unload
+        SOURCES linux_plugin_view_host_x11_unload_test.cpp
+        UNITS Vellum::MirrorFoundation
+        LAUNCHER dbus-run-session "--config-file=${_vellum_test_bus}" --
+            "${CMAKE_COMMAND}" -E env "VELLUM_UNLOAD_LIBRARY=$<TARGET_FILE:vellum-skia-dawn-provider>")
+    target_link_libraries(vellum-framework-linux-plugin-view-host-x11-unload-test PRIVATE
+        X11::X11 ${CMAKE_DL_LIBS})
+    # Its classes must have the library's layout.
+    target_compile_definitions(vellum-framework-linux-plugin-view-host-x11-unload-test PRIVATE
+        "$<TARGET_PROPERTY:Vellum::MirrorView_core,INTERFACE_COMPILE_DEFINITIONS>")
+    # The test's own dlopen() refuses the pin, so the library must find it.
+    set_target_properties(vellum-framework-linux-plugin-view-host-x11-unload-test PROPERTIES
+        ENABLE_EXPORTS ON)
+    # Reads the editor back from the DAW's window, so it needs a GPU.
+    vellum_add_framework_test(linux-plugin-view-host-x11-pixels
+        SOURCES linux_plugin_view_host_x11_pixels_test.cpp
+        UNITS Vellum::MirrorView_core Vellum::DawnHeaders)
+    target_link_libraries(vellum-framework-linux-plugin-view-host-x11-pixels-test PRIVATE X11::X11 X11::Xtst)
+    vellum_framework_gpu_probe(linux-plugin-view-host-x11-pixels)
+    set_tests_properties(vellum.framework.linux-plugin-view-host-x11-pixels PROPERTIES
+        LABELS "framework;linux-host" TIMEOUT 120)
     target_link_libraries(vellum-framework-linux-sdl-window-x11-test PRIVATE X11::X11 X11::Xtst)
     add_test(NAME vellum.framework.linux-sdl-window-x11-control
         COMMAND vellum-framework-linux-sdl-window-x11-test --control)
@@ -1376,9 +1497,31 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET Vellum::MirrorView_core)
     set_tests_properties(vellum.framework.linux-atspi-tree-hang-control PROPERTIES
         PASS_REGULAR_EXPRESSION "bounded client call expired" LABELS "framework;linux-host" TIMEOUT 90)
     foreach(_linux_host_test IN ITEMS linux-atspi-tree linux-sdl-window-x11
-            linux-sdl-window-x11-control linux-plugin-view-host-x11)
+            linux-sdl-window-x11-control linux-plugin-view-host-x11
+            linux-plugin-view-host-x11-accessibility linux-plugin-view-host-x11-unload)
         set_tests_properties(vellum.framework.${_linux_host_test} PROPERTIES
             SKIP_RETURN_CODE 77 LABELS "framework;linux-host" TIMEOUT 90)
+    endforeach()
+    # They share one X server, whose pointer, focus and top window belong to one
+    # test at a time.
+    foreach(_linux_display_test IN ITEMS linux-sdl-window-x11 linux-sdl-window-x11-control
+            linux-plugin-view-host-x11 linux-plugin-view-host-x11-accessibility
+            linux-plugin-view-host-x11-pixels linux-plugin-view-host-x11-unload)
+        set_tests_properties(vellum.framework.${_linux_display_test} PROPERTIES
+            RESOURCE_LOCK vellum-x11-display)
+    endforeach()
+    # They wait a moment for the server. One that never answers is a failure, not
+    # a skip.
+    foreach(_linux_display_test IN ITEMS linux-sdl-window-x11 linux-plugin-view-host-x11
+            linux-plugin-view-host-x11-pixels)
+        add_test(NAME vellum.framework.${_linux_display_test}-no-server-failure
+            COMMAND "${CMAKE_COMMAND}"
+                -DTEST_EXECUTABLE=$<TARGET_FILE:vellum-framework-${_linux_display_test}-test>
+                -DTEST_ENVIRONMENT=DISPLAY=:32123
+                "-DEXPECTED_OUTPUT=does not answer"
+                -P "${PROJECT_SOURCE_DIR}/cmake/CheckRequiredGpuFailure.cmake")
+        set_tests_properties(vellum.framework.${_linux_display_test}-no-server-failure
+            PROPERTIES LABELS "framework;linux-host" TIMEOUT 90)
     endforeach()
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES ${_vellum_linux_host_sources})
@@ -1416,9 +1559,20 @@ if(WIN32)
     # These share the desktop's cursor, focus and topmost windows.
     set_tests_properties(vellum.framework.windows-editor-pointer
         PROPERTIES RESOURCE_LOCK windows-desktop)
+    vellum_add_framework_test(windows-editor-keyboard
+        SOURCES windows_editor_keyboard_test.cpp
+        UNITS Vellum::MirrorView_core)
+    set_tests_properties(vellum.framework.windows-editor-keyboard
+        PROPERTIES RESOURCE_LOCK windows-desktop)
+    vellum_add_framework_test(windows-editor-frames
+        SOURCES windows_editor_frames_test.cpp
+        UNITS Vellum::MirrorView_core)
+    set_tests_properties(vellum.framework.windows-editor-frames
+        PROPERTIES RESOURCE_LOCK windows-desktop)
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
-        windows_accessibility_test.cpp windows_editor_pointer_test.cpp)
+        windows_accessibility_test.cpp windows_editor_pointer_test.cpp
+        windows_editor_keyboard_test.cpp windows_editor_frames_test.cpp)
 endif()
 
 # The Windows editor's pointer, keyboard and surface-lifecycle logic carries no
@@ -1482,6 +1636,10 @@ target_include_directories(vellum-framework-js-bytecode-embed-test PRIVATE
     "${CMAKE_BINARY_DIR}")
 target_compile_definitions(vellum-framework-js-bytecode-embed-test PRIVATE
     VELLUM_TEST_JS_BYTECODE_FIXTURE="${PROJECT_SOURCE_DIR}/fixtures/js-bytecode/bytecode_fixture.js")
+
+vellum_add_framework_test(painted-bounds
+    SOURCES painted_bounds_test.cpp
+    UNITS Vellum::MirrorView_core)
 
 vellum_add_framework_test(jsx-lock
     SOURCES jsx_lock_test.cpp
@@ -1685,10 +1843,11 @@ else()
         plugin_view_host_stationary_hover_test.mm)
 endif()
 
-# iOS-only: compiled by tools/mirror/consumer/ios-auv3 against the iOS simulator
-# SDK, never by this macOS tree. Naming it here keeps the guard below honest.
+# iOS-only: compiled by tools/mirror/consumer/ios-auv3 and ios-installed against
+# the iOS SDKs, never by this macOS tree. Naming them here keeps the guard below
+# honest.
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
-    ios_au_editor_controller_test.mm)
+    ios_au_editor_controller_test.mm ios_installed_app_test.mm)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     add_executable(vellum-framework-accessibility-geometry-test accessibility_geometry_test.mm)

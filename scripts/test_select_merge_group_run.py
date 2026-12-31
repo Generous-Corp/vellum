@@ -397,11 +397,31 @@ class WorkflowShapeTests(unittest.TestCase):
                 body = self.job_text(path, job)
                 required = re.findall(r'--step "([^"]+)"', self.reuse_block(body))
                 skipped = []
-                for block in re.split(r"(?m)^(?=      - name: )", body)[1:]:
+                blocks = re.split(r"(?m)^(?=      - name: )", body)[1:]
+                for index, block in enumerate(blocks):
                     name = block.split("\n", 1)[0].removeprefix("      - name: ")
                     condition = re.search(r"(?m)^        if: (.*)$", block)
+                    if name == "Check out the exact source tree, second try":
+                        # The checkout supplies the selector itself. A failed retry stops the job.
+                        self.assertEqual(job, "forbidden-deps")
+                        self.assertEqual(index, 1)
+                        first = blocks[0]
+                        self.assertTrue(first.startswith("      - name: Check out the exact source tree\n"))
+                        self.assertNotIn("\n        if:", first)
+                        self.assertIn("\n        id: source-checkout\n", first)
+                        self.assertIn("\n        continue-on-error: true\n", first)
+                        self.assertIn("\n        if: steps.source-checkout.outcome == 'failure'\n", block)
+                        self.assertNotIn("\n        continue-on-error:", block)
+                        continue
+                    if name.endswith(", second try"):
+                        # It runs only when the step it repeats failed, and that step is required.
+                        self.assertIn(name.removesuffix(", second try"), required)
+                        self.assertTrue(condition and condition.group(1).endswith(".outcome == 'failure'"))
+                        continue
                     if condition and "steps.reuse.outputs.run_id == ''" in condition.group(1):
                         skipped.append(name)
+                if job == "forbidden-deps" and "\n        continue-on-error:" in blocks[0]:
+                    self.assertTrue(blocks[1].startswith("      - name: Check out the exact source tree, second try\n"))
                 self.assertTrue(skipped)
                 self.assertEqual(sorted(required), sorted(skipped))
                 self.assertEqual(len(required), len(set(required)))

@@ -163,6 +163,10 @@ class EarlyProofTests(unittest.TestCase):
             ("rmlui/tests/metal/metal_effects_test.cpp", True),
             ("tools/mirror/consumer/threejs-demo/capture_test.cmake", True),
             ("cmake/CheckWgslRejects.cmake", True),
+            ("web/host/src/input_router.cpp", True),
+            ("web/host/src/input_router.hpp", True),
+            ("web/host/src/render_loop_web.cpp", True),
+            ("web/host/CMakeLists.txt", True),
             # The plug-in view host consumer program: the cheap lane runs
             # vellum.mirror-install-consumer (cheap-lane-extra), so it stays cheap.
             ("tools/mirror/consumer/plugin_view_host_main.mm", False),
@@ -865,7 +869,7 @@ class CheapLaneWorkflowTests(unittest.TestCase):
         self.assertEqual(sorted(self.workflow["jobs"]),
                          ["cancel-destroyed-groups", "decide", "defer", "gpu-input-key-lookup",
                           "gpu-macos-arm64", "gpu-package-offslot", "sdk-intel-release",
-                          "sterile-consumer"])
+                          "sdk-ios-device-release", "sdk-ios-simulator-release", "sterile-consumer"])
         for job in ("gpu-macos-arm64", "sterile-consumer"):
             self.assertEqual(self.workflow["jobs"][job]["name"], job)
 

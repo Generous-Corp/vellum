@@ -140,7 +140,10 @@ POLICY_FILES = (
     "/scripts/retired_release_tags.py",
     "/scripts/run_ci_lane.py",
     "/scripts/run_parity_proofs.py",
+    "/scripts/sdk_android_binaries.py",
+    "/scripts/sdk_native_binaries.py",
     "/scripts/sdk_release_matrix.py",
+    "/scripts/sdk_target_profile.py",
     "/scripts/select_release.py",
     "/scripts/verify_immutable_release_preflight.py",
     "/scripts/verify_release_attestation.py",
@@ -3257,6 +3260,12 @@ fi'''),
         )}]],
 
 }
+# release-policy.yml may set a time limit. The base's copy judges the change
+# that sets it, so the limit is listed here one change ahead.
+RUN_ALLOWLIST["release-policy.yml", "release-policy"] += [
+    [{**context, "job": {**context["job"], "timeout-minutes": "20"}}, *steps]
+    for context, *steps in RUN_ALLOWLIST["release-policy.yml", "release-policy"]]
+
 
 def run_body_problems(name: str, workflow: str, allowlist: dict | None = None) -> list[str]:
     """Credential-holding jobs of release workflows run only allowlisted steps,

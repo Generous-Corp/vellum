@@ -10,6 +10,7 @@
 
 #include <vellum/view/view.hpp>
 #include <vellum/view/accessibility.hpp>
+#include <vellum/view/view_lifecycle.hpp>
 #import <UIKit/UIKit.h>
 
 #include <vector>
@@ -139,16 +140,8 @@ UIAccessibilityTraits access_role_to_traits(vellum::view::View::AccessRole role)
 - (CGRect)accessibilityFrame {
     auto* view = [self liveView];
     if (!view) return CGRectZero;
-    auto bounds = view->bounds();
-    // Convert view-local bounds to screen coordinates by walking up the hierarchy
-    float ox = bounds.x, oy = bounds.y;
-    auto* parent = view->parent();
-    while (parent) {
-        ox += parent->bounds().x;
-        oy += parent->bounds().y;
-        parent = parent->parent();
-    }
-    CGRect localRect = CGRectMake(ox, oy, bounds.width, bounds.height);
+    const auto painted = view->painted_bounds_in_root();
+    CGRect localRect = CGRectMake(painted.x, painted.y, painted.width, painted.height);
     // Convert from container view coordinates to screen coordinates
     UIView* container = (UIView*)self.accessibilityContainer;
     if (container) {
@@ -165,12 +158,14 @@ UIAccessibilityTraits access_role_to_traits(vellum::view::View::AccessRole role)
 // ── Adjustable support (sliders, knobs) ─────────────────────────────────
 
 - (void)accessibilityIncrement {
+    const vellum::view::EditorCallScope call;
     auto* view = [self liveView];
     if (!view) return;
     view->on_accessibility_adjust(0.05f);  // +5% step
 }
 
 - (void)accessibilityDecrement {
+    const vellum::view::EditorCallScope call;
     auto* view = [self liveView];
     if (!view) return;
     view->on_accessibility_adjust(-0.05f);  // -5% step

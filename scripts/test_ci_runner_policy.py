@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import copy
 import hashlib
 import importlib.util
 import io
@@ -35,6 +36,7 @@ EXPECTED_RUNNERS = {
         "VELLUM_LOCAL_MACOS_RUNS_ON_JSON",
         '["macos-15"]',
     ),
+    "ios-installed-runtime.yml": ("__hosted__", "macos-26"),
     "ios.yml": ("__hosted__", "macos-15"),
     "linux.yml": ("__mixed__", ""),
     "observatory-overdue-issue.yml": ("__hosted__", "ubuntu-latest"),
@@ -67,6 +69,7 @@ EXPECTED_RUNNERS = {
         '["macos-15"]',
     ),
     "review-verdict-trigger.yml": ("__hosted__", "ubuntu-24.04"),
+    "shipyard-admission-rule.yml": ("__hosted__", "ubuntu-24.04"),
     "release-cadence-check.yml": ("__hosted__", "ubuntu-latest"),
     "release-path-review.yml": ("__hosted__", "ubuntu-24.04"),
     "release-path-review-trigger.yml": ("__hosted__", "ubuntu-24.04"),
@@ -82,7 +85,7 @@ EXPECTED_RUNNERS = {
     # picks among four literal labels.
     "sdk-desktop-release.yml": ("__desktop__", "ubuntu-24.04"),
     "sdk-release.yml": ("__mixed__", ""),
-    "sdk-mobile-qualification.yml": ("__hosted__", "macos-15"),
+    "sdk-mobile-qualification.yml": ("__hosted__", "ubuntu-24.04"),
     "sdk-linux-arm64.yml": (
         "__hosted__",
         "ubuntu-24.04-arm",
@@ -91,12 +94,12 @@ EXPECTED_RUNNERS = {
     "web-linux.yml": ("__hosted__", "ubuntu-24.04"),
     "windows.yml": ("__hosted__", "windows-2022"),
     "workflow-lint.yml": ("__hosted__", "ubuntu-latest"),
-    "web-view-linux.yml": ("__hosted__", "ubuntu-24.04"),
 }
 
 HOSTED_LABELS = (
     "ubuntu-latest",
     "ubuntu-24.04",
+    "ubuntu-22.04",
     "windows-latest",
     "windows-2022",
     "windows-11-arm",
@@ -183,6 +186,8 @@ STERILE_RUNS_ON = (
 # run a proof, so they are not held to the GPU selector.
 GPU_HOSTED_JOBS = {
     "sdk-intel-release": "runs-on: macos-15-intel",
+    "sdk-ios-device-release": "runs-on: macos-15",
+    "sdk-ios-simulator-release": "runs-on: macos-15",
     "cancel-destroyed-groups": "runs-on: ubuntu-24.04",
     "gpu-input-key-lookup": "runs-on: ubuntu-24.04",
     "decide": DECIDE_RUNS_ON,
@@ -191,10 +196,8 @@ GPU_HOSTED_JOBS = {
     # because it executes merge-group candidate code.
     "gpu-package-offslot": "runs-on: macos-15",
 }
-# The iOS and Android SDK legs, outside the release until they qualify.
+# Android SDK qualification runs outside the release.
 MOBILE_SDK_JOBS = {
-    "sdk-ios-device-release": "macos-15",
-    "sdk-ios-simulator-release": "macos-15",
     "sdk-android-release": "ubuntu-24.04",
 }
 # decide runs only when switched on and only where it can decide, so with the
@@ -550,7 +553,7 @@ PULP_VIEW_AUDIO_IOS_FETCHES = {
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/sdk-ios-device"
-          python3 tools/mirror/fetch_view_audio_archive.py \\
+          python3 -I tools/mirror/fetch_view_audio_archive.py \\
             --root "$GITHUB_WORKSPACE" \\
             --repository Generous-Corp/pulp \\
             --output-dir "$RUNNER_TEMP/sdk-ios-device/pulp-view-audio" \\
@@ -562,14 +565,14 @@ PULP_VIEW_AUDIO_IOS_FETCHES = {
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/sdk-ios-simulator"
-          python3 tools/mirror/fetch_view_audio_archive.py \\
+          python3 -I tools/mirror/fetch_view_audio_archive.py \\
             --root "$GITHUB_WORKSPACE" \\
             --repository Generous-Corp/pulp \\
             --output-dir "$RUNNER_TEMP/sdk-ios-simulator/pulp-view-audio" \\
             --json > "$RUNNER_TEMP/sdk-ios-simulator/pulp-view-audio-archive.json"''',
 }
 PULP_VIEW_AUDIO_IOS_FETCHES_BY_WORKFLOW = {
-    "sdk-mobile-qualification.yml": PULP_VIEW_AUDIO_IOS_FETCHES,
+    "gpu-macos.yml": PULP_VIEW_AUDIO_IOS_FETCHES,
 }
 # The single use of the pinned repository outside the fetch step.
 PINNED_PULP_GIT_DIR_USE = f"            --mirror-edge-pulp-root {PINNED_PULP_GIT_DIR} \\"
@@ -958,6 +961,31 @@ def pulp_reach_problems(workflow: str, text: str) -> tuple[list[str], int]:
     return problems, reaching
 
 
+SECOND_TRY = re.compile(
+    r"^      - name: (?P<name>.+)\n(?P<notes>(?:        #.*\n)*)(?:        if: (?P<if>.+)\n)?"
+    r"        id: (?P<id>[a-z-]+)\n        timeout-minutes: 5\n        continue-on-error: true\n"
+    r"(?P<rest>        uses: actions/checkout@.*\n        with:\n(?:          .*\n)+)\n"
+    r"      - name: (?P=name), second try\n        if: (?P<again>.+)\n        timeout-minutes: 5\n(?P=rest)",
+    re.M,
+)
+
+
+def without_second_tries(text: str) -> str:
+    """The workflow with each checkout that is tried twice written as one step.
+
+    The two must be the same checkout, the second right after the first and
+    run exactly when the first ran and failed. Anything else stays as it is,
+    for the rules on checkouts to judge as two steps.
+    """
+    def one(match: re.Match[str]) -> str:
+        failed = f"steps.{match['id']}.outcome == 'failure'"
+        if match["again"] != (f"{match['if']} && {failed}" if match["if"] else failed) or "||" in match["again"]:
+            return match.group(0)
+        condition = f"        if: {match['if']}\n" if match["if"] else ""
+        return f"      - name: {match['name']}\n{match['notes']}{condition}{match['rest']}"
+    return SECOND_TRY.sub(one, text)
+
+
 def pulp_checkouts(text: str) -> list[dict[str, str]]:
     """Return every actions/checkout step that reads Generous-Corp/pulp."""
     found: list[dict[str, str]] = []
@@ -1087,12 +1115,13 @@ INTEL_CONDITIONAL_RUNS_ON = {
         "matrix.platform == 'linux-arm64' && '[\"ubuntu-24.04-arm\"]' || "
         "matrix.platform == 'windows-x64' && '[\"windows-2022\"]' || "
         "matrix.platform == 'windows-arm64' && '[\"windows-11-arm\"]' || "
+        "startsWith(matrix.platform, 'ios-') && '[\"xcode-27\"]' || "
         "vars.VELLUM_MACOS_RUNS_ON_JSON || '[\"macos-15\"]') }}",
 }
 
 
 DESKTOP_RUNS_ON = (
-        "${{ fromJSON(matrix.platform == 'linux-x64' && '[\"ubuntu-24.04\"]' || "
+        "${{ fromJSON(matrix.platform == 'linux-x64' && '[\"ubuntu-22.04\"]' || "
         "matrix.platform == 'linux-arm64' && '[\"ubuntu-24.04-arm\"]' || "
         "matrix.platform == 'windows-x64' && '[\"windows-2022\"]' || '[\"windows-11-arm\"]') }}")
 
@@ -1882,6 +1911,290 @@ def python_reach(entries: list[str]) -> set[str]:
     return found
 
 
+# The check names of [auto_merge] must_not_be_red, each with the workflow and job that report it.
+# A check whose failure may not block a macOS landing does not belong here.
+MUST_NOT_BE_RED = {
+    "web-linux": ("web-linux.yml", "web-linux"),
+    "ios-simulator": ("ios.yml", "ios-simulator"),
+}
+
+
+def trigger_names(on: object) -> set[str] | None:
+    """The exact event names of an `on` value: one name, a list of names or a
+    mapping by name. None for any other shape."""
+    names = [on] if isinstance(on, str) else on
+    if not isinstance(names, (list, dict)) or not names or not all(isinstance(name, str) for name in names):
+        return None
+    return set(names)
+
+
+ACTIVE_PULL_REQUEST_TYPES = {"opened", "synchronize", "reopened"}
+
+
+def pull_request_trigger_problems(on: object) -> list[str]:
+    """Why a pull_request trigger cannot produce a check for an active PR into main."""
+    if not isinstance(on, dict) or "pull_request" not in on:
+        return []
+    config = on["pull_request"]
+    if config is None:
+        return []
+    if not isinstance(config, dict):
+        return ["pull_request configuration is unreadable"]
+
+    problems = []
+    branches = config.get("branches")
+    ignored = config.get("branches-ignore")
+    if branches is not None and ignored is not None:
+        problems.append("pull_request cannot use both branches and branches-ignore")
+    for field, values in (("branches", branches), ("branches-ignore", ignored)):
+        if values is not None and (not isinstance(values, list) or not all(isinstance(value, str) for value in values)):
+            problems.append(f"pull_request {field} is unreadable")
+        elif isinstance(values, list) and any(value.startswith("!") or any(char in value for char in "*?[") for value in values):
+            problems.append(f"pull_request {field} uses an unsupported pattern")
+    if isinstance(branches, list) and "main" not in branches:
+        problems.append("pull_request branches exclude main")
+    if isinstance(ignored, list) and "main" in ignored:
+        problems.append("pull_request branches-ignore excludes main")
+
+    paths = config.get("paths")
+    paths_ignored = config.get("paths-ignore")
+    for field, values in (("paths", paths), ("paths-ignore", paths_ignored)):
+        if values is not None and (not isinstance(values, list) or not all(isinstance(value, str) for value in values)):
+            problems.append(f"pull_request {field} is unreadable")
+        elif isinstance(values, list) and any(value.startswith("!") for value in values):
+            problems.append(f"pull_request {field} uses an unsupported pattern")
+    if isinstance(paths, list) and not paths:
+        problems.append("pull_request paths exclude all files")
+    if isinstance(paths_ignored, list) and any(value in {"*", "**", "**/*", "/**", "/**/*"} for value in paths_ignored):
+        problems.append("pull_request paths-ignore excludes all files")
+
+    types = config.get("types")
+    if types is not None:
+        if not isinstance(types, list) or not all(isinstance(value, str) for value in types):
+            problems.append("pull_request types are unreadable")
+        elif not ACTIVE_PULL_REQUEST_TYPES.issubset(types):
+            problems.append("pull_request types omit active PR activity")
+    return problems
+
+
+SHIPYARD_TEST_NAMES = (
+    "a_red_named_check_goes_to_the_repair_lane_with_its_name_and_link",
+    "a_check_that_turned_red_after_the_observation_is_caught_on_the_final_read",
+    "an_absent_green_or_skipped_named_check_has_no_effect",
+    "a_list_that_does_not_parse_admits_nothing",
+    "a_base_config_the_pass_could_not_read_is_read_again_before_an_enqueue",
+    "an_unfinished_named_check_waits_then_is_enqueued_and_named",
+    "a_head_whose_checks_cannot_be_read_is_not_enqueued",
+    "a_failure_stands_until_a_rerun_has_passed_however_long_that_is_pending",
+)
+
+
+def shipyards_rule_problems(workflow: dict) -> list[str]:
+    """Why the advisory workflow cannot prove Shipyard's named tests ran."""
+    jobs = workflow.get("jobs")
+    job = jobs.get("shipyard-admission-rule") if isinstance(jobs, dict) else None
+    steps = job.get("steps") if isinstance(job, dict) else None
+    if not isinstance(steps, list):
+        return ["shipyard-admission-rule has no readable steps"]
+    matching = [step for step in steps if isinstance(step, dict) and step.get("name") == "Run the tests of must_not_be_red"]
+    if len(matching) != 1:
+        return ["shipyard-admission-rule is missing its named Cargo test step"]
+    run = matching[0].get("run")
+    if not isinstance(run, str) or "cargo test --locked --lib must_not_be_red" not in run:
+        return ["shipyard-admission-rule does not run cargo test --locked --lib must_not_be_red"]
+    lines = [line.strip() for line in run.splitlines()]
+    cargo = [line for line in lines if line.startswith("cargo test --locked --lib must_not_be_red")]
+    if len(cargo) != 1 or " | tee " not in cargo[0] or "|| true" in run:
+        return ["shipyard-admission-rule does not execute the Cargo test with failure propagation"]
+    if "for name in \\" not in run or "||\n" not in run or "exit 1" not in run:
+        return ["shipyard-admission-rule does not loop over the named test results"]
+    problems = []
+    for name in SHIPYARD_TEST_NAMES:
+        if name not in run or 'grep -q "must_not_be_red::$name \\.\\.\\. ok$" "$RUNNER_TEMP/tests.log" ||' not in run:
+            problems.append(f"shipyard-admission-rule does not require the result of {name}")
+    if "grep '^test result:'" not in run:
+        problems.append("shipyard-admission-rule does not record the Cargo test result")
+    return problems
+
+
+def must_not_be_red_problems(files: dict[str, str], *, allow_pyyaml: bool = True) -> list[str]:
+    """Why a name in MUST_NOT_BE_RED is not the check of exactly its one pull request job."""
+    problems = []
+    found = set()
+    for file, text in sorted(files.items()):
+        try:
+            doc = load_workflow_strict(text, allow_pyyaml=allow_pyyaml)
+        except (ParserUnavailable, ValueError) as error:
+            problems.append(f"{file}: cannot verify the workflow ({error})")
+            continue
+        for key, job in doc["jobs"].items():
+            name = str(job.get("name", key))
+            # An expression in a name can become any text.
+            pattern = ".*".join(map(re.escape, re.split(r"\$\{\{.*?\}\}", name)))
+            for check, home in MUST_NOT_BE_RED.items():
+                if (file, key) != home:
+                    if re.fullmatch(pattern, check):
+                        problems.append(f"{file}: job {key} can also report {check}")
+                    continue
+                found.add(check)
+                if name != check:
+                    problems.append(f"{file}: job {key} reports {name}, not {check}")
+                # A matrix changes the name GitHub reports, and a called workflow adds its own.
+                problems += [f"{file}: job {key} has {field}" for field in ("strategy", "uses") if field in job]
+                events = trigger_names(doc.get("on", doc.get("true")))
+                if events is None:
+                    problems.append(f"{file}: triggers are unreadable")
+                elif "pull_request" not in events:
+                    problems.append(f"{file}: does not run on pull requests")
+                else:
+                    problems.extend(f"{file}: {problem}" for problem in pull_request_trigger_problems(
+                        doc.get("on", doc.get("true"))))
+    return problems + [f"no job reports {check}" for check in MUST_NOT_BE_RED if check not in found]
+
+
+def must_not_be_red_setting_problems(settings: dict) -> list[str]:
+    """Why `[auto_merge]` does not hold exactly these names with a short wait. Neither key is fine."""
+    listed, wait = settings.get("must_not_be_red"), settings.get("must_not_be_red_wait_minutes")
+    if "must_not_be_red" not in settings and "must_not_be_red_wait_minutes" not in settings:
+        return []
+    problems = [] if listed == list(MUST_NOT_BE_RED) else [f"must_not_be_red is {listed!r}"]
+    if type(wait) is not int or not 1 <= wait <= 30:
+        problems.append(f"must_not_be_red_wait_minutes is {wait!r}")
+    return problems
+
+
+class MustNotBeRedTests(unittest.TestCase):
+    """The names and the form of [auto_merge] must_not_be_red in .shipyard/config.toml."""
+
+    def test_the_setting_lists_these_names_and_a_short_wait(self) -> None:
+        import tomllib
+        with open(ROOT / ".shipyard/config.toml", "rb") as handle:
+            settings = tomllib.load(handle)["auto_merge"]
+        self.assertEqual(must_not_be_red_setting_problems(settings), [])
+
+    def test_a_setting_in_another_form_is_refused(self) -> None:
+        names = list(MUST_NOT_BE_RED)
+        for wait in (1, 20, 30):
+            self.assertEqual(must_not_be_red_setting_problems({"must_not_be_red": names, "must_not_be_red_wait_minutes": wait}), [])
+        for listed, wait in (
+            (names[0], 20), (names[:1], 20), ([*names, "forbidden-deps"], 20), ([], 20), (None, 20),
+            (names, None), (names, 0), (names, 31), (names, "20"), (names, True), (names, 20.0),
+        ):
+            settings = {"must_not_be_red": listed, "must_not_be_red_wait_minutes": wait}
+            with self.subTest(settings):
+                self.assertEqual(len(must_not_be_red_setting_problems(
+                    {key: value for key, value in settings.items() if value is not None})), 1)
+
+    def test_shipyards_rule_is_tested_at_one_exact_commit(self) -> None:
+        workflow = load_workflow_strict((WORKFLOWS / "shipyard-admission-rule.yml").read_text(encoding="utf-8"))
+        self.assertRegex(workflow["env"]["SHIPYARD_REVISION"], r"\A[0-9a-f]{40}\Z")
+        self.assertIn(".shipyard/config.toml", workflow["on" if "on" in workflow else "true"]["pull_request"]["paths"])
+        job = workflow["jobs"]["shipyard-admission-rule"]
+        checkout = job["steps"][0]["with"]
+        self.assertEqual((checkout["repository"], checkout["ref"]),
+                         ("danielraffel/Shipyard", "${{ env.SHIPYARD_REVISION }}"))
+        # A failure must not be passed over.
+        self.assertFalse([step for step in [job, *job["steps"]] if "continue-on-error" in step or "if" in step])
+        self.assertEqual(shipyards_rule_problems(workflow), [])
+
+        checkout_only = copy.deepcopy(workflow)
+        checkout_only["jobs"]["shipyard-admission-rule"]["steps"] = [
+            checkout_only["jobs"]["shipyard-admission-rule"]["steps"][0]
+        ]
+        self.assertEqual(len(shipyards_rule_problems(checkout_only)), 1)
+
+        commented = copy.deepcopy(workflow)
+        run = commented["jobs"]["shipyard-admission-rule"]["steps"][1]["run"]
+        commented["jobs"]["shipyard-admission-rule"]["steps"][1]["run"] = run.replace(
+            "cargo test --locked --lib must_not_be_red", "# cargo test --locked --lib must_not_be_red"
+        )
+        self.assertEqual(len(shipyards_rule_problems(commented)), 1)
+
+        suppressed = copy.deepcopy(workflow)
+        run = suppressed["jobs"]["shipyard-admission-rule"]["steps"][1]["run"]
+        suppressed["jobs"]["shipyard-admission-rule"]["steps"][1]["run"] = run.replace(
+            'grep -q "must_not_be_red::$name \\.\\.\\. ok$" "$RUNNER_TEMP/tests.log" ||',
+            'grep -q "must_not_be_red::$name \\.\\.\\. ok$" "$RUNNER_TEMP/tests.log" || true',
+        )
+        self.assertEqual(len(shipyards_rule_problems(suppressed)), 1)
+
+        no_exit = copy.deepcopy(workflow)
+        run = no_exit["jobs"]["shipyard-admission-rule"]["steps"][1]["run"]
+        no_exit["jobs"]["shipyard-admission-rule"]["steps"][1]["run"] = run.replace("; exit 1", "; true")
+        self.assertEqual(len(shipyards_rule_problems(no_exit)), 1)
+
+    def test_each_name_is_the_check_of_its_one_job(self) -> None:
+        self.assertEqual(must_not_be_red_problems(workflow_texts()), [])
+
+    @unittest.skipUnless(shutil.which("ruby"), "ruby is not installed")
+    def test_each_name_is_checked_without_pyyaml_too(self) -> None:
+        self.assertEqual(must_not_be_red_problems(workflow_texts(), allow_pyyaml=False), [])
+
+    def test_every_trigger_form_is_read_as_exact_event_names(self) -> None:
+        files = workflow_texts()
+        for on, problem in (
+            ("pull_request", None),
+            ("[push, pull_request]", None),
+            ("{pull_request: {branches: [main]}, push: null}", None),
+            ("pull_request_target", "does not run on pull requests"),
+            ("[pull_request_target, push]", "does not run on pull requests"),
+            ("{pull_request_target: null}", "does not run on pull requests"),
+            ("null", "triggers are unreadable"),
+            ("7", "triggers are unreadable"),
+            ("[]", "triggers are unreadable"),
+            ("[{pull_request: null}]", "triggers are unreadable"),
+        ):
+            job = f"on: {on}\njobs:\n  ios-simulator:\n    runs-on: macos-15\n"
+            for allow_pyyaml in (True, False) if shutil.which("ruby") else (True,):
+                with self.subTest(on, allow_pyyaml=allow_pyyaml):
+                    self.assertEqual(
+                        must_not_be_red_problems({"ios.yml": job, "web-linux.yml": files["web-linux.yml"]},
+                                                 allow_pyyaml=allow_pyyaml),
+                        [f"ios.yml: {problem}"] if problem else [])
+
+    def test_pull_request_filters_must_reach_main_and_active_prs(self) -> None:
+        files = workflow_texts()
+        template = "on:\n  pull_request:\n    {filter}\njobs:\n  ios-simulator:\n    name: ios-simulator\n    runs-on: macos-15\n"
+        for label, filter_text, expected in (
+            ("excluded branch", "branches: [release]", "ios.yml: pull_request branches exclude main"),
+            ("wildcard branch exclusion", "branches-ignore: ['*']", "ios.yml: pull_request branches-ignore uses an unsupported pattern"),
+            ("final branch exclusion", "branches: [main, '!main']", "ios.yml: pull_request branches uses an unsupported pattern"),
+            ("closed only", "types: [closed]", "ios.yml: pull_request types omit active PR activity"),
+            ("reopened only", "types: [reopened]", "ios.yml: pull_request types omit active PR activity"),
+            ("all paths ignored", "paths-ignore: ['**']", "ios.yml: pull_request paths-ignore excludes all files"),
+            ("negative path exclusion", "paths: ['**', '!**']", "ios.yml: pull_request paths uses an unsupported pattern"),
+        ):
+            with self.subTest(label):
+                problems = must_not_be_red_problems(
+                    {"ios.yml": template.format(filter=filter_text), "web-linux.yml": files["web-linux.yml"]}
+                )
+                self.assertEqual(problems, [expected])
+
+    def test_a_name_that_no_longer_means_its_job_is_refused(self) -> None:
+        files = workflow_texts()
+        ios = files["ios.yml"]
+        job = "    name: ios-simulator\n"
+        self.assertEqual(ios.count(job), 1)
+
+        def other(name: str) -> str:
+            return f"on: push\njobs:\n  other:\n    name: {name}\n    runs-on: ubuntu-24.04\n"
+
+        for label, change, problem in (
+            ("renamed", {"ios.yml": ios.replace(job, "    name: ios-sim\n")}, "ios.yml: job ios-simulator reports ios-sim, not"),
+            ("same name in a .yaml file", {"copy.yaml": other("ios-simulator")}, "copy.yaml: job other can also report ios-simulator"),
+            ("same name from an expression", {"copy.yml": other("ios-${{ matrix.kind }}")}, "copy.yml: job other can also report"),
+            ("matrix", {"ios.yml": ios.replace(job, job + "    strategy: {matrix: {os: [a, b]}}\n")}, "ios.yml: job ios-simulator has strategy"),
+            ("not on pull requests", {"ios.yml": ios.replace("  pull_request:\n", "  pull_request_target:\n")}, "ios.yml: does not run on"),
+            ("unreadable", {"copy.yml": other("&a x")}, "copy.yml: cannot verify the workflow"),
+        ):
+            with self.subTest(label):
+                problems = must_not_be_red_problems({**files, **change})
+                self.assertEqual(len(problems), 1, problems)
+                self.assertTrue(problems[0].startswith(problem), problems)
+        del files["ios.yml"]
+        self.assertEqual(must_not_be_red_problems(files), ["no job reports ios-simulator"])
+
+
 class ReviewGeneratedPathsTests(unittest.TestCase):
     """The base config's generated paths must stay provable by the step they name."""
 
@@ -2091,7 +2404,8 @@ class LinuxPinnedImagesTest(unittest.TestCase):
             image = jobs[job]["runs-on"].removesuffix("-arm")
             suffix = "-arm" if platform == "linux-arm64" else ""
             other = image if suffix else image + "-arm"
-            for selector in ("ubuntu-latest" + suffix, "ubuntu-22.04" + suffix, other,
+            another = "ubuntu-24.04" if image == "ubuntu-22.04" else "ubuntu-22.04"
+            for selector in ("ubuntu-latest" + suffix, another + suffix, other,
                              "${{ matrix.runner }}", "${{ fromJSON(vars.VELLUM_LINUX_RUNS_ON_JSON) }}"):
                 with self.subTest(workflow=workflow, job=job, selector=selector):
                     with self.assertRaisesRegex(AssertionError, "wrong hosted runner"):
@@ -2950,7 +3264,7 @@ class RunnerPolicyTests(unittest.TestCase):
             self.assertTrue(runs_on_lines, path.name)
             if path.name == "linux.yml":
                 self.assertEqual(set(runs_on_lines), {
-                    "runs-on: ubuntu-24.04",
+                    "runs-on: ubuntu-22.04",
                     "runs-on: ubuntu-24.04-arm",
                 })
                 continue
@@ -3672,6 +3986,7 @@ class RunnerPolicyTests(unittest.TestCase):
         document = load_workflow_strict((WORKFLOWS / "sdk-mobile-qualification.yml").read_text())
         self.assertEqual(set(triggers(document)), {"workflow_dispatch", "schedule"})
         self.assertEqual(document["permissions"], {"actions": "read", "attestations": "read", "contents": "read"})
+        self.assertEqual(set(document["jobs"]), set(MOBILE_SDK_JOBS))
         for job in MOBILE_SDK_JOBS:
             self.assertNotIn("if", document["jobs"][job])
         release = load_workflow_strict((WORKFLOWS / "sdk-release.yml").read_text())
@@ -3696,7 +4011,8 @@ class RunnerPolicyTests(unittest.TestCase):
         build = steps["Build both Android SDKs"]
         for required in ("for abi in arm64-v8a x86_64", "--target", "--android-ndk",
                          "build_sdk_artifact.py", "compare_sdk_archives.py",
-                         "scan_sdk_builder_paths.py", "build_sterile_acceptance_bundle.py"):
+                         "scan_sdk_builder_paths.py", "build_sterile_acceptance_bundle.py",
+                         'test -s "$second/$symbols"', 'shasum -a 256 "$archive" "$symbols" install.sh'):
             self.assertIn(required, build)
         binding = steps["Bind renderer evidence to the Android build"]
         self.assertIn("len(jobs) != 1", binding)
@@ -3712,7 +4028,7 @@ class RunnerPolicyTests(unittest.TestCase):
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text()
         jobs = workflow_jobs(gpu)
         legs = [name for name in jobs if name.startswith("sdk-")]
-        self.assertEqual(legs, ["sdk-intel-release"])
+        self.assertEqual(legs, ["sdk-intel-release", "sdk-ios-device-release", "sdk-ios-simulator-release"])
         for name in legs:
             with self.subTest(leg=name):
                 self.assertIn(
@@ -3722,7 +4038,7 @@ class RunnerPolicyTests(unittest.TestCase):
                 # A request can name any branch, so a leg holds no secret and only a hosted runner.
                 self.assertNotIn("secrets.", jobs[name])
                 self.assertNotIn("    environment:", jobs[name])
-                self.assertRegex(jobs[name], r"(?m)^    runs-on: macos-15-intel$")
+                self.assertIn(f"    {GPU_HOSTED_JOBS[name]}\n", jobs[name])
         self.assertIn("      release_legs:\n", gpu)
         self.assertIn("        type: boolean\n        default: false\n", gpu)
         # The four-hourly proof dispatches this workflow too, and must not pay for the legs.
@@ -3839,26 +4155,33 @@ class RunnerPolicyTests(unittest.TestCase):
                            env={**os.environ, "SOURCE_COMMIT": new, "GITHUB_OUTPUT": str(output)})
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
             self.assertEqual(outputs["legacy-only"], "false")
-            matrix = json.loads(outputs["matrix"])
-            self.assertEqual([leg["platform"] for leg in matrix["include"]],
-                             ["darwin-arm64", "darwin-x64"])
-            self.assertEqual(matrix["include"][1]["source_artifact"],
-                             "vellum-gpu-macos-intel-evidence")
-            # The mobile legs return to the release by moving back into this file.
+            self.assertEqual(json.loads(outputs["matrix"]),
+                             {"include": [
+                                 {"platform": "darwin-arm64", "source_artifact": "vellum-gpu-macos-arm64-evidence"},
+                                 {"platform": "darwin-x64", "source_artifact": "vellum-gpu-macos-intel-evidence"},
+                                 {"platform": "ios-device-arm64", "source_artifact": "vellum-gpu-ios-device-arm64-evidence"},
+                                 {"platform": "ios-simulator-arm64", "source_artifact": "vellum-gpu-ios-simulator-arm64-evidence"},
+                             ]})
+            jobs = workflow_jobs(gpu)
+            for half in ("sdk-ios-device-release", "sdk-ios-simulator-release"):
+                body = jobs[half].rstrip()
+                block = f"  {half}:\n{body}\n"
+                for replacement, error in (("", "iOS release jobs must be declared together"),
+                                           (f"  {half}: null\n", "iOS release job declaration is unreadable")):
+                    with self.subTest(leg=half, replacement=replacement):
+                        workflow.write_text(gpu.replace(block, replacement))
+                        git("add", ".github")
+                        git("commit", "-q", "-m", f"Invalid iOS producer {half}")
+                        output.write_text("")
+                        result = subprocess.run(["bash", "-c", selector], cwd=root, capture_output=True, text=True,
+                                                env={**os.environ, "SOURCE_COMMIT": git("rev-parse", "HEAD"),
+                                                     "GITHUB_OUTPUT": str(output)})
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn(error, result.stderr)
+                        self.assertEqual(output.read_text(), "")
             mobile = workflow_jobs((WORKFLOWS / "sdk-mobile-qualification.yml").read_text())
             with_mobile = gpu.rstrip("\n") + "\n\n" + "\n".join(
                 f"  {job}:\n{body.rstrip()}\n" for job, body in mobile.items())
-            for half in ("sdk-ios-device-release", "sdk-ios-simulator-release"):
-                workflow.write_text(with_mobile.replace(f"  {half}:\n{mobile[half].rstrip()}\n", ""))
-                git("add", ".github")
-                git("commit", "-q", "-m", f"without {half}")
-                output.write_text("")
-                result = subprocess.run(["bash", "-c", selector], cwd=root, capture_output=True, text=True,
-                                        env={**os.environ, "SOURCE_COMMIT": git("rev-parse", "HEAD"),
-                                             "GITHUB_OUTPUT": str(output), "GITHUB_WORKSPACE": str(ROOT)})
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("iOS release jobs must be declared together", result.stderr)
-                self.assertEqual(output.read_text(), "")
             for runner in ("ubuntu-24.04", "ubuntu-latest", "ubuntu-26.04"):
                 with self.subTest(android_runner=runner):
                     workflow.write_text(with_mobile.replace(
@@ -3986,7 +4309,7 @@ class RunnerPolicyTests(unittest.TestCase):
         jobs = workflow_jobs(gpu)
         self.assertEqual(sorted(jobs), ["cancel-destroyed-groups", "decide", "defer", "gpu-input-key-lookup",
                                         "gpu-macos-arm64", "gpu-package-offslot", "sdk-intel-release",
-                                        "sterile-consumer"])
+                                        "sdk-ios-device-release", "sdk-ios-simulator-release", "sterile-consumer"])
         # A job skipped because a job it needs failed reports a passing required
         # check, so neither proof job may depend on the helper. The proof job
         # needs only decide and defer, and runs whatever they concluded.
@@ -4036,11 +4359,11 @@ class RunnerPolicyTests(unittest.TestCase):
             "Prove the RmlUi SDK archive is reproducible and consumable",
             "Build matching universal application payload",
             "Build the Intel SDK twice and compare the archives",
+            "Build the device SDK release artifact",
+            "Build the simulator SDK release artifact",
         ])
         steps, _ = workflow_items(files[".github/workflows/sdk-mobile-qualification.yml"])
         self.assertEqual([step["name"] for step in steps if runs_archive_proof(step)], [
-            "Build the device SDK release artifact",
-            "Build the simulator SDK release artifact",
             "Build both Android SDKs",
         ])
         disable = '          CCACHE_DISABLE: "1"\n'
@@ -4235,6 +4558,7 @@ class RunnerPolicyTests(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             if not queue_gated(text):
                 continue
+            text = without_second_tries(text)
             for checkout in pulp_checkouts(text):
                 seen += 1
                 with self.subTest(workflow=path.name, checkout=checkout["path"]):
@@ -4307,8 +4631,82 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn(PINNED_PULP_FETCH + "\n", workflow)
         self.assertEqual(workflow.count(PINNED_PULP_GIT_DIR_USE), 1)
 
+    # Jobs of the queue's workflows without a time limit, and why.
+    NO_TIME_LIMIT = {
+        ("gpu-macos.yml", "sterile-consumer"): "a Mac job; how long it takes varies too much for a limit",
+        ("release-policy.yml", "release-policy"): "the base's RUN_ALLOWLIST judges its settings, so the policy "
+                                                  "lists the limit before the workflow can set it",
+    }
+
+    def jobs_without_a_time_limit(self, workflows: dict[str, str]) -> set[tuple[str, str]]:
+        return {(name, job) for name, text in workflows.items() if re.search(r"(?m)^  merge_group:", text)
+                for job, body in workflow_jobs(text).items()
+                if not re.search(r"(?m)^    timeout-minutes: [1-9][0-9]*$", body)}
+
+    def test_every_hosted_job_the_queue_waits_for_has_a_time_limit(self) -> None:
+        # Without one GitHub's limit is six hours, and a hung step holds the
+        # entry and everything behind it.
+        workflows = {path.name: path.read_text(encoding="utf-8") for path in WORKFLOWS.glob("*.yml")}
+        self.assertEqual(self.jobs_without_a_time_limit(workflows), set(self.NO_TIME_LIMIT))
+        # Control: a limit on a step is not one on the job.
+        text = workflows["provenance.yml"]
+        for job in ("forbidden-deps", "provenance-verify", "observatory-verify"):
+            body = workflow_jobs(text)[job]
+            changed = text.replace(body, body.replace("    timeout-minutes: 30\n", "", 1))
+            self.assertEqual(self.jobs_without_a_time_limit({"provenance.yml": changed}), {("provenance.yml", job)})
+
+    def test_required_provenance_jobs_retry_the_exact_source_checkout(self) -> None:
+        text = (WORKFLOWS / "provenance.yml").read_text(encoding="utf-8")
+        jobs = workflow_jobs(text)
+        required = ("forbidden-deps", "provenance-verify", "observatory-verify")
+        for job_name in required:
+            body = jobs[job_name]
+            steps = [step for step in re.split(r"(?m)^(?=      - name: )", body)
+                     if "uses: actions/checkout@" in step]
+            source = [step for step in steps if "Check out the exact source tree" in step
+                      or "Check out full preserved history" in step]
+            self.assertEqual(len(source), 2, job_name)
+            first, second = source
+            self.assertIn("id: source-checkout", first)
+            self.assertIn("continue-on-error: true", first)
+            self.assertNotIn("continue-on-error: true", second)
+            self.assertIn("if: steps.source-checkout.outcome == 'failure'", second)
+            for step in source:
+                self.assertIn("fetch-depth: 0", step)
+                self.assertIn("persist-credentials: false", step)
+            self.assertEqual(
+                re.search(r"        with:\n(?P<inputs>(?:          .+\n)+)", first).group("inputs"),
+                re.search(r"        with:\n(?P<inputs>(?:          .+\n)+)", second).group("inputs"),
+            )
+
+    def test_every_full_history_checkout_of_provenance_is_limited_and_pulps_is_tried_twice(self) -> None:
+        text = (WORKFLOWS / "provenance.yml").read_text(encoding="utf-8")
+        steps = [step for step in re.split(r"(?m)^(?=      - name: )", text) if "uses: actions/checkout@" in step]
+        self.assertEqual([step.splitlines()[0] for step in steps
+                          if "\n          fetch-depth: 0\n" not in step or "\n        timeout-minutes: 5\n" not in step], [])
+        once = without_second_tries(text)
+        checkouts = pulp_checkouts(once)
+        self.assertEqual(len(checkouts), 5)
+        self.assertEqual(len(pulp_checkouts(text)), 2 * len(checkouts))
+        self.assertNotIn("second try", once)
+        self.assertNotIn("continue-on-error", "".join(
+            step for step in re.split(r"(?m)^(?=      - name: )", once) if "uses: actions/checkout@" in step))
+        # A second step that is another checkout, or that runs at another
+        # time, is not a second try: it stays a step of its own.
+        for old, new in (("second try\n        if: steps.observatory-pulp-checkout.outcome == 'failure'\n",
+                          "second try\n        if: always()\n"),
+                         ("steps.mirror-pulp-checkout.outcome == 'failure'\n",
+                          "steps.mirror-pulp-checkout.outcome == 'success'\n"),
+                         ("steps.mirror-pulp-checkout.outcome == 'failure'\n",
+                          "steps.source-checkout.outcome == 'failure'\n")):
+            self.assertIn(old, text)
+            self.assertNotEqual(without_second_tries(text.replace(old, new)), once)
+        first, _, second = text.partition("full history for mirror identity, second try\n")
+        self.assertNotEqual(without_second_tries(first + "full history for mirror identity, second try\n"
+                                                 + second.replace("ref: main\n", "ref: other\n", 1)), once)
+
     def test_pulp_reach_bypasses_fail_closed(self) -> None:
-        workflow = (WORKFLOWS / "provenance.yml").read_text(encoding="utf-8")
+        workflow = without_second_tries((WORKFLOWS / "provenance.yml").read_text(encoding="utf-8"))
         self.assertEqual(pulp_reach_problems("provenance.yml", workflow)[0], [])
         fetch = PINNED_PULP_FETCH
         tail = '          test "$(git -C "$pulp_git" rev-parse HEAD)" = "$pin_commit"'
@@ -4909,7 +5307,7 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
         text = (WORKFLOWS / "windows.yml").read_text(encoding="utf-8")
         return module.step_script(text, "windows", name)
 
-    def test_only_windows_x64_builds_the_mirror_with_gpu(self) -> None:
+    def test_both_windows_legs_build_the_mirror_with_gpu(self) -> None:
         text = (WORKFLOWS / "windows.yml").read_text(encoding="utf-8")
         job = workflow_jobs(text)["windows"]
         legs = re.findall(r"(?m)^          - arch: (\w+)\n"
@@ -4918,7 +5316,7 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
                           r"            mirror_gpu: '(ON|OFF)'$", job)
         self.assertCountEqual(legs, [
             ("x64", '["windows-2022"]', "windows-x64", "ON"),
-            ("ARM64", '["windows-11-arm"]', "windows-arm64", "OFF"),
+            ("ARM64", '["windows-11-arm"]', "windows-arm64", "ON"),
         ])
         # Both legs test the installed gpu-runtime package with the locked archive.
         download = job.split("- name: Download and verify the locked Skia and Dawn archive\n", 1)[1]
@@ -5102,7 +5500,7 @@ class NonInteractiveGitTests(unittest.TestCase):
     fails within its own timeout rather than the job's."""
 
     BUILD_WORKFLOWS = ("gpu-macos.yml", "rmlui.yml", "linux.yml", "windows.yml", "android.yml",
-                       "sdk-desktop-release.yml", "web-view-linux.yml")
+                       "sdk-desktop-release.yml", "web-linux.yml")
     GIT_ENV = (
         '  GIT_TERMINAL_PROMPT: "0"\n',
         "  GIT_ASKPASS: /usr/bin/false\n",
@@ -5487,9 +5885,10 @@ class ReleaseShapeTests(unittest.TestCase):
         first.mkdir()
         sidecar = f"vellum-sdk-{self.version}-{self.platform}-provider.dSYM.zip"
         (first / sidecar).write_bytes(b"provider dsym")
-        self.manifest = {"schema": "vellum.web-payload.v1", "source_commit": self.commit,
-                         "compiler": "emcc", "backend": "wasm",
-                         "files": {"index.html": {"sha256": "0" * 64, "size": 1}}}
+        import test_build_web_payload
+        # The payload builder's own record, so a field it adds is one the finalizer must know.
+        self.evidence = test_build_web_payload.stand_in_build(self.root.resolve() / "web-payload", self.commit)
+        self.manifest = {key: value for key, value in self.evidence.items() if key != "output"}
         intel = self.platform == "darwin-x64"
         self.write_archive(first / self.ARCHIVE, None if intel else "web/manifest.json", self.manifest)
         self.gpu_output.mkdir()
@@ -5500,7 +5899,7 @@ class ReleaseShapeTests(unittest.TestCase):
                  "sidecar_present": "true"})
         if not intel:
             (self.gpu_output / "web-payload.json").write_text(
-                json.dumps({**self.manifest, "output": "/runner/web-payload"}))
+                json.dumps(self.evidence))
             (self.gpu_output / "pulp-view-audio-archive.json").write_text(json.dumps(self.fetch_receipt))
 
     def write_archive(self, path: Path, member: str | None, manifest: dict[str, object] | bytes) -> None:
@@ -5965,7 +6364,7 @@ class ReleaseShapeTests(unittest.TestCase):
                                                  "compiled_by": []}}
                 changed = {**mirror, "debt_probe_includes": [h for h in shipped if h not in omitted],
                            "inertness": {**proof, "debts": debts}}
-                matrix.check_mirror(changed)  # internally consistent, so only the archive can refuse it
+                matrix.check_mirror(changed, "darwin-arm64")  # internally consistent, so only the archive can refuse it
                 for directory in (trusted, validation):
                     (directory / name).write_text(json.dumps({**original, "mirror": changed}))
                 message = "debt probe includes differ"
@@ -6126,7 +6525,7 @@ class ReleaseShapeTests(unittest.TestCase):
         self.assertEqual((self.runner / "trusted/SHA256SUMS").read_bytes(), source)
         self.assertEqual(
             json.loads((self.runner / "trusted/vellum-trusted-sdk-validation-darwin-arm64/web-payload.json").read_text()),
-            {**self.manifest, "output": "/runner/web-payload"})
+            self.evidence)
 
     def test_validation_materializes_only_a_full_commit_and_a_valid_receipt_path(self) -> None:
         workflow = (WORKFLOWS / "sdk-release.yml").read_text(encoding="utf-8")
@@ -6217,6 +6616,20 @@ class ReleaseShapeTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("published web payload evidence differs from SDK archive", result.stderr)
         self.assertFalse((self.runner / "trusted/vellum-trusted-sdk-validation-darwin-arm64/web-payload.json").exists())
+
+    def test_a_payload_without_the_view_library_is_refused(self) -> None:
+        without = {key: value for key, value in self.manifest.items() if key != "view"}
+        for manifest, message in ((without, "web payload evidence fields differ"),
+                                  ({**without, "view": {}}, "web payload evidence has no View library")):
+            with self.subTest(message):
+                self.rewrite_gpu_archive("web/manifest.json", manifest)
+                (self.gpu_output / "web-payload.json").write_text(
+                    json.dumps({**manifest, "output": self.evidence["output"]}))
+                for leftover in ("runner", "bin"):
+                    shutil.rmtree(self.root / leftover, ignore_errors=True)
+                result = self.run_finalizer()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
 
     def test_a_web_manifest_that_differs_from_the_evidence_is_refused(self) -> None:
         self.rewrite_gpu_archive("web/manifest.json", {**self.manifest, "backend": "other"})
@@ -7232,6 +7645,21 @@ class WebLinuxTests(unittest.TestCase):
         self.assertEqual([str(path.relative_to(ROOT)) for path in sorted(seen)
                           if not any(path == entry or entry in path.parents for entry in listed)], [])
 
+    def test_the_files_the_view_library_is_configured_from_are_inputs(self) -> None:
+        # The build step sees these only after it ran, so a change to one must start it.
+        recipe = (ROOT / "web/host/CMakeLists.txt").read_text(encoding="utf-8")
+        sources = recipe.split("set(_vellum_web_view_sources\n", 1)[1].split("\n)", 1)[0].split()
+        self.assertGreater(len(sources), 100)
+        needed = [f"framework/core/{source}" for source in sources]
+        needed += ["framework/external/fonts/Inter-Regular.ttf", "framework/tools/cmake/PulpEmbedData.cmake",
+                   "gpu-runtime/renderer-lock.json", "gpu-runtime/cmake/GpuRuntimeRendererLock.cmake",
+                   "tools/mirror/mirror_package.py", "scripts/fetch_pinned_renderer.py", "NOTICE.md",
+                   "gpu-runtime/CMakeLists.txt", "tools/gpu-diagnostics/CMakeLists.txt",
+                   "scripts/build_notices_manifest.py", "provenance/third-party-lock.json"]
+        self.assertEqual([path for path in needed if not (ROOT / path).is_file()], [])
+        self.assertEqual([path for path in needed
+                          if not any(path == entry or path.startswith(entry + "/") for entry in self.inputs)], [])
+
     def test_no_browser_test_turns_a_sandbox_off(self) -> None:
         launchers = [path for path in (ROOT / "web/tests").glob("*.py") if "user-data-dir" in path.read_text(encoding="utf-8")]
         self.assertGreaterEqual(len(launchers), 5)
@@ -7375,17 +7803,17 @@ class WebEmsdkPinTests(unittest.TestCase):
                 versions.append(version)
 
         self.assertEqual(len(set(versions)), 1, "locked wasm archives require different Emscripten versions")
-        for name, job in (("gpu-macos.yml", "gpu-macos-arm64"), ("web-view-linux.yml", "web-view-library")):
-            with self.subTest(name):
-                step = extract_workflow_step.step_script(
-                    (WORKFLOWS / name).read_text(encoding="utf-8"), job, "Install the pinned Emscripten SDK")
-                lines = [line.strip() for line in step.splitlines()]
-                fetch = 'git -C "$emsdk" fetch --depth=1 origin \\'
-                self.assertEqual(lines.count(fetch), 1)
-                self.assertEqual(lines[lines.index(fetch) + 1], "1693ce7359fc9694f198694f902a2cc061239b86")
-                self.assertEqual(lines.count('git -C "$emsdk" checkout --detach FETCH_HEAD'), 1)
-                commands = re.findall(r'^\s*"\$emsdk/emsdk" (install|activate) (\S+)$', step, re.MULTILINE)
-                self.assertEqual(commands, [("install", versions[0]), ("activate", versions[0])])
+        step = extract_workflow_step.step_script(
+            (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8"),
+            "gpu-macos-arm64", "Install the pinned Emscripten SDK",
+        )
+        lines = [line.strip() for line in step.splitlines()]
+        fetch = 'git -C "$emsdk" fetch --depth=1 origin \\'
+        self.assertEqual(lines.count(fetch), 1)
+        self.assertEqual(lines[lines.index(fetch) + 1], "1693ce7359fc9694f198694f902a2cc061239b86")
+        self.assertEqual(lines.count('git -C "$emsdk" checkout --detach FETCH_HEAD'), 1)
+        commands = re.findall(r'^\s*"\$emsdk/emsdk" (install|activate) (\S+)$', step, re.MULTILINE)
+        self.assertEqual(commands, [("install", versions[0]), ("activate", versions[0])])
 
 
 class ChocParserStepTests(unittest.TestCase):
@@ -7438,30 +7866,21 @@ class ChocParserStepTests(unittest.TestCase):
                 self.assertNotIn("Ran 1 test", step.stdout)
 
 
-class WebViewLinuxTests(unittest.TestCase):
-    """The advisory check runs for every file the browser View library is built from."""
-
-    @staticmethod
-    def covered(path: str, patterns: list[str]) -> bool:
-        # GitHub's own rules: ** crosses folders and * does not.
-        return any(re.fullmatch(re.escape(p).replace(r"\*\*", ".*").replace(r"\*", "[^/]*"), path) for p in patterns)
-
-    def test_it_runs_when_an_input_of_the_library_changes(self) -> None:
-        text = (WORKFLOWS / "web-view-linux.yml").read_text(encoding="utf-8")
-        patterns = re.findall(r"(?m)^      - '([^']+)'$", text.split("\n    paths:\n", 1)[1].split("\n  workflow_dispatch:", 1)[0])
-        recipe = (ROOT / "web/host/CMakeLists.txt").read_text(encoding="utf-8")
-        listed = recipe.split("set(_vellum_web_view_sources\n", 1)[1].split("\n)", 1)[0].split()
-        self.assertGreater(len(listed), 100)
-        units = recipe.split("foreach(_unit IN ITEMS ", 1)[1].split(")", 1)[0].split()
-        inputs = [f"framework/core/{source}" for source in listed]
-        inputs += [f"framework/core/{unit}/include/vellum/{unit}/a.hpp" for unit in units]
-        inputs += ["framework/external/fonts/Inter-Regular.ttf", "framework/tools/cmake/PulpEmbedData.cmake",
-                   "gpu-runtime/renderer-lock.json", "web/host/CMakeLists.txt", "web/CMakeLists.txt",
-                   "cmake/VellumTestClasses.cmake", "scripts/ctest_classes.json"]
-        self.assertEqual([path for path in inputs if not self.covered(path, patterns)], [])
-        for path in ("framework/core/view/platform/mac/view.mm", "docs/web/browser-wasm-proof.md", "web/hosted.cpp"):
-            with self.subTest(path):
-                self.assertFalse(self.covered(path, patterns))
+class ProviderDsymEvidenceWorkflowTests(unittest.TestCase):
+    def test_failed_sidecar_comparisons_keep_both_zips_and_diagnostic(self) -> None:
+        jobs = workflow_jobs((WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8"))
+        for job in ("gpu-macos-arm64", "sdk-intel-release"):
+            with self.subTest(job=job):
+                body = jobs[job]
+                self.assertIn("compare_sdk_archives.py", body)
+                self.assertIn("provider-dsym-difference.txt", body)
+                self.assertIn("actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a", body)
+                self.assertIn("*-provider.dSYM.zip", body)
+        # SHA256SUMS also covers the sidecar, so comparing it first would end
+        # the step before the comparison that names the difference.
+        intel = jobs["sdk-intel-release"]
+        self.assertLess(intel.index('"$input/$sidecar" "$second/$sidecar"'),
+                        intel.index('cmp "$input/SHA256SUMS" "$second/SHA256SUMS"'))
 
 
 if __name__ == "__main__":
