@@ -48,6 +48,52 @@ class UnpackTests(unittest.TestCase):
                              text=True, capture_output=True, check=False)
         self.assertEqual(cli.returncode, 0, cli.stderr)
 
+    def test_the_commands_of_an_unpacked_sdk_use_that_sdk(self) -> None:
+        folder = Path(json.loads(self.unpack().stdout)["directory"])
+        environment = {name: value for name, value in os.environ.items() if not name.startswith("VELLUM_")}
+
+        def vellum(*arguments: str, **overrides: str) -> dict:
+            done = subprocess.run([sys.executable, str(folder / "vellum_cli.py"), "--json", *arguments],
+                                  cwd=self.root, env={**environment, **overrides},
+                                  text=True, capture_output=True, check=False)
+            return json.loads(done.stdout)
+
+        self.assertTrue(vellum("create", "App", "--directory", "pinned", "--no-verify")["ok"])
+        artifact = json.loads((self.root / "pinned/framework.lock").read_text(encoding="utf-8"))["framework"]["artifact"]
+        self.assertEqual((artifact["verified"], artifact["sha256"], artifact["target"]),
+                         (True, self.digest, "windows-x64"))
+        # Another SDK, or an empty setting, is the caller's choice.
+        self.assertTrue(vellum("create", "App", "--directory", "plain", "--no-verify", VELLUM_SDK_ROOT="")["ok"])
+        lock = json.loads((self.root / "plain/framework.lock").read_text(encoding="utf-8"))
+        self.assertFalse(lock["framework"]["artifact"]["verified"])
+
+    def test_the_dispatcher_runs_the_backends_of_an_unpacked_sdk(self) -> None:
+        folder = Path(json.loads(self.unpack().stdout)["directory"])
+        for name in ("vellum_native_backend.py", "vellum_web_backend.py", "design-ir/bin/vellum-backend.js",
+                     f"node/bin/node{'.exe' if os.name == 'nt' else ''}"):
+            (folder / name).parent.mkdir(parents=True, exist_ok=True)
+            (folder / name).write_text("", encoding="utf-8")
+        program = ("import json, sys; from pathlib import Path; import vellum_backend as backend\n"
+                   "root = Path(sys.argv[1])\n"
+                   "print(json.dumps([backend.backend_invocation(root, *each) for each in "
+                   "(('build', []), ('build', ['--target', 'web']), ('import', []))]))")
+        for environment in ({}, {"VELLUM_SDK_ROOT": str(folder)}):
+            done = subprocess.run([sys.executable, "-c", program, str(folder)], cwd=folder,
+                                  env={**os.environ, **environment}, text=True, capture_output=True, check=False)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            native, web, imported = json.loads(done.stdout)
+            self.assertEqual([native[1:], web[1:]], [[str(folder / "vellum_native_backend.py")],
+                                                     [str(folder / "vellum_web_backend.py")]])
+            self.assertEqual(Path(imported[0]).parent, folder / "node/bin")
+        # A dispatcher does not guess for an SDK that is not its own.
+        (self.root / "other").mkdir()
+        (self.root / "other/vellum_native_backend.py").write_text("", encoding="utf-8")
+        program = ("import sys; from pathlib import Path; import vellum_backend as backend\n"
+                   "backend.backend_invocation(Path(sys.argv[1]), 'build', [])")
+        other = subprocess.run([sys.executable, "-c", program, str(self.root / "other")], cwd=folder,
+                               text=True, capture_output=True, check=False)
+        self.assertIn("FileNotFoundError", other.stderr)
+
     def test_an_existing_folder_is_refused_and_kept(self) -> None:
         folder = Path(json.loads(self.unpack().stdout)["directory"])
         mine = folder / "mine.txt"
