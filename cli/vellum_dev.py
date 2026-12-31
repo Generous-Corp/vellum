@@ -284,7 +284,7 @@ def run(
     persistence = load_app_manifest(root)["capabilities"].get("persistence")
     continuity = (
         "persisted-state-v1"
-        if args.target == "macos" and persistence == "state-v1" else "none"
+        if args.target != "web" and persistence == "state-v1" else "none"
     )
     digest, files = snapshot(root)
     transcript.append(
@@ -385,7 +385,9 @@ def run(
                     },
                 )
             rebuilt, rebuild_code = invoke_backend(
-                "build", root, lock, ["--target", args.target]
+                "build", root, lock, ["--target", args.target] +
+                # A running application has to close before Windows replaces it.
+                ([] if args.test_mode or args.target == "web" else ["--dev-reload"]),
             )
             rebuild_ok = rebuild_code == 0 and bool(rebuilt.get("ok"))
             transcript.append(

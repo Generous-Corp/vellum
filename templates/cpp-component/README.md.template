@@ -5,10 +5,10 @@ the normal TypeScript application with one app-owned `level-meter` component
 through the bounded `vellum.component-abi.v1` escape hatch.
 
 ```sh
-vellum doctor --fix --require-target macos
-vellum build --target macos
-vellum test --scenario smoke --target macos
-vellum run --target macos
+vellum doctor --fix --require-target macos  # or linux, windows
+vellum build
+vellum test --scenario smoke
+vellum run
 ```
 
 `native/level-meter.cpp` is application code. It includes only the installed
