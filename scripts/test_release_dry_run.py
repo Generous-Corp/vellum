@@ -1945,9 +1945,9 @@ class GreenRehearsal(unittest.TestCase):
             self.jobs[number] = self.rows(names, conclusions)
             if path == matrix.DESKTOP_WORKFLOW:
                 for row in self.jobs[number]:
-                    platform = next(name for name in matrix.DESKTOP_RELEASE_LEGS if matrix.desktop_job(name) == row["name"])
+                    platform = next(name for name in matrix.PRODUCER_LEGS if matrix.desktop_job(name) == row["name"])
                     row.update(id=1000 + len(self.jobs), workflow_name=matrix.DESKTOP_WORKFLOW_NAME, runner_id=7, runner_name="hosted 7",
-                               labels=[matrix.DESKTOP_RELEASE_LEGS[platform]["runner"]], created_at="2026-12-24T01:02:00Z",
+                               labels=[matrix.PRODUCER_LEGS[platform]["runner"]], created_at="2026-12-24T01:02:00Z",
                                started_at="2026-12-24T01:02:05Z", completed_at="2026-12-24T01:30:00Z")
             if path in dry.REQUIRED_JOBS:
                 self.name_tag(number)
@@ -2366,10 +2366,12 @@ class GreenRehearsal(unittest.TestCase):
 
     def enable_desktop_legs(self, *platforms: str) -> dict[str, tuple[str, ...]]:
         """Land a source whose own leg table enables `platforms`; returns the jobs that then decide its tag."""
-        table = {name: {**row, "enabled": name in platforms} for name, row in matrix.DESKTOP_RELEASE_LEGS.items()}
+        tables = "".join(f"{name} = { {leg: {**row, 'enabled': leg in platforms} for leg, row in legs.items()}!r}\n"
+                         for name, legs in (("DESKTOP_RELEASE_LEGS", matrix.DESKTOP_RELEASE_LEGS),
+                                            ("WEB_RELEASE_LEGS", matrix.WEB_RELEASE_LEGS)))
         self.history.branch(self.history.main)
         self.history.write(matrix.DESKTOP_WORKFLOW, "name: x\n")
-        self.history.write(matrix.DESKTOP_TABLE_SOURCE, f"DESKTOP_RELEASE_LEGS = {table!r}\n")
+        self.history.write(matrix.DESKTOP_TABLE_SOURCE, tables)
         self.commit = self.history.land(self.history.reconcile(self.history.land(self.history.commit("legs"))))
         return dry.required_jobs(self.history.root, self.commit)
 
@@ -2381,9 +2383,9 @@ class GreenRehearsal(unittest.TestCase):
         self.assertEqual(self.require(), DRY_TAG)
 
     def test_enabling_a_desktop_leg_makes_it_required(self) -> None:
-        required = self.enable_desktop_legs("linux-x64", "windows-arm64")
-        legs = ("sdk-linux-x64-release", "sdk-windows-arm64-release")
-        checks = ("validate-sdk-artifacts (linux-x64)", "validate-sdk-artifacts (windows-arm64)")
+        required = self.enable_desktop_legs("linux-x64", "web-wasm32")
+        legs = ("sdk-linux-x64-release", "sdk-web-wasm32-release")
+        checks = ("validate-sdk-artifacts (linux-x64)", "validate-sdk-artifacts (web-wasm32)")
         self.assertEqual(required, {**dry.REQUIRED_JOBS, matrix.DESKTOP_WORKFLOW: legs,
                                     dry.FINALIZER_PATH: (*dry.FINALIZER_JOBS, *checks)})
         self.dry_run(required=required)
@@ -2426,8 +2428,8 @@ class GreenRehearsal(unittest.TestCase):
                 self.assertEqual(self.green(), DRY_TAG if missing is None else None)
 
     def test_a_validation_of_another_producer_attempt_does_not_count(self) -> None:
-        required = self.enable_desktop_legs("linux-x64", "windows-arm64")
-        checks = ("validate-sdk-artifacts (linux-x64)", "validate-sdk-artifacts (windows-arm64)")
+        required = self.enable_desktop_legs("linux-x64", "web-wasm32")
+        checks = ("validate-sdk-artifacts (linux-x64)", "validate-sdk-artifacts (web-wasm32)")
         for attempt, checked, passes in ((1, (102, 1), True), (2, (102, 2), True), (2, (102, 1), False),
                                          (1, (102, 2), False), (1, (7, 1), False)):
             with self.subTest(attempt=attempt, checked=checked):
@@ -2950,7 +2952,7 @@ class Wiring(unittest.TestCase):
 class IOSSdkReleaseContract(unittest.TestCase):
     def test_publication_companion_gate_matches_each_platform_contract(self) -> None:
         platforms = ("darwin-x64", "darwin-universal", *matrix.IOS_PLATFORMS,
-                     *matrix.DESKTOP_RELEASE_LEGS, "darwin-arm64")
+                     *matrix.PRODUCER_LEGS, "darwin-arm64")
         for version, platform in ((v, p) for v in ("0.2.13", "0.2.14") for p in platforms):
             with self.subTest(version=version, platform=platform):
                 done = subprocess.run(
