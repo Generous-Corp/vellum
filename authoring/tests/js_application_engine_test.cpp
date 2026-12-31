@@ -1,5 +1,6 @@
 #include <vellum/authoring/js_application.hpp>
 
+#include <array>
 #include <initializer_list>
 #include <iostream>
 #include <memory>
@@ -90,6 +91,28 @@ void bundles() {
     refuses("let = = 3", "VELLUM_SOURCE_MAP_MISSING");
     refuses("throw new Error('boot failed')", "Error: boot failed");
     refuses("throw 'plain text'", "\"message\":\"plain text\"");
+    // What follows a NUL is part of the bundle.
+    App app("show(\"a\0b\".length); show(\"end\");"sv);
+    expect(app.application->render(app.rendered, &app.error), "a bundle with a NUL renders", app.error);
+    app.shows("3 end", "and runs to its end");
+}
+
+// An engine may lack a feature, but must say so.
+void missing_features() {
+    for (const auto& [script, result, name] : std::initializer_list<std::array<std::string_view, 3>>{
+             {"new Intl.NumberFormat('en-US').format(1234)", "1,234", "Intl"},
+             {"BigInt(7)", "7", "BigInt"},
+             {"typeof new WeakRef({})", "object", "WeakRef"},
+             {"(1234).toLocaleString('en-US')", "1,234", "Number.prototype.toLocaleString is not available"},
+             {"new Date(0).toLocaleDateString('en-US', { timeZone: 'UTC', year: 'numeric' })", "1970",
+              "Date.prototype.toLocaleDateString is not available"}}) {
+        std::string error;
+        const std::string bundle = "throw 'result:' + (" + std::string(script) + ")";
+        (void)JsApplication::create(bundle, &error);
+        const bool works = error.find("result:" + std::string(result) + "\"") != std::string::npos;
+        expect(works || (error.find("result:") == std::string::npos && error.find(name) != std::string::npos),
+               script, error);
+    }
 }
 
 void payloads() {
@@ -289,6 +312,17 @@ void commands() {
     expect(!host.invoke_command("text", app.rendered, changed, &app.error) &&
                app.error == "JavaScript authoring bridge method did not return a string: invokeCommand",
            "a result is text", app.error);
+    // A name is not cut at a NUL: that would run another command.
+    app = App(R"JS(
+      __vellum.hasCommand = (name) => name === "save";
+      __vellum.invokeCommand = (name) => {
+        show(name === "save" ? "saved" : name.length);
+        return JSON.stringify({ ...JSON.parse(tree()), command: name, invocations: 1, changed: false });
+      };
+    )JS");
+    expect(app.application->has_command("save\0x"sv, present, &app.error) && !present, "a NUL is part of a name");
+    expect(app.application->invoke_command("save\0x"sv, app.rendered, changed, &app.error), "it arrives", app.error);
+    app.shows("6", "whole");
 }
 
 void snapshots() {
@@ -312,12 +346,16 @@ void snapshots() {
                app.error == "legacy state snapshot has no application model", "a model is required", app.error);
     expect(app.dispatch("state", R"("a\u0000b")") && app.application->snapshot_state(output, &app.error) &&
                output == "a\0b"sv, "a NUL is kept", app.error);
+    app = App("__vellum.restoreStateJSON = (state) => { show(state.length); return tree(); };");
+    expect(app.application->restore_state("\"a\0b\""sv, app.rendered, &app.error), "a NUL is restored", app.error);
+    app.shows("5", "as part of the state");
 }
 
 }  // namespace
 
 int main() {
     bundles();
+    missing_features();
     payloads();
     timers();
     promises();
