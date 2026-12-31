@@ -809,6 +809,27 @@ judge_authority_expansion() {{ echo JUDGED; }}
                 self.list_at(2, self.still())
                 self.assertIn("changes an exact route and", self.assert_reads(2))
 
+    def test_an_unnoticed_approval_cannot_land_unnoticed(self) -> None:
+        # The snapshot read pull request 7, which changes an exact route, as not landable. Its approval and its place in
+        # the merge queue come later. The list then shows it as updated, at the same head and base.
+        approved = [pull(number, sha("a"), head) for number, head in self.still()]
+        approved[1] |= {"updated_at": "2026-12-31T00:00:00Z", "auto_merge": {"merge_method": "merge"}}
+        for merged_at in (None, 1, 2):  # never, before the judgment, and while it runs
+            with self.subTest(merged_at=merged_at):
+                (self.api / "lists").unlink(missing_ok=True)
+                for read in (1, 2, 3):
+                    self.list_at(read, self.still())
+                    write(self.api / f"lists-{read}/Generous-Corp__pulp.json", [approved])
+                if merged_at is None:
+                    self.assertEqual(self.assert_reads(1).count("JUDGED"), 1)
+                    continue
+                self.list_at(merged_at, self.still(without=7))
+                self.list_at(merged_at + 1, self.still())  # the next attempt's snapshot agrees again
+                output = self.assert_reads(2)
+                self.assertIn(f"{self.REPOSITORY}#7 changes an exact route and closed", output)
+                # The judgment made on the outdated row does not count: it is made again.
+                self.assertEqual(output.count("JUDGED"), merged_at)
+
     def test_a_failed_path_read_restarts_and_never_passes(self) -> None:
         self.list_at(1, self.still((4, sha("5")), without=4))  # no paths served: every read fails
         output = self.assert_reads(3, passes=False)
