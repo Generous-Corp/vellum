@@ -103,7 +103,7 @@ struct FileDragEnd {
 /// nullptr for the application's current event. Returns none when the drag
 /// started (or was recorded). Main thread only.
 ///
-/// When the mouse button is already up, or while an earlier system drag in this
+/// When no mouse button is down any more, or while an earlier system drag in this
 /// process has not reported its end, returns none, starts nothing and reports
 /// DragOperation::none to `on_end` on a later run loop turn. The earlier drag
 /// is not touched, and the next press can drag once it has ended. A second
