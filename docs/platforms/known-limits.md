@@ -17,7 +17,6 @@ This version does not claim that Vellum matches Pulp's own UI in every respect: 
 - Mouse-move events that a program sends through `-[NSWindow sendEvent:]` do not reach an editor unless the window sets `acceptsMouseMovedEvents`. Real pointer movement is not affected.
 - A style changed only in `onParamChanged()`, `bindEvents()` or `setTimeout()` appears only when something else causes a repaint.
 - A script that reads an asset, a font or a stored value at its top level opens, but cannot be reloaded.
-- A hidden editor keeps GPU memory it no longer needs until it is destroyed, and a closed `WindowHost` window stays in memory until the process ends.
 - Plug-ins built with Pulp get the fixes of a Vellum release with the Pulp release that contains it.
 
 ## Linux and Windows

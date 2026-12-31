@@ -32,6 +32,10 @@
 #include <memory>
 #include <string>
 
+namespace vellum::view {
+render::GpuCacheBytes mac_window_cache_bytes_for_testing(WindowHost& host);
+}
+
 namespace {
 
 using namespace vellum::view;
@@ -396,24 +400,38 @@ FRAMEWORK_TEST(a_hidden_editor_releases_purgeable_gpu_memory) {
     host->repaint();
     CHECK(paints_during(0.5, *host, root) >= 1);
 
-    const auto before = host->gpu_cache_usage();
-    CHECK(before.budgeted > 0);
+    const auto before = mac_window_cache_bytes_for_testing(*host);
+    CHECK(before.purgeable > 0);
     host->hide();
-    const auto after = host->gpu_cache_usage();
+    const auto after = mac_window_cache_bytes_for_testing(*host);
     CHECK(after.budgeted < before.budgeted);
     CHECK(after.purgeable == 0);
+    host->repaint();
+    CHECK(paints_during(0.5, *host, root) >= 1);
+    CHECK(host->last_frame_gpu_submission_observed());
     host.reset();
 }
 
 FRAMEWORK_TEST(a_closed_window_is_released_with_its_host) {
     [NSApplication sharedApplication];
     Animator root;
-    auto host = make_hidden_host(root);
-    CHECK(host != nullptr);
-    if (!host) return;
-    __weak NSWindow* window = (__bridge NSWindow*)host->native_window_handle();
-    host.reset();
-    CHECK(window == nil);
+    for (bool gpu : {false, true}) {
+        __weak NSWindow* window = nil;
+        @autoreleasepool {
+            WindowOptions options;
+            options.use_gpu = gpu;
+            options.initially_hidden = true;
+            auto host = WindowHost::create(root, options);
+            CHECK(host != nullptr);
+            if (!host) return;
+            CHECK(host->is_gpu_backed() == gpu);
+            window = (__bridge NSWindow*)host->native_window_handle();
+            CHECK(window != nil);
+            CHECK(!window.visible);
+            host.reset();
+        }
+        CHECK(window == nil);
+    }
 }
 
 // Every submission runs out of GPU memory while `outages_left` lasts, so each of
@@ -620,13 +638,13 @@ FRAMEWORK_TEST(a_closed_window_does_not_start_its_gpu_until_its_loop_runs_again)
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     std::string bootstrap_error;
     if (framework_test::gpu_forced_unavailable())
         return framework_test::gpu_unavailable("forced by the required-GPU negative control");
     if (!gpu_runtime::register_native_dawn_bootstrap("framework-test", &bootstrap_error))
         return framework_test::gpu_unavailable("Dawn bootstrap unavailable", bootstrap_error.c_str());
     @autoreleasepool {
-        return framework_test::run_all();
+        return framework_test::run_all(argc, argv);
     }
 }

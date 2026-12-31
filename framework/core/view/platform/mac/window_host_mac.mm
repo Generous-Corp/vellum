@@ -1656,8 +1656,10 @@ public:
         // closing it invoked a dangling callback (UAF / pointer-auth crash).
         // Clear the callback + delegate FIRST so close can't re-enter
         // windowShouldClose:/onClose during teardown; releasedWhenClosed=NO so
-        // our ARC strong ref controls the final dealloc.
+        // the host owns the final release.
         delegate_.onClose = nil;
+        delegate_.onResize = nil;
+        view_.rootView = nullptr;
         detach_and_close_window(window_);
         root_.set_window_host(nullptr);
         root_.set_frame_clock(nullptr);
@@ -1940,16 +1942,8 @@ public:
         return gpu_surface_ && skia_surface_ && skia_surface_->is_available();
     }
 
-    GpuCacheUsage gpu_cache_usage() const override {
-        if (!skia_surface_)
-            return {};
-        const auto bytes = skia_surface_->gpu_cache_bytes();
-        return {bytes.budgeted, bytes.purgeable};
-    }
-
-    void release_gpu_caches() override {
-        if (skia_surface_)
-            skia_surface_->trim_gpu_resources(render::SkiaSurface::TrimLevel::everything());
+    render::GpuCacheBytes cache_bytes_for_testing() const {
+        return skia_surface_ ? skia_surface_->gpu_cache_bytes() : render::GpuCacheBytes{};
     }
 
     ~MacGpuWindowHost() override {
@@ -2060,7 +2054,8 @@ public:
         [window_ makeFirstResponder:metal_view_];
     }
     void hide() override {
-        release_gpu_caches();
+        if (skia_surface_)
+            skia_surface_->trim_gpu_resources(render::SkiaSurface::TrimLevel::everything());
         [window_ orderOut:nil];
     }
     bool is_visible() const override { return [window_ isVisible]; }
@@ -3408,6 +3403,12 @@ private:
         frame_pump_.suspend();
     }
 };
+
+// Keep cache instrumentation out of the public WindowHost interface.
+render::GpuCacheBytes mac_window_cache_bytes_for_testing(WindowHost& host) {
+    const auto* gpu = dynamic_cast<const MacGpuWindowHost*>(&host);
+    return gpu ? gpu->cache_bytes_for_testing() : render::GpuCacheBytes{};
+}
 
 #endif // PULP_VIEW_MAC_GPU_HOST
 
