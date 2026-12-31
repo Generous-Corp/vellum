@@ -47,8 +47,8 @@ import ios_static_provider  # noqa: E402
 import pinned_cmake  # noqa: E402
 import provider_exports  # noqa: E402
 from install_core import (  # noqa: E402
-    InstallError, NATIVE_HOST_FILES, NATIVE_HOST_IMAGES, RUNTIME_IMAGES_MANIFEST, WEB_VIEW_INVENTORY,
-    WEB_VIEW_REQUIRED, declared_runtime_images, runtime_images, web_view_problem,
+    InstallError, NATIVE_HOST_IMAGES, RUNTIME_IMAGES_MANIFEST, WEB_VIEW_INVENTORY,
+    WEB_VIEW_REQUIRED, declared_runtime_images, native_host_files, native_target, runtime_images, web_view_problem,
 )
 from sdk_target_profile import (  # noqa: E402,F401  (re-exported for the tests)
     WEBASSEMBLY_RENDERERS, ArtifactError, SdkProfile, require_sdk_archive_target, sdk_profile, signed_vendor_binaries,
@@ -350,15 +350,17 @@ def derive_capabilities(payload: Path, install_tree: Path, target: str) -> dict[
     except (OSError, InstallError) as error:
         raise ArtifactError(f"cannot read SDK runtime images: {error}") from error
     native_host = images is not None and not missing_package_files(install_tree, (
-        *NATIVE_HOST_FILES, *(images[name] for name in NATIVE_HOST_IMAGES),
+        *native_host_files(target), *(images[name] for name in NATIVE_HOST_IMAGES),
     ))
     node_runtime = (
         any((payload / name).is_file() for name in ("node/bin/node", "node/bin/node.exe"))
         and (payload / "node/LICENSE").is_file()
         and (payload / "node/provenance.json").is_file()
     )
+    native = native_target(target)
     native_ready = (
-        gpu_renderer and authoring_runtime and ui_runtime and native_backend and
+        # The Linux and Windows host holds the authoring runtime itself.
+        gpu_renderer and (authoring_runtime or native != "macos") and ui_runtime and native_backend and
         native_host and node_runtime
     )
     web_backend = all((payload / name).is_file() for name in (
@@ -398,7 +400,7 @@ def derive_capabilities(payload: Path, install_tree: Path, target: str) -> dict[
                 "ime_composition": native_ready or web_ready,
                 "caret_and_selection": native_ready or web_ready,
                 "clipboard_editing": False,
-                "accessibility_text": native_ready or web_ready,
+                "accessibility_text": native_ready and native == "macos" or web_ready,
                 "mobile": False,
             },
             "scenario_v1": {
@@ -413,7 +415,7 @@ def derive_capabilities(payload: Path, install_tree: Path, target: str) -> dict[
             },
             "persistence": {
                 "state_v1": native_ready,
-                "macos_application_support": native_ready,
+                "macos_application_support": native_ready and native == "macos",
                 "atomic_snapshot_write": native_ready,
                 "migration_api": False,
                 "key_value_store": False,
@@ -421,7 +423,9 @@ def derive_capabilities(payload: Path, install_tree: Path, target: str) -> dict[
             },
         },
         "targets": {
-            "macos": {"commands": {name: native_ready for name in NATIVE_COMMANDS}},
+            **{name: {"commands": {command: native_ready and name == native for command in NATIVE_COMMANDS}}
+               # Only an SDK with the commands names its Linux or Windows system.
+               for name in {"macos", native if native_ready else "macos"}},
             "web": {"commands": {
                 name: (web_ready if name in WEB_COMMANDS else False)
                 for name in NATIVE_COMMANDS
@@ -448,9 +452,9 @@ def check_profile_install(install_tree: Path, profile: SdkProfile, target: str) 
         probe = "bin/vellum-gpu-adapter-probe" + (".exe" if target.startswith("windows-") else "")
         if missing_package_files(install_tree, (probe,)):
             raise ArtifactError(f"--skia-archive build did not install {probe}")
-    if profile.application and not (
-        installed_cmake_target(install_tree, "Authoring") and
-        not missing_package_files(install_tree, NATIVE_HOST_FILES)
+    if profile.commands and (
+        profile.application and not installed_cmake_target(install_tree, "Authoring") or
+        missing_package_files(install_tree, native_host_files(target))
     ):
         raise ArtifactError(
             "--skia-archive build did not install the complete native application runtime"
@@ -1401,7 +1405,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         )
     elif node_license is not None or node_provenance_path is not None:
         raise ArtifactError("--node-license/--node-provenance require --node-binary")
-    if (web_payload is not None or (profile and profile.application)) and node_binary is None:
+    if (web_payload is not None or (profile and profile.commands)) and node_binary is None:
         raise ArtifactError("application runtime payloads require an exact --node-binary")
     graphics = bool(skia_archive) or args.graphics == "on" or (
         args.graphics == "auto" and platform.system() == "Darwin"
@@ -1509,7 +1513,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
                 check_profile_install(install_tree, profile, target)
             metadata = copy_payload(
                 repo, install_tree, payload, commit, source_tree_clean, target,
-                include_ui=bool((profile and profile.application) or web_payload),
+                include_ui=bool((profile and profile.commands) or web_payload),
                 web_payload=web_payload,
                 node_binary=node_binary,
                 node_license=node_license,
@@ -1517,8 +1521,8 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             )
             if profile and not (
                 metadata["capabilities"]["gpu_renderer"] and all(
-                    native == profile.application
-                    for native in metadata["capabilities"]["targets"]["macos"]["commands"].values()
+                    metadata["capabilities"]["targets"].get(native_target(target), {}).get("commands", {}).get(name, False)
+                    == profile.commands for name in NATIVE_COMMANDS
                 )
             ):
                 raise ArtifactError(

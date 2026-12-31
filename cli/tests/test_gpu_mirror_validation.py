@@ -382,6 +382,26 @@ class GpuMirrorValidation(unittest.TestCase):
         with self.assertRaisesRegex(consumer["ValidationError"], "targets.macos.commands.build"):
             consumer["validate_gpu_mirror_sdk"]({"claims": claims}, Path("unused"), Path("unused"))
 
+    def test_a_desktop_application_sdk_claims_exactly_its_own_systems_commands(self):
+        matrix = runpy.run_path(str(REPO / "scripts/sdk_release_matrix.py"))
+        claimed, expected = matrix["claimed_application_commands"], matrix["expected_application_commands"]
+        off, on = (dict.fromkeys(("build", "run", "test", "capture", "package"), value) for value in (False, True))
+
+        def claims(**targets):
+            return {"targets": {name: {"commands": value} for name, value in
+                                {"macos": off, "web": off, **targets}.items()}}
+
+        plain = matrix["gpu_mirror_checks"]("linux-arm64")
+        with mock.patch.dict(expected.__globals__, DESKTOP_APPLICATION_SDKS=frozenset({"linux-arm64", "windows-x64"})):
+            self.assertEqual(claimed(claims(linux=on)), expected("linux-arm64"))
+            for wrong in (claims(), claims(windows=on), claims(linux={**on, "test": False}), claims(linux=on, macos=on)):
+                self.assertNotEqual(claimed(wrong), expected("linux-arm64"))
+            self.assertEqual(expected("linux-x64"), [])
+            self.assertEqual(matrix["gpu_mirror_checks"]("linux-arm64") - plain, {"installed_desktop_application"})
+        for malformed in (claims(ios=on), claims(linux={**on, "build": 1}), {"targets": {"linux": {"commands": on}}}):
+            with self.assertRaisesRegex(ValueError, "every target command as a boolean"):
+                claimed(malformed)
+
     def test_the_topology_probe_reads_the_images_of_its_system(self):
         for target, images in {
             "darwin-arm64": ("lib/libvellum-gpu.dylib", "lib/libvellum-skia-dawn-provider.dylib",

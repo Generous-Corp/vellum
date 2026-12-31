@@ -35,6 +35,8 @@ option(VELLUM_ENABLE_GRAPHICS "Build the initial platform graphics backend" ON)
 option(VELLUM_ENABLE_GPU "Build the pinned Skia Graphite + Dawn GPU backend when its artifact is available" ON)
 option(VELLUM_REQUIRE_GPU "Fail configure unless the requested Skia/Dawn GPU backend is available" OFF)
 option(VELLUM_ENABLE_AUTHORING "Build the native JavaScript/TypeScript application host" ON)
+option(VELLUM_ENABLE_DESKTOP_APPLICATION
+    "Install the application host for Linux or Windows (needs VELLUM_ENABLE_MIRROR)" OFF)
 option(VELLUM_ENABLE_WEB "Build the experimental browser/Wasm proof" OFF)
 option(VELLUM_ENABLE_WEB_VIEW
     "Build the View tree for browsers (needs VELLUM_ENABLE_WEB and the locked wasm32 Skia archive)" OFF)
@@ -1116,6 +1118,19 @@ if(VELLUM_BUILD_TESTS)
                     "$<TARGET_FILE:vellum-skia-dawn-provider>"
                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
         endif()
+    endif()
+endif()
+
+if(VELLUM_ENABLE_DESKTOP_APPLICATION)
+    if(NOT CMAKE_SYSTEM_NAME MATCHES "^(Linux|Windows)$" OR NOT VELLUM_PACKAGE_HAS_MIRROR OR
+       NOT TARGET vellum-gpu)
+        message(FATAL_ERROR
+            "VELLUM_ENABLE_DESKTOP_APPLICATION needs Linux or Windows, the GPU renderer and the mirror")
+    endif()
+    # The tests above add both.
+    if(NOT VELLUM_BUILD_TESTS)
+        add_subdirectory(authoring/quickjs)
+        add_subdirectory(apps/app-host/portable)
     endif()
 endif()
 

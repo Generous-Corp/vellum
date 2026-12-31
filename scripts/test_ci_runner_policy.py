@@ -5950,7 +5950,7 @@ class ReleaseShapeTests(unittest.TestCase):
                               and isinstance(n.value, ast.Dict) and any(isinstance(k, ast.Constant)
                               and k.value == "gpu_renderer" for k in n.value.keys))
             inputs = dict.fromkeys((n.id for n in ast.walk(cap_return) if isinstance(n, ast.Name)), True)
-            inputs.update(payload=self.repo / "scripts", NATIVE_COMMANDS=("build", "run", "test", "capture", "package"),
+            inputs.update(payload=self.repo / "scripts", native="macos", NATIVE_COMMANDS=("build", "run", "test", "capture", "package"),
                           WEB_COMMANDS=("build", "run", "test", "capture", "package"),
                           commands=dict.fromkeys(("build", "run", "test", "capture", "package", "import", "reimport"), True))
             if self.platform == "darwin-x64":
