@@ -42,6 +42,13 @@ struct Editor {
     Editor(bool gpu, float scale) {
         root.set_bounds({0, 0, kWidth / scale, kHeight / scale});
         auto box = std::make_unique<ComboBox>();
+        // The host lays the root out, so the field's place has to be part of
+        // that layout or it is moved and stretched across the top.
+        box->set_position(View::Position::absolute);
+        box->set_left(20);
+        box->set_top(20);
+        box->flex().preferred_width = 160;
+        box->flex().preferred_height = 28;
         box->set_bounds({20, 20, 160, 28});
         box->set_items({"One", "Two", "Three"});
         combo = box.get();
@@ -95,6 +102,7 @@ void drawn_and_gone(bool gpu, float scale) {
     if (!editor.ready(gpu)) return;
     const Colour closed = menu_pixel(editor, scale);
     CHECK(closed.r >= 0);
+    CHECK(editor.combo->bounds().x == 20 && editor.combo->bounds().y == 20);
     press_field(*editor.combo);
     CHECK(editor.combo->is_open());
     const Colour open = menu_pixel(editor, scale);
