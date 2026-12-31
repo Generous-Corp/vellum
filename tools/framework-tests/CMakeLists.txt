@@ -294,6 +294,25 @@ add_test(NAME vellum.framework.plugin-instance-hooks
 set_tests_properties(vellum.framework.plugin-instance-hooks PROPERTIES LABELS framework)
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES plugin_instance_hooks_test.cpp)
 
+# Dropped HTTP connections. The two client sources compile here directly, because
+# the test needs the private entry points that replace the trusted certificates.
+# macOS only: the fix is a socket option that Linux does not have.
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET mbedtls)
+    vellum_add_direct_framework_test(http-reset
+        SOURCE http_reset_test.cpp
+        FRAMEWORK_SOURCES
+            framework/core/runtime/src/http.cpp
+            framework/core/runtime/src/model_download.cpp
+        LIBS mbedtls mbedx509 mbedcrypto "-framework Security" "-framework CoreFoundation"
+        TIMEOUT 180)
+    target_include_directories(vellum-framework-http-reset-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/runtime/src"
+        "${PROJECT_SOURCE_DIR}/framework/external/cpp-httplib")
+    target_compile_definitions(vellum-framework-http-reset-test PRIVATE CPPHTTPLIB_MBEDTLS_SUPPORT)
+else()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES http_reset_test.cpp)
+endif()
+
 # The offscreen switch's header is dependency-free; this test also proves ctest
 # sets VELLUM_TEST_OFFSCREEN for every registered test.
 add_executable(vellum-framework-test-visibility-test test_visibility_test.cpp)
