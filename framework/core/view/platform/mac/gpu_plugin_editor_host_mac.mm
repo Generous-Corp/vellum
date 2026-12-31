@@ -1372,6 +1372,7 @@ public:
             nominal = frame_link_.nominal_dt();
         if (nominal > 0.0f) frame_pump_.set_nominal_dt(nominal);
     }
+    void disable_frame_link_for_testing() { frame_link_unavailable_ = true; }
     std::uint64_t frame_link_refreshes() const {
         return frame_link_refreshes_.load(std::memory_order_acquire);
     }
@@ -1956,6 +1957,11 @@ void set_plugin_editor_display_seam(PluginEditorDisplayResolver resolver,
                                     PluginEditorDisplayInterval interval) {
     g_display_resolver = resolver;
     g_display_interval = interval;
+}
+
+void disable_plugin_editor_frame_link_for_testing(PluginViewHost& host) {
+    if (auto* mac = dynamic_cast<MacPluginViewHost*>(&host))
+        mac->disable_frame_link_for_testing();
 }
 
 std::uint64_t plugin_editor_frame_link_refreshes(PluginViewHost& host) {

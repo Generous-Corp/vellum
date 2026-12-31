@@ -287,6 +287,42 @@ FRAMEWORK_TEST(window_close_defers_destruction_until_the_idle_callback_returns) 
     CHECK(root.frame_clock() == nullptr);
 }
 
+FRAMEWORK_TEST(closing_the_primary_window_ends_its_application_loop) {
+    [NSApplication sharedApplication];
+    View root, child;
+    WindowOptions options;
+    options.use_gpu = false;
+    options.initially_hidden = true;
+    auto primary = WindowHost::create(root, options);
+    options.secondary_window = true;
+    auto secondary = WindowHost::create(child, options);
+    CHECK(primary && secondary);
+    if (!primary || !secondary) return;
+    int calls = 0;
+    primary->set_idle_callback([&] {
+        if (++calls == 1) {
+            WindowHost::close(std::move(secondary));
+            return;
+        }
+        WindowHost::close(std::move(primary));
+    });
+    __block bool expired = false;
+    NSTimer* deadline = [NSTimer scheduledTimerWithTimeInterval:3 repeats:NO block:^(NSTimer*) {
+        expired = true;
+        [NSApp stop:nil];
+        [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined
+                                            location:NSZeroPoint modifierFlags:0 timestamp:0
+                                        windowNumber:0 context:nil subtype:0 data1:0 data2:0]
+                 atStart:NO];
+    }];
+    primary->run_event_loop();
+    [deadline invalidate];
+    CHECK(!expired);
+    CHECK(calls == 2);
+    CHECK(!primary && !secondary);
+    CHECK(root.frame_clock() == nullptr);
+}
+
 } // namespace
 
 int main() {

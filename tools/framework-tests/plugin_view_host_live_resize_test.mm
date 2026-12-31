@@ -26,6 +26,10 @@
 #include <memory>
 #include <string>
 
+namespace vellum::view::detail {
+void disable_plugin_editor_frame_link_for_testing(PluginViewHost& host);
+}
+
 namespace {
 
 using namespace vellum::view;
@@ -293,6 +297,37 @@ FRAMEWORK_TEST(a_mac_plugin_host_runs_its_idle_callback) {
                                  beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
     CHECK(calls > 0);
     host->detach();
+    host.reset();
+    [window close];
+}
+
+FRAMEWORK_TEST(idle_survives_an_unavailable_display_link) {
+    Counter root;
+    auto host = make_cpu_host(root);
+    CHECK(host != nullptr);
+    if (!host) return;
+    vellum::view::detail::disable_plugin_editor_frame_link_for_testing(*host);
+    NSWindow* window = hidden_window(160, 100);
+    int calls = 0;
+    host->set_idle_callback([&] {
+        CHECK([NSThread isMainThread]);
+        if (++calls == 2) host->set_idle_callback({});
+    });
+    host->attach_to_parent((__bridge void*)window.contentView);
+    NSDate* deadline = [NSDate dateWithTimeIntervalSinceNow:2];
+    while (calls < 2 && deadline.timeIntervalSinceNow > 0) one_turn();
+    settle();
+    CHECK(calls == 2);
+    CHECK(vellum::view::detail::plugin_editor_frame_link_refreshes(*host) == 0);
+    host->set_idle_callback([&] { PluginViewHost::close(std::move(host)); });
+    host->detach();
+    settle();
+    CHECK(host != nullptr);
+    if (host) host->attach_to_parent((__bridge void*)window.contentView);
+    deadline = [NSDate dateWithTimeIntervalSinceNow:2];
+    while (host && deadline.timeIntervalSinceNow > 0) one_turn();
+    CHECK(!host);
+    settle();
     host.reset();
     [window close];
 }
