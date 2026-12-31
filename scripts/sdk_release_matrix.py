@@ -923,7 +923,7 @@ APPLICATION_PROFILES = {
 }
 # The Linux and Windows SDKs with the native commands (sdk_target_profile's
 # desktop-application profile). Each also keeps the GPU + mirror SDK's contract.
-DESKTOP_APPLICATION_SDKS: frozenset[str] = frozenset()
+DESKTOP_APPLICATION_SDKS = frozenset({"linux-x64", "linux-arm64", "windows-x64", "windows-arm64"})
 
 
 IOS_PLATFORMS = ("ios-device-arm64", "ios-simulator-arm64")

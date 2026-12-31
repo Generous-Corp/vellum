@@ -80,16 +80,15 @@ class SdkProfile:
 
 NATIVE_APPLICATION = SdkProfile("native-application", application=True)
 GPU_MIRROR = SdkProfile("gpu-mirror", application=False)
-# No target has this profile yet.
 DESKTOP_APPLICATION = SdkProfile("desktop-application", application=False, desktop_application=True)
 PROFILES = {
     "darwin-arm64": NATIVE_APPLICATION,
     "darwin-x64": GPU_MIRROR,
     "darwin-universal": NATIVE_APPLICATION,
-    "linux-x64": GPU_MIRROR,
-    "linux-arm64": GPU_MIRROR,
-    "windows-x64": GPU_MIRROR,
-    "windows-arm64": GPU_MIRROR,
+    "linux-x64": DESKTOP_APPLICATION,
+    "linux-arm64": DESKTOP_APPLICATION,
+    "windows-x64": DESKTOP_APPLICATION,
+    "windows-arm64": DESKTOP_APPLICATION,
     "ios-device-arm64": GPU_MIRROR,
     "ios-simulator-arm64": GPU_MIRROR,
     "android-arm64-v8a": GPU_MIRROR,
