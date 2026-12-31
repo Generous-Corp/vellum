@@ -48,7 +48,7 @@ struct PopupWindow::Impl : std::enable_shared_from_this<PopupWindow::Impl> {
     ATOM window_class = 0;
     float scale = 1;
     int key_reclaims = 0;
-    bool open = false, destroying = false, placing = false, owner_watched = false;
+    bool open = false, dismiss_pending = false, destroying = false, placing = false, owner_watched = false;
     bool resign_pending = false;
 
     ~Impl() { dismiss(std::nullopt); }
@@ -109,7 +109,7 @@ struct PopupWindow::Impl : std::enable_shared_from_this<PopupWindow::Impl> {
     }
 
     void dismiss(std::optional<PopupDismissReason> reason) {
-        const bool was_open = std::exchange(open, false);
+        const bool was_open = std::exchange(open, false) || std::exchange(dismiss_pending, false);
         if (destroying) return;
         destroying = true;
         if (owner_watched) {
@@ -259,6 +259,7 @@ LRESULT CALLBACK popup_proc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
     case WM_NCDESTROY:
         SetWindowLongPtrW(window, GWLP_USERDATA, 0);
         self->window = self->content = nullptr;
+        self->dismiss_pending = self->open;
         self->open = false;
         // Defer twice so an owner WM_DESTROY can establish parent_closed before
         // the native window's single dismissal report is selected.

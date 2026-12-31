@@ -224,6 +224,19 @@ FRAMEWORK_TEST(dismissal_is_ready_before_the_window_is_shown) {
     CHECK(pump([&] { return e.reports == 1; }));
     CHECK(e.reason == PopupDismissReason::escape);
 }
+FRAMEWORK_TEST(native_destruction_reports_once_after_is_open_clears) {
+    Editor e;
+    e.open();
+    if (!e.popup) return;
+    HWND hwnd = static_cast<HWND>(e.popup->native_window());
+    DestroyWindow(hwnd);
+    CHECK(!e.popup->is_open());
+    CHECK(e.popup->content_view() == nullptr);
+    CHECK(pump([&] { return e.reports == 1; }));
+    CHECK(e.reason == PopupDismissReason::client);
+    settle();
+    CHECK(e.reports == 1);
+}
 FRAMEWORK_TEST(parent_destroyed_reports_parent_closed) {
     Editor e;
     e.open();
