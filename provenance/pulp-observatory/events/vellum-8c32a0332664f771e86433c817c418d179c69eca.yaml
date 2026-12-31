@@ -1,0 +1,56 @@
+{
+  "class": "platform",
+  "contract_keys": [
+    "capture-primitives",
+    "macos-shell"
+  ],
+  "contract_tests": [
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "direction": "framework-to-Pulp",
+  "discovered_at": "2026-12-31T09:15:17Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "vellum-8c32a0332664f771e86433c817c418d179c69eca",
+  "include_dependency_deltas": [
+    "apps/app-host/CMakeLists.txt",
+    "apps/app-host/grapheme.hpp",
+    "apps/app-host/portable/CMakeLists.txt",
+    "apps/app-host/text_semantics.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "capture-primitives",
+    "macos-shell"
+  ],
+  "mapped_paths": [
+    "apps/app-host/CMakeLists.txt",
+    "apps/app-host/grapheme.hpp",
+    "apps/app-host/grapheme_mac.mm",
+    "apps/app-host/grapheme_portable.cpp",
+    "apps/app-host/main.mm",
+    "apps/app-host/portable/CMakeLists.txt",
+    "apps/app-host/tests/text_semantics_test.cpp",
+    "apps/app-host/text_semantics.hpp",
+    "apps/app-host/text_semantics.mm"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "41faa820c750f7e5d6bd30d03ace8859b2a4a718",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "76230baedebdedeebfabb91fd910cbef3f0a3927",
+    "to_commit": "8c32a0332664f771e86433c817c418d179c69eca"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "8c32a0332664f771e86433c817c418d179c69eca",
+  "source_repository": "Generous-Corp/vellum",
+  "transitive_paths": []
+}
