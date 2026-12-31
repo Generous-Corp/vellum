@@ -5,8 +5,13 @@ permissions:
   contents: read
 jobs:
   screen:
-    runs-on: windows-11-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-11-arm, windows-2022]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: python -I scripts/clear_windows_screen.py
       - run: python scripts/tmp_screen.py
