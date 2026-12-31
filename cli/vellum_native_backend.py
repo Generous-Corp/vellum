@@ -1,23 +1,25 @@
 #!/usr/bin/env python3
-"""Installed macOS native application backend for Vellum projects."""
+"""Installed native application backend for Vellum projects on macOS, Linux and Windows."""
 
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
 import plistlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
-import tempfile
+import time
 from typing import Any, Iterable
 
 from vellum_dev import build_input_digest, staleness, write_source_digest
 from vellum_manifest import (
-    LOCK_NAME, LOCK_SCHEMA, ManifestError, imported_materialized_design,
+    DESKTOP_TARGETS, HOST_TARGET, LOCK_NAME, LOCK_SCHEMA, ManifestError, imported_materialized_design,
     load_app_manifest, load_components_manifest,
 )
 from vellum_png import PngError, montage, read_png, write_png
@@ -31,8 +33,14 @@ from vellum_scenario import (
 
 RESULT_SCHEMA = "vellum.backend.result.v1"
 CAPTURE_MATRIX_SCHEMA = "vellum.capture-matrix.v1"
-SUPPORTED_TARGET = "macos"
 MACOS_MINIMUM_VERSION = "15.0"
+PACKAGED_APP_SCHEMA = "vellum.packaged-app.v1"
+# What the Linux and Windows host writes once its first picture is in the window.
+WINDOW_DRAWN = "vellum window=ok "
+LAUNCH_SECONDS = 60.0
+CLOSE_SECONDS = 15.0
+# CreateProcess takes 32,767 characters.
+WINDOWS_COMMAND_CHARACTERS = 32_000
 PRIVATE_VELLUM_INCLUDE = re.compile(
     r'^\s*#\s*include\s*[<"](vellum/[^>"]+)[>"]', re.MULTILINE,
 )
@@ -108,22 +116,69 @@ COMPONENT_ARCHITECTURES = {
 }
 
 
-def sdk_root() -> Path:
+@dataclass(frozen=True)
+class AppLayout:
+    """Where a built application keeps its parts on one desktop system."""
+
+    executable: Path
+    resources: Path
+    libraries: Path
+    # The fonts and the licence texts.
+    assets: Path
+    components: Path
+    library_suffix: str
+
+
+def app_layout(target: str, app: Path, slug: str) -> AppLayout:
+    if target == "macos":
+        contents = app / "Contents"
+        return AppLayout(
+            contents / "MacOS" / slug, contents / "Resources", contents / "Frameworks",
+            contents / "Resources/vellum", contents / "PlugIns/VellumComponents", ".dylib",
+        )
+    if target == "windows":
+        # Windows looks for a program's libraries beside it.
+        return AppLayout(app / f"{slug}.exe", app / "resources", app,
+                         app / "share/vellum", app / "components", ".dll")
+    return AppLayout(app / slug, app / "resources", app / "lib",
+                     app / "share/vellum", app / "components", ".so")
+
+
+def app_directory(context: dict[str, Any]) -> Path:
+    name = f"{context['slug']}.app" if context["target"] == "macos" else context["slug"]
+    return context["root"] / ".vellum/build" / context["target"] / name
+
+
+def sdk_root(target: str) -> Path:
     configured = os.environ.get("VELLUM_SDK_ROOT")
     if not configured:
         raise BackendFailure("VELLUM_SDK_ROOT is required", status="invalid_sdk")
     root = Path(configured).expanduser().resolve()
     metadata = load_json(root / "metadata.json", "vellum.sdk-artifact.v1", "sdk_metadata")
-    if metadata.get("target") not in COMPONENT_ARCHITECTURES or metadata.get("capabilities", {}).get("gpu_renderer") is not True:
+    capabilities = metadata.get("capabilities", {})
+    provided = str(metadata.get("target")).partition("-")[0].replace("darwin", "macos")
+    if provided == "macos":
+        application = metadata["target"] in COMPONENT_ARCHITECTURES
+    else:
+        # Most Linux and Windows SDKs hold only the C++ libraries.
+        application = provided in DESKTOP_TARGETS and \
+            capabilities.get("targets", {}).get(provided, {}).get("commands", {}).get("build") is True
+    if not application or capabilities.get("gpu_renderer") is not True:
         raise BackendFailure(
-            "Installed SDK does not provide the macOS GPU application backend",
+            "Installed SDK does not provide a GPU application backend",
             status="capability_unavailable",
+            exit_code=4,
+        )
+    if target != provided:
+        raise BackendFailure(
+            f"Target '{target}' is unavailable; this SDK supports only {provided}",
+            status="unsupported_target",
             exit_code=4,
         )
     return root
 
 
-def project_context(project_argument: str) -> dict[str, Any]:
+def project_context(project_argument: str, target: str) -> dict[str, Any]:
     project = Path(project_argument).expanduser().resolve()
     if not project.is_dir():
         raise BackendFailure(f"Project directory does not exist: {project}", status="invalid_project")
@@ -142,16 +197,20 @@ def project_context(project_argument: str) -> dict[str, Any]:
     if not entry.is_file() or entry.suffix not in {".js", ".jsx", ".ts", ".tsx"}:
         raise BackendFailure(f"Project entry is missing or unsupported: {entry}", status="invalid_project")
     targets = manifest["targets"]
-    if SUPPORTED_TARGET not in targets.get("desktop", []):
-        raise BackendFailure("Project does not enable the macos target", status="unsupported_target", exit_code=4)
+    if target not in targets.get("desktop", []):
+        raise BackendFailure(
+            f"Project does not enable the {target} target; add it to [targets].desktop in app.toml",
+            status="unsupported_target", exit_code=4)
     application_id = manifest["app"].get("identifier")
     display_name = manifest["app"].get("name")
     if not isinstance(application_id, str) or not re.fullmatch(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", application_id):
         raise BackendFailure("Package application_id is invalid", status="invalid_package")
     if not isinstance(display_name, str) or not display_name.strip() or len(display_name) > 100:
         raise BackendFailure("Package display_name is invalid", status="invalid_package")
-    if manifest["packaging"].get("macos_format") != "app":
-        raise BackendFailure("This SDK packages only a macOS .app", status="unsupported_target", exit_code=4)
+    if target == "linux" and slug in {"components", "lib", "resources", "share"}:
+        raise BackendFailure(
+            f"A Linux application cannot be called '{slug}': its folder has a directory of that name",
+            status="invalid_package")
     try:
         components = load_components_manifest(
             project, manifest["native"]["components_manifest"]
@@ -160,6 +219,7 @@ def project_context(project_argument: str) -> dict[str, Any]:
         raise BackendFailure(str(error), status="invalid_component_manifest") from error
     return {
         "root": project,
+        "target": target,
         "lock": lock,
         "entry": entry,
         "slug": slug,
@@ -172,7 +232,9 @@ def project_context(project_argument: str) -> dict[str, Any]:
 
 
 def run_checked(arguments: list[str], *, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
-    completed = subprocess.run(arguments, cwd=cwd, text=True, capture_output=True, check=False)
+    # The host and Node write UTF-8 whatever the system's own code page is.
+    completed = subprocess.run(arguments, cwd=cwd, text=True, encoding="utf-8", errors="replace",
+                               capture_output=True, check=False)
     if completed.returncode:
         detail = (completed.stderr or completed.stdout).strip()
         raise BackendFailure(
@@ -180,15 +242,6 @@ def run_checked(arguments: list[str], *, cwd: Path | None = None) -> subprocess.
             status="tool_failed",
         )
     return completed
-
-
-def require_target(value: str) -> None:
-    if value != SUPPORTED_TARGET:
-        raise BackendFailure(
-            f"Target '{value}' is unavailable; this SDK supports only macos",
-            status="unsupported_target",
-            exit_code=4,
-        )
 
 
 def sdk_node(sdk: Path) -> Path:
@@ -234,6 +287,24 @@ def copy_frameworks(sdk: Path, destination: Path) -> list[str]:
     return [name for name, _ in files]
 
 
+def copy_desktop_libraries(sdk: Path, target: str, destination: Path) -> list[str]:
+    """Copy every shared library of a Linux or Windows SDK beside each other, where they
+    find one another. Windows also needs the Unicode data beside the renderer."""
+    prefix = sdk / "sdk"
+    if target == "windows":
+        directories, patterns = (prefix / "bin", prefix / "mirror/bin"), ("*.dll", "icudtl.dat")
+    else:
+        directories, patterns = (prefix / "lib", prefix / "mirror/lib"), ("*.so", "*.so.*")
+    files = {path.name: path for directory in reversed(directories)
+             for pattern in patterns for path in directory.glob(pattern)}
+    if not any("skia-dawn-provider" in name for name in files):
+        raise BackendFailure(f"Installed SDK has no GPU renderer in {directories[0]}", status="invalid_sdk")
+    destination.mkdir(parents=True, exist_ok=True)
+    for name, path in sorted(files.items()):
+        shutil.copy2(path, destination / name)
+    return sorted(files)
+
+
 PACKAGED_FONT_NAMES = (
     "Inter-Regular.ttf",
     "JetBrainsMono-Regular.ttf",
@@ -247,9 +318,9 @@ PACKAGED_FONT_NAMES = (
 LEGAL_DOCUMENT_NAMES = ("LICENSE.md", "NOTICE.md", "DEPENDENCIES.md")
 
 
-def copy_runtime_assets(sdk: Path, resources: Path) -> None:
+def copy_runtime_assets(sdk: Path, assets: Path) -> None:
     source = sdk / "sdk/share/vellum/fonts"
-    destination = resources / "vellum/fonts"
+    destination = assets / "fonts"
     for name in PACKAGED_FONT_NAMES:
         candidate = source / name
         if not candidate.is_file():
@@ -258,7 +329,7 @@ def copy_runtime_assets(sdk: Path, resources: Path) -> None:
     for name in PACKAGED_FONT_NAMES:
         shutil.copy2(source / name, destination / name)
     legal_source = sdk / "sdk/share/doc/Vellum"
-    legal_destination = resources / "vellum/legal"
+    legal_destination = assets / "legal"
     for name in LEGAL_DOCUMENT_NAMES:
         candidate = legal_source / name
         if not candidate.is_file():
@@ -320,6 +391,47 @@ def component_sdk_root() -> Path:
     return root
 
 
+def macos_component_command(
+    sdk_target: str, include: Path, source: Path, output: Path,
+) -> list[str]:
+    architectures = [flag for arch in COMPONENT_ARCHITECTURES[sdk_target] for flag in ("-arch", arch)]
+    return [
+        component_compiler(), *architectures, "-std=c++20", "-dynamiclib", "-fvisibility=hidden",
+        "-fvisibility-inlines-hidden", "-DVELLUM_COMPONENT_BUILD=1",
+        "-isysroot", str(component_sdk_root()),
+        f"-mmacosx-version-min={MACOS_MINIMUM_VERSION}",
+        "-I", str(include), str(source), "-o", str(output),
+        f"-Wl,-install_name,@rpath/{output.name}",
+        "-Wl,-undefined,error",
+    ]
+
+
+def desktop_component_command(
+    context: dict[str, Any], include: Path, source: Path, output: Path,
+) -> list[str]:
+    """The compiler command of a Linux or Windows custom component."""
+    if context["target"] == "linux":
+        compiler = shutil.which("c++") or shutil.which("g++") or shutil.which("clang++")
+        if not compiler:
+            raise BackendFailure("A C++ compiler is required for native custom components",
+                                 status="tool_unavailable")
+        return [compiler, "-std=c++20", "-O2", "-shared", "-fPIC", "-fvisibility=hidden",
+                "-fvisibility-inlines-hidden", "-DVELLUM_COMPONENT_BUILD=1", "-I", str(include),
+                str(source), "-o", str(output), "-Wl,--no-undefined"]
+    compiler = shutil.which("cl")
+    if not compiler:
+        raise BackendFailure(
+            "cl.exe is required for native custom components; run vellum from a "
+            "Developer Command Prompt for Visual Studio", status="tool_unavailable")
+    # The compiler's own files stay out of the application.
+    objects = context["root"] / ".vellum/build/component-objects"
+    objects.mkdir(parents=True, exist_ok=True)
+    return [compiler, "/nologo", "/std:c++20", "/EHsc", "/O2", "/MD", "/LD", "/utf-8",
+            "/DVELLUM_COMPONENT_BUILD=1", "/I", str(include), str(source),
+            f"/Fo{objects / output.stem}.obj", f"/Fe{output}",
+            "/link", f"/IMPLIB:{objects / output.stem}.lib"]
+
+
 def build_component_modules(
     context: dict[str, Any], sdk: Path, destination: Path,
 ) -> list[dict[str, str]]:
@@ -340,9 +452,6 @@ def build_component_modules(
     projected_abi = include_root / "vellum/components/abi.h"
     projected_abi.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(abi, projected_abi)
-    architectures = [flag for arch in COMPONENT_ARCHITECTURES[metadata["target"]] for flag in ("-arch", arch)]
-    compiler = component_compiler()
-    macos_sdk = component_sdk_root()
     destination.mkdir(parents=True)
     modules: list[dict[str, str]] = []
     for declaration in declarations:
@@ -351,43 +460,65 @@ def build_component_modules(
             f"custom component {declaration['id']} native source",
         )
         validate_component_source(source)
-        output = destination / f"{declaration['id']}.dylib"
-        run_checked([
-            compiler, *architectures, "-std=c++20", "-dynamiclib", "-fvisibility=hidden",
-            "-fvisibility-inlines-hidden", "-DVELLUM_COMPONENT_BUILD=1",
-            "-isysroot", str(macos_sdk),
-            f"-mmacosx-version-min={MACOS_MINIMUM_VERSION}",
-            "-I", str(include_root), str(source), "-o", str(output),
-            f"-Wl,-install_name,@rpath/{declaration['id']}.dylib",
-            "-Wl,-undefined,error",
-        ], cwd=context["root"])
+        if context["target"] == "macos":
+            output = destination / f"{declaration['id']}.dylib"
+            command = macos_component_command(metadata["target"], include_root, source, output)
+        else:
+            output = destination / (declaration["id"] + (".dll" if context["target"] == "windows" else ".so"))
+            command = desktop_component_command(context, include_root, source, output)
+        run_checked(command, cwd=context["root"])
         modules.append({"id": declaration["id"], "path": str(output)})
     return modules
 
 
-def build_app(context: dict[str, Any], sdk: Path) -> dict[str, Any]:
+def write_app_description(context: dict[str, Any], app: Path, resources: Path) -> None:
+    """Write what the application is called and keeps, where the system's host reads it."""
+    persistence = context["capabilities"]["persistence"]
+    if context["target"] != "macos":
+        (resources / "app.json").write_text(json.dumps({
+            "schema": PACKAGED_APP_SCHEMA,
+            "name": context["display_name"],
+            "identifier": context["application_id"],
+            "version": context["version"],
+            "persistence": persistence,
+        }, indent=2, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
+        return
+    info = {
+        "CFBundleDevelopmentRegion": "en",
+        "CFBundleDisplayName": context["display_name"],
+        "CFBundleExecutable": context["slug"],
+        "CFBundleIdentifier": context["application_id"],
+        "CFBundleInfoDictionaryVersion": "6.0",
+        "CFBundleName": context["display_name"],
+        "CFBundlePackageType": "APPL",
+        "CFBundleShortVersionString": context["version"],
+        "CFBundleVersion": "1",
+        "LSMinimumSystemVersion": MACOS_MINIMUM_VERSION,
+        "NSHighResolutionCapable": True,
+        "VellumPersistence": persistence,
+    }
+    with (app / "Contents/Info.plist").open("wb") as output:
+        plistlib.dump(info, output, sort_keys=True)
+
+
+def build_app(context: dict[str, Any], sdk: Path, dev_reload: bool = False) -> dict[str, Any]:
     project: Path = context["root"]
+    target = context["target"]
     source_digest = build_input_digest(project)
-    build_root = project / ".vellum/build/macos"
-    app = build_root / f"{context['slug']}.app"
-    staging = build_root / f".{context['slug']}.app.staging"
+    app = app_directory(context)
+    staging = app.with_name(f".{app.name}.staging")
     if staging.exists():
         shutil.rmtree(staging)
-    staging.mkdir(parents=True)
-    contents = staging / "Contents"
-    executable_dir = contents / "MacOS"
-    resources = contents / "Resources"
-    frameworks = contents / "Frameworks"
-    component_directory = contents / "PlugIns/VellumComponents"
-    executable_dir.mkdir(parents=True)
-    resources.mkdir(parents=True)
-    host = sdk / "sdk/bin/vellum-app-host"
+    layout = app_layout(target, staging, context["slug"])
+    layout.executable.parent.mkdir(parents=True)
+    layout.resources.mkdir(parents=True)
+    host = sdk / "sdk/bin" / ("vellum-app-host.exe" if target == "windows" else "vellum-app-host")
     bundler = sdk / "ui/scripts/build-project.mjs"
     if not host.is_file() or not os.access(host, os.X_OK):
         raise BackendFailure("Installed SDK has no executable vellum-app-host", status="invalid_sdk")
     if not bundler.is_file():
         raise BackendFailure("Installed SDK has no @vellum/ui project bundler", status="invalid_sdk")
-    bundle = resources / "app.js"
+    bundle = layout.resources / "app.js"
     bundle_command = [str(sdk_node(sdk)), str(bundler), str(context["entry"]), str(bundle)]
     try:
         imported_design = imported_materialized_design(project)
@@ -402,79 +533,143 @@ def build_app(context: dict[str, Any], sdk: Path) -> dict[str, Any]:
             "Installed UI bundler omitted the required application source map",
             status="tool_failed",
         )
-    executable = executable_dir / context["slug"]
-    shutil.copy2(host, executable)
-    executable.chmod(0o755)
-    framework_names = copy_frameworks(sdk, frameworks)
-    copy_runtime_assets(sdk, resources)
-    component_modules = build_component_modules(context, sdk, component_directory)
-    info = {
-        "CFBundleDevelopmentRegion": "en",
-        "CFBundleDisplayName": context["display_name"],
-        "CFBundleExecutable": context["slug"],
-        "CFBundleIdentifier": context["application_id"],
-        "CFBundleInfoDictionaryVersion": "6.0",
-        "CFBundleName": context["display_name"],
-        "CFBundlePackageType": "APPL",
-        "CFBundleShortVersionString": context["version"],
-        "CFBundleVersion": "1",
-        "LSMinimumSystemVersion": MACOS_MINIMUM_VERSION,
-        "NSHighResolutionCapable": True,
-        "VellumPersistence": context["capabilities"]["persistence"],
-    }
-    with (contents / "Info.plist").open("wb") as output:
-        plistlib.dump(info, output, sort_keys=True)
+    shutil.copy2(host, layout.executable)
+    layout.executable.chmod(0o755)
+    if target == "macos":
+        library_names = copy_frameworks(sdk, layout.libraries)
+    else:
+        library_names = copy_desktop_libraries(sdk, target, layout.libraries)
+    copy_runtime_assets(sdk, layout.assets)
+    build_component_modules(context, sdk, layout.components)
+    write_app_description(context, staging, layout.resources)
     if build_input_digest(project) != source_digest:
         raise BackendFailure(
             "Project sources changed during the build; run vellum build again",
             status="source_changed",
         )
-    write_source_digest(resources, source_digest)
+    write_source_digest(layout.resources, source_digest)
+    if dev_reload and target != "macos":
+        close_running_app(context)
     if app.exists():
-        shutil.rmtree(app)
+        retired = app.with_name(f".{app.name}.retired")
+        if retired.exists():
+            shutil.rmtree(retired)
+        try:
+            # Windows moves no folder that a running program was loaded from.
+            app.rename(retired)
+        except PermissionError as error:
+            raise BackendFailure(
+                f"Cannot replace {app}; close the running application and build again",
+                status="app_running",
+            ) from error
+        shutil.rmtree(retired)
     os.replace(staging, app)
-    installed_components = [
-        {"id": item["id"], "path": str(app / "Contents/PlugIns/VellumComponents" / f"{item['id']}.dylib")}
-        for item in component_modules
-    ]
+    return {**built_app(context), "libraries": library_names}
+
+
+def built_app(context: dict[str, Any]) -> dict[str, Any]:
+    app = app_directory(context)
+    layout = app_layout(context["target"], app, context["slug"])
     return {
         "app": app,
-        "bundle": app / "Contents/Resources/app.js",
-        "source_map": app / "Contents/Resources/app.js.map",
-        "executable": app / f"Contents/MacOS/{context['slug']}",
-        "frameworks": framework_names,
-        "components": installed_components,
+        "bundle": layout.resources / "app.js",
+        "source_map": layout.resources / "app.js.map",
+        "resources": layout.resources,
+        "executable": layout.executable,
+        "libraries": [],
+        "components": [
+            {"id": item["id"], "path": str(layout.components / (item["id"] + layout.library_suffix))}
+            for item in context["components"]
+        ],
     }
 
 
-def require_fresh_build(context: dict[str, Any], app: Path) -> None:
-    problem = staleness(app / "Contents/Resources", context["root"])
+def require_fresh_build(context: dict[str, Any], resources: Path) -> None:
+    problem = staleness(resources, context["root"])
     if problem:
         raise BackendFailure(problem, status="build_stale")
 
 
 def ensure_app(context: dict[str, Any], sdk: Path, no_build: bool = False) -> dict[str, Any]:
-    app = context["root"] / ".vellum/build/macos" / f"{context['slug']}.app"
-    if no_build:
-        executable = app / f"Contents/MacOS/{context['slug']}"
-        bundle = app / "Contents/Resources/app.js"
-        if not executable.is_file() or not bundle.is_file():
-            raise BackendFailure("No built app exists; run vellum build first", status="build_missing")
-        source_map = bundle.with_suffix(f"{bundle.suffix}.map")
-        if not source_map.is_file():
-            raise BackendFailure("Built app is missing its source map", status="build_missing")
-        components = [{
-            "id": item["id"],
-            "path": str(app / "Contents/PlugIns/VellumComponents" / f"{item['id']}.dylib"),
-        } for item in context["components"]]
-        if any(not Path(item["path"]).is_file() for item in components):
-            raise BackendFailure("Built app is missing a declared custom component module", status="build_missing")
-        require_fresh_build(context, app)
-        return {
-            "app": app, "bundle": bundle, "executable": executable,
-            "source_map": source_map, "frameworks": [], "components": components,
-        }
-    return build_app(context, sdk)
+    if not no_build:
+        return build_app(context, sdk)
+    app = built_app(context)
+    if not app["executable"].is_file() or not app["bundle"].is_file():
+        raise BackendFailure("No built app exists; run vellum build first", status="build_missing")
+    if not app["source_map"].is_file():
+        raise BackendFailure("Built app is missing its source map", status="build_missing")
+    if any(not Path(item["path"]).is_file() for item in app["components"]):
+        raise BackendFailure("Built app is missing a declared custom component module", status="build_missing")
+    require_fresh_build(context, app["resources"])
+    return app
+
+
+def program_of(process: int, target: str) -> str:
+    """The program a Linux or Windows process runs; empty when there is no such process."""
+    if target == "windows":
+        listing = subprocess.run(["tasklist", "/FI", f"PID eq {process}", "/FO", "CSV", "/NH"],
+                                 capture_output=True, check=False).stdout.decode("utf-8", "replace")
+        # Without a match it writes a sentence, not a quoted row.
+        return listing.split('"')[1] if listing.startswith('"') else ""
+    try:
+        return os.readlink(f"/proc/{process}/exe").removesuffix(" (deleted)")
+    except OSError:
+        return ""
+
+
+def close_running_app(context: dict[str, Any]) -> None:
+    """Ask the application that `vellum run` started to close, and wait until it has.
+
+    Closing it as its user would lets it save its state. It is never ended by force.
+    """
+    record = app_directory(context).parent / "running.json"
+    executable = built_app(context)["executable"]
+    expected = executable.name if context["target"] == "windows" else str(executable)
+    try:
+        process = json.loads(record.read_text(encoding="utf-8"))["process"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return
+    # The system may have given the number to another program since.
+    if isinstance(process, int) and program_of(process, context["target"]) == expected:
+        if context["target"] == "windows":
+            subprocess.run(["taskkill", "/PID", str(process)], capture_output=True, check=False)
+        else:
+            os.kill(process, signal.SIGTERM)
+        deadline = time.monotonic() + CLOSE_SECONDS
+        while program_of(process, context["target"]) == expected:
+            if time.monotonic() >= deadline:
+                raise BackendFailure(
+                    f"The running application did not close within {CLOSE_SECONDS:.0f} seconds",
+                    status="reload_stop_failed")
+            time.sleep(0.05)
+    record.unlink(missing_ok=True)
+
+
+def launch_app(context: dict[str, Any], app: dict[str, Any]) -> None:
+    """Start a Linux or Windows application and wait until its window shows a picture."""
+    directory = app["app"].parent
+    log = directory / "run.log"
+    # Nothing of this process stays open in the application: a caller that
+    # reads this process's output would wait for the application to end.
+    with log.open("wb") as output:
+        process = subprocess.Popen(
+            [str(app["executable"])], cwd=context["root"], stdin=subprocess.DEVNULL,
+            stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
+    (directory / "running.json").write_text(json.dumps({"process": process.pid}) + "\n", encoding="utf-8")
+    deadline = time.monotonic() + LAUNCH_SECONDS
+    while True:
+        status = process.poll()
+        text = log.read_text(encoding="utf-8", errors="replace")
+        if WINDOW_DRAWN in text:
+            return
+        if status is not None:
+            raise BackendFailure(f"The application ended with status {status} before it drew its window\n"
+                                 + text[-2000:].strip(), status="launch_failed")
+        if time.monotonic() >= deadline:
+            process.terminate()
+            raise BackendFailure(f"The application drew no window within {LAUNCH_SECONDS:.0f} seconds\n"
+                                 + text[-2000:].strip(), status="launch_failed")
+        time.sleep(0.05)
 
 
 COMMAND_PROOF = re.compile(r"^command=(?P<target>.+) invoked=1 changed=1$", re.MULTILINE)
@@ -670,19 +865,24 @@ def execute_host(app: dict[str, Any], arguments: list[str]) -> subprocess.Comple
         for item in app.get("components", [])
         for argument in ("--component", f"{item['id']}={item['path']}")
     ]
-    return run_checked([str(app["executable"]), "--self-test", *components, *arguments])
+    command = [str(app["executable"]), "--self-test", *components, *arguments]
+    if app["executable"].suffix == ".exe" and len(subprocess.list2cmdline(command)) > WINDOWS_COMMAND_CHARACTERS:
+        raise BackendFailure(
+            f"This scenario needs more than the {WINDOWS_COMMAND_CHARACTERS} characters a Windows "
+            "command holds; split it into several scenarios", status="invalid_scenario")
+    return run_checked(command)
 
 
 def command_result(command: str, args: argparse.Namespace, context: dict[str, Any], sdk: Path) -> dict[str, Any]:
-    require_target(getattr(args, "target", SUPPORTED_TARGET))
+    target = context["target"]
     if command == "build":
-        app = build_app(context, sdk)
+        app = build_app(context, sdk, args.dev_reload)
         return result(command, ok=True, status="built", message=f"Built {app['app']}", data={
-            "target": SUPPORTED_TARGET,
+            "target": target,
             "app": str(app["app"]),
             "bundle": str(app["bundle"]),
             "source_map": str(app["source_map"]),
-            "frameworks": app["frameworks"],
+            "frameworks": app["libraries"],
             "components": [item["id"] for item in app["components"]],
         })
     if command == "run":
@@ -690,9 +890,13 @@ def command_result(command: str, args: argparse.Namespace, context: dict[str, An
         if args.self_test or args.no_window:
             completed = execute_host(app, [])
             return result(command, ok=True, status="self_test_passed", message="Native app self-test passed", data={
-                "target": SUPPORTED_TARGET, "app": str(app["app"]), "host_output": completed.stdout.strip(),
+                "target": target, "app": str(app["app"]), "host_output": completed.stdout.strip(),
             })
-        if args.dev_reload:
+        if target != "macos":
+            if args.dev_reload:
+                close_running_app(context)
+            launch_app(context, app)
+        elif args.dev_reload:
             script = f'tell application id {json.dumps(context["application_id"])} to quit'
             stopped = subprocess.run(
                 ["osascript", "-e", script], text=True, capture_output=True, check=False
@@ -703,10 +907,11 @@ def command_result(command: str, args: argparse.Namespace, context: dict[str, An
                     + (stopped.stderr.strip() or stopped.stdout.strip() or "unknown osascript error"),
                     status="reload_stop_failed",
                 )
-        run_checked(["open", str(app["app"])])
+        if target == "macos":
+            run_checked(["open", str(app["app"])])
         status = "reloaded" if args.dev_reload else "launched"
         return result(command, ok=True, status=status, message=f"{status.title()} {app['app']}", data={
-            "target": SUPPORTED_TARGET, "app": str(app["app"]),
+            "target": target, "app": str(app["app"]),
             "continuity": (
                 "persisted-state-v1"
                 if args.dev_reload and context["capabilities"]["persistence"] == "state-v1"
@@ -719,7 +924,7 @@ def command_result(command: str, args: argparse.Namespace, context: dict[str, An
         completed = execute_host(app, scenario_args)
         require_command_proof(context, args.scenario, completed.stdout)
         return result(command, ok=True, status="tests_passed", message=f"Scenario '{scenario_name}' passed", data={
-            "target": SUPPORTED_TARGET, "scenario": scenario_name,
+            "target": target, "scenario": scenario_name,
             "app": str(app["app"]), "host_output": completed.stdout.strip(),
         })
     if command == "capture":
@@ -777,7 +982,7 @@ def command_result(command: str, args: argparse.Namespace, context: dict[str, An
                     "height": composed.height, "bytes": montage_output.stat().st_size,
                 }
             return result(command, ok=True, status="captured", message=f"Captured {len(results)} matrix views", data={
-                "target": SUPPORTED_TARGET, "matrix": str(matrix["path"]),
+                "target": target, "matrix": str(matrix["path"]),
                 "captures": results, "montage": montage_data,
             })
         if args.montage:
@@ -794,7 +999,7 @@ def command_result(command: str, args: argparse.Namespace, context: dict[str, An
         if not output.is_file():
             raise BackendFailure("Native host did not produce the requested capture", status="capture_failed")
         return result(command, ok=True, status="captured", message=f"Captured {output}", data={
-            "target": SUPPORTED_TARGET, "scenario": scenario_name,
+            "target": target, "scenario": scenario_name,
             "output": str(output), "bytes": output.stat().st_size,
             "host_output": completed.stdout.strip(),
         })
@@ -806,10 +1011,10 @@ def command_result(command: str, args: argparse.Namespace, context: dict[str, An
         if packaged.exists():
             raise BackendFailure(f"Package destination already exists: {packaged}", status="destination_not_empty")
         shutil.copytree(app["app"], packaged)
-        if shutil.which("codesign"):
+        if target == "macos" and shutil.which("codesign"):
             run_checked(["codesign", "--force", "--deep", "--sign", "-", str(packaged)])
         return result(command, ok=True, status="packaged", message=f"Packaged {packaged}", data={
-            "target": SUPPORTED_TARGET, "format": "app", "output": str(packaged),
+            "target": target, "format": "app" if target == "macos" else "folder", "output": str(packaged),
         })
     raise BackendFailure(f"Unsupported native command: {command}", status="unsupported_command", exit_code=2)
 
@@ -819,12 +1024,13 @@ def parser(command: str) -> argparse.ArgumentParser:
     value.add_argument("--project", required=True)
     value.add_argument("--json", action="store_true", required=True)
     if command in {"build", "run", "test", "capture", "package"}:
-        value.add_argument("--target", default=SUPPORTED_TARGET)
+        value.add_argument("--target", default=HOST_TARGET)
+    if command in {"build", "run"}:
+        value.add_argument("--dev-reload", action="store_true")
     if command == "run":
         value.add_argument("--no-build", action="store_true")
         value.add_argument("--self-test", action="store_true")
         value.add_argument("--no-window", action="store_true")
-        value.add_argument("--dev-reload", action="store_true")
     if command in {"test", "capture"}:
         value.add_argument("--scenario")
     if command in {"capture", "package"}:
@@ -842,8 +1048,8 @@ def main(argv: Iterable[str] | None = None) -> int:
         if command not in {"build", "run", "test", "capture", "package"}:
             raise BackendFailure(f"Unsupported native command: {command}", status="unsupported_command", exit_code=2)
         args = parser(command).parse_args(raw)
-        context = project_context(args.project)
-        payload = command_result(command, args, context, sdk_root())
+        sdk = sdk_root(args.target)
+        payload = command_result(command, args, project_context(args.project, args.target), sdk)
         emit(payload)
         return 0
     except BackendFailure as error:

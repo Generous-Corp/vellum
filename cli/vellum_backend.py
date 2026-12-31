@@ -25,6 +25,7 @@ SDK_METADATA_SCHEMA = "vellum.sdk-artifact.v1"
 IMPORT_COMMANDS = {"import", "reimport"}
 DESIGN_COMMANDS = {"design-check", "design-diff"}
 NATIVE_COMMANDS = {"build", "run", "test", "capture", "package"}
+HOST_TARGET = {"darwin": "macos", "win32": "windows"}.get(sys.platform, "linux")
 MAX_ARCHIVE_BYTES = 256 * 1024 * 1024
 MAX_ARCHIVE_MEMBERS = 10_000
 MAX_MEMBER_BYTES = 128 * 1024 * 1024
@@ -94,10 +95,10 @@ def backend_invocation(root: Path, command: str, arguments: list[str]) -> list[s
     if command in IMPORT_COMMANDS | DESIGN_COMMANDS:
         names = ("vellum-import-backend.cmd",) if os.name == "nt" else ("vellum-import-backend",)
     else:
-        target = option_value(arguments, "--target") or "macos"
+        target = option_value(arguments, "--target") or HOST_TARGET
         if target == "web":
             names = ("vellum-web-backend.exe", "vellum-web-backend.cmd") if os.name == "nt" else ("vellum-web-backend",)
-        elif target == "macos":
+        elif target in {"macos", "linux", "windows"}:
             names = ("vellum-native-backend.exe", "vellum-native-backend.cmd") if os.name == "nt" else ("vellum-native-backend",)
         else:
             raise ValueError(f"unsupported application target: {target}")

@@ -6,13 +6,16 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
+import sys
 from typing import Any
 
 
 APP_MANIFEST_NAME = "app.toml"
 LOCK_NAME = "framework.lock"
 LOCK_SCHEMA = "vellum.project-lock.v1"
-SUPPORTED_DESKTOP_TARGET = "macos"
+DESKTOP_TARGETS = ("macos", "linux", "windows")
+# The desktop target this computer builds and runs.
+HOST_TARGET = {"darwin": "macos", "win32": "windows"}.get(sys.platform, "linux")
 COMPONENT_MANIFEST_SCHEMA = "vellum.components.v1"
 IMPORT_LOCK_SCHEMA = "vellum.design-import-lock.v1"
 _COMPONENT_ID = re.compile(r"[a-z][a-z0-9-]{0,63}")
@@ -287,11 +290,14 @@ def load_app_manifest(project: Path) -> dict[str, Any]:
 
     targets = raw.get("targets", {})
     _exact_keys(targets, {"desktop", "mobile", "web"}, set(), "targets")
-    if targets.get("desktop") != [SUPPORTED_DESKTOP_TARGET] or targets.get("mobile") != [] or \
-            not isinstance(targets.get("web"), bool):
+    desktop = targets["desktop"]
+    if not isinstance(desktop, list) or not desktop or \
+            desktop != [target for target in DESKTOP_TARGETS if target in desktop]:
         raise ManifestError(
-            "the initial SDK requires desktop = [\"macos\"], mobile = [], and boolean web"
+            "[targets].desktop must name one or more of macos, linux and windows, in that order"
         )
+    if targets.get("mobile") != [] or not isinstance(targets.get("web"), bool):
+        raise ManifestError("the initial SDK requires mobile = [] and boolean web")
 
     capabilities = raw.get("capabilities", {})
     _exact_keys(
@@ -320,8 +326,9 @@ def load_app_manifest(project: Path) -> dict[str, Any]:
     _project_relative(native["components_manifest"], "[native].components_manifest")
 
     packaging = raw.get("packaging", {})
-    _exact_keys(packaging, {"macos_format"}, {"web_format"}, "packaging")
-    if packaging["macos_format"] != "app":
+    _exact_keys(packaging, {"macos_format"} if "macos" in desktop else set(),
+                {"macos_format", "web_format"}, "packaging")
+    if packaging.get("macos_format", "app") != "app":
         raise ManifestError("the initial SDK packages only macOS app bundles")
     if targets["web"] and packaging.get("web_format") != "static":
         raise ManifestError("web targets require [packaging].web_format = \"static\"")

@@ -10,7 +10,7 @@ profile = "portable"
 native_js_engine = "default"
 
 [targets]
-desktop = ["macos"]
+desktop = ["macos", "linux", "windows"]
 mobile = []
 web = true
 
