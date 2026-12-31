@@ -38,6 +38,8 @@ MIRROR_FILES |= PROBE_FILE
 # The SDKs that carry the GPU adapter probe. An iOS SDK has no command-line tools.
 PROBED = tuple(target for target in LAYOUTS if target.startswith(("linux-", "windows-")))
 
+DRACO_PASS = "PASS draco_decodes_a_triangle_with_its_gltf_ids_or_is_the_stub\n1 cases, 0 failed, 0 skipped\n"
+
 
 class FakeToolchain:
     """Stands in for CMake, the consumer and the inertness tool, and records every command."""
@@ -50,7 +52,7 @@ class FakeToolchain:
     def __init__(self, package_dir: str | None = None, conflict: str = CONFLICT) -> None:
         self.conflict = conflict
         self.has_adapter = True
-        self.draco_output = "draco consumer: ok\n"
+        self.draco_output = DRACO_PASS
         self.commands: list[list[str]] = []
         self.environments: dict[str, dict[str, str] | None] = {}
         # Where configure "resolves" Vellum: the SDK on the prefix path unless named.
@@ -317,7 +319,7 @@ class GpuMirrorValidation(unittest.TestCase):
             if target.startswith("android-"):
                 continue  # no consumer toolchain
             linux = target.startswith("linux-")
-            for output in ("draco consumer: ok\n", ""):
+            for output in (DRACO_PASS, ""):
                 with self.subTest(target=target, output=output), tempfile.TemporaryDirectory() as temporary:
                     root = Path(temporary)
                     (root / "archive").mkdir()

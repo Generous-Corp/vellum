@@ -364,18 +364,21 @@ def validate_installed_mirror(
     }
 
 
+DRACO_CASE = "draco_decodes_a_triangle_with_its_gltf_ids_or_is_the_stub"
+
+
 def validate_draco_decoder(sdk_prefix: Path, root: Path, images: Iterable[str]) -> None:
-    """Build and run a program that decodes a Draco mesh with the installed SDK alone."""
+    """Build the decoder test against the installed SDK alone, and run it: it decodes a Draco mesh."""
     source, build = root / "draco-consumer-source", root / "draco-consumer-build"
     shutil.copytree(SUPPORT_ROOT / "tools/mirror/draco-consumer", source)
     run(["cmake", "-S", str(source), "-B", str(build), f"-DCMAKE_PREFIX_PATH={sdk_prefix}",
          "-DCMAKE_FIND_USE_PACKAGE_REGISTRY=FALSE", "-DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=FALSE",
-         "-DCMAKE_BUILD_TYPE=Release"], cwd=root)
+         "-DCMAKE_BUILD_TYPE=Release", f"-DVELLUM_FRAMEWORK_TESTS={SUPPORT_ROOT / 'tools/framework-tests'}"], cwd=root)
     check_resolved_from(build, sdk_prefix)
     run(["cmake", "--build", str(build), "--config", "Release"], cwd=root)
     output = run([str(built_executable(build, "vellum-draco-consumer"))], cwd=root,
-                 env=runtime_search_environment(sdk_prefix, images)).stdout.strip()
-    if output != "draco consumer: ok":
+                 env=runtime_search_environment(sdk_prefix, images)).stdout
+    if f"PASS {DRACO_CASE}" not in output.splitlines():
         raise ValidationError(f"the installed SDK did not decode a Draco mesh: {output!r}")
 
 
