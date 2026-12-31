@@ -9,6 +9,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -1467,6 +1468,59 @@ class Gate(unittest.TestCase):
     def test_a_release_notes_renderer_only_change_triggers_a_dry_run(self) -> None:
         run, reason = self.push({"scripts/render_release_notes.py": "x\n"})
         self.assertTrue(run, reason)
+
+    def test_the_push_switch_stops_only_pushes_that_make_no_release(self) -> None:
+        self.assertTrue(self.push({"scripts/release_request.py": "x\n"})[0])
+        root, after = self.history.root, self.history.main
+
+        def gate(event: str, on_push: str, tag: str | None = None, green: str | None = None) -> bool:
+            return dry.gate(root, event, f"{after}^1", after, self.runs(), tag, green, on_push)[0]
+
+        self.assertFalse(gate("push", "off"))
+        for value in ("", "on", "OFF", "false"):
+            with self.subTest(value=value):
+                self.assertTrue(gate("push", value))
+        for event in ("schedule", "workflow_dispatch"):
+            with self.subTest(event=event):
+                self.assertTrue(gate(event, "off"))
+        # require_green refuses a release whose own push started no dry run.
+        self.assertTrue(gate("push", "off", "v9.9.9"))
+        self.assertFalse(gate("push", "off", "v9.9.9", DRY_TAG))
+
+    def test_the_gate_command_passes_the_push_switch_on(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            runs = Path(temp) / "runs.json"
+            runs.write_text(json.dumps(self.runs()))
+            for tag, extra, expected in ((None, ["--on-push=off"], "run=false\n"),
+                                         ("v9.9.9", ["--on-push=off"], "run=true\n")):
+                with self.subTest(tag=tag), mock.patch.object(dry, "waiting_release", return_value=tag), \
+                        mock.patch.object(dry, "already_green", return_value=None), \
+                        contextlib.redirect_stdout(io.StringIO()) as out, \
+                        contextlib.redirect_stderr(io.StringIO()) as reason:
+                    self.assertEqual(dry.main(["gate", "--event", "push", "--after", "a" * 40,
+                                               "--runs", str(runs), *extra]), 0)
+                    self.assertEqual(out.getvalue(), expected)
+                    self.assertIn("switched off" if tag is None else "waiting for a green", reason.getvalue())
+
+    def test_no_spelling_of_the_push_switch_stops_a_release(self) -> None:
+        # The listed step's own arguments: joined, a value that starts with a dash is still only a value.
+        import check_release_policy as policy  # noqa: PLC0415
+        steps = [step["run"] for variant in policy.RUN_ALLOWLIST[("release-tag.yml", "dry-run-gate")]
+                 for step in variant if "--on-push" in step.get("run", "")]
+        self.assertEqual(len(steps), 1)
+        command = steps[0].split("release_dry_run.py ", 1)[1].split(" > ", 1)[0].replace("\\\n", " ")
+        with tempfile.TemporaryDirectory() as temp:
+            (Path(temp) / "runs.json").write_text(json.dumps(self.runs()))
+            for value in ("off", "", "--off", "-h", "--runs=x", "off --event schedule"):
+                variables = {"EVENT": "push", "BEFORE": "", "GITHUB_SHA": "a" * 40, "RUNNER_TEMP": temp,
+                             "ON_PUSH": value}
+                argv = [re.sub(r"\$(\w+)", lambda match: variables[match[1]], word) for word in shlex.split(command)]
+                with self.subTest(value=value), mock.patch.object(dry, "waiting_release", return_value="v9.9.9"), \
+                        mock.patch.object(dry, "already_green", return_value=None), \
+                        contextlib.redirect_stdout(io.StringIO()) as out, \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(dry.main(argv), 0)
+                    self.assertEqual(out.getvalue(), "run=true\n")
 
     def test_the_dry_run_tags_a_commit_that_contains_the_change(self) -> None:
         run, _ = self.push({"scripts/release_request.py": "x\n"})
