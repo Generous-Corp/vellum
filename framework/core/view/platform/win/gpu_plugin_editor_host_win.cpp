@@ -865,6 +865,7 @@ private:
         float sx, sy, tx, ty;
         if (!design_viewport_transform(sx, sy, tx, ty)) {
             root_.paint_all(canvas);
+            View::paint_overlays(canvas, &root_);
             return;
         }
         root_.set_bounds({0, 0, design_width_, design_height_});
@@ -874,6 +875,7 @@ private:
         canvas.translate(tx, ty);
         canvas.scale(sx, sy);
         root_.paint_all(canvas);
+        View::paint_overlays(canvas, &root_);
         canvas.restore_to_count(saved);
     }
 
