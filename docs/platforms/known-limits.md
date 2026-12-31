@@ -60,3 +60,4 @@ Skia and Dawn are built without C++ exceptions on Windows:
 ## iOS
 
 - Text fields in editors cannot be typed into yet, and VoiceOver does not work yet.
+- Link your app with Xcode 27 or later if you can. An app that brings its own Skia or Dawn then fails to link, as it should. With an older Xcode, CMake warns that it cannot refuse a second copy, the linker prints `duplicate symbol` only as a warning, and the app may mix the two copies.

@@ -56,19 +56,31 @@ def build_command(build: Path, target: str) -> list[str]:
     return ["cmake", "--build", str(build), "--config", "Release", "--target", target]
 
 
+# What Xcode 27 prints for a duplicate symbol: its name, then one line for each file that defines it.
+#     duplicate symbol 'SkCanvas::~SkCanvas()' in:
+#         /path/libother-skia.a[2](other_skia.o)
+DUPLICATE_OWNER = r" {4}/[^\n:'\"()]*\.a(?:\[\d+\])?\([^\n:'\"()/]+\)(?:\n|\Z)"
+DUPLICATE_SKCANVAS = re.compile(rf"^duplicate symbol 'SkCanvas::[^'\n]*' in:\n((?:{DUPLICATE_OWNER})+)", re.M)
+
+
 def second_skia_refused(result: subprocess.CompletedProcess[str]) -> bool:
     """The link failed because Vellum's provider and the other Skia both define SkCanvas."""
-    # The linker lists the owners of a duplicate, indented, right under its name:
-    #     path/libother-skia.a[2](other_skia.o)
+    # Only those exact lines count, up to the first line that names no owner. Older linkers print
+    # them as a warning, which a build that failed for another reason can hold too.
     if result.returncode == 0:
         return False
-    for block in re.findall(r"duplicate symbol[^\n]*SkCanvas[^\n]* in:[ \t]*\n((?:[ \t]+\S[^\n]*(?:\n|$))+)",
-                            result.stdout + result.stderr):
-        owners = set(re.findall(r"^[ \t]+(?:.*/)?([^/\n]+?\.a)(?:\[\d+\])?\([^/\n]+\)[ \t]*$", block, re.M))
-        if "libother-skia.a" in owners and any(re.fullmatch(r"libvellum-skia-dawn-provider[\w-]*\.a", name)
-                                               for name in owners):
-            return True
+    for stream in (result.stdout, result.stderr):
+        for owners in DUPLICATE_SKCANVAS.findall(stream):
+            names = re.findall(r"/([^/\n]+\.a)(?:\[\d+\])?\([^\n]*\)$", owners, re.M)
+            if "libother-skia.a" in names and any(re.fullmatch(r"libvellum-skia-dawn-provider[\w-]*\.a", name)
+                                                  for name in names):
+                return True
     return False
+
+
+def linker_report(result: subprocess.CompletedProcess[str]) -> str:
+    """The end of a build's output, for a failure message."""
+    return "\n".join((result.stdout + result.stderr).splitlines()[-40:])
 
 
 def self_contained(libraries: str) -> bool:
@@ -95,7 +107,8 @@ def link_consumers(source: Path, build: Path, prefix: Path, sdk: str) -> Path:
                                  capture_output=True, text=True, check=False)
         (build / f"second-skia-{order}.log").write_text(refused.stdout + refused.stderr)
         if not second_skia_refused(refused):
-            raise RuntimeError(f"a second Skia ({order} on the link line) was not refused as a duplicate")
+            raise RuntimeError(f"a second Skia ({order} on the link line) was not refused as a duplicate; "
+                               f"the build exited {refused.returncode}:\n{linker_report(refused)}")
     return products
 
 
