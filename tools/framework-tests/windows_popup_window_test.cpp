@@ -4,6 +4,7 @@
 #include <commctrl.h>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -29,23 +30,60 @@ LRESULT CALLBACK count_clicks(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
     if (msg == WM_LBUTTONDOWN) ++*reinterpret_cast<int*>(data);
     return DefSubclassProc(hwnd, msg, wp, lp);
 }
-void click(HWND hwnd, int x = 8, int y = 8) {
+// A STATIC control is transparent to the mouse, so the test's windows have a class of their own.
+const wchar_t* plain_class() {
+    static const ATOM registered = [] {
+        WNDCLASSEXW cls{sizeof(cls)};
+        cls.hInstance = GetModuleHandleW(nullptr);
+        cls.lpfnWndProc = DefWindowProcW;
+        cls.lpszClassName = L"VellumPopupTestWindow";
+        return RegisterClassExW(&cls);
+    }();
+    CHECK(registered != 0);
+    return L"VellumPopupTestWindow";
+}
+// Posted input reaches this thread's queue on every desktop. Injected input goes
+// to whatever window the desktop has in front, which on a hosted machine can be
+// another program's.
+enum class Input { posted, injected };
+void click(Input input, HWND hwnd, int x = 8, int y = 8) {
     POINT point{x, y};
-    ClientToScreen(hwnd, &point);
-    CHECK(SetCursorPos(point.x, point.y));
-    INPUT input[2]{};
-    input[0].type = input[1].type = INPUT_MOUSE;
-    input[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
-    input[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
-    CHECK(SendInput(2, input, sizeof(INPUT)) == 2);
+    if (input == Input::posted) {
+        HWND target = GetCapture() ? GetCapture() : hwnd;
+        MapWindowPoints(hwnd, target, &point, 1);
+        const LPARAM at = MAKELPARAM(static_cast<short>(point.x), static_cast<short>(point.y));
+        CHECK(PostMessageW(target, WM_LBUTTONDOWN, MK_LBUTTON, at));
+        CHECK(PostMessageW(target, WM_LBUTTONUP, 0, at));
+    } else {
+        ClientToScreen(hwnd, &point);
+        CHECK(SetCursorPos(point.x, point.y));
+        INPUT events[2]{};
+        events[0].type = events[1].type = INPUT_MOUSE;
+        events[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+        events[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
+        CHECK(SendInput(2, events, sizeof(INPUT)) == 2);
+    }
+    settle();
+}
+void press(Input input, WORD key) {
+    if (input == Input::posted) {
+        CHECK(PostMessageW(GetFocus(), WM_KEYDOWN, key, 1));
+        CHECK(PostMessageW(GetFocus(), WM_KEYUP, key, static_cast<LPARAM>(0xC0000001u)));
+    } else {
+        INPUT events[2]{};
+        events[0].type = events[1].type = INPUT_KEYBOARD;
+        events[0].ki.wVk = events[1].ki.wVk = key;
+        events[1].ki.dwFlags = KEYEVENTF_KEYUP;
+        CHECK(SendInput(2, events, sizeof(INPUT)) == 2);
+    }
     settle();
 }
 struct Editor {
     MainThreadScope scope;
-    HWND owner = CreateWindowExW(0, L"STATIC", L"Popup test owner",
+    HWND owner = CreateWindowExW(0, plain_class(), L"Popup test owner",
         WS_OVERLAPPEDWINDOW | WS_VISIBLE, 80, 80, 640, 480, nullptr, nullptr,
         GetModuleHandleW(nullptr), nullptr);
-    HWND view = CreateWindowExW(0, L"STATIC", L"Editor", WS_CHILD | WS_VISIBLE,
+    HWND view = CreateWindowExW(0, plain_class(), L"Editor", WS_CHILD | WS_VISIBLE,
         20, 30, 500, 350, owner, nullptr, GetModuleHandleW(nullptr), nullptr);
     int clicks = 0, reports = 0;
     std::optional<PopupDismissReason> reason;
@@ -70,6 +108,27 @@ struct Editor {
     }
     ~Editor() { popup.reset(); if (IsWindow(owner)) DestroyWindow(owner); }
 };
+// Runs the case with posted input, and again with injected input where the
+// desktop gives that to the test's own window.
+template <typename Case> void with_input(Case run) {
+    {
+        Editor e;
+        run(e, Input::posted);
+    }
+    Editor e;
+    POINT corner{4, 4};
+    ClientToScreen(e.owner, &corner);
+    const HWND hit = WindowFromPoint(corner), front = GetForegroundWindow();
+    if (GetAncestor(hit, GA_ROOT) == e.owner && front == e.owner) {
+        run(e, Input::injected);
+        return;
+    }
+    wchar_t hit_class[96]{}, front_class[96]{};
+    GetClassNameW(hit, hit_class, 96);
+    GetClassNameW(front, front_class, 96);
+    std::printf("posted input only: the desktop has %ls in front and %ls under the click\n",
+                front_class, hit_class);
+}
 void check_content(PopupWindow& popup) {
     RECT outer{}, child{};
     CHECK(GetClientRect(static_cast<HWND>(popup.native_window()), &outer));
@@ -107,62 +166,69 @@ FRAMEWORK_TEST(opens_at_anchor_sizes_content_and_tracks_owner) {
     CHECK(moved.left != enlarged.left && moved.top != enlarged.top);
 }
 FRAMEWORK_TEST(outside_click_is_consumed_and_child_capture_keeps_child_clicks) {
-    Editor e;
+  with_input([](Editor& e, Input input) {
     e.open();
     if (!e.popup) return;
     int child_clicks = 0;
-    HWND child = CreateWindowExW(0, L"STATIC", L"Child", WS_CHILD | WS_VISIBLE,
+    HWND child = CreateWindowExW(0, plain_class(), L"Child", WS_CHILD | WS_VISIBLE,
         0, 0, 60, 40, static_cast<HWND>(e.popup->content_view()), nullptr,
         GetModuleHandleW(nullptr), nullptr);
     SetWindowSubclass(child, count_clicks, 1, reinterpret_cast<DWORD_PTR>(&child_clicks));
     SetCapture(child);
-    click(child);
+    click(input, child);
     CHECK(child_clicks == 1);
     CHECK(e.popup->is_open() && e.reports == 0);
     ReleaseCapture();
-    click(e.owner, 4, 4);
+    click(input, child);
+    CHECK(child_clicks == 2);
+    CHECK(e.popup->is_open() && e.reports == 0);
+    click(input, e.owner, 4, 4);
     CHECK(pump([&] { return e.reports == 1; }));
     CHECK(e.reason == PopupDismissReason::outside_click);
     CHECK(e.clicks == 0);
     CHECK(!e.popup->is_open());
+    click(input, e.owner, 4, 4);
+    CHECK(e.clicks == 1);
+  });
+}
+FRAMEWORK_TEST(a_quick_second_press_outside_closes_too) {
+    Editor e;
+    e.open();
+    if (!e.popup) return;
+    CHECK(PostMessageW(e.owner, WM_LBUTTONDBLCLK, MK_LBUTTON, MAKELPARAM(4, 4)));
+    CHECK(pump([&] { return e.reports == 1; }));
+    CHECK(e.reason == PopupDismissReason::outside_click);
 }
 LRESULT CALLBACK track_title(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR data) {
     if (msg == WM_NCACTIVATE) *reinterpret_cast<bool*>(data) = wp != FALSE;
     return DefSubclassProc(hwnd, msg, wp, lp);
 }
 FRAMEWORK_TEST(escape_without_popup_focus_passes_through) {
-    Editor e;
+  with_input([](Editor& e, Input input) {
     e.open(false);
     if (!e.popup) return;
     SetFocus(e.view);
-    INPUT input[2]{};
-    input[0].type = input[1].type = INPUT_KEYBOARD;
-    input[0].ki.wVk = input[1].ki.wVk = VK_ESCAPE;
-    input[1].ki.dwFlags = KEYEVENTF_KEYUP;
-    CHECK(SendInput(2, input, sizeof(INPUT)) == 2);
-    settle();
+    press(input, VK_ESCAPE);
     CHECK(e.popup->is_open());
     CHECK(e.reports == 0);
+  });
 }
 FRAMEWORK_TEST(escape_uses_the_keyboard_queue) {
+  with_input([](Editor& e, Input input) {
     bool title_active = false;
-    Editor e;
     SetWindowSubclass(e.owner, track_title, 2, reinterpret_cast<DWORD_PTR>(&title_active));
     e.open(true);
     if (!e.popup) return;
     CHECK(GetFocus() == e.popup->native_window());
     CHECK(title_active);
     RemoveWindowSubclass(e.owner, track_title, 2);
-    INPUT input[2]{};
-    input[0].type = input[1].type = INPUT_KEYBOARD;
-    input[0].ki.wVk = input[1].ki.wVk = VK_ESCAPE;
-    input[1].ki.dwFlags = KEYEVENTF_KEYUP;
-    CHECK(SendInput(2, input, sizeof(INPUT)) == 2);
+    press(input, VK_ESCAPE);
     CHECK(pump([&] { return e.reports == 1; }));
     CHECK(e.reason == PopupDismissReason::escape);
+  });
 }
 FRAMEWORK_TEST(content_child_receives_keyboard_input_and_escape) {
-    Editor e;
+  with_input([](Editor& e, Input input) {
     e.open(true);
     if (!e.popup) return;
     HWND edit = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
@@ -172,28 +238,25 @@ FRAMEWORK_TEST(content_child_receives_keyboard_input_and_escape) {
     SetFocus(edit);
     settle();
     CHECK(e.popup->is_open());
-    INPUT input[2]{};
-    input[0].type = input[1].type = INPUT_KEYBOARD;
-    input[0].ki.wVk = input[1].ki.wVk = 'A';
-    input[1].ki.dwFlags = KEYEVENTF_KEYUP;
-    CHECK(SendInput(2, input, sizeof(INPUT)) == 2);
+    press(input, 'A');
     CHECK(pump([&] { return GetWindowTextLengthW(edit) == 1; }));
-    input[0].ki.wVk = input[1].ki.wVk = VK_ESCAPE;
-    CHECK(SendInput(2, input, sizeof(INPUT)) == 2);
+    press(input, VK_ESCAPE);
     CHECK(pump([&] { return e.reports == 1; }));
     CHECK(e.reason == PopupDismissReason::escape);
+  });
 }
 FRAMEWORK_TEST(outside_click_closes_even_when_a_content_child_has_capture) {
-    Editor e;
+  with_input([](Editor& e, Input input) {
     e.open();
     if (!e.popup) return;
     HWND child = static_cast<HWND>(e.popup->content_view());
     SetCapture(child);
-    click(e.owner, 4, 4);
+    click(input, e.owner, 4, 4);
     CHECK(pump([&] { return e.reports == 1; }));
     CHECK(e.reason == PopupDismissReason::outside_click);
     CHECK(e.clicks == 0);
     CHECK(GetCapture() == nullptr);
+  });
 }
 thread_local bool dismiss_on_show = false;
 LRESULT CALLBACK dismiss_when_shown(int code, WPARAM wp, LPARAM lp) {
@@ -250,7 +313,7 @@ FRAMEWORK_TEST(focus_to_another_window_closes_the_popup) {
     Editor e;
     e.open(true);
     if (!e.popup) return;
-    HWND other = CreateWindowExW(0, L"STATIC", L"Other", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+    HWND other = CreateWindowExW(0, plain_class(), L"Other", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
         800, 80, 300, 300, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     SetActiveWindow(other);
     SetFocus(other);
@@ -333,7 +396,7 @@ FRAMEWORK_TEST(placement_uses_each_available_monitor_work_area) {
         std::printf("Mixed-DPI hardware coverage unavailable: one monitor.\n");
 }
 FRAMEWORK_TEST(two_live_popups_have_independent_window_classes) {
-    Editor e;
+  with_input([](Editor& e, Input input) {
     e.open();
     if (!e.popup) return;
     PopupWindowOptions options;
@@ -348,9 +411,10 @@ FRAMEWORK_TEST(two_live_popups_have_independent_window_classes) {
     CHECK(std::wstring(first_name) != second_name);
     second.reset();
     CHECK(e.popup->is_open());
-    click(e.owner, 4, 4);
+    click(input, e.owner, 4, 4);
     CHECK(pump([&] { return e.reports == 1; }));
     CHECK(e.reason == PopupDismissReason::outside_click);
+  });
 }
 FRAMEWORK_TEST(window_classes_are_released_after_the_last_close) {
     Editor e;

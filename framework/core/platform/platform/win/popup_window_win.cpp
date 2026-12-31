@@ -14,12 +14,10 @@ namespace vellum::platform {
 namespace {
 LRESULT CALLBACK popup_proc(HWND, UINT, WPARAM, LPARAM);
 LRESULT CALLBACK owner_proc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
-LRESULT CALLBACK mouse_hook(int, WPARAM, LPARAM);
-LRESULT CALLBACK keyboard_hook(int, WPARAM, LPARAM);
+LRESULT CALLBACK message_hook(int, WPARAM, LPARAM);
 
 thread_local std::vector<std::weak_ptr<PopupWindow::Impl>> popups;
-thread_local HHOOK mouse_monitor = nullptr;
-thread_local HHOOK keyboard_monitor = nullptr;
+thread_local HHOOK message_monitor = nullptr;
 
 float scale_for(HWND window) noexcept {
     const UINT dpi = GetDpiForWindow(window);
@@ -130,10 +128,8 @@ struct PopupWindow::Impl : std::enable_shared_from_this<PopupWindow::Impl> {
             const auto p = weak.lock();
             return !p || p.get() == this;
         });
-        if (popups.empty()) {
-            if (mouse_monitor) UnhookWindowsHookEx(std::exchange(mouse_monitor, nullptr));
-            if (keyboard_monitor) UnhookWindowsHookEx(std::exchange(keyboard_monitor, nullptr));
-        }
+        if (popups.empty() && message_monitor)
+            UnhookWindowsHookEx(std::exchange(message_monitor, nullptr));
         if (teardown_id && handle.alive()) scope->remove_teardown(teardown_id);
         teardown_id = 0;
         destroying = false;
@@ -182,48 +178,52 @@ std::shared_ptr<PopupWindow::Impl> top_popup() {
     return {};
 }
 
-LRESULT CALLBACK mouse_hook(int code, WPARAM message, LPARAM data) {
-    if (code == HC_ACTION && (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN ||
-                             message == WM_MBUTTONDOWN || message == WM_XBUTTONDOWN ||
-                             message == WM_NCLBUTTONDOWN || message == WM_NCRBUTTONDOWN)) {
-        if (auto self = top_popup()) {
-            const auto* mouse = reinterpret_cast<MOUSEHOOKSTRUCT*>(data);
-            // The target respects a child's capture. No popup capture steals child input.
-            RECT bounds{};
-            GetWindowRect(self->window, &bounds);
-            bool inside_popup = contains(self->window, mouse->hwnd) && PtInRect(&bounds, mouse->pt);
-            if (!inside_popup) {
-                for (auto it = popups.begin(); it != popups.end(); ++it) {
-                    if (auto other = it->lock(); other && other->open && other.get() != self.get()) {
-                        RECT other_bounds{};
-                        if (GetWindowRect(other->window, &other_bounds) &&
-                            contains(other->window, mouse->hwnd) && PtInRect(&other_bounds, mouse->pt)) {
-                            inside_popup = true;
-                            break;
-                        }
-                    }
-                }
-            }
-            if (!inside_popup) {
-                self->dismiss(PopupDismissReason::outside_click);
-                return 1;
-            }
-        }
+// The screen point of a button press, or nothing for any other message. MSG::pt
+// is the cursor when the message was queued, which a posted click need not match.
+std::optional<POINT> pressed_at(const MSG& msg) {
+    POINT point{static_cast<short>(LOWORD(msg.lParam)), static_cast<short>(HIWORD(msg.lParam))};
+    switch (msg.message) {
+    case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN: case WM_XBUTTONDOWN:
+    // The second press of a quick pair arrives as a double click only.
+    case WM_LBUTTONDBLCLK: case WM_RBUTTONDBLCLK: case WM_MBUTTONDBLCLK: case WM_XBUTTONDBLCLK:
+        ClientToScreen(msg.hwnd, &point);
+        return point;
+    case WM_NCLBUTTONDOWN: case WM_NCRBUTTONDOWN: case WM_NCMBUTTONDOWN: case WM_NCXBUTTONDOWN:
+    case WM_NCLBUTTONDBLCLK: case WM_NCRBUTTONDBLCLK: case WM_NCMBUTTONDBLCLK: case WM_NCXBUTTONDBLCLK:
+        return point;
+    default: return std::nullopt;
     }
-    return CallNextHookEx(nullptr, code, message, data);
 }
 
-LRESULT CALLBACK keyboard_hook(int code, WPARAM key, LPARAM data) {
-    if (code == HC_ACTION && key == VK_ESCAPE && !(data & (1LL << 31))) {
+bool in_a_popup(HWND target, POINT point) {
+    return std::any_of(popups.begin(), popups.end(), [&](const auto& weak) {
+        const auto p = weak.lock();
+        RECT bounds{};
+        return p && p->open && contains(p->window, target) &&
+               GetWindowRect(p->window, &bounds) && PtInRect(&bounds, point);
+    });
+}
+
+// Sees each message as this thread takes it from the queue. The popup takes no
+// mouse capture, so a child of content_view() still gets its own clicks.
+LRESULT CALLBACK message_hook(int code, WPARAM removal, LPARAM data) {
+    if (code == HC_ACTION && removal == PM_REMOVE) {
+        auto& msg = *reinterpret_cast<MSG*>(data);
         if (auto self = top_popup()) {
-            const HWND focus = GetFocus();
-            if (contains(self->window, focus)) {
-                self->dismiss(PopupDismissReason::escape);
-                return 1;
+            std::optional<PopupDismissReason> reason;
+            if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE &&
+                contains(self->window, msg.hwnd))
+                reason = PopupDismissReason::escape;
+            else if (const auto point = pressed_at(msg); point && !in_a_popup(msg.hwnd, *point))
+                reason = PopupDismissReason::outside_click;
+            if (reason) {
+                msg.message = WM_NULL; // Consumed: neither the editor nor the host gets it.
+                self->dismiss(reason);
+                return 0;
             }
         }
     }
-    return CallNextHookEx(nullptr, code, key, data);
+    return CallNextHookEx(nullptr, code, removal, data);
 }
 
 LRESULT CALLBACK owner_proc(HWND window, UINT message, WPARAM wp, LPARAM lp,
@@ -302,9 +302,9 @@ std::unique_ptr<PopupWindow> PopupWindow::open(MainThreadScope& scope,
     impl->owner_watched = SetWindowSubclass(impl->owner, owner_proc,
         reinterpret_cast<UINT_PTR>(impl.get()), reinterpret_cast<DWORD_PTR>(impl.get())) != FALSE;
     if (!impl->owner_watched) return nullptr;
-    if (!mouse_monitor) mouse_monitor = SetWindowsHookExW(WH_MOUSE, mouse_hook, nullptr, GetCurrentThreadId());
-    if (!keyboard_monitor) keyboard_monitor = SetWindowsHookExW(WH_KEYBOARD, keyboard_hook, nullptr, GetCurrentThreadId());
-    if (!mouse_monitor || !keyboard_monitor) return nullptr;
+    if (!message_monitor)
+        message_monitor = SetWindowsHookExW(WH_GETMESSAGE, message_hook, nullptr, GetCurrentThreadId());
+    if (!message_monitor) return nullptr;
     popups.push_back(impl);
     std::weak_ptr<Impl> weak = impl;
     impl->teardown_id = scope.add_teardown([weak] {
