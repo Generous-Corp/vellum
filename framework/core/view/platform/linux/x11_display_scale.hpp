@@ -1,9 +1,11 @@
 #pragma once
 
 #include <algorithm>
-#include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <locale>
+#include <sstream>
+#include <string>
 #include <string_view>
 
 namespace vellum::view::detail {
@@ -21,12 +23,16 @@ inline float xft_dpi_scale(std::string_view value) {
     const auto whitespace = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
     while (!value.empty() && whitespace(value.front())) value.remove_prefix(1);
     while (!value.empty() && (whitespace(value.back()) || value.back() == '\0')) value.remove_suffix(1);
-    if (value.empty()) return 1.0f;
+    // Xft uses a decimal point even when the host uses a decimal comma.
+    // Keep decimal exponents, but reject leading signs and hexadecimal floats.
+    if (value.empty() || value.front() == '+' || value.front() == '-' ||
+        value.find_first_not_of("0123456789.eE+-") != std::string_view::npos) return 1.0f;
+    std::istringstream input{std::string(value)};
+    input.imbue(std::locale::classic());
     float dpi = 0;
-    const auto parsed = std::from_chars(value.data(), value.data() + value.size(), dpi);
+    if (!(input >> dpi) || !input.eof()) return 1.0f;
     const float scale = dpi / 96.0f;
-    return parsed.ec == std::errc{} && parsed.ptr == value.data() + value.size() &&
-                   std::isfinite(scale) && scale >= 0.25f && scale <= 8.0f ? scale : 1.0f;
+    return std::isfinite(scale) && scale >= 0.25f && scale <= 8.0f ? scale : 1.0f;
 }
 
 }  // namespace vellum::view::detail
