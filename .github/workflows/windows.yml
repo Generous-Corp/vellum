@@ -223,7 +223,8 @@ jobs:
           # the C++ test binaries and the CMake install-consumer scripts. A new
           # C++ test joins without editing this list. The Python repository
           # tooling tests are POSIX-specific today and run on the macOS and
-          # Linux lanes.
+          # Linux lanes. The host's own tests start a program that was built
+          # here, so they run although Python drives them.
           ctest --test-dir build-windows -C Release --show-only=json-v1 > "$RUNNER_TEMP/tests.json"
           regex="$(python3 -I - "$RUNNER_TEMP/tests.json" <<'PY'
           import json, os, re, sys
@@ -231,13 +232,15 @@ jobs:
           def python(test):
               command = test.get("command") or [""]
               return "python" in command[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
-          names = [t["name"] for t in tests if not python(t)]
+          names = [t["name"] for t in tests if not python(t)
+                   or t["name"].startswith("vellum.app-host-quickjs.")]
           # Controls: tests that must be here, so a broken selection or a
           # configure that registered nothing cannot pass.
           required = ["vellum.foundation", "vellum.runtime", "vellum.value.feed",
                       "vellum.install-consumer", "gpu-runtime.bootstrap"]
           if os.environ["WINDOWS_MIRROR_GPU"] == "ON":
-              required.append("vellum.framework.windows-accessibility")
+              required += ["vellum.framework.windows-accessibility",
+                           "vellum.app-host-quickjs.headless"]
           for name in required:
               if name not in names:
                   sys.exit(f"::error::{name} is not registered")

@@ -3,7 +3,11 @@
 # both engines, but its own host stays the one that ships. Nothing installs this.
 add_library(vellum-app-host-portable STATIC
     ../application_files.cpp
+    ../component_registry.cpp
     ../grapheme_portable.cpp
+    ../headless.cpp
+    ../options.cpp
+    ../pointer_events.cpp
     ../text_semantics.mm)
 set_source_files_properties(../text_semantics.mm PROPERTIES LANGUAGE CXX)
 target_include_directories(vellum-app-host-portable
@@ -11,8 +15,8 @@ target_include_directories(vellum-app-host-portable
     PRIVATE "${PROJECT_SOURCE_DIR}/authoring/src"
         "${PROJECT_SOURCE_DIR}/framework/core/canvas/include")
 target_link_libraries(vellum-app-host-portable
-    PUBLIC vellum-authoring-quickjs
-    PRIVATE Vellum::Gpu Vellum::MirrorCanvas)
+    PUBLIC vellum-authoring-quickjs Vellum::Gpu
+    PRIVATE Vellum::ComponentAbi Vellum::DawnHeaders Vellum::MirrorCanvas ${CMAKE_DL_LIBS})
 set_target_properties(vellum-app-host-portable PROPERTIES
     CXX_STANDARD 20
     CXX_STANDARD_REQUIRED ON
@@ -33,3 +37,34 @@ foreach(_test IN ITEMS files steps)
         BUILD_RPATH "$<TARGET_FILE_DIR:vellum-gpu>;$<TARGET_FILE_DIR:vellum-skia-dawn-provider>")
     add_test(NAME "vellum.app-host-quickjs.${_test}" COMMAND "${_target}")
 endforeach()
+
+add_executable(vellum-app-host-quickjs main.cpp)
+target_link_libraries(vellum-app-host-quickjs PRIVATE vellum-app-host-portable)
+set_target_properties(vellum-app-host-quickjs PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
+    BUILD_RPATH "$<TARGET_FILE_DIR:vellum-gpu>;$<TARGET_FILE_DIR:vellum-skia-dawn-provider>")
+
+add_library(vellum-sheen-component-quickjs MODULE ../tests/sheen_component.cpp)
+target_link_libraries(vellum-sheen-component-quickjs PRIVATE Vellum::ComponentAbi)
+set_target_properties(vellum-sheen-component-quickjs PROPERTIES
+    CXX_VISIBILITY_PRESET hidden)
+
+find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    set(_backend Metal)
+elseif(WIN32)
+    set(_backend D3D12)
+else()
+    set(_backend Vulkan)
+endif()
+add_test(NAME vellum.app-host-quickjs.headless
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../test_headless_host.py"
+        "$<TARGET_FILE:vellum-app-host-quickjs>" "${_backend}"
+        "$<TARGET_FILE:vellum-sheen-component-quickjs>" --no-window-code)
+add_test(NAME vellum.app-host-quickjs.manual-clock-capture
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../test_manual_clock_capture.py"
+        "$<TARGET_FILE:vellum-app-host-quickjs>")
+set_tests_properties(vellum.app-host-quickjs.headless vellum.app-host-quickjs.manual-clock-capture
+    PROPERTIES ENVIRONMENT "MTL_DEBUG_LAYER=0")
