@@ -50,6 +50,10 @@ checks above would pass without ever reading the shim, so the run is refused.
 A run that read nothing (no depfiles, no compile commands, an image without
 symbols) is refused too, so a broken instrument cannot read as a pass.
 
+An iOS SDK is a set of static archives, so every archive a consumer can link is
+inspected, and each object must be built for the target's iOS SDK. An Android
+image must be built for the target's machine.
+
 Exit codes: 0 inert, 1 a debt is not inert, 2 the evidence is unusable.
 """
 
@@ -129,7 +133,7 @@ NAME_DEBTS = {
     },
     "view-core-waveform-recorder": {
         "rules": ["no-audio-symbols"],
-        "pattern": rf"^{_RTTI_PREFIX}(?:std::__1::__function::__func<)?{_NS}::view::WaveformRecorder(?:::|$)"
+        "pattern": rf"^{_RTTI_PREFIX}(?:std::(?:__1|__ndk1)::__function::__func<)?{_NS}::view::WaveformRecorder(?:::|$)"
                    rf"|{_RECORDER_FUNCTION_HANDLER}|{_MSVC_RECORDER_CLOSURE}",
         "file": "core/view/src/widgets.cpp",
         "owner": "Phase 6",
@@ -218,11 +222,21 @@ VIEW_AUDIO_OWNED = re.compile(rf"\b{_NS}::{_VIEW_AUDIO_AREAS}::")
 ARCHIVE_NAMESPACE = "pulp"
 ARCHIVE_VIEW_AUDIO_OWNED = re.compile(rf"\b{re.escape(ARCHIVE_NAMESPACE)}::{_VIEW_AUDIO_AREAS}::")
 _ROOT_QUALIFIER = re.compile(rf"\b{_NS}::")
+# One declaration demangles differently on each platform: the NDK's libc++ uses
+# std::__ndk1, its symbols may carry an ABI tag, and a 64-bit integer is `long`
+# on Linux and Android but `long long` on Apple. The archive is an Apple build.
+ARCHIVE_ABI_TAG = re.compile(r"\[abi:[^\]]*\]")
 
 
 def canonical(name: str) -> str:
     """A demangled symbol with every root namespace spelled as the archive spells it."""
     return _ROOT_QUALIFIER.sub(f"{ARCHIVE_NAMESPACE}::", name)
+
+
+def platform_neutral(name: str) -> str:
+    """A canonical symbol without the spellings that differ between platforms."""
+    name = ARCHIVE_ABI_TAG.sub("", canonical(name))
+    return name.replace("std::__ndk1::", "std::__1::").replace("long long", "long")
 # Any packaged header include and any packaged symbol: the evidence that the
 # consumer used the package at all.
 PACKAGE_INCLUDE = re.compile(rf"{_INC}/")
@@ -241,6 +255,13 @@ import rtti_ownership  # noqa: E402
 
 # Packaged mirror libraries on every platform, shared and static.
 LIBRARY_GLOBS = ("*.dylib", "*.so", "*.so.*", "*.a", "*.dll")
+# What an image must be built for: the Mach-O build platform of each iOS SDK,
+# whose symbols are the same for a device and a simulator, and the ELF machine
+# of each Android one.
+IOS_BUILD_PLATFORMS = {"ios-device-arm64": "2", "ios-simulator-arm64": "7"}
+MACHO_ARM64 = "16777228"  # CPU_TYPE_ARM64, as otool -h prints it
+ANDROID_MACHINES = {"android-arm64-v8a": 183, "android-x86_64": 62}
+ARCHIVE_INDEX = re.compile(r"__\.SYMDEF.*")  # the archive's own symbol table, not an object
 
 
 # Mach-O universal headers (FAT_MAGIC, FAT_MAGIC_64), big-endian on disk.
@@ -381,23 +402,23 @@ def build_floor(listing: str, darwin_listing: str | None = None) -> ViewAudioFlo
         names = rtti_ownership.demangle(strong)
     except rtti_ownership.DemangleError as error:
         raise EvidenceError(str(error)) from error
-    floor = ViewAudioFloor(canonical(name) for name in names.values()
+    floor = ViewAudioFloor(platform_neutral(name) for name in names.values()
                            if ARCHIVE_VIEW_AUDIO_OWNED.search(canonical(name)))
     owning = owning_symbols(listing, strong)
     owned = rtti_ownership.owned_classes(owning, names)
     # A strong vtable or typeinfo is emitted only where the class is defined.
     owned |= {cls for cls in (rtti_ownership.rtti_class(names[symbol]) for symbol in owning) if cls}
-    floor.owned_classes = frozenset(canonical(cls) for cls in owned)
+    floor.owned_classes = frozenset(platform_neutral(cls) for cls in owned)
     return floor
 
 
 def floor_hit(name: str, floor: set[str]) -> bool:
     """Whether a demangled image symbol is view-audio code under `floor`,
-    whichever root spelling the image uses."""
-    name = canonical(name)
-    if name in floor:
+    whichever root and platform spelling the image uses."""
+    neutral = platform_neutral(name)
+    if neutral in floor or canonical(name) in floor:
         return True
-    cls = rtti_ownership.rtti_class(name)
+    cls = rtti_ownership.rtti_class(neutral)
     return bool(cls) and cls in getattr(floor, "owned_classes", ()) and not rtti_ownership.never_flagged(cls)
 
 
@@ -490,6 +511,62 @@ def demangle(names: list[str]) -> list[str]:
     return [mapping[name] for name in names]
 
 
+def object_listings(path: Path, listing: str) -> list[str]:
+    """What `otool` lists for each object of `path`. No member of an archive may be missing."""
+    if path.suffix == ".a":
+        ar = shutil.which("ar")
+        if not ar:
+            raise EvidenceError("ar is required for an iOS SDK")
+        members = subprocess.run([ar, "-t", str(path)], capture_output=True, text=True, check=False)
+        if members.returncode:
+            raise EvidenceError(f"ar failed on {path}: {members.stderr.strip()}")
+        expected = [name for name in members.stdout.splitlines() if not ARCHIVE_INDEX.fullmatch(name)]
+        # A member's name may hold parentheses itself, so only the archive's path splits the listing.
+        _, *parts = re.split(rf"^{re.escape(str(path))}\((.*)\):$", listing, flags=re.M)
+        names, objects = parts[::2], parts[1::2]
+        if names != expected:
+            raise EvidenceError(f"{path}: otool did not list every member as an object")
+    else:
+        objects = [listing]
+    if not objects:
+        raise EvidenceError(f"{path} holds no object")
+    if len(re.findall(r"^Mach header$", listing, re.M)) != len(objects):
+        raise EvidenceError(f"{path}: otool listed a Mach header that belongs to no object")
+    return objects
+
+
+def check_image_target(path: Path, target: str) -> None:
+    """Refuse an iOS or Android image that was built for another platform or processor."""
+    if target in ANDROID_MACHINES:
+        header = path.read_bytes()[:20]
+        if header[:6] != b"\x7fELF\x02\x01" or int.from_bytes(header[18:20], "little") != ANDROID_MACHINES[target]:
+            raise EvidenceError(f"{path} is not built for {target}")
+        return
+    with path.open("rb") as stream:
+        if stream.read(4) in FAT_MAGIC:  # otool would list one of its architectures only
+            raise EvidenceError(f"{path} is not built for {target}: it holds several architectures")
+    otool = shutil.which("otool")
+    if not otool:
+        raise EvidenceError("otool is required for an iOS SDK")
+    listed = subprocess.run([otool, "-hl", str(path)], capture_output=True, text=True, check=False)
+    if listed.returncode:
+        raise EvidenceError(f"otool failed on {path}: {listed.stderr.strip()}")
+    for commands in object_listings(path, listed.stdout):
+        if (re.findall(r"^\s*platform (\S+)$", commands, re.M) != [IOS_BUILD_PLATFORMS[target]]
+                or re.findall(r"^\s*0xfeedfac[ef]\s+(\d+)\s", commands, re.M) != [MACHO_ARM64]):
+            raise EvidenceError(f"{path} is not built for {target}")
+
+
+def symbol_lines(listing: str, *, archive: bool = False) -> list[str]:
+    """The names of an `nm -j` listing, without the member headers of an archive.
+
+    A header is a line that ends in a colon after an empty one. A symbol can end in a colon too.
+    """
+    lines = [line.strip() for line in listing.splitlines()]
+    return [line for previous, line in zip(["", *lines], lines)
+            if line and not (archive and not previous and line.endswith(":"))]
+
+
 def slice_flags(path: Path) -> list[list[str]]:
     """The nm flags that read each slice of `path`.
 
@@ -516,7 +593,7 @@ def nm_names(path: Path, *flags: str) -> list[str]:
     listed = subprocess.run([nm, *flags, "-j", str(path)], capture_output=True, text=True, check=False)
     if listed.returncode:
         raise EvidenceError(f"nm failed on {path}: {listed.stderr.strip()}")
-    return [line.strip() for line in listed.stdout.splitlines() if line.strip()]
+    return symbol_lines(listed.stdout, archive=path.suffix == ".a")
 
 
 def image_symbols(path: Path) -> list[str]:
@@ -532,15 +609,14 @@ def image_symbols(path: Path) -> list[str]:
 
 
 def image_defined_symbols(path: Path) -> list[str]:
-    """Demangled symbols every slice of `path` defines: its symbols minus the undefined ones.
+    """Demangled symbols every slice of `path` defines for other binaries to link.
 
     This serves only checks that require a symbol; forbidden symbols are read
-    with `image_symbols`, which reports what any slice lists.
+    with `image_symbols`, which reports what any slice lists. `-g` leaves out
+    local definitions, which only `path` itself can use. Undefined names are not
+    subtracted: one member of an archive may reference what another defines.
     """
-    slices = []
-    for flags in slice_flags(path):
-        undefined = set(nm_names(path, *flags, "-u"))
-        slices.append([name for name in nm_names(path, *flags) if name not in undefined])
+    slices = [nm_names(path, *flags, "-g", "--defined-only") for flags in slice_flags(path)]
     everywhere = set(slices[0]).intersection(*slices[1:])
     return [line for line in demangle([name for name in slices[0] if name in everywhere]) if line]
 
@@ -619,10 +695,10 @@ def windows_images(images: list[Path], consumer_build: Path, depfiles: dict[str,
         if archive is not None:
             _, strong = pe_symbols.coff_symbols(archive, dumpbin)
             names = pe_symbols.demangle(strong, MIRROR_ROOTS["namespace"])
-            floor = ViewAudioFloor(canonical(name) for name in names.values()
+            floor = ViewAudioFloor(platform_neutral(name) for name in names.values()
                                    if ARCHIVE_VIEW_AUDIO_OWNED.search(canonical(name)))
             floor.owned_classes = frozenset(
-                canonical(owner) for name in names.values()
+                platform_neutral(owner) for name in names.values()
                 if (owner := rtti_ownership.member_owner(name)))
             if not floor:
                 raise EvidenceError(f"{archive} defines no view-audio-owned COFF symbol")
@@ -673,8 +749,13 @@ def verify(prefix: Path, consumer_build: Path, image: Path,
         raise EvidenceError(f"invalid SDK runtime image manifest: {error}") from error
     windows_manifest = provider_path is not None and Path(provider_path).suffix.lower() == ".dll"
     windows = target in pe_symbols.MACHINES if target is not None else windows_manifest
-    if target is not None and not (windows or target.partition("-")[0] in {"darwin", "linux"}):
+    static = target in IOS_BUILD_PLATFORMS
+    if target is not None and not (windows or static or target in ANDROID_MACHINES
+                                   or target.partition("-")[0] in {"darwin", "linux"}):
         raise EvidenceError(f"unknown SDK target {target!r}")
+    if static != (provider_path is not None and Path(provider_path).suffix == ".a") \
+            or static != (runtime is not None and runtime.get("linkage") == "static"):
+        raise EvidenceError("SDK target and runtime image manifest disagree on the static iOS layout")
     if windows != windows_manifest:
         raise EvidenceError("SDK target and runtime image manifest disagree on the Windows layout")
 
@@ -714,6 +795,10 @@ def verify(prefix: Path, consumer_build: Path, image: Path,
                 raise EvidenceError(f"the Windows runtime image manifest names no installed {unit} DLL")
     if not libraries:
         raise EvidenceError("the package carries no mirror libraries")
+    if static:
+        # A consumer links these into its own binary, from any directory a target
+        # names, so each one in the SDK is inspected.
+        libraries.update(path for pattern in LIBRARY_GLOBS for path in prefix.rglob(pattern) if not path.is_dir())
     if provider_path is not None:
         provider = prefix / provider_path
         provider_dir = "bin" if windows else install_libdir
@@ -729,6 +814,9 @@ def verify(prefix: Path, consumer_build: Path, image: Path,
     basenames = [path.name.lower() if windows else path.name for path in images]
     if len(set(basenames)) != len(images):
         raise EvidenceError("SDK mirror inspection has duplicate image basenames")
+    if static or target in ANDROID_MACHINES:
+        for path in images:
+            check_image_target(path, target)
     if windows:
         symbols, defined_symbols, floor = windows_images(
             images, consumer_build, depfiles, view_audio_archive, target or "windows-x64")
