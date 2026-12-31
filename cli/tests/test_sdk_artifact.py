@@ -180,8 +180,12 @@ class SdkArtifactTests(unittest.TestCase):
                 name: native for name in ("build", "run", "test", "capture", "package")}}}}
 
         self.assertEqual(refused("darwin-arm64", claims(True, True)), [])
-        for target in ("darwin-x64", "ios-device-arm64", "ios-simulator-arm64", "linux-x64", "linux-arm64",
-                       "windows-x64", "windows-arm64"):
+        for target in ("linux-x64", "linux-arm64", "windows-x64", "windows-arm64"):
+            own = claims(True, False)
+            own["targets"][target.partition("-")[0]] = claims(True, True)["targets"]["macos"]
+            self.assertEqual(refused(target, own), [])
+            self.assertEqual(refused("darwin-x64", own), ["native_application"])
+        for target in ("darwin-x64", "ios-device-arm64", "ios-simulator-arm64", "android-x86_64"):
             with self.subTest(target=target):
                 self.assertEqual(refused(target, claims(True, False)), [])
                 self.assertEqual(refused(target, claims(True, True)), ["native_application"])

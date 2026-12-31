@@ -35,6 +35,7 @@ SCRIPT_FILES = (
     "collect_release_tag_rulesets.py",
     "install.sh",
     "install_core.py",
+    "installed_desktop_application.py",
     "ios_installed_consumer.py",
     "select_release.py",
     "sdk_android_binaries.py",
@@ -49,6 +50,7 @@ SCRIPT_FILES = (
 )
 SUPPORT_FILES = (
     "cli/vellum_browser.py",
+    "apps/app-host/test_app_window.py",
     "apps/minimal-scene/CMakeLists.txt",
     "apps/minimal-scene/main.cpp",
     "fixtures/design-ir/revision-a.source.json",

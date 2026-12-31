@@ -75,9 +75,34 @@ def sums(archive: Path) -> Path:
     return archive.parent / f"{archive.name}.sums"
 
 
+def application_files(target: str) -> dict[str, bytes]:
+    """The host, backend, UI package and Node.js of a Linux or Windows application SDK."""
+    module = core()
+    node = "node/bin/node" + (".exe" if target.startswith("windows-") else "")
+    versions = {"dependencies": {"esbuild": "1.0.0"}, "devDependencies": {"typescript": "1.0.0"}}
+    license_text = b"The complete license text of Node.js, in a fixture.\n" * 3
+    provenance = {"schema": module["NODE_PROVENANCE_SCHEMA"], "name": "Node.js", "version": "20.20.2", "target": target,
+                  "source_url": "https://nodejs.org/dist/", "distribution_sha256": "a" * 64,
+                  "binary_sha256": hashlib.sha256(b"node\n").hexdigest(), "license_file": "LICENSE",
+                  "license_sha256": hashlib.sha256(license_text).hexdigest()}
+    return {
+        **{f"sdk/{name}": b"image\n" for name in module["native_host_files"](target)},
+        **dict.fromkeys(("vellum_native_backend.py", "vellum_scenario.py", "ui/src/index.js",
+                         *module["esbuild_files"](target)), b"{}\n"),
+        "ui/package.json": json.dumps(versions).encode(),
+        "ui/package-lock.json": json.dumps({"packages": {"": versions}}).encode(),
+        **{f"ui/node_modules/{name}/package.json": b'{"version": "1.0.0"}' for name in ("esbuild", "typescript")},
+        node: b"node\n", "node/LICENSE": license_text, "node/provenance.json": json.dumps(provenance).encode(),
+    }
+
+
 def gpu_archive(root: Path, target: str, *, drop: str | None = None, manifest: bytes | None = None,
-                with_manifest: bool = True, files: dict[str, bytes] | None = None) -> Path:
-    """A GPU + mirror archive of the target: CMake package, runtime manifest and images."""
+                with_manifest: bool = True, files: dict[str, bytes] | None = None,
+                application: bool = False) -> Path:
+    """A GPU + mirror archive of the target: CMake package, runtime manifest and images.
+
+    With application it also holds what a Linux or Windows SDK's commands need.
+    """
     payload, archive = fixture(root, target)
     provider, unit = LAYOUTS.get(target, UNIVERSAL)
     images = {"provider": provider, **{name: unit.format(name)
@@ -97,10 +122,19 @@ def gpu_archive(root: Path, target: str, *, drop: str | None = None, manifest: b
             (payload / "sdk" / relative).write_bytes(b"!<arch>\n" if relative.endswith(".a") else b"image\n")
     metadata = json.loads((payload / "metadata.json").read_text(encoding="utf-8"))
     metadata["capabilities"].update(cmake_sdk=True, gpu_renderer=True)
+    files = dict(files or {})
+    if application:
+        files |= application_files(target)
+        contents = {path.relative_to(payload).as_posix(): path.read_bytes()
+                    for path in payload.rglob("*") if path.is_file() and path.name != "metadata.json"} | files
+        metadata["capabilities"] = core()["derived_capabilities"](
+            contents, {name: {"sha256": hashlib.sha256(data).hexdigest()} for name, data in contents.items()}, target)
     (payload / "metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
-    for relative, data in (files or {}).items():
+    for relative, data in files.items():
         (payload / relative).parent.mkdir(parents=True, exist_ok=True)
         (payload / relative).write_bytes(data)
+        if relative.startswith("node/bin/"):
+            (payload / relative).chmod(0o755)
     pack(payload, archive)
     return archive
 
