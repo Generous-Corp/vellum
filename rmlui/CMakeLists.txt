@@ -422,7 +422,10 @@ if(VELLUM_RMLUI_INSTALL)
             COMPONENT VellumRmlUi)
     endif()
     set(_vellum_rmlui_native_header_excludes PATTERN native_parent_host.hpp EXCLUDE)
-    foreach(_header IN LISTS _vellum_rmlui_native_headers)
+    # The Dawn renderer has no installed target, and its headers include
+    # gpu_runtime headers that this package does not carry.
+    foreach(_header IN LISTS _vellum_rmlui_native_headers
+                     ITEMS dawn_headless.hpp dawn_render_interface.hpp)
         list(APPEND _vellum_rmlui_native_header_excludes PATTERN "${_header}" EXCLUDE)
     endforeach()
     install(DIRECTORY include/vellum
