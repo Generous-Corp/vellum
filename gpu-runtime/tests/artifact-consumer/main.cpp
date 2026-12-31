@@ -4,6 +4,9 @@
 #include <gpu_runtime/dawn_native_bootstrap.hpp>
 #include <gpu_runtime/gpu_compute.hpp>
 #include <gpu_runtime/gpu_proc_installer.hpp>
+#if defined(_WIN32)
+#include <gpu_runtime/gpu_surface.hpp>
+#endif
 
 #include <cstdio>
 #include <cstdlib>
@@ -28,22 +31,33 @@ int main() {
         std::fprintf(stderr, "the bootstrap record does not name this bundle\n");
         return 1;
     }
+#if defined(_WIN32)
+    // The generic fallback hint can miss WARP. Select a D3D12 CPU adapter
+    // on an offscreen surface and keep its device alive until compute exits.
+    using Surface = gpu_runtime::GpuSurface;
+    Surface::Config config{};
+    config.backend_preference = Surface::AdapterBackendPreference::d3d12;
+    auto surface = Surface::create_dawn();
+    if (!surface || !surface->initialize(config)) {
+        std::fprintf(stderr, "could not initialize the D3D12 software surface\n");
+        return 1;
+    }
+    const auto adapter = surface->adapter_info();
+    if (!adapter.available || !adapter.native_bridge || adapter.null_backend ||
+        adapter.backend_type != "D3D12" || adapter.adapter_type != Surface::AdapterType::cpu) {
+        std::fprintf(stderr, "expected a D3D12 software adapter, got %s %s\n",
+                     adapter.backend_type.c_str(), adapter.name.c_str());
+        return 1;
+    }
+#endif
     auto compute = gpu_runtime::GpuCompute::create();
     if (!compute) {
         std::fprintf(stderr, "GpuCompute::create() returned null\n");
         return 1;
     }
-    const bool up = compute->initialize_standalone();
-    if (!up && std::getenv("GPU_RUNTIME_REQUIRE_ADAPTER") != nullptr) {
-        std::fprintf(stderr, "no GPU adapter, and GPU_RUNTIME_REQUIRE_ADAPTER is set\n");
-        return 1;
-    }
 #if defined(_WIN32)
-    const auto adapter = compute->capabilities();
-    if (!up || !adapter.adapter_info_authentic || adapter.backend != "D3D12" ||
-        adapter.adapter_type != "cpu") {
-        std::fprintf(stderr, "expected a D3D12 software adapter, got %s %s\n",
-                     adapter.backend.c_str(), adapter.adapter_type.c_str());
+    if (!compute->initialize_from_surface(*surface)) {
+        std::fprintf(stderr, "could not initialize compute on the D3D12 device\n");
         return 1;
     }
     const float pair[] = {3.0f, 4.0f};
@@ -55,6 +69,11 @@ int main() {
     std::printf("gpu-runtime artifact consumer: ok (Dawn %s, compute up, D3D12 cpu, magnitude 5)\n",
                 record->revision.c_str());
 #else
+    const bool up = compute->initialize_standalone();
+    if (!up && std::getenv("GPU_RUNTIME_REQUIRE_ADAPTER") != nullptr) {
+        std::fprintf(stderr, "no GPU adapter, and GPU_RUNTIME_REQUIRE_ADAPTER is set\n");
+        return 1;
+    }
     std::printf("gpu-runtime artifact consumer: ok (Dawn %s, compute %s)\n", record->revision.c_str(),
                 up ? "up" : "no adapter");
 #endif
