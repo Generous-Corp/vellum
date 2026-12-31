@@ -4,7 +4,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#if defined(__GNUC__) || defined(__clang__)
+#if defined(_WIN32) && defined(VELLUM_HOST_BUILD)
+#define VELLUM_HOST_API __declspec(dllexport)
+#elif defined(_WIN32)
+#define VELLUM_HOST_API __declspec(dllimport)
+#elif defined(__GNUC__) || defined(__clang__)
 #define VELLUM_HOST_API __attribute__((visibility("default")))
 #else
 #define VELLUM_HOST_API
@@ -37,6 +41,17 @@ typedef struct vellum_host_rect {
     float height;
 } vellum_host_rect;
 
+/* An X11 window: the Display* it was opened on and its XID. */
+typedef struct vellum_host_x11_window {
+    void* display;
+    unsigned long window;
+} vellum_host_x11_window;
+
+/*
+ * metal_layer is the native target to draw into, or NULL for an offscreen one.
+ * macOS: a CAMetalLayer. Windows: an HWND. Linux: a vellum_host_x11_window,
+ * which is copied. The name is the one ABI v1 was published with.
+ */
 typedef struct vellum_host_surface_config {
     uint32_t struct_size;
     uint32_t width;

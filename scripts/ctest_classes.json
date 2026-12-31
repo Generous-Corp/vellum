@@ -20,6 +20,7 @@
       "vellum-notices-manifest",
       "vellum.animation",
       "vellum.app-host-files",
+      "vellum.app-host-quickjs.c-exports",
       "vellum.app-host-quickjs.files",
       "vellum.app-host-quickjs.session",
       "vellum.app-host-quickjs.steps",
@@ -383,6 +384,8 @@
       "vellum.app-host-html-import-pixels",
       "vellum.app-host-manual-clock-capture",
       "vellum.app-host-phase3-scenario",
+      "vellum.app-host-quickjs.c-interface",
+      "vellum.app-host-quickjs.c-window",
       "vellum.app-host-quickjs.headless",
       "vellum.app-host-quickjs.manual-clock-capture",
       "vellum.app-host-quickjs.window",
@@ -667,6 +670,15 @@
     ],
     "vellum.app-host-phase3-scenario": [
       "apps/app-host/test_phase3_scenario.py"
+    ],
+    "vellum.app-host-quickjs.c-interface": [
+      "bindings/c/portable/CMakeLists.txt",
+      "bindings/c/src/vellum_host.cpp",
+      "bindings/c/tests/test_threads.h",
+      "bindings/c/tests/vellum_host_c_test.c"
+    ],
+    "vellum.app-host-quickjs.c-window": [
+      "bindings/c/tests/vellum_host_window_test.c"
     ],
     "vellum.app-host-quickjs.headless": [
       "apps/app-host/headless.cpp",

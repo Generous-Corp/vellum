@@ -1,11 +1,19 @@
 #include <vellum/c/vellum_host.h>
 
-#include <pthread.h>
-#include <sched.h>
+#include "test_threads.h"
+
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if defined(__APPLE__)
+#define BACKEND "Metal"
+#elif defined(_WIN32)
+#define BACKEND "D3D12"
+#else
+#define BACKEND "Vulkan"
+#endif
 
 static int failures = 0;
 
@@ -294,16 +302,16 @@ static int race_destroy(vellum_host_app* app, vellum_host_surface* surface) {
     memset(&race, 0, sizeof race);
     race.app = app;
     race.surface = surface;
-    pthread_t thread;
-    if (pthread_create(&thread, NULL, spin_on_handle, &race) != 0) return 0;
-    while (!atomic_load(&race.started)) sched_yield();
+    test_thread thread;
+    if (!test_thread_start(&thread, spin_on_handle, &race)) return 0;
+    while (!atomic_load(&race.started)) test_thread_yield();
     const vellum_host_status destroyed = app != NULL ? vellum_host_app_destroy(app)
                                                      : vellum_host_surface_destroy(surface);
     for (long spins = 0; spins < 100000000L && !atomic_load(&race.saw_invalid); ++spins) {
-        sched_yield();
+        test_thread_yield();
     }
     atomic_store(&race.stop, 1);
-    pthread_join(thread, NULL);
+    test_thread_join(&thread);
     return destroyed == VELLUM_HOST_OK && atomic_load(&race.saw_invalid) == 1 &&
            atomic_load(&race.unexpected) == 0;
 }
@@ -459,9 +467,9 @@ int main(int argc, char** argv) {
     REQUIRE(vellum_host_surface_info_get(surface, &info) == VELLUM_HOST_OK);
 
     struct thread_probe probe = {app, surface, VELLUM_HOST_OK, VELLUM_HOST_OK, VELLUM_HOST_OK};
-    pthread_t thread;
-    REQUIRE(pthread_create(&thread, NULL, probe_from_other_thread, &probe) == 0);
-    pthread_join(thread, NULL);
+    test_thread thread;
+    REQUIRE(test_thread_start(&thread, probe_from_other_thread, &probe));
+    test_thread_join(&thread);
     CHECK(probe.viewport == VELLUM_HOST_ERROR_WRONG_THREAD);
     CHECK(probe.app_destroy == VELLUM_HOST_ERROR_WRONG_THREAD);
     CHECK(probe.surface_destroy == VELLUM_HOST_ERROR_WRONG_THREAD);
@@ -469,7 +477,7 @@ int main(int argc, char** argv) {
     CHECK(vellum_host_surface_info_get(surface, &info) == VELLUM_HOST_OK);
     CHECK(info.available == 1U && info.native_surface == 0U && info.fallback == 0U);
     CHECK(strcmp(info.renderer, "Skia Graphite") == 0);
-    CHECK(strcmp(info.backend, "Metal") == 0);
+    CHECK(strcmp(info.backend, BACKEND) == 0);
 
     REQUIRE(vellum_host_surface_render(surface, app) == VELLUM_HOST_OK);
     CHECK(capture_passes(surface, 360U, 240U));
