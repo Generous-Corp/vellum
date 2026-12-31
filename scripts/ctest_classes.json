@@ -421,6 +421,8 @@
       "vellum.framework.plugin-view-host-live-resize-required-failure",
       "vellum.framework.plugin-view-host-offscreen",
       "vellum.framework.plugin-view-host-offscreen-required-failure",
+      "vellum.framework.plugin-view-host-overlay-paint",
+      "vellum.framework.plugin-view-host-overlay-paint-required-failure",
       "vellum.framework.plugin-view-host-pointer-move",
       "vellum.framework.plugin-view-host-pointer-move-required-failure",
       "vellum.framework.plugin-view-host-reentrant-paint",
@@ -860,6 +862,16 @@
       "tools/framework-tests/framework_test.hpp",
       "tools/framework-tests/gpu_required.hpp",
       "tools/framework-tests/plugin_view_host_offscreen_test.mm"
+    ],
+    "vellum.framework.plugin-view-host-overlay-paint": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
+      "tools/framework-tests/plugin_view_host_overlay_paint_test.mm"
+    ],
+    "vellum.framework.plugin-view-host-overlay-paint-required-failure": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
+      "tools/framework-tests/plugin_view_host_overlay_paint_test.mm"
     ],
     "vellum.framework.plugin-view-host-pointer-move": [
       "tools/framework-tests/framework_test.hpp",
