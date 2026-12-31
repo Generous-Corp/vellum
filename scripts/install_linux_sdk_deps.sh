@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Install what a Linux SDK build needs: install_linux_sdk_deps.sh PLATFORM [--validate]
 #
-# --validate also prepares the installed-SDK check. That check draws one scene,
-# so it gets Mesa's software Vulkan driver and no other, and the record beside
+# --validate also prepares the installed-SDK check. That check draws a scene and
+# opens an application on a virtual display, so it gets one, and Mesa's software Vulkan driver and no other, and the record beside
 # its receipts says that no hardware drew it.
 set -euo pipefail
 case "$1" in
@@ -12,7 +12,7 @@ case "$1" in
 esac
 test "$(uname -m)" = "$machine"
 packages=()
-if [ "${2:-}" = --validate ]; then packages=(mesa-vulkan-drivers); fi
+if [ "${2:-}" = --validate ]; then packages=(mesa-vulkan-drivers xvfb); fi
 as_root=()
 if [ "$(id -u)" != 0 ]; then as_root=(sudo); fi
 # The linux-x64 SDK is built on Ubuntu 22.04, whose own compiler is too old. A

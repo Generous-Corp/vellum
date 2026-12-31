@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import zipfile
 from typing import Mapping
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -39,6 +40,15 @@ RENDERER_ASSETS = {
     "linux-arm64": "skia-build-linux-arm64-gpu-release.zip",
     "windows-x64": "skia-build-win-x64-gpu-release.zip",
     "windows-arm64": "skia-build-win-arm64-gpu-release.zip",
+}
+# The official Node.js an SDK carries for its commands, the version of the macOS
+# SDK's, and its archives' names and SHA-256 from the release's SHASUMS256.txt.
+NODE_VERSION = "20.20.2"
+NODE_ARCHIVES = {
+    "linux-x64": ("linux-x64.tar.gz", "19e56f0825510207dd904f087fe52faa0a4eb6b2aab5f0ea7a33830d04888b8b"),
+    "linux-arm64": ("linux-arm64.tar.gz", "47ef73d543ecf6eb19435f6c03a0ac4809b3bf0dd6b26c7c571efc2a6572a74d"),
+    "windows-x64": ("win-x64.zip", "dc3700fdd57a63eedb8fd7e3c7baaa32e6a740a1b904167ff4204bc68ed8bf77"),
+    "windows-arm64": ("win-arm64.zip", "d5c5b1d56f7f9469830eb1f57efeec0a6a9078c0a9e88cd5b4b4b48f46c22069"),
 }
 # The machine each SDK's own check must run on, as platform.machine() names it.
 MACHINES = {"linux-x64": "x86_64", "linux-arm64": "aarch64", "windows-x64": "AMD64", "windows-arm64": "ARM64"}
@@ -111,6 +121,37 @@ def fetch_renderer(platform: str, directory: Path) -> Path:
     if file_sha256(archive) != digest:
         raise ValueError(f"the {platform} renderer archive does not match its lock row")
     return archive
+
+
+def fetch_node(platform: str, directory: Path, env: Mapping[str, str]) -> Path:
+    """Unpack the pinned Node.js, record where it came from, and put its npm on the job's PATH."""
+    suffix, digest = NODE_ARCHIVES[platform]
+    name = f"node-v{NODE_VERSION}-{suffix}"
+    url = f"https://nodejs.org/dist/v{NODE_VERSION}/{name}"
+    directory.mkdir(parents=True)
+    archive = directory / name
+    download_with_retry(url, archive)
+    if file_sha256(archive) != digest:
+        raise ValueError(f"{name} does not match its pinned digest")
+    if suffix.endswith(".zip"):
+        with zipfile.ZipFile(archive) as package:
+            package.extractall(directory)
+    else:
+        with tarfile.open(archive, "r:gz") as package:
+            package.extractall(directory, filter="data")
+    root = directory / name.removesuffix(".zip").removesuffix(".tar.gz")
+    tools = root if suffix.endswith(".zip") else root / "bin"
+    binary = tools / ("node.exe" if suffix.endswith(".zip") else "node")
+    subprocess.run([sys.executable, "-I", str(SCRIPT_DIR / "create_node_provenance.py"), "--node-binary", str(binary),
+                    "--node-license", str(root / "LICENSE"), "--target", platform, "--source-url", url,
+                    "--distribution-sha256", digest, "--output", str(directory / "provenance.json")],
+                   check=True, stdout=subprocess.DEVNULL)
+    with open(env["GITHUB_ENV"], "a", encoding="utf-8", newline="\n") as output:
+        output.write(f"VELLUM_NODE_BINARY={binary.as_posix()}\nVELLUM_NODE_LICENSE={(root / 'LICENSE').as_posix()}\n"
+                     f"VELLUM_NODE_PROVENANCE={(directory / 'provenance.json').as_posix()}\n")
+    with open(env["GITHUB_PATH"], "a", encoding="utf-8", newline="\n") as output:
+        output.write(f"{tools}\n")
+    return binary
 
 
 def sdk_archive(platform: str, directory: Path) -> Path:
@@ -237,9 +278,9 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("select").add_argument("--platform", default="")
     commands.add_parser("verify-selected-run").add_argument("--platform")
-    for name in ("fetch-renderer", "check-architecture", "stage", "bind"):
+    for name in ("fetch-renderer", "fetch-node", "check-architecture", "stage", "bind"):
         commands.add_parser(name).add_argument("--platform", required=True, choices=sorted(DESKTOP_RELEASE_LEGS))
-    for name in ("fetch-renderer", "check-architecture", "stage", "bind"):
+    for name in ("fetch-renderer", "fetch-node", "check-architecture", "stage", "bind"):
         commands.choices[name].add_argument("--directory", type=Path, required=True)
     commands.choices["stage"].add_argument("--view-audio-receipt", type=Path, required=True)
     commands.choices["bind"].add_argument("--renderer", type=Path, required=True)
@@ -258,6 +299,8 @@ def main(argv: list[str] | None = None) -> int:
             verify_selected_run(os.environ, args.platform)
         elif args.command == "fetch-renderer":
             print(fetch_renderer(args.platform, args.directory).as_posix())
+        elif args.command == "fetch-node":
+            print(fetch_node(args.platform, args.directory, os.environ).as_posix())
         elif args.command == "check-architecture":
             count = check_architecture(args.platform, sdk_archive(args.platform, args.directory))
             print(f"{count} native images are built for {args.platform}")
@@ -272,7 +315,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             export_msvc(args.platform, os.environ)
     except (ArtifactError, DownloadError, KeyError, OSError, TypeError, ValueError, tarfile.TarError,
-            subprocess.SubprocessError) as error:
+            subprocess.SubprocessError, zipfile.BadZipFile) as error:
         print(f"desktop SDK producer: {error}", file=sys.stderr)
         return 1
     return 0

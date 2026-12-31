@@ -2091,10 +2091,10 @@ class TargetProfiles(unittest.TestCase):
         ])
 
     def test_gpu_mirror_targets_build_without_authoring(self):
-        for target in ("darwin-x64", "linux-x64", "linux-arm64", "windows-x64", "windows-arm64"):
+        for target in ("darwin-x64", "ios-device-arm64"):
             with self.subTest(target=target):
                 profile = builder.sdk_profile(target)
-                self.assertFalse(profile.application)
+                self.assertFalse(profile.application or profile.commands)
                 self.assertEqual(profile.configure_options(Path("/s.tar.gz")), [
                     "-DVELLUM_ENABLE_GPU=ON", "-DVELLUM_REQUIRE_GPU=ON",
                     "-DVELLUM_ENABLE_AUTHORING=OFF", "-DVELLUM_SKIA_ARCHIVE=/s.tar.gz",
@@ -2140,6 +2140,8 @@ class TargetProfiles(unittest.TestCase):
 
     def test_a_desktop_application_sdk_adds_only_the_host_to_a_gpu_mirror_build(self):
         desktop, mirror = builder_profile.DESKTOP_APPLICATION, builder_profile.GPU_MIRROR
+        for target in ("linux-x64", "linux-arm64", "windows-x64", "windows-arm64"):
+            self.assertIs(builder.sdk_profile(target), desktop)
         self.assertEqual(desktop.configure_options(Path("/s.tar.gz")),
                          [*mirror.configure_options(Path("/s.tar.gz")), "-DVELLUM_ENABLE_DESKTOP_APPLICATION=ON"])
         self.assertEqual([profile.commands for profile in (desktop, mirror, builder_profile.NATIVE_APPLICATION)],
@@ -2208,8 +2210,8 @@ class TargetProfiles(unittest.TestCase):
                 self.assertFalse(made["authoring"]["persistence"]["macos_application_support"])
                 self.assertTrue(made["authoring"]["text_input_v1"]["ime_composition"])
                 self.assertFalse(made["authoring"]["text_input_v1"]["accessibility_text"])
-                # No table row lets a target claim them yet.
-                self.assertEqual(install_core.refused_target_capabilities(target, made), ["native_application"])
+                self.assertEqual(install_core.refused_target_capabilities(target, made), [])
+                self.assertEqual(install_core.refused_target_capabilities("darwin-x64", made), ["native_application"])
 
     def test_only_the_application_profile_needs_node_and_the_ui_payload(self):
         source = inspect.getsource(builder.build)
@@ -2507,6 +2509,10 @@ done
 
 
 class ProfileInstallChecks(unittest.TestCase):
+    def host(self, tree: Path, target: str) -> None:
+        for name in native_host_files(target):
+            touch(tree, name)
+
     def test_a_gpu_mirror_tree_is_complete_without_authoring_or_rmlui(self):
         for target, layout in (("linux-x64", (".so", "lib", "lib")),
                                ("linux-arm64", (".so", "lib", "lib")),
@@ -2514,6 +2520,7 @@ class ProfileInstallChecks(unittest.TestCase):
                                ("windows-arm64", (".dll", "bin", ""))):
             with self.subTest(target=target), tempfile.TemporaryDirectory() as text:
                 gpu_mirror_tree(Path(text), *layout)
+                self.host(Path(text), target)
                 provider = Path(text) / layout[1] / f"provider{layout[0]}"
                 provider.parent.mkdir(parents=True, exist_ok=True)
                 provider.write_bytes(b"\x7fELF __dispatch__")
@@ -2526,6 +2533,7 @@ class ProfileInstallChecks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as text:
             tree = Path(text)
             gpu_mirror_tree(tree)
+            self.host(tree, "linux-x64")
             (tree / "mirror/lib/libvellum-mirror-canvas-abc123.so").unlink()
             with self.assertRaisesRegex(builder.ArtifactError, "landed mirror's units"):
                 builder.check_profile_install(tree, builder.sdk_profile("linux-x64"), "linux-x64")
