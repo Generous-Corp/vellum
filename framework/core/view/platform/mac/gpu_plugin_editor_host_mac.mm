@@ -794,6 +794,7 @@ public:
         idle_callback_ = std::move(callback);
         has_idle_callback_.store(static_cast<bool>(idle_callback_), std::memory_order_release);
         if (idle_callback_) start_frame_link();
+        else stop_idle_timer();
     }
     void handle_external_view_resize() {
         const ScopedKeepAlive keep(view_);
@@ -1309,14 +1310,46 @@ public:
         continuous_frames_.store(continuous, std::memory_order_relaxed);
         if (continuous || idle_callback_) start_frame_link();
     }
+    // Without a display link the paint queue can sleep indefinitely between
+    // repaints. Deliver idle work independently, without forcing a repaint.
+    void start_idle_timer() {
+        if (idle_timer_ || !idle_callback_) return;
+        const auto alive = alive_;
+        MacPluginViewHost* host = this;
+        const auto seconds = std::chrono::duration<double>(refresh_interval()).count();
+        idle_timer_ = [NSTimer timerWithTimeInterval:seconds repeats:YES block:^(NSTimer* timer) {
+            const EditorCallScope call;
+            if (!alive->load(std::memory_order_acquire) || host->idle_timer_ != timer) return;
+            if (!host->view_.window || !host->view_.superview) {
+                if (host->view_.superview) host->mark_waiting_for_window(host->view_);
+                host->stop_idle_timer();
+                return;
+            }
+            try {
+                // The callback may replace itself, detach or close the editor.
+                if (const auto idle = host->idle_callback_) idle();
+            } catch (const std::exception& e) {
+                runtime::log_warn("plug-in editor idle callback failed: {}", e.what());
+            } catch (...) {
+                runtime::log_warn("plug-in editor idle callback failed: unknown exception");
+            }
+        }];
+        [[NSRunLoop mainRunLoop] addTimer:idle_timer_ forMode:NSRunLoopCommonModes];
+    }
+    void stop_idle_timer() {
+        [idle_timer_ invalidate];
+        idle_timer_ = nil;
+    }
     void start_frame_link() {
-        if (frame_link_.is_open() || frame_link_unavailable_) return;
+        if (frame_link_.is_open()) return;
         NSWindow* window = view_.window;
         if (window == nil || view_.superview == nil) return;
-        if (!frame_link_.open(&MacPluginViewHost::frame_link_callback, this)) {
-            // No display to pace by: the run-loop frames carry on alone.
+        if (!frame_link_unavailable_ && !frame_link_.open(&MacPluginViewHost::frame_link_callback, this)) {
             frame_link_unavailable_ = true;
             runtime::log_warn("plug-in editor: no display link; frames follow the run loop");
+        }
+        if (frame_link_unavailable_) {
+            start_idle_timer();
             return;
         }
         bind_frame_link_to_screen();
@@ -1387,6 +1420,7 @@ public:
     // editor it reaches may destroy this host: returns false then, and the
     // caller must not touch the host again.
     bool stop_frame_link() {
+        stop_idle_timer();
         if (!frame_link_.is_open()) return true;
         view_.coalescePointerInput = NO;
         frame_link_.stop();
@@ -1805,6 +1839,7 @@ private:
     std::atomic<bool> needs_repaint_{false};
     std::atomic<bool> continuous_frames_{false};
     std::function<void(uint32_t, uint32_t)> resize_callback_;
+    NSTimer* idle_timer_ = nil;
     std::function<void()> idle_callback_;
     std::atomic<bool> has_idle_callback_{false};
     std::atomic<bool> frame_tick_queued_{false};
