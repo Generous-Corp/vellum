@@ -47,7 +47,7 @@ These hold for the SDKs of both platforms.
 - A plug-in editor made with `PluginViewHost` draws only on the GPU: set `Options::use_gpu`, or it stays white.
 - A plug-in editor takes no dropped files and cannot hold a native child window, such as a web view.
 - In a plug-in editor, only a `TextEditor` shows text while an input method is composing it. This was tested with simulated input, not with an installed input method.
-- `SdlWindowHost` opens windows. `WindowHost::create()` returns null until your program supplies a host with `WindowHost::set_factory()`, and `PopupWindow::open()` always returns null.
+- `SdlWindowHost` opens windows. `WindowHost::create()` returns null until your program supplies a host with `WindowHost::set_factory()`.
 - Service discovery (`ServiceBrowser`, `ServicePublisher`) works only where Apple's Bonjour for Windows is installed. It was tried on x64, on one computer.
 - Drawing was tested with Microsoft's software graphics adapter, not on graphics hardware. Plug-in editors were not tested in a DAW.
 - x64: The tests ran on Windows Server 2022, not on Windows 10 or 11.
