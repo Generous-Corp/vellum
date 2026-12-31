@@ -1639,10 +1639,11 @@ FRAMEWORK_TEST(codegen_registers_a_font_beside_the_script_by_its_sealed_name) {
 FRAMEWORK_TEST(top_level_read_apis_survive_script_reload) {
     const auto dir = fresh_temp_dir("reload-reads");
     write_file(dir / "asset.txt", "reload asset");
-    write_file(dir / "ui.js",
-               "globalThis.assetText = __loadAssetSync__('asset.txt').text;"
-               "globalThis.savedText = storageGetItem('answer');"
-               "globalThis.fontPresent = loadFont('asset.txt');");
+    const std::string script =
+        "if (__loadAssetSync__('asset.txt').text !== 'reload asset' || "
+        "    storageGetItem('answer') !== '' || !loadFont('asset.txt') || loadFont('missing.ttf'))"
+        "    throw new Error('unexpected read result');";
+    write_file(dir / "ui.js", script);
 
     view::View root;
     vellum::state::StateStore store;
@@ -1653,7 +1654,17 @@ FRAMEWORK_TEST(top_level_read_apis_survive_script_reload) {
     view::ScriptedUiSession session(root, store, options);
     std::string error;
     CHECK(session.load(&error));
+    write_file(dir / "ui.js", script + "setOpacity('', 0.5);");
     CHECK(session.reload(&error));
+    CHECK(root.opacity() == 0.5f);
+
+    for (const auto* effect : {"storageSetItem('answer', 'changed')", "storageRemoveItem('answer')",
+                               "registerFont('test', 'asset.txt')"}) {
+        write_file(dir / "ui.js", script + "try { " + effect + "; } catch (e) {}");
+        CHECK(!session.reload(&error));
+        CHECK(error.find("effectful capability") != std::string::npos);
+        CHECK(root.opacity() == 0.5f);
+    }
     std::filesystem::remove_all(dir);
 }
 
@@ -1676,24 +1687,48 @@ FRAMEWORK_TEST(native_click_reaches_the_script_toggle_handler) {
     CHECK(h.js_string("flips.join(',')") == "1,0");
 }
 
-FRAMEWORK_TEST(frame_callbacks_repaint_unmarked_style_changes_once_and_idle_is_quiet) {
-    Harness h;
-    h.store.add_parameter({.id = 7, .name = "Gain", .range = {0.0f, 1.0f, 0.5f}});
+FRAMEWORK_TEST(parameter_callback_repaints_an_unmarked_style_change_once) {
     int repaints = 0;
-    h.bridge.set_repaint_callback([&] { ++repaints; });
-    h.bridge.load_script(
-        "createLabel('label', 0, 0, 100, 20);"
-        "onParamChanged('Gain', function() { setOpacity('label', 0.25); });"
-        "setTimeout(function() { setOpacity('label', 0.5); }, 0);");
-    repaints = 0;
+    view::ScriptEngine engine;
+    view::View root;
+    vellum::state::StateStore store;
+    store.add_parameter({.id = 7, .name = "Gain", .range = {0.0f, 1.0f, 0.5f}});
+    view::WidgetBridge bridge(engine, root, store);
+    bridge.load_script("onParamChanged('Gain', function() { setOpacity('', 0.25); });");
+    bridge.set_repaint_callback([&] { ++repaints; });
+    store.set_value(7, 0.75f);
+    store.pump_listeners();
+    bridge.service_frame_callbacks();
+    CHECK(root.opacity() == 0.25f);
+    CHECK(repaints == 1);
+    bridge.service_frame_callbacks();
+    CHECK(repaints == 1);
+}
 
-    h.store.set_value(7, 0.75f);
+FRAMEWORK_TEST(timer_repaints_once_and_idle_frames_stay_quiet) {
+    int repaints = 0;
+    Harness h;
+    h.bridge.load_script("setTimeout(function() { setOpacity('', 0.5); }, 0);");
+    h.bridge.set_repaint_callback([&] { ++repaints; });
+    h.bridge.service_frame_callbacks();
+    CHECK(h.root.opacity() == 0.5f);
+    CHECK(repaints == 1);
     h.bridge.service_frame_callbacks();
     CHECK(repaints == 1);
+}
 
-    const auto after_change = repaints;
+FRAMEWORK_TEST(timer_closing_the_editor_does_not_request_a_repaint) {
+    int repaints = 0;
+    Harness h;
+    h.engine.register_function("closeEditor", [&](choc::javascript::ArgumentList) {
+        h.engine.close();
+        return choc::value::Value();
+    });
+    h.bridge.load_script("setTimeout(function() { setOpacity('', 0.5); closeEditor(); }, 0);");
+    h.bridge.set_repaint_callback([&] { ++repaints; });
     h.bridge.service_frame_callbacks();
-    CHECK(repaints == after_change);
+    CHECK(h.engine.closed());
+    CHECK(repaints == 0);
 }
 
 FRAMEWORK_TEST(click_outside_the_toggle_does_not_reach_the_handler) {

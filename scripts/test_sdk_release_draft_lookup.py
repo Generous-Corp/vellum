@@ -651,6 +651,15 @@ This release does not claim to match Pulp's own UI.
                 self.assertEqual("**iOS**" in page, missing != {device, simulator})
         self.assertNotIn("New: the first SDKs", self.render_fixture("v0.2.17", self.release_assets("0.2.17", self.V0216_TARGETS)))
 
+    def test_scripted_editor_fixes_are_announced_only_for_v0_2_18(self) -> None:
+        for version in ("0.2.17", "0.2.18", "0.2.19"):
+            page = self.render_fixture("v" + version, self.release_assets(version))
+            self.assertEqual("Scripts can reload" in page, version == "0.2.18")
+            self.assertIn(f"/blob/v{version}/{release_notes.KNOWN_LIMITS_PAGE})", page)
+        limits = (ROOT / release_notes.KNOWN_LIMITS_PAGE).read_text(encoding="utf-8")
+        for text in ("something else causes a repaint", "cannot be reloaded"):
+            self.assertNotIn(text, limits.split("## macOS")[1].split("## ")[0])
+
     def test_the_known_limits_page_has_what_left_the_release_page(self) -> None:
         text = (ROOT / release_notes.KNOWN_LIMITS_PAGE).read_text(encoding="utf-8")
         sections = {part.split("\n")[0]: part for part in text.split("\n## ")[1:]}
@@ -658,7 +667,7 @@ This release does not claim to match Pulp's own UI.
         for section, said in {
             "macOS": ("Pulp v1.312.0 and older", "rebuilt with v0.2.13 or later", "not with VST3 or CLAP", "issues/1585",
                       "use `PluginViewHost::close()`", "Call `set_size()`", "`PluginViewHost::set_idle_callback()` does nothing",
-                      "`acceptsMouseMovedEvents`", "something else causes a repaint", "cannot be reloaded", "until the process ends"),
+                      "`acceptsMouseMovedEvents`", "until the process ends"),
             "Linux and Windows": ("no app host, JavaScript app runtime", "import HTML or Claude Design files", "C interface to the app host",
                                   "packaged Node runtime", "design debug runner", "timeline editor library", "Draco-compressed meshes",
                                   "no design import tools"),

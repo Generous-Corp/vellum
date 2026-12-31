@@ -152,6 +152,8 @@ WINDOWS_LIMITS = {
 # What each short page says is new and was fixed, by exact tag.
 NEW_IOS = {"v0.2.16": "New: the first SDKs for iPhone, iPad and the iOS simulator."}
 FIXED = {
+    "v0.2.18": "Fixed on macOS: style changes from callbacks appear immediately. "
+               "Scripts can reload after reading assets, checking fonts or reading stored values at the top level.",
     "v0.2.16": "Fixed on macOS: missing dots on imported knobs, edges cut off by opacity, solid blocks where shaders cannot run, "
                "and lost text alignment in imported browser designs (import them again).",
 }
