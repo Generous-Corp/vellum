@@ -135,7 +135,12 @@ struct PopupWindow::Impl : std::enable_shared_from_this<PopupWindow::Impl> {
         destroying = false;
         if (was_open && reason && on_dismiss) {
             auto report = std::move(on_dismiss);
-            handle.post([report = std::move(report), why = *reason] { report(why); });
+            handle.post([report = std::move(report), why = *reason, parent_window = owner] {
+                // Destroying the active owner deactivates it before WM_DESTROY,
+                // so the lost focus was only the parent closing.
+                report(why == PopupDismissReason::focus_lost && !IsWindow(parent_window)
+                           ? PopupDismissReason::parent_closed : why);
+            });
         }
     }
 

@@ -309,6 +309,29 @@ FRAMEWORK_TEST(parent_destroyed_reports_parent_closed) {
     CHECK(e.reason == PopupDismissReason::parent_closed);
     CHECK(!e.popup->is_open());
 }
+// Windows deactivates an active owner before it destroys it, which depends on
+// what the desktop has in front; here the message always comes.
+FRAMEWORK_TEST(parent_deactivated_by_its_own_destruction_reports_parent_closed) {
+    Editor e;
+    e.open();
+    if (!e.popup) return;
+    SendMessageW(e.owner, WM_ACTIVATEAPP, FALSE, 0);
+    CHECK(!e.popup->is_open());
+    DestroyWindow(e.owner);
+    CHECK(pump([&] { return e.reports == 1; }));
+    CHECK(e.reason == PopupDismissReason::parent_closed);
+    settle();
+    CHECK(e.reports == 1);
+}
+FRAMEWORK_TEST(deactivated_application_reports_focus_lost) {
+    Editor e;
+    e.open();
+    if (!e.popup) return;
+    SendMessageW(e.owner, WM_ACTIVATEAPP, FALSE, 0);
+    CHECK(!e.popup->is_open());
+    CHECK(pump([&] { return e.reports == 1; }));
+    CHECK(e.reason == PopupDismissReason::focus_lost);
+}
 FRAMEWORK_TEST(focus_to_another_window_closes_the_popup) {
     Editor e;
     e.open(true);
