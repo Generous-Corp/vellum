@@ -392,14 +392,26 @@ FRAMEWORK_TEST(a_frame_without_a_canvas_is_retried_after_the_delay) {
 
 FRAMEWORK_TEST(a_hidden_editor_releases_purgeable_gpu_memory) {
     [NSApplication sharedApplication];
-    Animator root;
+    // A blurred layer leaves scratch textures in the cache. Back-buffer
+    // readback waits for their use to finish without showing the window.
+    struct Glow : View {
+        int paints = 0;
+        void paint(vellum::canvas::Canvas& canvas) override {
+            ++paints;
+            canvas.save_layer(0, 0, bounds().width, bounds().height, 1.0f, 8.0f);
+            canvas.set_fill_color(vellum::canvas::Color::hex(0xF0D020));
+            canvas.fill_rect(20, 20, 160, 60);
+            canvas.restore();
+        }
+    } root;
     auto host = make_hidden_host(root);
     CHECK(host != nullptr && host->is_gpu_backed());
     if (!host || !host->is_gpu_backed()) return;
     root.set_bounds({0, 0, 200, 100});
     host->repaint();
-    CHECK(paints_during(0.5, *host, root) >= 1);
-
+    CHECK(!host->capture_back_buffer_png().empty());
+    CHECK(root.paints > 0);
+    const int paints = root.paints;
     const auto before = mac_window_cache_bytes_for_testing(*host);
     CHECK(before.purgeable > 0);
     host->hide();
@@ -407,7 +419,8 @@ FRAMEWORK_TEST(a_hidden_editor_releases_purgeable_gpu_memory) {
     CHECK(after.budgeted < before.budgeted);
     CHECK(after.purgeable == 0);
     host->repaint();
-    CHECK(paints_during(0.5, *host, root) >= 1);
+    CHECK(!host->capture_back_buffer_png().empty());
+    CHECK(root.paints > paints);
     CHECK(host->last_frame_gpu_submission_observed());
     host.reset();
 }
