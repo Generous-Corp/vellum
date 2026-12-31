@@ -135,6 +135,7 @@ class NativeBackendTests(unittest.TestCase):
     def test_dev_reload_gracefully_quits_then_relaunches_with_honest_continuity(self) -> None:
         app = {"app": Path("/tmp/reload-proof.app")}
         context = {
+            "target": "macos",
             "application_id": "dev.vellum.reload-proof",
             "capabilities": {"persistence": "state-v1"},
         }
@@ -167,7 +168,7 @@ class NativeBackendTests(unittest.TestCase):
 
     def rebuilt(self, root: Path, project: Path) -> tuple[dict, Path, Path]:
         sdk = fake_build_sdk(root)
-        context = BACKEND_MODULE["project_context"](str(project))
+        context = BACKEND_MODULE["project_context"](str(project), "macos")
 
         def record_command(arguments: list[str], *, cwd: Path | None = None):
             bundle = Path(arguments[3])
@@ -210,7 +211,7 @@ class NativeBackendTests(unittest.TestCase):
             root = Path(temporary)
             project = self.create_project(root)
             sdk = fake_build_sdk(root)
-            context = BACKEND_MODULE["project_context"](str(project))
+            context = BACKEND_MODULE["project_context"](str(project), "macos")
 
             def bundle_while_editing(arguments: list[str], *, cwd: Path | None = None):
                 bundle = Path(arguments[3])
@@ -558,7 +559,7 @@ class NativeBackendTests(unittest.TestCase):
                 'web = "fallback"\n',
                 encoding="utf-8",
             )
-            context = BACKEND_MODULE["project_context"](str(project))
+            context = BACKEND_MODULE["project_context"](str(project), "macos")
             self.assertEqual(context["components"], [{
                 "id": "level-meter", "native_source": "native/level-meter.cpp",
                 "web": "fallback", "wasm_source": None,
@@ -585,7 +586,7 @@ class NativeBackendTests(unittest.TestCase):
                 encoding="utf-8",
             )
             with self.assertRaisesRegex(BackendFailure, "differ.*from the declaration"):
-                BACKEND_MODULE["project_context"](str(project))
+                BACKEND_MODULE["project_context"](str(project), "macos")
 
     def test_component_build_selects_macos_sdk_and_uses_relocatable_install_name(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -606,7 +607,7 @@ class NativeBackendTests(unittest.TestCase):
             abi = sdk / "sdk/include/vellum/components/abi.h"
             abi.parent.mkdir(parents=True)
             abi.write_text("/* public ABI */\n", encoding="utf-8")
-            context = BACKEND_MODULE["project_context"](str(project))
+            context = BACKEND_MODULE["project_context"](str(project), "macos")
             selected_sdk = root / "MacOSX.sdk"
             selected_sdk.mkdir()
             commands: list[tuple[list[str], Path | None]] = []
@@ -662,7 +663,7 @@ class NativeBackendTests(unittest.TestCase):
                 '{"bindings":[]}\n', encoding="utf-8",
             )
             sdk = fake_build_sdk(root)
-            context = BACKEND_MODULE["project_context"](str(project))
+            context = BACKEND_MODULE["project_context"](str(project), "macos")
             commands: list[list[str]] = []
 
             def record_command(
@@ -716,10 +717,10 @@ class NativeBackendTests(unittest.TestCase):
                 sdk = fake_gpu_sdk(Path(temporary), target)
                 with mock.patch.dict(os.environ, {"VELLUM_SDK_ROOT": str(sdk)}):
                     if provided:
-                        self.assertEqual(BACKEND_MODULE["sdk_root"](), sdk.resolve())
+                        self.assertEqual(BACKEND_MODULE["sdk_root"]("macos"), sdk.resolve())
                     else:
                         with self.assertRaises(BACKEND_MODULE["BackendFailure"]) as refused:
-                            BACKEND_MODULE["sdk_root"]()
+                            BACKEND_MODULE["sdk_root"]("linux" if target == "linux-x64" else "macos")
                         self.assertEqual(refused.exception.status, "capability_unavailable")
 
     @unittest.skipUnless(sys.platform == "darwin", "requires the macOS toolchain")
@@ -749,7 +750,7 @@ class NativeBackendTests(unittest.TestCase):
             shutil.copy2(
                 REPO / "components/include/vellum/components/abi.h", abi,
             )
-            context = BACKEND_MODULE["project_context"](str(project))
+            context = BACKEND_MODULE["project_context"](str(project), "macos")
             environment = dict(os.environ)
             environment.pop("SDKROOT", None)
 

@@ -6,10 +6,10 @@ generated example screen, a finite interaction scenario, explicit capabilities,
 and exact SDK/package locks.
 
 ```sh
-vellum doctor --fix --require-target macos
-vellum build --target macos
-vellum test --scenario smoke --target macos
-vellum run --target macos
+vellum doctor --fix --require-target macos  # or linux, windows
+vellum build
+vellum test --scenario smoke
+vellum run
 ```
 
 Replace or extend `src/App.tsx`; do not edit `ui/generated/` by hand.
