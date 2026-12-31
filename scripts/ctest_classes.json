@@ -385,6 +385,7 @@
       "vellum.app-host-phase3-scenario",
       "vellum.app-host-quickjs.headless",
       "vellum.app-host-quickjs.manual-clock-capture",
+      "vellum.app-host-quickjs.window",
       "vellum.app-host-state-persistence",
       "vellum.app-host-text-ime-accessibility",
       "vellum.app-host-visual-fixtures",
