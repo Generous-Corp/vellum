@@ -10,6 +10,7 @@ This version does not claim that Vellum matches Pulp's own UI in every respect: 
 - `pulp ship` in Pulp v1.312.0 and older refuses a plug-in with a scripted editor (`UI_SCRIPT`). This was not tested with a newer Pulp release.
 - Plug-ins that use different Vellum versions older than v0.2.13 can mix up each other's graphics code in one host until they are rebuilt with v0.2.13 or later. The GPU editor can be lost, or the host can crash.
 - Different Vellum versions in one host were tested with small test plug-ins and with AU plug-ins, not with VST3 or CLAP. They were not tested in a DAW, on an Intel Mac or with editors built with RmlUi. Intel plug-ins were tested only under Rosetta and only beside v0.2.12.
+- Hiding a window directly through AppKit can leave unused GPU resources cached. For a standalone window, use `WindowHost::hide()` to release them.
 - If the GPU hangs while an editor closes, the host can freeze until the system resets the GPU ([issue 1585](https://github.com/Generous-Corp/vellum/issues/1585)).
 - To close a plug-in editor from inside one of its own callbacks, use `PluginViewHost::close()`; do not destroy the host object there, because the program can crash. Close a window after its callback has returned.
 - If the host resizes the editor's `NSView` itself, the editor keeps its old size and `set_resize_callback()` is not called. Call `set_size()`.

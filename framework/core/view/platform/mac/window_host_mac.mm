@@ -2054,7 +2054,10 @@ public:
         [window_ makeFirstResponder:metal_view_];
     }
     void hide() override {
-        if (skia_surface_)
+        // Trimming cannot release resources while the frame owns its canvas.
+        if (frame_active_)
+            trim_after_frame_ = true;
+        else if (skia_surface_)
             skia_surface_->trim_gpu_resources(render::SkiaSurface::TrimLevel::everything());
         [window_ orderOut:nil];
     }
@@ -2488,6 +2491,8 @@ private:
 
     std::unique_ptr<render::GpuSurface> gpu_surface_;
     std::unique_ptr<render::SkiaSurface> skia_surface_;
+    bool frame_active_ = false;
+    bool trim_after_frame_ = false;
     vellum::view::mac_frame_timing::MacDisplayLinkDriver display_link_;
     NSTimer* hidden_frame_timer_ = nil;
     std::atomic<bool> needs_repaint_{true};
@@ -2988,6 +2993,7 @@ private:
             return false;
         }
 
+        frame_active_ = true;
         if (frame_ok_count_++ == 0) {
             CGFloat scale = metal_view_.metalLayer.contentsScale;
             fprintf(stderr, "[gpu-host] first frame: logical=%.0fx%.0f gpu=%ux%u scale=%.1f\n",
@@ -3064,6 +3070,11 @@ private:
         }
 
         outcome = skia_surface_->present_frame(*gpu_surface_, outcome);
+        frame_active_ = false;
+        if (trim_after_frame_) {
+            trim_after_frame_ = false;
+            skia_surface_->trim_gpu_resources(render::SkiaSurface::TrimLevel::everything());
+        }
         if (!startup_logged_) {
             startup_logged_ = true;
             startup_report_.surface = gpu_surface_->startup_timings();

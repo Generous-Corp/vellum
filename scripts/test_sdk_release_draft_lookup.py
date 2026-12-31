@@ -661,6 +661,8 @@ This release does not claim to match Pulp's own UI.
         mac = limits.split("## macOS")[1].split("## ")[0]
         self.assertNotIn("A hidden editor keeps GPU memory", mac)
         self.assertNotIn("until the process ends", mac)
+        self.assertIn("directly through AppKit", mac)
+        self.assertIn("`WindowHost::hide()`", mac)
 
     def test_the_known_limits_page_has_what_left_the_release_page(self) -> None:
         text = (ROOT / release_notes.KNOWN_LIMITS_PAGE).read_text(encoding="utf-8")
