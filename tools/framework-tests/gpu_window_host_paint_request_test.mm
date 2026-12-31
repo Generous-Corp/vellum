@@ -390,11 +390,30 @@ FRAMEWORK_TEST(a_frame_without_a_canvas_is_retried_after_the_delay) {
     host.reset();
 }
 
-FRAMEWORK_TEST(a_hidden_editor_releases_purgeable_gpu_memory) {
+FRAMEWORK_TEST(a_retained_metal_view_disconnects_from_the_closed_host) {
+    [NSApplication sharedApplication];
+    Animator root;
+    auto host = make_hidden_host(root);
+    CHECK(host && host->is_gpu_backed());
+    if (!host || !host->is_gpu_backed()) return;
+    NSWindow* window = (__bridge NSWindow*)host->native_window_handle();
+    NSView* view = window.contentView;
+    CHECK([view valueForKey:@"backingChangedBlock"] != nil);
+    host.reset();
+    CHECK(window.delegate == nil);
+    CHECK([view valueForKey:@"backingChangedBlock"] == nil);
+    CHECK([view valueForKey:@"repaintBlock"] == nil);
+    // Never call into a dangling block on a failing build.
+    if (![view valueForKey:@"backingChangedBlock"])
+        [view viewDidChangeBackingProperties];
+}
+
+void check_hidden_cache(bool hide_in_paint) {
     [NSApplication sharedApplication];
     // A blurred layer leaves scratch textures in the cache. Back-buffer
     // readback waits for their use to finish without showing the window.
     struct Glow : View {
+        WindowHost* hide_on_paint = nullptr;
         int paints = 0;
         void paint(vellum::canvas::Canvas& canvas) override {
             ++paints;
@@ -402,6 +421,10 @@ FRAMEWORK_TEST(a_hidden_editor_releases_purgeable_gpu_memory) {
             canvas.set_fill_color(vellum::canvas::Color::hex(0xF0D020));
             canvas.fill_rect(20, 20, 160, 60);
             canvas.restore();
+            if (hide_on_paint) {
+                hide_on_paint->hide();
+                hide_on_paint = nullptr;
+            }
         }
     } root;
     auto host = make_hidden_host(root);
@@ -411,18 +434,33 @@ FRAMEWORK_TEST(a_hidden_editor_releases_purgeable_gpu_memory) {
     host->repaint();
     CHECK(!host->capture_back_buffer_png().empty());
     CHECK(root.paints > 0);
-    const int paints = root.paints;
     const auto before = mac_window_cache_bytes_for_testing(*host);
     CHECK(before.purgeable > 0);
-    host->hide();
+    if (hide_in_paint) {
+        root.hide_on_paint = host.get();
+        host->repaint();
+        CHECK(!host->capture_back_buffer_png().empty());
+        CHECK(root.hide_on_paint == nullptr);
+    } else {
+        host->hide();
+    }
     const auto after = mac_window_cache_bytes_for_testing(*host);
     CHECK(after.budgeted < before.budgeted);
     CHECK(after.purgeable == 0);
+    const int paints = root.paints;
     host->repaint();
     CHECK(!host->capture_back_buffer_png().empty());
     CHECK(root.paints > paints);
     CHECK(host->last_frame_gpu_submission_observed());
     host.reset();
+}
+
+FRAMEWORK_TEST(a_hidden_editor_releases_purgeable_gpu_memory) {
+    check_hidden_cache(false);
+}
+
+FRAMEWORK_TEST(hiding_during_paint_trims_after_the_frame) {
+    check_hidden_cache(true);
 }
 
 FRAMEWORK_TEST(a_closed_window_is_released_with_its_host) {
