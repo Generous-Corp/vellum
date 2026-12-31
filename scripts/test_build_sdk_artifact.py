@@ -7,6 +7,7 @@ import argparse
 from contextlib import ExitStack
 import hashlib
 import inspect
+import io
 import importlib.util
 import json
 import os
@@ -493,6 +494,77 @@ class ProviderDsym(unittest.TestCase):
                     self.assertEqual((root / "calls").read_text().splitlines(), ["sdk", "dsym"])
                     self.assertIn("dsym-diagnostic", (root / "provider-dsym-difference.txt").read_text())
 
+    def run_universal_comparison(self, *, archive=(b"same", b"same"), dwarf=(b"same", b"same"),
+                                 sums=("same\n", "same\n"), sidecars=("first", "second"),
+                                 debug_maps=("same", "same")):
+        """Run the end of the universal step, after both builds, on two prepared legs."""
+        from extract_workflow_step import step_script
+        script = step_script((SCRIPT_DIR.parent / ".github/workflows/gpu-macos.yml").read_text(encoding="utf-8"),
+                             "gpu-macos-arm64", "Build matching universal application payload")
+        tail = "set -euo pipefail\n" + script[script.index("archives=("):]
+        name = "vellum-sdk-0.2.9-darwin-x64"
+        member = f"{name}-provider.dSYM/Contents/Resources/DWARF/provider.dylib"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for index, (build, leg) in enumerate((("first", "universal-leg"), ("second", "universal-leg-second"))):
+                (root / leg).mkdir()
+                with tarfile.open(root / leg / f"{name}.tar.gz", "w:gz") as bundle:
+                    info = tarfile.TarInfo("sdk/file")
+                    info.size = len(archive[index])
+                    bundle.addfile(info, io.BytesIO(archive[index]))
+                # Two gzip headers may carry different seconds.
+                if index and archive[0] == archive[1]:
+                    shutil.copy(root / "universal-leg" / f"{name}.tar.gz", root / leg / f"{name}.tar.gz")
+                if build in sidecars:
+                    with zipfile.ZipFile(root / leg / f"{name}-provider.dSYM.zip", "w") as bundle:
+                        bundle.writestr(zipfile.ZipInfo(member), dwarf[index])
+                (root / leg / "SHA256SUMS").write_text(sums[index], encoding="utf-8")
+                if debug_maps[index] is not None:
+                    kept = root / "provider-debug-inputs" / leg
+                    kept.mkdir(parents=True)
+                    (kept / "debug-map.txt").write_text(debug_maps[index], encoding="utf-8")
+                    (kept / "paths.txt").write_text(build, encoding="utf-8")
+            result = subprocess.run(["bash", "-c", tail], capture_output=True, text=True, cwd=SCRIPT_DIR.parent,
+                                    env={**os.environ, "RUNNER_TEMP": str(root)})
+            difference = root / "universal-provider-dsym-difference.txt"
+            return result, difference.read_text(encoding="utf-8") if difference.is_file() else None, member
+
+    def test_the_universal_comparison_names_a_changed_debug_symbol_file(self):
+        # The checksum files differ too, as in a real build. Both comparisons
+        # run, so an SDK difference cannot hide one in the debug symbols.
+        for archive in ((b"same", b"same"), (b"one", b"two")):
+            with self.subTest(archive=archive):
+                result, difference, member = self.run_universal_comparison(
+                    archive=archive, dwarf=(b"debug-1", b"debug-2"), sums=("a\n", "b\n"))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIsNotNone(difference, result.stdout + result.stderr)
+                self.assertIn(f"{member}: Mach-O byte; offset 6", difference)
+                self.assertIn(member, result.stdout)
+                self.assertEqual("sdk/file: " in result.stderr, archive[0] != archive[1])
+
+    def test_a_changed_debug_symbol_file_reports_what_dsymutil_read(self):
+        for debug_maps, expected in ((("same", "same"), []), (("one", "two"), ["debug-map.txt"]),
+                                     (("same", None), ["No such file"]), ((None, None), ["No such file"])):
+            with self.subTest(debug_maps=debug_maps):
+                result, difference, _ = self.run_universal_comparison(
+                    dwarf=(b"debug-1", b"debug-2"), debug_maps=debug_maps)
+                self.assertNotEqual(result.returncode, 0)
+                lines = difference.split("in both builds):\n", 1)[1].splitlines()
+                self.assertEqual(len(lines), len(expected), difference)
+                for line, text in zip(lines, expected):
+                    self.assertIn(text, line)
+
+    def test_the_universal_comparison_stays_as_strict_as_the_checksums(self):
+        result, _, _ = self.run_universal_comparison()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name, changed in (("checksums alone", {"sums": ("a\n", "b\n")}),
+                              ("SDK archive alone", {"archive": (b"one", b"two")}),
+                              ("first dSYM missing", {"sidecars": ("second",)}),
+                              ("second dSYM missing", {"sidecars": ("first",)})):
+            with self.subTest(name):
+                result, _, _ = self.run_universal_comparison(**changed)
+                self.assertNotEqual(result.returncode, 0)
+
     def test_refuses_nonrepeatable_dsymutil_output_before_archiving(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -541,6 +613,46 @@ class ProviderDsym(unittest.TestCase):
             subprocess.run(["clang", "-g", "-dynamiclib", str(obj), "-o", str(provider)], check=True)
             archive = builder.emit_provider_dsym(root / "install", root, "0.2.9", "darwin-arm64")
             self.assertTrue(archive.is_file())
+
+    @unittest.skipUnless(sys.platform == "darwin" and all(
+        shutil.which(tool) for tool in ("clang", "nm")), "needs Apple's compiler")
+    def test_the_kept_debug_inputs_tell_the_compiler_from_the_linker(self):
+        # Two builds in directories with different random names, linked by the real tools.
+        def build(root, *, body="return 1;", order=("a", "b")):
+            tree = Path(tempfile.mkdtemp(prefix="vellum-sdk-artifact-", dir=root))
+            for name, text in (("a", body), ("b", "return 2;")):
+                (tree / f"{name}.c").write_text(f"int {name}(void) {{ {text} }}\n", encoding="utf-8")
+                subprocess.run(["clang", "-g", f"-fdebug-prefix-map={tree}=/x", f"-fdebug-prefix-map={tree.resolve()}=/x",
+                                "-c", str(tree / f"{name}.c"), "-o", str(tree / f"{name}.o")], check=True)
+            subprocess.run(["ar", "rcs", str(tree / "libb.a"), str(tree / "b.o")], check=True)
+            provider = tree / "provider.dylib"
+            inputs = {"a": str(tree / "a.o"), "b": f"-Wl,-force_load,{tree / 'libb.a'}"}
+            subprocess.run(["clang", "-dynamiclib", *(inputs[name] for name in order), "-o", str(provider)], check=True)
+            kept = root / f"kept-{tree.name}"
+            builder.keep_provider_debug_inputs(provider, kept)
+            # The real name, which a replay needs, stays only here.
+            self.assertIn(f"/{tree.name}/a.o", (kept / "paths.txt").read_text(encoding="utf-8"))
+            return kept
+
+        def changed(first, second):
+            result = subprocess.run(["diff", "-rq", "-x", "paths.txt", str(first), str(second)],
+                                    capture_output=True, text=True)
+            self.assertIn(result.returncode, (0, 1), result.stderr)
+            return {name for name in ("debug-map.txt", "objects.txt", "00-a.o") if name in result.stdout}
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            first = build(root)
+            objects = (first / "objects.txt").read_text(encoding="utf-8")
+            self.assertRegex(objects, r"(?m)^[0-9a-f]{64} .*/vellum-sdk-artifact-0+/a\.o$")
+            self.assertRegex(objects, r"(?m)^[0-9a-f]{64} .*/vellum-sdk-artifact-0+/libb\.a\(b\.o\)$")
+            self.assertEqual([path.name for path in (first / "objects").iterdir()], ["00-a.o"])
+            # The library is hashed whole, and its member headers hold a time.
+            repeated = build(root)
+            self.assertEqual((first / "objects/00-a.o").read_bytes(), (repeated / "objects/00-a.o").read_bytes())
+            self.assertNotIn("debug-map.txt", changed(first, repeated))
+            self.assertIn("00-a.o", changed(first, build(root, body="return 1 + 2;")))
+            self.assertIn("debug-map.txt", changed(first, build(root, order=("b", "a"))))
 
     def test_dsymutil_is_serialized_for_reproducibility(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -877,7 +989,24 @@ class ProviderDsym(unittest.TestCase):
     def test_a_provider_with_weak_exports_is_not_published(self):
         self.check_darwin_sdk_publication("darwin-x64", fail_archive=True, problems=["injected weak export"])
 
-    def check_darwin_sdk_publication(self, target, *, fail_archive, problems=()):
+    def test_debug_inputs_stay_out_of_the_release_set_and_never_stop_it(self):
+        def keep(provider, directory):
+            directory.mkdir(parents=True)
+            (directory / "objects.txt").write_text(provider.name, encoding="utf-8")
+
+        def fail(_provider, directory):
+            directory.mkdir(parents=True)
+            raise builder.ArtifactError("injected")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            for name, collect in (("kept", keep), ("failed", fail)):
+                kept = Path(temporary) / name
+                with self.subTest(name), mock.patch.object(builder, "keep_provider_debug_inputs", side_effect=collect):
+                    self.check_darwin_sdk_publication("darwin-x64", fail_archive=False, debug_inputs=kept)
+                    # An incomplete copy is removed, so a later diff reports it as missing.
+                    self.assertEqual(kept.is_dir(), name == "kept")
+
+    def check_darwin_sdk_publication(self, target, *, fail_archive, problems=(), debug_inputs=None):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             output = root / "dist"
@@ -923,7 +1052,7 @@ class ProviderDsym(unittest.TestCase):
             args = argparse.Namespace(
                 repo=root, output_dir=output, source_commit=None, allow_dirty=False,
                 target=target, skia_archive=skia, graphics="on", web_payload=None,
-                node_binary=None, node_license=None, node_provenance=None,
+                node_binary=None, node_license=None, node_provenance=None, provider_debug_inputs=debug_inputs,
             )
             with mock.patch.object(builder, "verify_cli_identity"), \
                  mock.patch.object(builder, "source_identity", return_value=("commit", True)), \
@@ -951,6 +1080,7 @@ class ProviderDsym(unittest.TestCase):
                 emit_sidecar.assert_called_once()
                 self.assertEqual({name: (output / name).read_bytes() for name in old}, old)
             else:
+                self.assertEqual({path.name for path in output.iterdir() if not path.name.startswith(".")}, set(old))
                 archive = output / sdk_name
                 sidecar = output / sidecar_name
                 self.assertEqual(archive.read_bytes(), b"new-sdk")
@@ -2065,7 +2195,8 @@ class TargetProfiles(unittest.TestCase):
         ])
 
     def test_gpu_mirror_targets_build_without_authoring(self):
-        for target in ("darwin-x64", "linux-x64", "linux-arm64", "windows-x64", "windows-arm64"):
+        for target in ("darwin-x64", "windows-x64", "windows-arm64",
+                       "ios-device-arm64", "ios-simulator-arm64", "android-arm64-v8a", "android-x86_64"):
             with self.subTest(target=target):
                 profile = builder.sdk_profile(target)
                 self.assertFalse(profile.application)
@@ -2073,6 +2204,17 @@ class TargetProfiles(unittest.TestCase):
                     "-DVELLUM_ENABLE_GPU=ON", "-DVELLUM_REQUIRE_GPU=ON",
                     "-DVELLUM_ENABLE_AUTHORING=OFF", "-DVELLUM_SKIA_ARCHIVE=/s.tar.gz",
                     "-DVELLUM_ENABLE_MIRROR=ON",
+                ])
+
+    def test_linux_sdk_enables_draco_without_the_application_runtime(self):
+        for target in ("linux-x64", "linux-arm64"):
+            with self.subTest(target=target):
+                profile = builder.sdk_profile(target)
+                self.assertFalse(profile.application)
+                self.assertEqual(profile.configure_options(Path("/s.tar.gz")), [
+                    "-DVELLUM_ENABLE_GPU=ON", "-DVELLUM_REQUIRE_GPU=ON",
+                    "-DVELLUM_ENABLE_AUTHORING=OFF", "-DVELLUM_SKIA_ARCHIVE=/s.tar.gz",
+                    "-DVELLUM_ENABLE_MIRROR=ON", "-DVELLUM_ENABLE_DRACO=ON",
                 ])
 
     def test_a_target_without_a_profile_is_refused(self):
@@ -2418,10 +2560,47 @@ class ProfileInstallChecks(unittest.TestCase):
                 provider = Path(text) / layout[1] / f"provider{layout[0]}"
                 provider.parent.mkdir(parents=True, exist_ok=True)
                 provider.write_bytes(b"\x7fELF __dispatch__")
-                builder.check_profile_install(Path(text), builder.sdk_profile(target), target)
+                if target.startswith("linux-"):
+                    license_path = touch(Path(text), builder.DRACO_LICENSE_PATH)
+                    with mock.patch.object(
+                        builder, "DRACO_LICENSE_SHA256",
+                        hashlib.sha256(license_path.read_bytes()).hexdigest(),
+                    ):
+                        builder.check_profile_install(Path(text), builder.sdk_profile(target), target)
+                else:
+                    builder.check_profile_install(Path(text), builder.sdk_profile(target), target)
                 provider.write_bytes(b"\x7fELF __dispatch__ PULP_SKP_CAPTURE_DIR")
                 with self.assertRaisesRegex(builder.ArtifactError, "carries the development hook PULP_SKP"):
-                    builder.check_profile_install(Path(text), builder.sdk_profile(target), target)
+                    if target.startswith("linux-"):
+                        with mock.patch.object(
+                            builder, "DRACO_LICENSE_SHA256",
+                            hashlib.sha256(license_path.read_bytes()).hexdigest(),
+                        ):
+                            builder.check_profile_install(Path(text), builder.sdk_profile(target), target)
+                    else:
+                        builder.check_profile_install(Path(text), builder.sdk_profile(target), target)
+
+    def test_a_linux_sdk_requires_the_draco_license(self):
+        for target in ("linux-x64", "linux-arm64"):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as text:
+                tree = Path(text)
+                gpu_mirror_tree(tree)
+                provider = tree / "lib/libvellum-skia-dawn-provider-abc123.so"
+                provider.write_bytes(b"\x7fELF __dispatch__")
+                notice = "mirror/share/licenses/draco/LICENSE"
+                with self.assertRaisesRegex(builder.ArtifactError, notice):
+                    builder.check_profile_install(tree, builder.sdk_profile(target), target)
+                touch(tree, notice).write_bytes(b"")
+                with self.assertRaisesRegex(builder.ArtifactError, "does not match the pinned"):
+                    builder.check_profile_install(tree, builder.sdk_profile(target), target)
+                (tree / notice).write_text("Apache License", encoding="utf-8")
+                with self.assertRaisesRegex(builder.ArtifactError, "does not match the pinned"):
+                    builder.check_profile_install(tree, builder.sdk_profile(target), target)
+                with mock.patch.object(
+                    builder, "DRACO_LICENSE_SHA256",
+                    hashlib.sha256(b"Apache License").hexdigest(),
+                ):
+                    builder.check_profile_install(tree, builder.sdk_profile(target), target)
 
     def test_a_gpu_mirror_tree_without_a_unit_image_is_refused(self):
         with tempfile.TemporaryDirectory() as text:

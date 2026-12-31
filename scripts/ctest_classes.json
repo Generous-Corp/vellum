@@ -19,6 +19,8 @@
       "gpu-runtime.windows-std-exceptions",
       "vellum-notices-manifest",
       "vellum.animation",
+      "vellum.application-json",
+      "vellum.application-json-foundation",
       "vellum.authoring",
       "vellum.authoring-illustrator-to-svg",
       "vellum.authoring-phase3-contracts",
@@ -113,6 +115,7 @@
       "vellum.framework.host-pointer-session",
       "vellum.framework.host-run-loop",
       "vellum.framework.host-window-input",
+      "vellum.framework.http-reset",
       "vellum.framework.interaction-router",
       "vellum.framework.js-bytecode-embed",
       "vellum.framework.jsx-lock",
@@ -200,6 +203,7 @@
       "vellum.framework.windows-editor-frames",
       "vellum.framework.windows-editor-keyboard",
       "vellum.framework.windows-editor-pointer",
+      "vellum.framework.windows-popup-window",
       "vellum.framework.x11-display-scale",
       "vellum.framework.x11-resize-echo",
       "vellum.framework.xml-properties-file-backup",
@@ -372,6 +376,8 @@
       "vellum.app-host-state-persistence",
       "vellum.app-host-text-ime-accessibility",
       "vellum.app-host-visual-fixtures",
+      "vellum.framework.canvas-image-blend",
+      "vellum.framework.canvas-image-blend-required-failure",
       "vellum.framework.canvas-path-raster",
       "vellum.framework.canvas-path-raster-required-failure",
       "vellum.framework.dawn-surface-errors",
@@ -652,6 +658,16 @@
     ],
     "vellum.app-host-visual-fixtures": [
       "apps/app-host/test_visual_fixtures.py"
+    ],
+    "vellum.framework.canvas-image-blend": [
+      "tools/framework-tests/canvas_image_blend_test.cpp",
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp"
+    ],
+    "vellum.framework.canvas-image-blend-required-failure": [
+      "tools/framework-tests/canvas_image_blend_test.cpp",
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp"
     ],
     "vellum.framework.canvas-path-raster": [
       "tools/framework-tests/canvas_path_raster_test.cpp",
