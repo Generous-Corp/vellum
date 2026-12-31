@@ -1,5 +1,5 @@
-# The parts of the application host that need no window system, on the
-# framework's QuickJS engine. macOS builds them too, to run the same tests on
+# The application host for Linux and Windows, on the framework's QuickJS engine.
+# macOS builds the parts that need no window system, to run the same tests on
 # both engines, but its own host stays the one that ships. Nothing installs this.
 add_library(vellum-app-host-portable STATIC
     ../application_files.cpp
@@ -43,6 +43,10 @@ endforeach()
 
 add_executable(vellum-app-host-quickjs main.cpp)
 target_link_libraries(vellum-app-host-quickjs PRIVATE vellum-app-host-portable)
+if(NOT APPLE)
+    target_sources(vellum-app-host-quickjs PRIVATE ../sdl_window.cpp)
+    target_link_libraries(vellum-app-host-quickjs PRIVATE SDL3-static Vellum::DawnHeaders)
+endif()
 set_target_properties(vellum-app-host-quickjs PROPERTIES
     CXX_STANDARD 20
     CXX_STANDARD_REQUIRED ON
@@ -71,3 +75,12 @@ add_test(NAME vellum.app-host-quickjs.manual-clock-capture
         "$<TARGET_FILE:vellum-app-host-quickjs>")
 set_tests_properties(vellum.app-host-quickjs.headless vellum.app-host-quickjs.manual-clock-capture
     PROPERTIES ENVIRONMENT "MTL_DEBUG_LAYER=0")
+if(NOT APPLE)
+    add_test(NAME vellum.app-host-quickjs.window
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../test_app_window.py"
+            "$<TARGET_FILE:vellum-app-host-quickjs>" "${_backend}")
+    # The Linux workflow runs the tests of this label on a virtual display, where
+    # one test at a time has the pointer and the keyboard.
+    set_tests_properties(vellum.app-host-quickjs.window PROPERTIES
+        SKIP_RETURN_CODE 77 LABELS "linux-host" TIMEOUT 180 RESOURCE_LOCK vellum-x11-display)
+endif()

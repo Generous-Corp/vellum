@@ -24,6 +24,10 @@
         "isolated": true
       },
       {
+        "script": "scripts/test_clear_windows_screen.py",
+        "isolated": true
+      },
+      {
         "script": "scripts/test_linux_arm64_sdk_workflow.py",
         "isolated": true
       },
@@ -926,6 +930,7 @@
   "elsewhere": {
     ".agents/skills/pulp-vellum-change-routing/scripts/test_route_change.py": "workflow:provenance.yml",
     "apps/app-host/test_agent_workflow.py": "cmake:apps/app-host/CMakeLists.txt",
+    "apps/app-host/test_app_window.py": "cmake:apps/app-host/portable/CMakeLists.txt",
     "apps/app-host/test_claude_design_import.py": "cmake:apps/app-host/CMakeLists.txt",
     "apps/app-host/test_design_anchor_dump.py": "cmake:apps/app-host/CMakeLists.txt",
     "apps/app-host/test_headless_host.py": "cmake:apps/app-host/CMakeLists.txt",
