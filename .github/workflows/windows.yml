@@ -205,7 +205,7 @@ jobs:
           # of each project in parallel too. Each project uses all cores, so keep
           # it to hosted machines. Git Bash would rewrite /MP as a path.
           CL: ${{ matrix.arch == 'x64' && '-MP' || '' }}
-        run: cmake --build build-windows --config Release --parallel 4 --target vellum-app-host-quickjs vellum-sheen-component-quickjs vellum-host-c-quickjs-test vellum-host-c-quickjs-window-test vellum-skia-icu-data vellum-app-host-quickjs-files-test vellum-app-host-quickjs-packaged-test
+        run: cmake --build build-windows --config Release --parallel 4 --target vellum-app-host-quickjs vellum-sheen-component-quickjs vellum-host-c-quickjs-test vellum-host-c-quickjs-window-test vellum-skia-icu-data vellum-app-host-quickjs-files-test vellum-app-host-quickjs-packaged-test vellum-app-host-quickjs-session-test vellum-app-host-quickjs-steps-test
 
       - name: Free the screen for the window tests
         shell: bash
@@ -215,4 +215,4 @@ jobs:
         shell: bash
         run: |
           ctest --test-dir build-windows -C Release --output-on-failure -V --repeat until-fail:3 \
-            -R '^vellum\.app-host-quickjs\.(files|packaged|manual-clock-capture|window|commands|headless|c-interface|c-window)$'
+            -R '^vellum\.app-host-quickjs\.(session|steps|files|packaged|manual-clock-capture|window|commands|headless|c-interface|c-window)$'

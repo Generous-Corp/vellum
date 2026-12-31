@@ -116,7 +116,7 @@ jobs:
             -DVELLUM_BUILD_SMOKE_NATIVE=OFF
 
       - name: Build
-        run: cmake --build build-linux --parallel 4 --target vellum-app-host-quickjs vellum-sheen-component-quickjs vellum-host-c-quickjs-test vellum-host-c-quickjs-window-test vellum-app-host-quickjs-files-test vellum-app-host-quickjs-packaged-test
+        run: cmake --build build-linux --parallel 4 --target vellum-app-host-quickjs vellum-sheen-component-quickjs vellum-host-c-quickjs-test vellum-host-c-quickjs-window-test vellum-app-host-quickjs-files-test vellum-app-host-quickjs-packaged-test vellum-app-host-quickjs-session-test vellum-app-host-quickjs-steps-test
 
       # The C++ suites only. The Python contract tests run in the other
       # workflows (see scripts/ci_lanes.json).
@@ -124,7 +124,7 @@ jobs:
         shell: bash
         run: |
           xvfb-run -a dbus-run-session -- ctest --test-dir build-linux --output-on-failure -V --repeat until-fail:3 \
-            -R '^vellum\.app-host-quickjs\.(files|packaged|manual-clock-capture|window|commands|headless|c-interface|c-exports|c-window)$'
+            -R '^vellum\.app-host-quickjs\.(session|steps|files|packaged|manual-clock-capture|window|commands|headless|c-interface|c-exports|c-window)$'
 
   linux-arm64:
     name: Linux build (ARM64)
@@ -201,7 +201,7 @@ jobs:
             -DVELLUM_BUILD_SMOKE_NATIVE=OFF
 
       - name: Build
-        run: cmake --build build-linux --parallel 4 --target vellum-app-host-quickjs vellum-sheen-component-quickjs vellum-host-c-quickjs-test vellum-host-c-quickjs-window-test vellum-app-host-quickjs-files-test vellum-app-host-quickjs-packaged-test
+        run: cmake --build build-linux --parallel 4 --target vellum-app-host-quickjs vellum-sheen-component-quickjs vellum-host-c-quickjs-test vellum-host-c-quickjs-window-test vellum-app-host-quickjs-files-test vellum-app-host-quickjs-packaged-test vellum-app-host-quickjs-session-test vellum-app-host-quickjs-steps-test
 
       # The C++ suites only. The Python contract tests run in the other
       # workflows (see scripts/ci_lanes.json).
@@ -209,7 +209,7 @@ jobs:
         shell: bash
         run: |
           xvfb-run -a dbus-run-session -- ctest --test-dir build-linux --output-on-failure -V --repeat until-fail:3 \
-            -R '^vellum\.app-host-quickjs\.(files|packaged|manual-clock-capture|window|commands|headless|c-interface|c-exports|c-window)$'
+            -R '^vellum\.app-host-quickjs\.(session|steps|files|packaged|manual-clock-capture|window|commands|headless|c-interface|c-exports|c-window)$'
 
   unused:
     if: false
