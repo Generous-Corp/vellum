@@ -2449,6 +2449,7 @@ jobs:
           retention-days: 14
 
       - name: Build matching universal application payload
+        id: universal-payload
         env:
           CCACHE_DISABLE: "1"
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
@@ -2493,8 +2494,36 @@ jobs:
           archives=("$RUNNER_TEMP/universal-leg"/vellum-sdk-*.tar.gz)
           test "${#archives[@]}" = 1
           name="${archives[0]##*/}"
-          python3 -I scripts/compare_sdk_archives.py "$RUNNER_TEMP/universal-leg/$name" "$RUNNER_TEMP/universal-leg-second/$name"
+          sidecar="${name%.tar.gz}-provider.dSYM.zip"
+          test -s "$RUNNER_TEMP/universal-leg/$sidecar"
+          test -s "$RUNNER_TEMP/universal-leg-second/$sidecar"
+          comparison_failed=0
+          python3 -I scripts/compare_sdk_archives.py "$RUNNER_TEMP/universal-leg/$name" "$RUNNER_TEMP/universal-leg-second/$name" || comparison_failed=1
+          # SHA256SUMS also covers the sidecar, so comparing it first would end
+          # the step before the comparison that names the difference.
+          if ! python3 -I scripts/compare_sdk_archives.py "$RUNNER_TEMP/universal-leg/$sidecar" "$RUNNER_TEMP/universal-leg-second/$sidecar" \
+            > "$RUNNER_TEMP/universal-provider-dsym-difference.txt" 2>&1; then
+            cat "$RUNNER_TEMP/universal-provider-dsym-difference.txt"
+            comparison_failed=1
+          fi
+          test "$comparison_failed" = 0
           cmp "$RUNNER_TEMP/universal-leg/SHA256SUMS" "$RUNNER_TEMP/universal-leg-second/SHA256SUMS"
+
+      - name: Keep both universal payload builds when they differ
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && failure() && steps.universal-payload.outcome == 'failure'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: vellum-universal-payload-mismatch-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/universal-leg/*.tar.gz
+            ${{ runner.temp }}/universal-leg/*-provider.dSYM.zip
+            ${{ runner.temp }}/universal-leg/SHA256SUMS
+            ${{ runner.temp }}/universal-leg-second/*.tar.gz
+            ${{ runner.temp }}/universal-leg-second/*-provider.dSYM.zip
+            ${{ runner.temp }}/universal-leg-second/SHA256SUMS
+            ${{ runner.temp }}/universal-provider-dsym-difference.txt
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload retained GPU evidence
         if: always() && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.destroyed-group.outcome != 'failure'
@@ -2871,6 +2900,13 @@ jobs:
             ${{ runner.temp }}/sdk-intel/*-provider.dSYM.zip
             ${{ runner.temp }}/sdk-intel-second/*-provider.dSYM.zip
             ${{ runner.temp }}/provider-dsym-difference.txt
+            ${{ runner.temp }}/universal-leg/*.tar.gz
+            ${{ runner.temp }}/universal-leg/*-provider.dSYM.zip
+            ${{ runner.temp }}/universal-leg/SHA256SUMS
+            ${{ runner.temp }}/universal-leg-second/*.tar.gz
+            ${{ runner.temp }}/universal-leg-second/*-provider.dSYM.zip
+            ${{ runner.temp }}/universal-leg-second/SHA256SUMS
+            ${{ runner.temp }}/universal-provider-dsym-difference.txt
           if-no-files-found: ignore
           retention-days: 7
 

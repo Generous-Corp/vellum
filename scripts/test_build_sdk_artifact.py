@@ -7,6 +7,7 @@ import argparse
 from contextlib import ExitStack
 import hashlib
 import inspect
+import io
 import importlib.util
 import json
 import os
@@ -492,6 +493,59 @@ class ProviderDsym(unittest.TestCase):
                     self.assertEqual(result.returncode == 0, not (sdk_status or dsym_status), result.stderr)
                     self.assertEqual((root / "calls").read_text().splitlines(), ["sdk", "dsym"])
                     self.assertIn("dsym-diagnostic", (root / "provider-dsym-difference.txt").read_text())
+
+    def run_universal_comparison(self, *, archive=(b"same", b"same"), dwarf=(b"same", b"same"),
+                                 sums=("same\n", "same\n"), sidecars=("first", "second")):
+        """Run the end of the universal step, after both builds, on two prepared legs."""
+        from extract_workflow_step import step_script
+        script = step_script((SCRIPT_DIR.parent / ".github/workflows/gpu-macos.yml").read_text(encoding="utf-8"),
+                             "gpu-macos-arm64", "Build matching universal application payload")
+        tail = "set -euo pipefail\n" + script[script.index("archives=("):]
+        name = "vellum-sdk-0.2.9-darwin-x64"
+        member = f"{name}-provider.dSYM/Contents/Resources/DWARF/provider.dylib"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for index, (build, leg) in enumerate((("first", "universal-leg"), ("second", "universal-leg-second"))):
+                (root / leg).mkdir()
+                with tarfile.open(root / leg / f"{name}.tar.gz", "w:gz") as bundle:
+                    info = tarfile.TarInfo("sdk/file")
+                    info.size = len(archive[index])
+                    bundle.addfile(info, io.BytesIO(archive[index]))
+                # Two gzip headers may carry different seconds.
+                if index and archive[0] == archive[1]:
+                    shutil.copy(root / "universal-leg" / f"{name}.tar.gz", root / leg / f"{name}.tar.gz")
+                if build in sidecars:
+                    with zipfile.ZipFile(root / leg / f"{name}-provider.dSYM.zip", "w") as bundle:
+                        bundle.writestr(zipfile.ZipInfo(member), dwarf[index])
+                (root / leg / "SHA256SUMS").write_text(sums[index], encoding="utf-8")
+            result = subprocess.run(["bash", "-c", tail], capture_output=True, text=True, cwd=SCRIPT_DIR.parent,
+                                    env={**os.environ, "RUNNER_TEMP": str(root)})
+            difference = root / "universal-provider-dsym-difference.txt"
+            return result, difference.read_text(encoding="utf-8") if difference.is_file() else None, member
+
+    def test_the_universal_comparison_names_a_changed_debug_symbol_file(self):
+        # The checksum files differ too, as in a real build. Both comparisons
+        # run, so an SDK difference cannot hide one in the debug symbols.
+        for archive in ((b"same", b"same"), (b"one", b"two")):
+            with self.subTest(archive=archive):
+                result, difference, member = self.run_universal_comparison(
+                    archive=archive, dwarf=(b"debug-1", b"debug-2"), sums=("a\n", "b\n"))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIsNotNone(difference, result.stdout + result.stderr)
+                self.assertIn(f"{member}: Mach-O byte; offset 6", difference)
+                self.assertIn(member, result.stdout)
+                self.assertEqual("sdk/file: " in result.stderr, archive[0] != archive[1])
+
+    def test_the_universal_comparison_stays_as_strict_as_the_checksums(self):
+        result, _, _ = self.run_universal_comparison()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name, changed in (("checksums alone", {"sums": ("a\n", "b\n")}),
+                              ("SDK archive alone", {"archive": (b"one", b"two")}),
+                              ("first dSYM missing", {"sidecars": ("second",)}),
+                              ("second dSYM missing", {"sidecars": ("first",)})):
+            with self.subTest(name):
+                result, _, _ = self.run_universal_comparison(**changed)
+                self.assertNotEqual(result.returncode, 0)
 
     def test_refuses_nonrepeatable_dsymutil_output_before_archiving(self):
         with tempfile.TemporaryDirectory() as temporary:
