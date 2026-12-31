@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-83b0060d1f67be698325ab7ff687561e05558bc0",
+  "kind": "resolution",
+  "created_at": "2026-12-31T10:23:35Z",
+  "resolves": "vellum-83b0060d1f67be698325ab7ff687561e05558bc0",
+  "disposition": "framework-only",
+  "rationale": "The commit adds the source of a small Android app that is built from a packed Vellum SDK, and lets the source audit in graphics/tests accept that app's wrapper around Dawn's function table. Neither the app nor the audit is part of a library or of the SDK, and no graphics source changes. Pulp has no packed Vellum SDK to test, so nothing needs to be ported.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "83b0060d1f67be698325ab7ff687561e05558bc0"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 10
+}
