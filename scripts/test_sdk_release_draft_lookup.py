@@ -662,7 +662,7 @@ This release does not claim to match Pulp's own UI.
             "Linux and Windows": ("no app host, JavaScript app runtime", "import HTML or Claude Design files", "C interface to the app host",
                                   "packaged Node runtime", "design debug runner", "timeline editor library", "Draco-compressed meshes",
                                   "no design import tools"),
-            "Linux": ("does not accept dropped files", "about two seconds", "not tested in a DAW or on graphics hardware", "glibc 2.35",
+            "Linux": ("does not accept dropped files", "about two seconds", "not tested in a DAW or on graphics hardware", "glibc 2.35", "glibc 2.38",
                       "ppa:ubuntu-toolchain-r/test", "display scale 1", "libdbus-1.so.3", "RTLD_GLOBAL", "no color emoji font",
                       "while `avahi-daemon` runs"),
             "Windows": ("python install_core.py unpack --archive", "`MSVC_RUNTIME_LIBRARY` property to `MultiThreaded`",
