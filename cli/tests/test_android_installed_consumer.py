@@ -58,6 +58,26 @@ class SceneTest(unittest.TestCase):
         with self.assertRaisesRegex(aic.CheckFailed, "quadrant"):
             self.check((0, 0, 100, 100, (0, 255, 0)), (500, 0, 100, 100, (255, 0, 0)))
 
+    def test_wrong_colour_control_rejects_unrelated_failures(self) -> None:
+        class Session:
+            def __init__(self, screen):
+                self.screen = screen
+            def restart(self, *args):
+                pass
+            def wait(self, name):
+                return LAYOUT if name == "layout" else "burst"
+            def shot(self, name):
+                return self.screen
+
+        cyan = (0, 255, 255)
+        self.assertIn("quadrant", aic.check_wrong_colour_fails(
+            Session(picture(((0, 0, 100, 100, cyan),)))))
+        for changes in (((0, 0, 600, 800, (0, 0, 0)),),
+                        ((500, 0, 100, 100, (0, 0, 0)),),
+                        ((0, 0, 100, 100, cyan), (500, 0, 100, 100, (0, 0, 0)))):
+            with self.subTest(changes=changes), self.assertRaises(aic.CheckFailed):
+                aic.check_wrong_colour_fails(Session(picture(changes)))
+
     def test_the_button_colour_is_checked_both_ways(self) -> None:
         with self.assertRaisesRegex(aic.CheckFailed, "button"):
             self.check(button=aic.MAGENTA)
@@ -88,7 +108,7 @@ class ParsingTest(unittest.TestCase):
             self.assertEqual(picture(header=header).at(1, 1), (255, 0, 0))
 
     def test_a_short_or_foreign_screencap_is_refused(self) -> None:
-        for raw in (b"", struct.pack("<IIII", 2, 2, 1, 0), struct.pack("<IIII", 1, 1, 4, 0) + b"abcd"):
+        for raw in (b"", struct.pack("<IIII", 2, 2, 1, 0), struct.pack("<IIII", 4, 4, 1, 0) + bytes(24), struct.pack("<IIII", 1, 1, 4, 0) + b"abcd"):
             with self.assertRaises(aic.CheckFailed):
                 aic.Screen(raw)
 
@@ -157,7 +177,8 @@ class ParsingTest(unittest.TestCase):
         line = "host-pixels width=600 height=800 colours=255,0,0;0,255,0;0,0,255;255,255,0"
         aic.check_host_pixels(line, layout)
         for wrong in (line.replace("600", "300"), line.replace("255,255,0", "0,0,0"),
-                      line.removesuffix(";255,255,0")):
+                      line.removesuffix(";255,255,0"),
+                      "host-pixels width=600 height=800 colours=255;0;0;255"):
             with self.assertRaises(aic.CheckFailed):
                 aic.check_host_pixels(wrong, layout)
 

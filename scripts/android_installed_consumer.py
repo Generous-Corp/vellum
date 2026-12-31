@@ -66,10 +66,10 @@ class Screen:
         if len(raw) < 16:
             raise CheckFailed("screencap returned no image")
         self.width, self.height, pixel_format = struct.unpack_from("<III", raw)
-        self.pixels = raw[len(raw) - self.width * self.height * 4:]
-        header = len(raw) - len(self.pixels)
+        header = len(raw) - self.width * self.height * 4
         if pixel_format != 1 or header not in (12, 16):
             raise CheckFailed(f"unexpected screencap layout: format {pixel_format}, header {header}")
+        self.pixels = raw[header:]
 
     def at(self, x: float, y: float) -> tuple[int, int, int]:
         x, y = int(x), int(y)
@@ -92,7 +92,8 @@ class Screen:
 
 
 def near(actual: tuple[int, int, int], wanted: tuple[int, int, int], tolerance: int = 8) -> bool:
-    return all(abs(a - b) <= tolerance for a, b in zip(actual, wanted))
+    return len(actual) == len(wanted) == 3 and all(
+        abs(a - b) <= tolerance for a, b in zip(actual, wanted))
 
 
 def expect_colour(screen: Screen, name: str, point: tuple[float, float],
@@ -143,8 +144,9 @@ class Layout:
 
 
 def check_scene(screen: Screen, layout: Layout,
-                button: tuple[int, int, int]) -> dict[str, float]:
-    for (x, y), colour in QUADRANTS.items():
+                button: tuple[int, int, int],
+                quadrants: dict[tuple[float, float], tuple[int, int, int]] = QUADRANTS) -> dict[str, float]:
+    for (x, y), colour in quadrants.items():
         expect_colour(screen, "quadrant", layout.fraction(x, y), colour)
     expect_colour(screen, "card", layout.card(5, 5), (255, 255, 255))
     expect_colour(screen, "button", layout.card(120, 250), button)
@@ -671,8 +673,11 @@ def check_wrong_colour_fails(session: Session) -> str:
     session.restart("--ez", "wrong_colour", "true")
     layout = Layout(session.wait("layout"))
     session.wait("burst")
+    screen = session.shot("wrong-colour")
+    altered = {**QUADRANTS, (0.1, 0.1): (0, 255, 255)}
+    check_scene(screen, layout, GREY, altered)
     try:
-        check_scene(session.shot("wrong-colour"), layout, GREY)
+        check_scene(screen, layout, GREY)
     except CheckFailed as error:
         if "quadrant" in str(error):
             return str(error)
