@@ -2,8 +2,6 @@
 
 #include "application_json.hpp"
 
-#import <Foundation/Foundation.h>
-
 #include <vellum/graphics/animation.hpp>
 #include <vellum/graphics/paint_command.hpp>
 
@@ -65,16 +63,18 @@ constexpr std::array<std::string_view, 4> kCornerRadiusKeys{
     "borderTopLeftRadius", "borderTopRightRadius",
     "borderBottomRightRadius", "borderBottomLeftRadius",
 };
-const std::array<NSString*, 4> kBorderWidths{
-    @"borderTopWidth", @"borderRightWidth", @"borderBottomWidth", @"borderLeftWidth",
+constexpr std::array<std::string_view, 4> kBorderWidths{
+    "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth",
 };
-const std::array<NSString*, 4> kBorderColors{
-    @"borderTopColor", @"borderRightColor", @"borderBottomColor", @"borderLeftColor",
+constexpr std::array<std::string_view, 4> kBorderColors{
+    "borderTopColor", "borderRightColor", "borderBottomColor", "borderLeftColor",
 };
 constexpr std::size_t kMaximumTransformBytes = 1024U;
 constexpr std::size_t kMaximumTransformFunctions = 32U;
 
+using application_json::Value;
 using application_json::hex_number;
+using application_json::utf16_length;
 using vellum::graphics::LoweringDiagnostic;
 
 template <std::size_t Size>
@@ -128,7 +128,7 @@ bool style_key_consumed(std::string_view type, std::string_view key, const Style
         key == "backgroundGradients" || key == "boxShadow" || key == "border") return true;
     if (!text) {
         for (std::size_t side = 0; side < kBorderWidths.size(); ++side) {
-            if (key == kBorderWidths[side].UTF8String || key == kBorderColors[side].UTF8String) {
+            if (key == kBorderWidths[side] || key == kBorderColors[side]) {
                 return true;
             }
         }
@@ -143,10 +143,9 @@ bool style_key_consumed(std::string_view type, std::string_view key, const Style
     return false;
 }
 
-bool skipped_text_run(NSString* parent_type, id child) {
-    return [child isKindOfClass:NSDictionary.class] &&
-        [static_cast<NSDictionary*>(child)[@"type"] isEqual:@"text-run"] &&
-        ([parent_type isEqualToString:@"text"] || [parent_type isEqualToString:@"button"]);
+bool skipped_text_run(const Value& parent_type, const Value& child) {
+    return child.is_object() && equals(child["type"], "text-run") &&
+        (equals(parent_type, "text") || equals(parent_type, "button"));
 }
 
 bool text_run_style_key_consumed(std::string_view parent_type, std::string_view key) {
@@ -157,22 +156,11 @@ void set_error(std::string* destination, std::string value) {
     if (destination != nullptr) *destination = std::move(value);
 }
 
-std::string cpp_string(NSString* value) {
-    if (value == nil) return {};
-    const char* utf8 = value.UTF8String;
-    if (utf8 == nullptr) return {};
-    return std::string{
-        utf8,
-        static_cast<std::size_t>(
-            [value lengthOfBytesUsingEncoding:NSUTF8StringEncoding])};
-}
+std::string cpp_string(const Value& value) { return value.string(); }
 
-bool finite_number(id value, float& output) {
-    if (![value isKindOfClass:NSNumber.class] ||
-        CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID()) {
-        return false;
-    }
-    const double number = [static_cast<NSNumber*>(value) doubleValue];
+bool finite_number(const Value& value, float& output) {
+    if (!value.is_number()) return false;
+    const double number = value.number();
     if (!std::isfinite(number) ||
         number < -static_cast<double>(std::numeric_limits<float>::max()) ||
         number > static_cast<double>(std::numeric_limits<float>::max())) {
@@ -185,24 +173,21 @@ bool finite_number(id value, float& output) {
 // A non-negative integer protocol field below `limit`, read from the JSON
 // number's double before any integer conversion, so a value that is fractional,
 // negative, not finite or out of range is refused instead of converted.
-bool protocol_index(id value, std::uint64_t limit, std::uint64_t& output) {
-    if (![value isKindOfClass:NSNumber.class] ||
-        CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID()) {
-        return false;
-    }
-    return protocol_integer([static_cast<NSNumber*>(value) doubleValue], limit, output);
+bool protocol_index(const Value& value, std::uint64_t limit, std::uint64_t& output) {
+    if (!value.is_number()) return false;
+    return protocol_integer(value.number(), limit, output);
 }
 
-float number_or(NSDictionary* style, NSString* key, float fallback) {
+float number_or(const Value& style, std::string_view key, float fallback) {
     float value = 0.0F;
     return finite_number(style[key], value) ? value : fallback;
 }
 
 bool number_field(
-    NSDictionary* source, NSString* key, float fallback, float& output,
+    const Value& source, std::string_view key, float fallback, float& output,
     std::string_view path, std::string* error) {
-    id raw = source[key];
-    if (raw == nil) {
+    const Value& raw = source[key];
+    if (!raw.present()) {
         output = fallback;
         return true;
     }
@@ -215,9 +200,9 @@ bool number_field(
 
 // `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa`; a short form doubles each digit,
 // as CSS does, so `#fff` and `#ffffff` are the same colour.
-std::optional<vellum::graphics::Color> parse_color(id value) {
-    if (![value isKindOfClass:NSString.class]) return std::nullopt;
-    std::string text = cpp_string(value);
+std::optional<vellum::graphics::Color> parse_color(const Value& value) {
+    if (!value.is_string()) return std::nullopt;
+    std::string text = value.string();
     if (!text.starts_with('#')) return std::nullopt;
     if (text.size() == 4U || text.size() == 5U) {
         std::string expanded = "#";
@@ -238,76 +223,76 @@ std::optional<vellum::graphics::Color> parse_color(id value) {
         static_cast<float>(encoded & 0xFFU) / 255.0F);
 }
 
-NSDictionary* dictionary_or_empty(id value);
-NSArray* array_or_empty(id value);
+const Value& dictionary_or_empty(const Value& value);
+const Value& array_or_empty(const Value& value);
 
 vellum::graphics::TextStyle text_style(
-    NSDictionary* style, vellum::graphics::TextStyle fallback = {}) {
-    if ([style[@"fontFamily"] isKindOfClass:NSString.class]) {
-        fallback.font_family = cpp_string(style[@"fontFamily"]);
+    const Value& style, vellum::graphics::TextStyle fallback = {}) {
+    if (style["fontFamily"].is_string()) {
+        fallback.font_family = cpp_string(style["fontFamily"]);
     }
     fallback.font_size = std::max(
-        1.0F, number_or(style, @"fontSize", fallback.font_size));
+        1.0F, number_or(style, "fontSize", fallback.font_size));
     fallback.letter_spacing = number_or(
-        style, @"letterSpacing", fallback.letter_spacing);
+        style, "letterSpacing", fallback.letter_spacing);
     float weight = 0.0F;
-    if (finite_number(style[@"fontWeight"], weight)) {
+    if (finite_number(style["fontWeight"], weight)) {
         fallback.font_weight = static_cast<int>(std::lround(std::clamp(weight, 100.0F, 900.0F)));
     }
-    if (const auto color = parse_color(style[@"color"])) fallback.color = *color;
-    if ([style[@"fontStyle"] isKindOfClass:NSString.class]) {
-        fallback.italic = [style[@"fontStyle"] isEqualToString:@"italic"];
+    if (const auto color = parse_color(style["color"])) fallback.color = *color;
+    if (style["fontStyle"].is_string()) {
+        fallback.italic = equals(style["fontStyle"], "italic");
     }
-    if ([style[@"textDecoration"] isKindOfClass:NSString.class]) {
-        NSString* decoration = style[@"textDecoration"];
-        fallback.underline = [decoration containsString:@"underline"];
-        fallback.strikethrough = [decoration containsString:@"line-through"];
+    if (style["textDecoration"].is_string()) {
+        const Value& decoration = style["textDecoration"];
+        fallback.underline = decoration.string().find("underline") != std::string::npos;
+        fallback.strikethrough = decoration.string().find("line-through") != std::string::npos;
     }
     return fallback;
 }
 
 bool parse_linear_gradient_value(
-    id raw,
+    const Value& raw,
     const std::string& name,
     std::vector<vellum::graphics::LinearGradient>& output,
     std::string* error,
     bool coincident_stops = false) {
-    if (raw == nil) return true;
-    if (![raw isKindOfClass:NSDictionary.class]) {
+    if (!raw.present()) return true;
+    if (!raw.is_object()) {
         set_error(error, name + " must be an object");
         return false;
     }
-    NSDictionary* source = raw;
+    const Value& source = raw;
     vellum::graphics::LinearGradient gradient;
-    if (id kind_value = source[@"kind"]; kind_value != nil) {
-        if (![kind_value isKindOfClass:NSString.class]) {
+    if (const Value& kind_value = source["kind"]; kind_value.present()) {
+        if (!kind_value.is_string()) {
             set_error(error, name + ".kind must be linear, radial, two-circle-radial or conic");
             return false;
         }
-        NSString* kind = kind_value;
-        if ([kind isEqualToString:@"radial"]) {
+        const Value& kind = kind_value;
+        if (equals(kind, "radial")) {
             gradient.kind = vellum::graphics::GradientKind::radial;
-        } else if ([kind isEqualToString:@"two-circle-radial"]) {
+        } else if (equals(kind, "two-circle-radial")) {
             gradient.kind = vellum::graphics::GradientKind::two_circle_radial;
-        } else if ([kind isEqualToString:@"conic"]) {
+        } else if (equals(kind, "conic")) {
             gradient.kind = vellum::graphics::GradientKind::conic;
-        } else if (![kind isEqualToString:@"linear"]) {
+        } else if (!equals(kind, "linear")) {
             set_error(error, name + ".kind must be linear, radial, two-circle-radial or conic");
             return false;
         }
     }
-    if (!number_field(source, @"angle", 180.0F, gradient.angle_degrees,
+    if (!number_field(source, "angle", 180.0F, gradient.angle_degrees,
             name + ".angle", error) ||
-        !number_field(source, @"repeatLength", 0.0F, gradient.repeat_length,
+        !number_field(source, "repeatLength", 0.0F, gradient.repeat_length,
             name + ".repeatLength", error)) {
         return false;
     }
-    if (source[@"interpolation"] != nil) {
-        if (![source[@"interpolation"] isKindOfClass:NSString.class]) {
+    if (source["interpolation"].present()) {
+        if (!source["interpolation"].is_string()) {
             set_error(error, name + ".interpolation must be srgb, linear-srgb or oklab");
             return false;
         }
-        const std::string interpolation = cpp_string(source[@"interpolation"]);
+        const std::string interpolation = cpp_string(source["interpolation"]);
         if (interpolation == "srgb") {
             gradient.interpolation = vellum::graphics::GradientInterpolation::srgb;
         } else if (interpolation == "linear-srgb" || interpolation == "srgb-linear") {
@@ -319,40 +304,38 @@ bool parse_linear_gradient_value(
             return false;
         }
     }
-    if (source[@"colorSpace"] != nil) {
-        if (![source[@"colorSpace"] isKindOfClass:NSString.class] ||
-            [source[@"colorSpace"] length] == 0U) {
+    if (source["colorSpace"].present()) {
+        if (!source["colorSpace"].is_string() || source["colorSpace"].string().empty()) {
             set_error(error, name + ".colorSpace must be a non-empty string");
             return false;
         }
-        gradient.color_space = cpp_string(source[@"colorSpace"]);
+        gradient.color_space = cpp_string(source["colorSpace"]);
     }
-    if (source[@"repeating"] != nil &&
-        CFGetTypeID((__bridge CFTypeRef)source[@"repeating"]) != CFBooleanGetTypeID()) {
+    if (source["repeating"].present() && !source["repeating"].is_bool()) {
         set_error(error, name + ".repeating must be boolean");
         return false;
     }
-    gradient.repeating = [source[@"repeating"] boolValue];
-    if (id spread_value = source[@"spread"]; spread_value == nil) {
+    gradient.repeating = bool_value(source["repeating"]);
+    if (const Value& spread_value = source["spread"]; !spread_value.present()) {
         gradient.spread = gradient.repeating ? vellum::graphics::GradientSpread::repeat
                                              : vellum::graphics::GradientSpread::pad;
     } else {
-        if (![spread_value isKindOfClass:NSString.class]) {
+        if (!spread_value.is_string()) {
             set_error(error, name + ".spread must be pad, repeat or reflect");
             return false;
         }
-        NSString* spread = spread_value;
-        if ([spread isEqualToString:@"repeat"]) {
+        const Value& spread = spread_value;
+        if (equals(spread, "repeat")) {
             gradient.spread = vellum::graphics::GradientSpread::repeat;
-        } else if ([spread isEqualToString:@"reflect"]) {
+        } else if (equals(spread, "reflect")) {
             gradient.spread = vellum::graphics::GradientSpread::reflect;
-        } else if ([spread isEqualToString:@"pad"]) {
+        } else if (equals(spread, "pad")) {
             gradient.spread = vellum::graphics::GradientSpread::pad;
         } else {
             set_error(error, name + ".spread must be pad, repeat or reflect");
             return false;
         }
-        if (source[@"repeating"] != nil &&
+        if (source["repeating"].present() &&
             gradient.repeating != (gradient.spread != vellum::graphics::GradientSpread::pad)) {
             set_error(error, name + ".repeating contradicts " + name +
                                  ".spread; repeating is true exactly when spread is repeat or "
@@ -360,15 +343,15 @@ bool parse_linear_gradient_value(
             return false;
         }
     }
-    if (!number_field(source, @"centerX", 0.5F, gradient.center_x, name + ".centerX", error) ||
-        !number_field(source, @"centerY", 0.5F, gradient.center_y, name + ".centerY", error) ||
-        !number_field(source, @"radiusX", 0.0F, gradient.radius_x, name + ".radiusX", error) ||
-        !number_field(source, @"radiusY", 0.0F, gradient.radius_y, name + ".radiusY", error) ||
-        !number_field(source, @"focalX", 0.5F, gradient.focal_x, name + ".focalX", error) ||
-        !number_field(source, @"focalY", 0.5F, gradient.focal_y, name + ".focalY", error) ||
-        !number_field(source, @"startRadius", 0.0F, gradient.start_radius,
+    if (!number_field(source, "centerX", 0.5F, gradient.center_x, name + ".centerX", error) ||
+        !number_field(source, "centerY", 0.5F, gradient.center_y, name + ".centerY", error) ||
+        !number_field(source, "radiusX", 0.0F, gradient.radius_x, name + ".radiusX", error) ||
+        !number_field(source, "radiusY", 0.0F, gradient.radius_y, name + ".radiusY", error) ||
+        !number_field(source, "focalX", 0.5F, gradient.focal_x, name + ".focalX", error) ||
+        !number_field(source, "focalY", 0.5F, gradient.focal_y, name + ".focalY", error) ||
+        !number_field(source, "startRadius", 0.0F, gradient.start_radius,
                       name + ".startRadius", error) ||
-        !number_field(source, @"endRadius", 0.5F, gradient.end_radius, name + ".endRadius",
+        !number_field(source, "endRadius", 0.5F, gradient.end_radius, name + ".endRadius",
                       error)) {
         return false;
     }
@@ -378,13 +361,13 @@ bool parse_linear_gradient_value(
         const bool angled = kind == GradientKind::linear || kind == GradientKind::conic;
         const bool centred = kind != GradientKind::linear;
         const bool focal = kind == GradientKind::two_circle_radial;
-        const std::pair<NSString*, bool> kind_fields[]{
-            {@"angle", angled},   {@"centerX", centred}, {@"centerY", centred},
-            {@"focalX", focal},   {@"focalY", focal},
+        const std::pair<std::string_view, bool> kind_fields[]{
+            {"angle", angled},   {"centerX", centred}, {"centerY", centred},
+            {"focalX", focal},   {"focalY", focal},
         };
         for (const auto& [key, applies] : kind_fields) {
-            if (!applies && source[key] != nil) {
-                set_error(error, name + "." + cpp_string(key) + " does not apply to a " +
+            if (!applies && source[key].present()) {
+                set_error(error, name + "." + std::string(key) + " does not apply to a " +
                                      (kind == GradientKind::linear       ? "linear"
                                       : kind == GradientKind::radial     ? "radial"
                                       : kind == GradientKind::conic      ? "conic"
@@ -405,25 +388,25 @@ bool parse_linear_gradient_value(
             return false;
         }
     }
-    NSArray* stops = array_or_empty(source[@"stops"]);
-    if (stops.count < 2U) {
+    const Value& stops = array_or_empty(source["stops"]);
+    if (stops.array().size() < 2U) {
         set_error(error, name + " requires at least two stops");
         return false;
     }
-    if (stops.count > kMaximumGradientStops) {
+    if (stops.array().size() > kMaximumGradientStops) {
         set_error(error, name + " exceeds the " + std::to_string(kMaximumGradientStops) + "-stop limit");
         return false;
     }
     float previous = -1.0F;
-    for (id value in stops) {
-        if (![value isKindOfClass:NSDictionary.class]) {
+    for (const Value& value : stops.array()) {
+        if (!value.is_object()) {
             set_error(error, name + " stops must be objects");
             return false;
         }
-        NSDictionary* stop = value;
+        const Value& stop = value;
         float position = 0.0F;
-        const auto color = parse_color(stop[@"color"]);
-        if (!finite_number(stop[@"position"], position) || position < 0.0F ||
+        const auto color = parse_color(stop["color"]);
+        if (!finite_number(stop["position"], position) || position < 0.0F ||
             position > 1.0F || (coincident_stops ? position < previous : position <= previous) ||
             !color) {
             set_error(error, name + (coincident_stops
@@ -439,64 +422,66 @@ bool parse_linear_gradient_value(
 }
 
 bool parse_linear_gradient(
-    NSDictionary* style,
+    const Value& style,
     std::vector<vellum::graphics::LinearGradient>& output,
     std::string* error) {
-    if (id layers = style[@"backgroundGradients"]; layers != nil) {
-        if (![layers isKindOfClass:NSArray.class] || [layers count] > 8U ||
-            style[@"backgroundGradient"] != nil || style[@"backgroundLinearGradient"] != nil) {
+    if (const Value& layers = style["backgroundGradients"]; layers.present()) {
+        if (!layers.is_array() || layers.array().size() > 8U ||
+            style["backgroundGradient"].present() || style["backgroundLinearGradient"].present()) {
             set_error(error, "backgroundGradients requires up to eight layers as the sole gradient style");
             return false;
         }
-        for (id layer in layers) {
+        for (const Value& layer : layers.array()) {
             if (!parse_linear_gradient_value(layer, "backgroundGradients", output, error, true)) {
                 return false;
             }
         }
         return true;
     }
-    id raw = style[@"backgroundGradient"] ?: style[@"backgroundLinearGradient"];
-    return parse_linear_gradient_value(raw, raw == style[@"backgroundGradient"] ?
+    const bool named = style["backgroundGradient"].present();
+    const Value& raw = style[named ? "backgroundGradient" : "backgroundLinearGradient"];
+    return parse_linear_gradient_value(raw, named ?
         "backgroundGradient" : "backgroundLinearGradient", output, error);
 }
 
 bool parse_box_shadow(
-    NSDictionary* style,
+    const Value& style,
     std::vector<vellum::graphics::BoxShadow>& output,
     std::string* error) {
-    id raw = style[@"boxShadow"];
-    if (raw == nil) return true;
-    NSArray* layers = [raw isKindOfClass:NSArray.class] ? raw : @[raw];
-    if (layers.count == 0U || layers.count > 8U) {
+    const Value& raw = style["boxShadow"];
+    if (!raw.present()) return true;
+    const application_json::Array layers =
+        raw.is_array() ? raw.array() : application_json::Array{raw};
+    if (layers.empty() || layers.size() > 8U) {
         set_error(error, "boxShadow must contain between 1 and 8 shadows");
         return false;
     }
-    for (id layer : layers) {
-      if (![layer isKindOfClass:NSDictionary.class]) {
+    for (const Value& layer : layers) {
+      if (!layer.is_object()) {
         set_error(error, "boxShadow entries must be objects");
         return false;
       }
-      NSDictionary* source = layer;
-    const auto color = parse_color(source[@"color"]);
+      const Value& source = layer;
+    const auto color = parse_color(source["color"]);
     if (!color) {
         set_error(error, "boxShadow requires a color");
         return false;
     }
     vellum::graphics::BoxShadow shadow{.color = *color};
-    if (id inset = source[@"inset"]) {
-        if (CFGetTypeID((__bridge CFTypeRef)inset) != CFBooleanGetTypeID()) {
+    if (const Value& inset = source["inset"]; inset.present()) {
+        if (!inset.is_bool()) {
             set_error(error, "boxShadow.inset must be a boolean");
             return false;
         }
-        shadow.inset = [inset boolValue];
+        shadow.inset = bool_value(inset);
     }
-    if (!number_field(source, @"offsetX", 0.0F, shadow.offset_x,
+    if (!number_field(source, "offsetX", 0.0F, shadow.offset_x,
             "boxShadow.offsetX", error) ||
-        !number_field(source, @"offsetY", 0.0F, shadow.offset_y,
+        !number_field(source, "offsetY", 0.0F, shadow.offset_y,
             "boxShadow.offsetY", error) ||
-        !number_field(source, @"blurRadius", 0.0F, shadow.blur_radius,
+        !number_field(source, "blurRadius", 0.0F, shadow.blur_radius,
             "boxShadow.blurRadius", error) ||
-        !number_field(source, @"spreadRadius", 0.0F, shadow.spread_radius,
+        !number_field(source, "spreadRadius", 0.0F, shadow.spread_radius,
             "boxShadow.spreadRadius", error)) {
         return false;
     }
@@ -509,32 +494,31 @@ bool parse_box_shadow(
     return true;
 }
 
-bool parse_drop_shadow(NSDictionary* style, std::vector<vellum::graphics::NodeEffect>& output,
+bool parse_drop_shadow(const Value& style, std::vector<vellum::graphics::NodeEffect>& output,
                        std::string* error) {
-    id raw = style[@"dropShadow"];
-    if (raw == nil) return true;
-    if (![raw isKindOfClass:NSDictionary.class]) {
+    const Value& raw = style["dropShadow"];
+    if (!raw.present()) return true;
+    if (!raw.is_object()) {
         set_error(error, "dropShadow must be an object");
         return false;
     }
-    NSDictionary* source = raw;
-    for (NSString* key in source) {
-        if (![key isEqualToString:@"color"] && ![key isEqualToString:@"sigma"] &&
-            ![key isEqualToString:@"offsetX"] && ![key isEqualToString:@"offsetY"]) {
+    const Value& source = raw;
+    for (const auto& [key, unused] : source.object()) {
+        if (key != "color" && key != "sigma" && key != "offsetX" && key != "offsetY") {
             set_error(error, "dropShadow has an unsupported field");
             return false;
         }
     }
-    const auto color = parse_color(source[@"color"]);
+    const auto color = parse_color(source["color"]);
     if (!color) {
         set_error(error, "dropShadow requires a color");
         return false;
     }
     vellum::graphics::NodeEffect effect{.kind = vellum::graphics::EffectKind::drop_shadow};
     effect.color = *color;
-    if (!number_field(source, @"offsetX", 0.0F, effect.offset_x, "dropShadow.offsetX", error) ||
-        !number_field(source, @"offsetY", 0.0F, effect.offset_y, "dropShadow.offsetY", error) ||
-        !number_field(source, @"sigma", 0.0F, effect.sigma, "dropShadow.sigma", error)) return false;
+    if (!number_field(source, "offsetX", 0.0F, effect.offset_x, "dropShadow.offsetX", error) ||
+        !number_field(source, "offsetY", 0.0F, effect.offset_y, "dropShadow.offsetY", error) ||
+        !number_field(source, "sigma", 0.0F, effect.sigma, "dropShadow.sigma", error)) return false;
     if (effect.sigma < 0.0F || effect.sigma > vellum::graphics::kMaxEffectSigma ||
         std::abs(effect.offset_x) > vellum::graphics::kMaxEffectOffset ||
         std::abs(effect.offset_y) > vellum::graphics::kMaxEffectOffset) {
@@ -545,34 +529,34 @@ bool parse_drop_shadow(NSDictionary* style, std::vector<vellum::graphics::NodeEf
     return true;
 }
 
-bool parse_border(NSDictionary* style, float& width, vellum::graphics::Color& color,
+bool parse_border(const Value& style, float& width, vellum::graphics::Color& color,
                   std::string* error) {
-    id raw = style[@"border"];
-    if (raw == nil) return true;
-    if (![raw isKindOfClass:NSDictionary.class]) {
+    const Value& raw = style["border"];
+    if (!raw.present()) return true;
+    if (!raw.is_object()) {
         set_error(error, "border must be an object");
         return false;
     }
-    NSDictionary* source = raw;
-    if (source[@"style"] != nil && (![source[@"style"] isKindOfClass:NSString.class] ||
-        ![source[@"style"] isEqualToString:@"solid"])) {
+    const Value& source = raw;
+    if (source["style"].present() && (!source["style"].is_string() ||
+        !equals(source["style"], "solid"))) {
         set_error(error, "border.style must be solid");
         return false;
     }
-    if (!number_field(source, @"width", 0.0F, width, "border.width", error) || width < 0.0F) {
+    if (!number_field(source, "width", 0.0F, width, "border.width", error) || width < 0.0F) {
         set_error(error, "border.width must be non-negative");
         return false;
     }
-    const auto parsed = parse_color(source[@"color"]);
+    const auto parsed = parse_color(source["color"]);
     if (!parsed) { set_error(error, "border requires a color"); return false; }
     color = *parsed;
     return true;
 }
 
-bool parse_opacity(NSDictionary* style, float& output, std::string* error) {
+bool parse_opacity(const Value& style, float& output, std::string* error) {
     output = 1.0F;
-    id raw = style[@"opacity"];
-    if (raw == nil) return true;
+    const Value& raw = style["opacity"];
+    if (!raw.present()) return true;
     if (!finite_number(raw, output)) {
         set_error(error, "opacity must be a finite number");
         return false;
@@ -582,14 +566,13 @@ bool parse_opacity(NSDictionary* style, float& output, std::string* error) {
 }
 
 bool parse_corner_radii(
-    NSDictionary* style, float uniform,
+    const Value& style, float uniform,
     std::optional<vellum::graphics::CornerRadii>& output, std::string* error) {
     std::array<float, 4> radii{uniform, uniform, uniform, uniform};
     bool present = false;
     for (std::size_t index = 0; index < kCornerRadiusKeys.size(); ++index) {
-        NSString* key = [NSString stringWithUTF8String:std::string(kCornerRadiusKeys[index]).c_str()];
-        id raw = style[key];
-        if (raw == nil) continue;
+        const Value& raw = style[kCornerRadiusKeys[index]];
+        if (!raw.present()) continue;
         float value = 0.0F;
         if (!finite_number(raw, value)) {
             set_error(error, std::string(kCornerRadiusKeys[index]) + " must be a finite number");
@@ -725,11 +708,11 @@ enum class TransformStatus { parsed, dropped, failed };
 // box centre. An identity result leaves `output` empty. Text that does not
 // parse is `dropped` with `reason`; only a non-finite composition `failed`.
 TransformStatus parse_transform(
-    NSDictionary* style, float width, float height,
+    const Value& style, float width, float height,
     std::optional<vellum::graphics::Affine2D>& output, std::string& reason) {
-    id raw = style[@"transform"];
-    if (raw == nil) return TransformStatus::parsed;
-    if (![raw isKindOfClass:NSString.class]) {
+    const Value& raw = style["transform"];
+    if (!raw.present()) return TransformStatus::parsed;
+    if (!raw.is_string()) {
         reason = "transform is not a string of CSS transform functions";
         return TransformStatus::dropped;
     }
@@ -792,16 +775,19 @@ TransformStatus parse_transform(
     return TransformStatus::parsed;
 }
 
-NSDictionary* dictionary_or_empty(id value) {
-    return [value isKindOfClass:NSDictionary.class]
-        ? static_cast<NSDictionary*>(value)
-        : @{};
+// A missing value has no members and no items.
+const Value kEmpty;
+
+const Value& dictionary_or_empty(const Value& value) {
+    return value.is_object()
+        ? value
+        : kEmpty;
 }
 
-NSArray* array_or_empty(id value) {
-    return [value isKindOfClass:NSArray.class]
-        ? static_cast<NSArray*>(value)
-        : @[];
+const Value& array_or_empty(const Value& value) {
+    return value.is_array()
+        ? value
+        : kEmpty;
 }
 
 struct MaterializeContext final {
@@ -819,41 +805,39 @@ struct MaterializeContext final {
 };
 
 bool read_imported_form_control(
-    id raw, std::string_view type, ImportedFormControl& control, std::string* error) {
-    if (type != "view" || ![raw isKindOfClass:NSDictionary.class]) {
+    const Value& raw, std::string_view type, ImportedFormControl& control, std::string* error) {
+    if (type != "view" || !raw.is_object()) {
         set_error(error, "imported form state requires a view and a state object");
         return false;
     }
-    NSDictionary* fields = raw;
-    if (fields.count > 11 || ![fields[@"native_theme"] isEqual:@"native"]) {
+    const Value& fields = raw;
+    if (fields.object().size() > 11 || !equals(fields["native_theme"], "native")) {
         set_error(error, "imported form state requires bounded native metadata");
         return false;
     }
-    for (id key in fields) {
-        id value = fields[key];
-        if (![value isKindOfClass:NSString.class] ||
-            [value lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 4096) {
+    for (const auto& [key, value] : fields.object()) {
+        if (!value.is_string() || value.string().size() > 4096) {
             set_error(error, "imported form state fields require bounded strings");
             return false;
         }
     }
-    id kind = fields[@"ua_control"];
-    if ([kind isEqual:@"range"]) control.kind = ImportedFormControl::Kind::range;
-    else if ([kind isEqual:@"checkbox"]) control.kind = ImportedFormControl::Kind::checkbox;
-    else if ([kind isEqual:@"radio"]) control.kind = ImportedFormControl::Kind::radio;
+    const Value& kind = fields["ua_control"];
+    if (equals(kind, "range")) control.kind = ImportedFormControl::Kind::range;
+    else if (equals(kind, "checkbox")) control.kind = ImportedFormControl::Kind::checkbox;
+    else if (equals(kind, "radio")) control.kind = ImportedFormControl::Kind::radio;
     else {
         set_error(error, "imported form state has an unknown control kind");
         return false;
     }
-    control.min = cpp_string(fields[@"ua_min"]);
-    control.max = cpp_string(fields[@"ua_max"]);
-    control.step = cpp_string(fields[@"ua_step"]);
-    control.value = cpp_string(fields[@"ua_value"]);
-    control.radio_group = cpp_string(fields[@"ua_radio_group"]);
-    control.accent = cpp_string(fields[@"ua_accent"]);
-    control.color_scheme = cpp_string(fields[@"ua_color_scheme"]);
-    control.checked = [fields[@"ua_checked"] isEqual:@"1"];
-    control.disabled = fields[@"ua_disabled"] != nil;
+    control.min = cpp_string(fields["ua_min"]);
+    control.max = cpp_string(fields["ua_max"]);
+    control.step = cpp_string(fields["ua_step"]);
+    control.value = cpp_string(fields["ua_value"]);
+    control.radio_group = cpp_string(fields["ua_radio_group"]);
+    control.accent = cpp_string(fields["ua_accent"]);
+    control.color_scheme = cpp_string(fields["ua_color_scheme"]);
+    control.checked = equals(fields["ua_checked"], "1");
+    control.disabled = fields["ua_disabled"].present();
     return true;
 }
 
@@ -863,27 +847,26 @@ constexpr std::size_t kMaximumAnchorBytes = vellum::graphics::kMaxSourceAnchorBy
 // Reads the optional `source` ({file, line, column}) and `anchor` fields of an
 // authored node. Malformed values are ignored: source is diagnostic metadata
 // and never changes what is drawn.
-NodeSource read_node_source(NSDictionary* source) {
+NodeSource read_node_source(const Value& source) {
     NodeSource result;
-    if ([source[@"anchor"] isKindOfClass:NSString.class]) {
-        std::string anchor = cpp_string(source[@"anchor"]);
+    if (source["anchor"].is_string()) {
+        std::string anchor = cpp_string(source["anchor"]);
         if (anchor.size() <= kMaximumAnchorBytes) result.anchor = std::move(anchor);
     }
-    if (![source[@"sourceLocation"] isKindOfClass:NSDictionary.class]) return result;
-    NSDictionary* location = source[@"sourceLocation"];
-    if (![location[@"file"] isKindOfClass:NSString.class]) return result;
-    std::string file = cpp_string(location[@"file"]);
+    if (!source["sourceLocation"].is_object()) return result;
+    const Value& location = source["sourceLocation"];
+    if (!location["file"].is_string()) return result;
+    std::string file = cpp_string(location["file"]);
     if (file.empty() || file.size() > kMaximumSourceFileBytes) return result;
     result.file = std::move(file);
-    const auto position = [&](NSString* key) {
-        id raw = location[key];
-        if (![raw isKindOfClass:NSNumber.class] ||
-            CFGetTypeID((__bridge CFTypeRef)raw) == CFBooleanGetTypeID()) return 0;
-        const double value = [raw doubleValue];
+    const auto position = [&](std::string_view key) {
+        const Value& raw = location[key];
+        if (!raw.is_number()) return 0;
+        const double value = raw.number();
         return value >= 0.0 && value <= 1.0e9 ? static_cast<int>(value) : 0;
     };
-    result.line = position(@"line");
-    result.column = position(@"column");
+    result.line = position("line");
+    result.column = position("column");
     return result;
 }
 
@@ -902,28 +885,28 @@ bool refuse_token(
     return false;
 }
 
-// The `tokenRefs` object of `source`, or nil when it has none; `ok` is false
+// The `tokenRefs` object of `source`, or a missing value when it has none; `ok` is false
 // when it is present but not an object.
-NSDictionary* token_references(
-    NSDictionary* source, const MaterializeContext& context, const std::string& node_id,
+const Value& token_references(
+    const Value& source, const MaterializeContext& context, const std::string& node_id,
     bool& ok, std::string* error) {
     ok = true;
-    id references = source[@"tokenRefs"];
-    if (references == nil) return nil;
-    if (![references isKindOfClass:NSDictionary.class]) {
+    const Value& references = source["tokenRefs"];
+    if (!references.present()) return kEmpty;
+    if (!references.is_object()) {
         ok = refuse_token(context, node_id, "tokenRefs",
             "tokenRefs of " + node_id + " must be an object", error);
-        return nil;
+        return kEmpty;
     }
     return references;
 }
 
 // The table entry `references[key]` names, which must hold `color`.
 bool token_entry(
-    NSDictionary* references, NSString* key, const MaterializeContext& context,
+    const Value& references, std::string_view key, const MaterializeContext& context,
     const std::string& node_id, const vellum::graphics::Color& color, std::uint32_t& entry,
     std::string* error) {
-    const std::string property = "tokenRefs." + cpp_string(key);
+    const std::string property = "tokenRefs." + std::string(key);
     const std::size_t count = context.tokens != nullptr ? context.tokens->size() : 0U;
     std::uint64_t index = 0;
     if (!protocol_index(references[key], count, index)) {
@@ -939,11 +922,11 @@ bool token_entry(
 }
 
 bool bind_token(
-    NSDictionary* source, NSString* slot, const MaterializeContext& context,
+    const Value& source, std::string_view slot, const MaterializeContext& context,
     vellum::graphics::SceneNode& node, std::string* error) {
     bool ok = true;
-    NSDictionary* references = token_references(source, context, node.id, ok, error);
-    if (references == nil || references[slot] == nil) return ok;
+    const Value& references = token_references(source, context, node.id, ok, error);
+    if (!references.present() || !references[slot].present()) return ok;
     std::uint32_t entry = 0;
     if (!token_entry(references, slot, context, node.id, node.fill, entry, error)) return false;
     node.fill_token = entry;
@@ -971,14 +954,14 @@ std::optional<std::uint32_t> stop_slot(std::string_view name, std::string_view p
 // colour the node lacks, is refused; a colour the node's type does not draw
 // is reported as dropped. A button or text input binds `color` on its label.
 bool bind_token_refs(
-    NSDictionary* source, NSDictionary* style, std::string_view type_name, bool labelled,
+    const Value& source, const Value& style, std::string_view type_name, bool labelled,
     bool root, MaterializeContext& context, vellum::graphics::SceneNode& output,
     std::string* error) {
     using vellum::graphics::SceneNode;
     using vellum::graphics::TokenSlot;
     bool ok = true;
-    NSDictionary* references = token_references(source, context, output.id, ok, error);
-    if (references == nil) return ok;
+    const Value& references = token_references(source, context, output.id, ok, error);
+    if (!references.present()) return ok;
     const bool path = type_name == "path";
     const auto dropped = [&](const std::string& name) {
         context.diagnostics->push_back({
@@ -997,28 +980,28 @@ bool bind_token_refs(
             "tokenRefs." + name + " of " + output.id + " names a colour the node does not have",
             error);
     };
-    const auto check_index = [&](NSString* key) {
+    const auto check_index = [&](std::string_view key) {
         const std::size_t count = context.tokens != nullptr ? context.tokens->size() : 0U;
         std::uint64_t index = 0;
         if (protocol_index(references[key], count, index)) return true;
-        const std::string property = "tokenRefs." + cpp_string(key);
+        const std::string property = "tokenRefs." + std::string(key);
         return refuse_token(context, output.id, property,
             property + " of " + output.id + " must name an entry of the token table", error);
     };
-    const auto check_color = [&](NSString* key, const vellum::graphics::Color& color) {
+    const auto check_color = [&](std::string_view key, const vellum::graphics::Color& color) {
         std::uint32_t entry = 0;
         return token_entry(references, key, context, output.id, color, entry, error);
     };
-    const auto bind_slot = [&](NSString* key, TokenSlot slot) {
+    const auto bind_slot = [&](std::string_view key, TokenSlot slot) {
         const auto* color = vellum::graphics::token_slot_color(output, slot);
-        if (color == nullptr) return missing(cpp_string(key));
+        if (color == nullptr) return missing(std::string(key));
         if (!token_entry(references, key, context, output.id, *color, slot.token, error)) {
             return false;
         }
         output.color_tokens.push_back(slot);
         return true;
     };
-    const auto bind_fill = [&](NSString* key) {
+    const auto bind_fill = [&](std::string_view key) {
         std::uint32_t entry = 0;
         if (!token_entry(references, key, context, output.id, output.fill, entry, error)) {
             return false;
@@ -1026,19 +1009,14 @@ bool bind_token_refs(
         output.fill_token = entry;
         return true;
     };
-    NSArray* keys = [references.allKeys sortedArrayUsingSelector:@selector(compare:)];
-    for (id raw_key in keys) {
-        if (![raw_key isKindOfClass:NSString.class]) {
-            return refuse_token(context, output.id, "tokenRefs",
-                "tokenRefs of " + output.id + " must map slot names to entries", error);
-        }
-        NSString* key = raw_key;
-        const std::string name = cpp_string(key);
+    const std::vector<std::string_view> keys = sorted_keys(references);
+    for (const std::string_view key : keys) {
+        const std::string name(key);
         bool bound = true;
         if (name == "backgroundColor" && (root || !path)) {
             // The root's backgroundColor is also the scene's clear colour,
             // whatever the root's kind, so its receipt is kept for that too.
-            const auto background = parse_color(style[@"backgroundColor"]);
+            const auto background = parse_color(style["backgroundColor"]);
             const bool fills = !path && (output.kind == SceneNode::Kind::rectangle ||
                                          output.kind == SceneNode::Kind::image ||
                                          output.kind == SceneNode::Kind::plot);
@@ -1061,7 +1039,7 @@ bool bind_token_refs(
             if (output.kind == SceneNode::Kind::text) {
                 bound = bind_fill(key);
             } else {
-                const auto color = parse_color(style[@"color"]);
+                const auto color = parse_color(style["color"]);
                 if (!labelled) {
                     bound = color ? check_color(key, *color) && dropped(name) : missing(name);
                 } else {
@@ -1069,32 +1047,32 @@ bool bind_token_refs(
                 }
             }
         } else if (name == "boxShadow" && !path) {
-            if (style[@"boxShadow"] == nil) {
+            if (!style["boxShadow"].present()) {
                 bound = missing(name);
             } else if (output.box_shadows.empty()) {
-                NSDictionary* shadow = dictionary_or_empty(style[@"boxShadow"]);
-                const auto color = parse_color(shadow[@"color"]);
+                const Value& shadow = dictionary_or_empty(style["boxShadow"]);
+                const auto color = parse_color(shadow["color"]);
                 bound = color ? check_color(key, *color) && dropped(name) : missing(name);
             } else {
                 bound = bind_slot(key, {TokenSlot::Kind::box_shadow, 0U, 0U, 0U});
             }
         } else if (const auto stop = stop_slot(name, "backgroundLinearGradient"); stop && !path) {
-            if (style[@"backgroundLinearGradient"] == nil) {
+            if (!style["backgroundLinearGradient"].present()) {
                 bound = missing(name);
             } else if (output.fill_gradients.empty()) {
-                NSArray* stops = array_or_empty(
-                    dictionary_or_empty(style[@"backgroundLinearGradient"])[@"stops"]);
-                const auto color = *stop < stops.count
-                    ? parse_color(dictionary_or_empty(stops[*stop])[@"color"])
+                const Value& stops = array_or_empty(
+                    dictionary_or_empty(style["backgroundLinearGradient"])["stops"]);
+                const auto color = *stop < stops.array().size()
+                    ? parse_color(stops.array()[*stop]["color"])
                     : std::nullopt;
                 bound = color ? check_color(key, *color) && dropped(name) : missing(name);
             } else {
                 bound = bind_slot(key, {TokenSlot::Kind::gradient_stop, 0U, *stop, 0U});
             }
         } else if (name == "fill" && path) {
-            bound = parse_color(source[@"fill"]) ? bind_fill(key) : missing(name);
+            bound = parse_color(source["fill"]) ? bind_fill(key) : missing(name);
         } else if (name == "stroke" && path) {
-            bound = parse_color(source[@"stroke"])
+            bound = parse_color(source["stroke"])
                 ? bind_slot(key, {TokenSlot::Kind::path_stroke, 0U, 0U, 0U})
                 : missing(name);
         } else if (const auto fill_stop = stop_slot(name, "fill"); fill_stop && path) {
@@ -1114,28 +1092,28 @@ bool bind_token_refs(
 // parent's generated label, so its colour is never bound: the reference must
 // still name a table entry that holds the colour the run resolves to.
 bool check_dropped_run_token_refs(
-    NSDictionary* run, const std::optional<vellum::graphics::Color>& inherited,
+    const Value& run, const std::optional<vellum::graphics::Color>& inherited,
     MaterializeContext& context, const std::string& fallback_id, std::string* error) {
     const std::string run_id =
-        [run[@"id"] isKindOfClass:NSString.class] ? cpp_string(run[@"id"]) : fallback_id;
+        run["id"].is_string() ? cpp_string(run["id"]) : fallback_id;
     bool ok = true;
-    NSDictionary* references = token_references(run, context, run_id, ok, error);
-    if (references == nil) return ok;
-    for (id key in references) {
-        if (![key isEqual:@"color"]) {
+    const Value& references = token_references(run, context, run_id, ok, error);
+    if (!references.present()) return ok;
+    for (const auto& [key, unused] : references.object()) {
+        if (key != "color") {
             return refuse_token(context, run_id, "tokenRefs",
                 "tokenRefs of text-run " + run_id + " may only name color", error);
         }
     }
-    if (references[@"color"] == nil) return true;
-    const auto color = parse_color(dictionary_or_empty(run[@"style"])[@"color"]);
+    if (!references["color"].present()) return true;
+    const auto color = parse_color(dictionary_or_empty(run["style"])["color"]);
     const auto resolved = color ? color : inherited;
     if (!resolved) {
         return refuse_token(context, run_id, "tokenRefs.color",
             "tokenRefs.color of " + run_id + " names a colour the run does not have", error);
     }
     std::uint32_t entry = 0;
-    if (!token_entry(references, @"color", context, run_id, *resolved, entry, error)) {
+    if (!token_entry(references, "color", context, run_id, *resolved, entry, error)) {
         return false;
     }
     context.diagnostics->push_back({
@@ -1152,25 +1130,25 @@ bool check_dropped_run_token_refs(
 
 // Binds an attributed run's `tokenRefs`; only `color` is a slot of a run.
 bool bind_run_token_refs(
-    NSDictionary* run, std::uint32_t run_index, MaterializeContext& context,
+    const Value& run, std::uint32_t run_index, MaterializeContext& context,
     vellum::graphics::SceneNode& output, std::string* error) {
     using vellum::graphics::TokenSlot;
     const std::string run_id =
-        [run[@"id"] isKindOfClass:NSString.class] ? cpp_string(run[@"id"]) : output.id;
+        run["id"].is_string() ? cpp_string(run["id"]) : output.id;
     bool ok = true;
-    NSDictionary* references = token_references(run, context, run_id, ok, error);
-    if (references == nil) return ok;
-    for (id key in references) {
-        if (![key isEqual:@"color"]) {
+    const Value& references = token_references(run, context, run_id, ok, error);
+    if (!references.present()) return ok;
+    for (const auto& [key, unused] : references.object()) {
+        if (key != "color") {
             return refuse_token(context, run_id, "tokenRefs",
                 "tokenRefs of text-run " + run_id + " may only name color", error);
         }
     }
-    if (references[@"color"] == nil) return true;
+    if (!references["color"].present()) return true;
     TokenSlot slot{TokenSlot::Kind::text_run, run_index, 0U, 0U};
     const auto* color = vellum::graphics::token_slot_color(output, slot);
     if (color == nullptr ||
-        !token_entry(references, @"color", context, run_id, *color, slot.token, error)) {
+        !token_entry(references, "color", context, run_id, *color, slot.token, error)) {
         return color == nullptr
             ? refuse_token(context, run_id, "tokenRefs.color",
                   "text-run " + run_id + " has no run to bind", error)
@@ -1181,42 +1159,40 @@ bool bind_run_token_refs(
 }
 
 bool parse_token_table(
-    NSDictionary* tree, std::vector<vellum::graphics::TokenReceipt>& output, std::string* error) {
-    id raw = tree[@"tokens"];
-    if (raw == nil) return true;
-    if (![raw isKindOfClass:NSArray.class] || static_cast<NSArray*>(raw).count > kMaximumTokens) {
+    const Value& tree, std::vector<vellum::graphics::TokenReceipt>& output, std::string* error) {
+    const Value& raw = tree["tokens"];
+    if (!raw.present()) return true;
+    if (!raw.is_array() || raw.array().size() > kMaximumTokens) {
         set_error(error, "the token table must be an array of bounded size");
         return false;
     }
     std::set<std::string> paths;
-    for (id item in static_cast<NSArray*>(raw)) {
-        if (![item isKindOfClass:NSDictionary.class] ||
-            ![item[@"path"] isKindOfClass:NSString.class] ||
-            ![item[@"layer"] isKindOfClass:NSString.class] || [item[@"path"] length] == 0U ||
-            [item[@"layer"] length] == 0U) {
+    for (const Value& item : raw.array()) {
+        if (!item.is_object() || !item["path"].is_string() ||
+            !item["layer"].is_string() || item["path"].string().size() == 0U ||
+            item["layer"].string().size() == 0U) {
             set_error(error, "each token receipt requires string path, layer and value fields");
             return false;
         }
-        const auto value = parse_color(item[@"value"]);
-        std::string path = cpp_string(item[@"path"]);
+        const auto value = parse_color(item["value"]);
+        std::string path = cpp_string(item["path"]);
         if (!value || !paths.insert(path).second) {
             set_error(error, "token receipt " + path +
                                  " has no colour value or repeats a path");
             return false;
         }
-        output.push_back({std::move(path), cpp_string(item[@"layer"]), *value});
+        output.push_back({std::move(path), cpp_string(item["layer"]), *value});
     }
     return true;
 }
 
 template <typename Consumed>
 void report_dropped_style(
-    NSDictionary* style, const std::string& node_id, std::string_view type,
+    const Value& style, const std::string& node_id, std::string_view type,
     Consumed consumed, MaterializeContext& context) {
-    NSArray* keys = [style.allKeys sortedArrayUsingSelector:@selector(compare:)];
-    for (id key in keys) {
-        if (![key isKindOfClass:NSString.class]) continue;
-        const std::string name = cpp_string(key);
+    const std::vector<std::string_view> keys = sorted_keys(style);
+    for (const std::string_view key : keys) {
+        const std::string name(key);
         if (consumed(name)) continue;
         context.diagnostics->push_back({
             .severity = LoweringDiagnostic::Severity::warning,
@@ -1230,65 +1206,54 @@ void report_dropped_style(
     }
 }
 
-std::string inferred_accessibility_role(NSString* type, NSDictionary* source) {
-    if ([source[@"accessibilityRole"] isKindOfClass:NSString.class]) {
-        return cpp_string(source[@"accessibilityRole"]);
+std::string inferred_accessibility_role(const Value& type, const Value& source) {
+    if (source["accessibilityRole"].is_string()) {
+        return cpp_string(source["accessibilityRole"]);
     }
-    if ([type isEqualToString:@"text-input"]) return "text-field";
-    if ([type isEqualToString:@"button"]) return "button";
-    if ([type isEqualToString:@"text"] || [type isEqualToString:@"text-run"]) return "text";
-    if ([type isEqualToString:@"image"]) return "image";
+    if (equals(type, "text-input")) return "text-field";
+    if (equals(type, "button")) return "button";
+    if (equals(type, "text") || equals(type, "text-run")) return "text";
+    if (equals(type, "image")) return "image";
     return "group";
 }
 
-float default_height(NSString* type, NSDictionary* style, NSDictionary* source) {
-    if ([type isEqualToString:@"text"] || [type isEqualToString:@"text-run"]) {
-        float font_size = number_or(style, @"fontSize", 14.0F);
-        for (id child_value in array_or_empty(source[@"children"])) {
-            if (![child_value isKindOfClass:NSDictionary.class]) continue;
-            NSDictionary* child = static_cast<NSDictionary*>(child_value);
-            if (![child[@"type"] isEqual:@"text-run"]) continue;
+float default_height(const Value& type, const Value& style, const Value& source) {
+    if (equals(type, "text") || equals(type, "text-run")) {
+        float font_size = number_or(style, "fontSize", 14.0F);
+        for (const Value& child_value : source["children"].array()) {
+            if (!child_value.is_object()) continue;
+            const Value& child = child_value;
+            if (!equals(child["type"], "text-run")) continue;
             font_size = std::max(
                 font_size,
-                number_or(dictionary_or_empty(child[@"style"]), @"fontSize", font_size));
+                number_or(dictionary_or_empty(child["style"]), "fontSize", font_size));
         }
         return font_size * kTextLineHeightMultiplier;
     }
-    if ([type isEqualToString:@"button"]) return kDefaultButtonHeight;
-    if ([type isEqualToString:@"text-input"]) return kDefaultTextInputHeight;
+    if (equals(type, "button")) return kDefaultButtonHeight;
+    if (equals(type, "text-input")) return kDefaultTextInputHeight;
     return kDefaultGenericHeight;
 }
 
-std::string direct_text(NSDictionary* source) {
-    if ([source[@"text"] isKindOfClass:NSString.class]) {
-        return cpp_string(source[@"text"]);
+std::string direct_text(const Value& source) {
+    if (source["text"].is_string()) {
+        return cpp_string(source["text"]);
     }
     std::string result;
-    for (id child in array_or_empty(source[@"children"])) {
-        if (![child isKindOfClass:NSDictionary.class]) continue;
-        NSDictionary* child_dictionary = static_cast<NSDictionary*>(child);
-        if ([child_dictionary[@"type"] isEqual:@"text-run"] &&
-            [child_dictionary[@"text"] isKindOfClass:NSString.class]) {
-            result += cpp_string(child_dictionary[@"text"]);
+    for (const Value& child : source["children"].array()) {
+        if (!child.is_object()) continue;
+        const Value& child_dictionary = child;
+        if (equals(child_dictionary["type"], "text-run") && child_dictionary["text"].is_string()) {
+            result += cpp_string(child_dictionary["text"]);
         }
     }
     return result;
 }
 
-std::optional<std::string> json_object(id value) {
-    if (![value isKindOfClass:NSDictionary.class] ||
-        ![NSJSONSerialization isValidJSONObject:value]) {
-        return std::nullopt;
-    }
-    NSError* error = nil;
-    NSData* data = [NSJSONSerialization dataWithJSONObject:value
-                                                   options:NSJSONWritingSortedKeys
-                                                     error:&error];
-    if (data == nil || error != nil || data.length > kMaximumJsonBytes) {
-        return std::nullopt;
-    }
-    NSString* text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-    return text == nil ? std::nullopt : std::optional<std::string>{cpp_string(text)};
+std::optional<std::string> json_object(const Value& value) {
+    if (!value.is_object()) return std::nullopt;
+    std::string text = application_json::write_sorted(value);
+    return text.size() > kMaximumJsonBytes ? std::nullopt : std::optional(std::move(text));
 }
 
 bool reject_text_run(
@@ -1322,8 +1287,8 @@ bool reject_path(
 }
 
 template <std::size_t Size>
-std::optional<std::size_t> keyword(id value, const std::array<std::string_view, Size>& names) {
-    if (![value isKindOfClass:NSString.class]) return std::nullopt;
+std::optional<std::size_t> keyword(const Value& value, const std::array<std::string_view, Size>& names) {
+    if (!value.is_string()) return std::nullopt;
     const auto found = std::find(names.begin(), names.end(), cpp_string(value));
     if (found == names.end()) return std::nullopt;
     return static_cast<std::size_t>(found - names.begin());
@@ -1338,11 +1303,10 @@ constexpr std::array<std::string_view, 21> kPathAttributes{
 };
 
 void report_dropped_path_attributes(
-    NSDictionary* source, const std::string& node_id, MaterializeContext& context) {
-    NSArray* keys = [source.allKeys sortedArrayUsingSelector:@selector(compare:)];
-    for (id key in keys) {
-        if (![key isKindOfClass:NSString.class]) continue;
-        const std::string name = cpp_string(key);
+    const Value& source, const std::string& node_id, MaterializeContext& context) {
+    const std::vector<std::string_view> keys = sorted_keys(source);
+    for (const std::string_view key : keys) {
+        const std::string name(key);
         if (contains(kPathAttributes, name)) continue;
         context.diagnostics->push_back({
             .severity = LoweringDiagnostic::Severity::warning,
@@ -1358,28 +1322,27 @@ void report_dropped_path_attributes(
 // Path paint follows SVG: the fill defaults to black, the stroke to none, and
 // the stroke width to 1.
 bool materialize_path(
-    NSDictionary* source, const std::string& identity, MaterializeContext& context,
+    const Value& source, const std::string& identity, MaterializeContext& context,
     vellum::graphics::SceneNode& output, std::string* error) {
     using vellum::graphics::Color;
     const auto reject = [&](std::string property, const std::string& problem) {
         return reject_path(context, identity, std::move(property),
             "path " + identity + " " + problem, error);
     };
-    id children = source[@"children"];
-    if (children != nil && (![children isKindOfClass:NSArray.class] ||
-                            static_cast<NSArray*>(children).count != 0U)) {
+    const Value& children = source["children"];
+    if (children.present() && (!children.is_array() || children.array().size() != 0U)) {
         return reject("children", "does not accept children");
     }
-    if (![source[@"d"] isKindOfClass:NSString.class]) {
+    if (!source["d"].is_string()) {
         return reject("d", "requires string path data in d");
     }
     vellum::graphics::PathGeometry path;
     std::string reason;
-    if (!vellum::graphics::parse_svg_path_data(cpp_string(source[@"d"]), path, &reason)) {
+    if (!vellum::graphics::parse_svg_path_data(cpp_string(source["d"]), path, &reason)) {
         return reject("d", "has invalid path data: " + reason);
     }
-    if (source[@"fillRule"] != nil) {
-        const auto rule = keyword(source[@"fillRule"],
+    if (source["fillRule"].present()) {
+        const auto rule = keyword(source["fillRule"],
             std::array<std::string_view, 2>{"nonzero", "evenodd"});
         if (!rule) return reject("fillRule", "fillRule must be nonzero or evenodd");
         path.fill_rule = static_cast<vellum::graphics::FillRule>(*rule);
@@ -1390,10 +1353,10 @@ bool materialize_path(
     output.box_shadows.clear();
     output.corner_radius = 0.0F;
     output.corner_radii.reset();
-    if (id fill = source[@"fill"]; fill != nil) {
-        if ([fill isEqual:@"none"]) {
+    if (const Value& fill = source["fill"]; fill.present()) {
+        if (equals(fill, "none")) {
             output.fill = none;
-        } else if ([fill isKindOfClass:NSDictionary.class]) {
+        } else if (fill.is_object()) {
             output.fill = none;
             std::string why;
             if (!parse_linear_gradient_value(fill, "fill", output.fill_gradients, &why)) {
@@ -1406,8 +1369,8 @@ bool materialize_path(
         }
     }
     auto& stroke = path.stroke;
-    if (id paint = source[@"stroke"]; paint != nil && ![paint isEqual:@"none"]) {
-        if ([paint isKindOfClass:NSDictionary.class]) {
+    if (const Value& paint = source["stroke"]; paint.present() && !equals(paint, "none")) {
+        if (paint.is_object()) {
             std::vector<vellum::graphics::LinearGradient> gradients;
             std::string why;
             if (!parse_linear_gradient_value(paint, "stroke", gradients, &why)) return reject("stroke", why);
@@ -1421,38 +1384,37 @@ bool materialize_path(
         }
     }
     stroke.width = 1.0F;
-    const auto number = [&](NSString* key, float& value) {
-        id raw = source[key];
-        return raw == nil || finite_number(raw, value);
+    const auto number = [&](std::string_view key, float& value) {
+        const Value& raw = source[key];
+        return !raw.present() || finite_number(raw, value);
     };
-    if (!number(@"strokeWidth", stroke.width) || stroke.width < 0.0F) {
+    if (!number("strokeWidth", stroke.width) || stroke.width < 0.0F) {
         return reject("strokeWidth", "strokeWidth must be a finite non-negative number");
     }
-    if (!number(@"strokeMiterLimit", stroke.miter_limit) || stroke.miter_limit < 1.0F) {
+    if (!number("strokeMiterLimit", stroke.miter_limit) || stroke.miter_limit < 1.0F) {
         return reject("strokeMiterLimit", "strokeMiterLimit must be a finite number of at least 1");
     }
-    if (!number(@"strokeDashoffset", stroke.dash_offset)) {
+    if (!number("strokeDashoffset", stroke.dash_offset)) {
         return reject("strokeDashoffset", "strokeDashoffset must be a finite number");
     }
-    if (source[@"strokeLineJoin"] != nil) {
-        const auto join = keyword(source[@"strokeLineJoin"],
+    if (source["strokeLineJoin"].present()) {
+        const auto join = keyword(source["strokeLineJoin"],
             std::array<std::string_view, 3>{"miter", "round", "bevel"});
         if (!join) return reject("strokeLineJoin", "strokeLineJoin must be miter, round or bevel");
         stroke.join = static_cast<vellum::graphics::StrokeJoin>(*join);
     }
-    if (source[@"strokeLineCap"] != nil) {
-        const auto cap = keyword(source[@"strokeLineCap"],
+    if (source["strokeLineCap"].present()) {
+        const auto cap = keyword(source["strokeLineCap"],
             std::array<std::string_view, 3>{"butt", "round", "square"});
         if (!cap) return reject("strokeLineCap", "strokeLineCap must be butt, round or square");
         stroke.cap = static_cast<vellum::graphics::StrokeCap>(*cap);
     }
-    if (id dashes = source[@"strokeDasharray"]; dashes != nil) {
-        if (![dashes isKindOfClass:NSArray.class] ||
-            static_cast<NSArray*>(dashes).count > vellum::graphics::kMaxPathDashes) {
+    if (const Value& dashes = source["strokeDasharray"]; dashes.present()) {
+        if (!dashes.is_array() || dashes.array().size() > vellum::graphics::kMaxPathDashes) {
             return reject("strokeDasharray", "strokeDasharray must be an array of at most " +
                 std::to_string(vellum::graphics::kMaxPathDashes) + " numbers");
         }
-        for (id dash in static_cast<NSArray*>(dashes)) {
+        for (const Value& dash : dashes.array()) {
             float length = 0.0F;
             if (!finite_number(dash, length) || length < 0.0F) {
                 return reject("strokeDasharray",
@@ -1495,25 +1457,23 @@ constexpr std::array<std::string_view, 11> kVectorAttributes{
     "accessibilityValue", "accessibilityRole", "asset", "anchor",
 };
 
-bool parse_affine(id raw, vellum::graphics::Affine2D& output) {
-    if (raw == nil) return true;
-    if (![raw isKindOfClass:NSArray.class] || static_cast<NSArray*>(raw).count != 6U) return false;
-    NSArray* values = raw;
+bool parse_affine(const Value& raw, vellum::graphics::Affine2D& output) {
+    if (!raw.present()) return true;
+    if (!raw.is_array() || raw.array().size() != 6U) return false;
+    const Value& values = raw;
     float numbers[6];
-    for (NSUInteger index = 0; index < 6U; ++index) {
-        if (!finite_number(values[index], numbers[index])) return false;
+    for (std::size_t index = 0; index < 6U; ++index) {
+        if (!finite_number(values.array()[index], numbers[index])) return false;
     }
     output = {numbers[0], numbers[1], numbers[2], numbers[3], numbers[4], numbers[5]};
     return true;
 }
 
 // The first key of `object` outside `allowed`, or empty when every key is
-// known. A non-string key is reported as itself.
+// known.
 template <std::size_t Size>
-std::string unknown_vector_key(NSDictionary* object, const std::array<std::string_view, Size>& allowed) {
-    for (id key in object) {
-        if (![key isKindOfClass:NSString.class]) return "a non-string key";
-        const std::string name = cpp_string(key);
+std::string unknown_vector_key(const Value& object, const std::array<std::string_view, Size>& allowed) {
+    for (const auto& [name, unused] : object.object()) {
         if (!contains(allowed, name)) return name;
     }
     return {};
@@ -1528,14 +1488,14 @@ constexpr std::array<std::string_view, 16> kVectorGradientKeys{
     "endRadius", "stops"};
 constexpr std::array<std::string_view, 2> kVectorStopKeys{"position", "color"};
 
-bool parse_vector_path_data(id raw, id rule, vellum::graphics::PathGeometry& output,
+bool parse_vector_path_data(const Value& raw, const Value& rule, vellum::graphics::PathGeometry& output,
                             std::string& reason) {
-    if (![raw isKindOfClass:NSString.class]) {
+    if (!raw.is_string()) {
         reason = "path data must be a string";
         return false;
     }
     if (!vellum::graphics::parse_svg_path_data(cpp_string(raw), output, &reason)) return false;
-    if (rule != nil) {
+    if (rule.present()) {
         const auto value = keyword(rule, std::array<std::string_view, 2>{"nonzero", "evenodd"});
         if (!value) {
             reason = "fill rule must be nonzero or evenodd";
@@ -1546,14 +1506,14 @@ bool parse_vector_path_data(id raw, id rule, vellum::graphics::PathGeometry& out
     return true;
 }
 
-bool parse_vector_paint(id raw, vellum::graphics::VectorPaint& output, const std::string& name,
+bool parse_vector_paint(const Value& raw, vellum::graphics::VectorPaint& output, const std::string& name,
                         std::string& reason) {
-    if (raw == nil) return true;
-    if ([raw isEqual:@"none"]) {
+    if (!raw.present()) return true;
+    if (equals(raw, "none")) {
         output = {};
         return true;
     }
-    if ([raw isKindOfClass:NSString.class]) {
+    if (raw.is_string()) {
         const auto color = parse_color(raw);
         if (!color) {
             reason = name + " must be a hex colour, none or a gradient paint";
@@ -1562,24 +1522,24 @@ bool parse_vector_paint(id raw, vellum::graphics::VectorPaint& output, const std
         output = {.color = *color};
         return true;
     }
-    if (![raw isKindOfClass:NSDictionary.class]) {
+    if (!raw.is_object()) {
         reason = name + " must be a hex colour, none or a gradient paint";
         return false;
     }
-    NSDictionary* source = raw;
+    const Value& source = raw;
     if (const auto key = unknown_vector_key(source, kVectorPaintKeys); !key.empty()) {
         reason = name + " does not take " + key;
         return false;
     }
-    if ([source[@"gradient"] isKindOfClass:NSDictionary.class]) {
-        NSDictionary* gradient = source[@"gradient"];
+    if (source["gradient"].is_object()) {
+        const Value& gradient = source["gradient"];
         if (const auto key = unknown_vector_key(gradient, kVectorGradientKeys); !key.empty()) {
             reason = name + ".gradient does not take " + key;
             return false;
         }
-        for (id stop in array_or_empty(gradient[@"stops"])) {
-            if (![stop isKindOfClass:NSDictionary.class]) continue;
-            if (const auto key = unknown_vector_key(static_cast<NSDictionary*>(stop), kVectorStopKeys);
+        for (const Value& stop : gradient["stops"].array()) {
+            if (!stop.is_object()) continue;
+            if (const auto key = unknown_vector_key(stop, kVectorStopKeys);
                 !key.empty()) {
                 reason = name + ".gradient stops do not take " + key;
                 return false;
@@ -1588,14 +1548,14 @@ bool parse_vector_paint(id raw, vellum::graphics::VectorPaint& output, const std
     }
     std::vector<vellum::graphics::LinearGradient> gradients;
     std::string why;
-    if (source[@"gradient"] == nil ||
-        !parse_linear_gradient_value(source[@"gradient"], name + ".gradient", gradients, &why,
+    if (!source["gradient"].present() ||
+        !parse_linear_gradient_value(source["gradient"], name + ".gradient", gradients, &why,
                                      true)) {
         reason = why.empty() ? name + " gradient paint requires a gradient" : why;
         return false;
     }
     output = {.gradient = gradients.front()};
-    if (!parse_affine(source[@"transform"], output.gradient_transform)) {
+    if (!parse_affine(source["transform"], output.gradient_transform)) {
         reason = name + ".transform must be six finite numbers";
         return false;
     }
@@ -1606,54 +1566,51 @@ bool parse_vector_paint(id raw, vellum::graphics::VectorPaint& output, const std
 // DesignIR SVG importer emits it for an asset over its budgets or one that
 // uses features only the compiled form carries.
 bool materialize_vector(
-    NSDictionary* source, const std::string& identity, MaterializeContext& context,
+    const Value& source, const std::string& identity, MaterializeContext& context,
     vellum::graphics::SceneNode& output, std::string* error) {
     using vellum::graphics::VectorOp;
     const auto reject = [&](std::string property, const std::string& problem) {
         return reject_vector(context, identity, std::move(property),
             "vector " + identity + " " + problem, error);
     };
-    id children = source[@"children"];
-    if (children != nil && (![children isKindOfClass:NSArray.class] ||
-                            static_cast<NSArray*>(children).count != 0U)) {
+    const Value& children = source["children"];
+    if (children.present() && (!children.is_array() || children.array().size() != 0U)) {
         return reject("children", "does not accept children");
     }
-    if (![source[@"asset"] isKindOfClass:NSDictionary.class]) {
+    if (!source["asset"].is_object()) {
         return reject("asset", "requires a compiled asset object");
     }
-    NSDictionary* asset_source = source[@"asset"];
+    const Value& asset_source = source["asset"];
     if (const auto key = unknown_vector_key(asset_source, kVectorAssetKeys); !key.empty()) {
         return reject("asset", "asset does not take " + key);
     }
     auto asset = std::make_shared<vellum::graphics::VectorAsset>();
-    if (![asset_source[@"contentHash"] isKindOfClass:NSString.class]) {
+    if (!asset_source["contentHash"].is_string()) {
         return reject("asset", "requires a contentHash string");
     }
-    asset->content_hash = cpp_string(asset_source[@"contentHash"]);
-    id view_box = asset_source[@"viewBox"];
-    if (![view_box isKindOfClass:NSArray.class] || static_cast<NSArray*>(view_box).count != 4U ||
-        !finite_number(view_box[0], asset->view_box.x) ||
-        !finite_number(view_box[1], asset->view_box.y) ||
-        !finite_number(view_box[2], asset->view_box.width) ||
-        !finite_number(view_box[3], asset->view_box.height)) {
+    asset->content_hash = cpp_string(asset_source["contentHash"]);
+    const Value& view_box = asset_source["viewBox"];
+    if (!view_box.is_array() || view_box.array().size() != 4U ||
+        !finite_number(view_box.array()[0], asset->view_box.x) ||
+        !finite_number(view_box.array()[1], asset->view_box.y) ||
+        !finite_number(view_box.array()[2], asset->view_box.width) ||
+        !finite_number(view_box.array()[3], asset->view_box.height)) {
         return reject("asset", "viewBox must be four finite numbers");
     }
-    id ops = asset_source[@"ops"];
-    if (![ops isKindOfClass:NSArray.class] ||
-        static_cast<NSArray*>(ops).count > vellum::graphics::kMaxVectorOps) {
+    const Value& ops = asset_source["ops"];
+    if (!ops.is_array() || ops.array().size() > vellum::graphics::kMaxVectorOps) {
         return reject("asset", "ops must be an array of at most " +
                                    std::to_string(vellum::graphics::kMaxVectorOps) +
                                    " operations");
     }
-    NSUInteger index = 0;
-    for (id raw in static_cast<NSArray*>(ops)) {
+    std::size_t index = 0;
+    for (const Value& raw : ops.array()) {
         const std::string where = "operation " + std::to_string(index++);
-        if (![raw isKindOfClass:NSDictionary.class] ||
-            ![static_cast<NSDictionary*>(raw)[@"op"] isKindOfClass:NSString.class]) {
+        if (!raw.is_object() || !raw["op"].is_string()) {
             return reject("asset", where + " must be an object with an op");
         }
-        NSDictionary* op_source = raw;
-        const std::string kind = cpp_string(op_source[@"op"]);
+        const Value& op_source = raw;
+        const std::string kind = cpp_string(op_source["op"]);
         static constexpr std::array<std::string_view, 4> kGroupKeys{
             "op", "transform", "opacity", "clip"};
         static constexpr std::array<std::string_view, 1> kEndKeys{"op"};
@@ -1661,11 +1618,7 @@ bool materialize_vector(
             "op", "d", "fillRule", "transform", "fill", "stroke", "strokeWidth",
             "strokeLineJoin", "strokeLineCap", "strokeMiterLimit", "strokeDasharray",
             "strokeDashoffset"};
-        for (id key in op_source) {
-            if (![key isKindOfClass:NSString.class]) {
-                return reject("asset", where + " has a key that is not a string");
-            }
-            const std::string name = cpp_string(key);
+        for (const auto& [name, unused] : op_source.object()) {
             const bool known = kind == "group" ? contains(kGroupKeys, name)
                              : kind == "end"   ? contains(kEndKeys, name)
                                                : contains(kPathKeys, name);
@@ -1674,26 +1627,26 @@ bool materialize_vector(
             }
         }
         VectorOp op;
-        if (!parse_affine(op_source[@"transform"], op.transform)) {
+        if (!parse_affine(op_source["transform"], op.transform)) {
             return reject("asset", where + " transform must be six finite numbers");
         }
         std::string reason;
         if (kind == "group") {
             op.kind = VectorOp::Kind::push_group;
-            if (op_source[@"opacity"] != nil && !finite_number(op_source[@"opacity"], op.opacity)) {
+            if (op_source["opacity"].present() && !finite_number(op_source["opacity"], op.opacity)) {
                 return reject("asset", where + " opacity must be a finite number");
             }
-            if (id clip = op_source[@"clip"]; clip != nil) {
-                if (![clip isKindOfClass:NSDictionary.class]) {
+            if (const Value& clip = op_source["clip"]; clip.present()) {
+                if (!clip.is_object()) {
                     return reject("asset", where + " clip must be an object");
                 }
-                if (const auto key = unknown_vector_key(static_cast<NSDictionary*>(clip), kVectorClipKeys);
+                if (const auto key = unknown_vector_key(clip, kVectorClipKeys);
                     !key.empty()) {
                     return reject("asset", where + " clip does not take " + key);
                 }
                 vellum::graphics::PathGeometry geometry;
-                if (!parse_vector_path_data(static_cast<NSDictionary*>(clip)[@"d"],
-                                            static_cast<NSDictionary*>(clip)[@"rule"], geometry,
+                if (!parse_vector_path_data(clip["d"],
+                                            clip["rule"], geometry,
                                             reason)) {
                     return reject("asset", where + " clip: " + reason);
                 }
@@ -1705,46 +1658,46 @@ bool materialize_vector(
         } else if (kind == "path") {
             op.kind = VectorOp::Kind::path;
             vellum::graphics::PathGeometry geometry;
-            if (!parse_vector_path_data(op_source[@"d"], op_source[@"fillRule"], geometry,
+            if (!parse_vector_path_data(op_source["d"], op_source["fillRule"], geometry,
                                         reason)) {
                 return reject("asset", where + " " + reason);
             }
             op.fill = {.color = vellum::graphics::Color::hex(0x000000)};
-            if (!parse_vector_paint(op_source[@"fill"], op.fill, where + " fill", reason) ||
-                !parse_vector_paint(op_source[@"stroke"], op.stroke, where + " stroke", reason)) {
+            if (!parse_vector_paint(op_source["fill"], op.fill, where + " fill", reason) ||
+                !parse_vector_paint(op_source["stroke"], op.stroke, where + " stroke", reason)) {
                 return reject("asset", reason);
             }
             auto& stroke = geometry.stroke;
             stroke.width = 1.0F;
-            const auto number = [&](NSString* key, float& value) {
-                id number_value = op_source[key];
-                return number_value == nil || finite_number(number_value, value);
+            const auto number = [&](std::string_view key, float& value) {
+                const Value& number_value = op_source[key];
+                return !number_value.present() || finite_number(number_value, value);
             };
-            if (!number(@"strokeWidth", stroke.width) ||
-                !number(@"strokeMiterLimit", stroke.miter_limit) ||
-                !number(@"strokeDashoffset", stroke.dash_offset)) {
+            if (!number("strokeWidth", stroke.width) ||
+                !number("strokeMiterLimit", stroke.miter_limit) ||
+                !number("strokeDashoffset", stroke.dash_offset)) {
                 return reject("asset", where + " stroke numbers must be finite");
             }
-            if (op_source[@"strokeLineJoin"] != nil) {
-                const auto join = keyword(op_source[@"strokeLineJoin"],
+            if (op_source["strokeLineJoin"].present()) {
+                const auto join = keyword(op_source["strokeLineJoin"],
                     std::array<std::string_view, 3>{"miter", "round", "bevel"});
                 if (!join) return reject("asset", where + " strokeLineJoin is unknown");
                 stroke.join = static_cast<vellum::graphics::StrokeJoin>(*join);
             }
-            if (op_source[@"strokeLineCap"] != nil) {
-                const auto cap = keyword(op_source[@"strokeLineCap"],
+            if (op_source["strokeLineCap"].present()) {
+                const auto cap = keyword(op_source["strokeLineCap"],
                     std::array<std::string_view, 3>{"butt", "round", "square"});
                 if (!cap) return reject("asset", where + " strokeLineCap is unknown");
                 stroke.cap = static_cast<vellum::graphics::StrokeCap>(*cap);
             }
-            if (id dashes = op_source[@"strokeDasharray"]; dashes != nil) {
-                if (![dashes isKindOfClass:NSArray.class] ||
-                    static_cast<NSArray*>(dashes).count > vellum::graphics::kMaxPathDashes) {
+            if (const Value& dashes = op_source["strokeDasharray"]; dashes.present()) {
+                if (!dashes.is_array() ||
+                    dashes.array().size() > vellum::graphics::kMaxPathDashes) {
                     return reject("asset", where + " strokeDasharray must be an array of at most " +
                                                std::to_string(vellum::graphics::kMaxPathDashes) +
                                                " numbers");
                 }
-                for (id dash in static_cast<NSArray*>(dashes)) {
+                for (const Value& dash : dashes.array()) {
                     float length = 0.0F;
                     if (!finite_number(dash, length)) {
                         return reject("asset", where + " dashes must be finite numbers");
@@ -1762,10 +1715,9 @@ bool materialize_vector(
     if (!vellum::graphics::vector_asset_is_valid(*asset, &reason)) {
         return reject("asset", "cannot be drawn: " + reason);
     }
-    NSArray* keys = [source.allKeys sortedArrayUsingSelector:@selector(compare:)];
-    for (id key in keys) {
-        if (![key isKindOfClass:NSString.class]) continue;
-        const std::string name = cpp_string(key);
+    const std::vector<std::string_view> keys = sorted_keys(source);
+    for (const std::string_view key : keys) {
+        const std::string name(key);
         if (contains(kVectorAttributes, name)) continue;
         context.diagnostics->push_back({
             .severity = LoweringDiagnostic::Severity::warning,
@@ -1796,7 +1748,7 @@ constexpr std::array<std::string_view, 25> kPlotAttributes{
 // A plot names a value-feed channel and how to draw it; the samples arrive at
 // run time through `PlotFeedSampler`, so a materialized plot starts empty.
 bool materialize_plot(
-    NSDictionary* source, const std::string& identity, MaterializeContext& context,
+    const Value& source, const std::string& identity, MaterializeContext& context,
     vellum::graphics::SceneNode& output, std::string* error) {
     using vellum::graphics::PlotChannelShape;
     using vellum::graphics::PlotStyle;
@@ -1813,37 +1765,35 @@ bool materialize_plot(
         set_error(error, std::move(message));
         return false;
     };
-    id children = source[@"children"];
-    if (children != nil && (![children isKindOfClass:NSArray.class] ||
-                            static_cast<NSArray*>(children).count != 0U)) {
+    const Value& children = source["children"];
+    if (children.present() && (!children.is_array() || children.array().size() != 0U)) {
         return reject("children", "does not accept children");
     }
     vellum::graphics::PlotSpec spec;
-    const auto style = keyword(source[@"plot"],
+    const auto style = keyword(source["plot"],
         std::array<std::string_view, 4>{"line", "area", "bar", "meter"});
     if (!style) return reject("plot", "plot must be line, area, bar or meter");
     spec.style = static_cast<PlotStyle>(*style);
-    if (![source[@"channel"] isKindOfClass:NSString.class] ||
-        static_cast<NSString*>(source[@"channel"]).length == 0U) {
+    if (!source["channel"].is_string() || source["channel"].string().empty()) {
         return reject("channel", "requires the name of a value-feed channel in channel");
     }
-    spec.channel = cpp_string(source[@"channel"]);
+    spec.channel = cpp_string(source["channel"]);
     spec.shape = spec.style == PlotStyle::level_meter ? PlotChannelShape::meter
                                                       : PlotChannelShape::vector;
-    if (source[@"source"] != nil) {
-        const auto shape = keyword(source[@"source"],
+    if (source["source"].present()) {
+        const auto shape = keyword(source["source"],
             std::array<std::string_view, 3>{"scalar", "meter", "vector"});
         if (!shape) return reject("source", "source must be scalar, meter or vector");
         spec.shape = static_cast<PlotChannelShape>(*shape);
     }
-    if (source[@"history"] != nil) {
-        const auto history = keyword(source[@"history"],
+    if (source["history"].present()) {
+        const auto history = keyword(source["history"],
             std::array<std::string_view, 2>{"scroll", "sweep"});
         if (!history) return reject("history", "history must be scroll or sweep");
         spec.history = static_cast<vellum::graphics::PlotHistory>(*history);
     }
-    if (source[@"orientation"] != nil) {
-        const auto orientation = keyword(source[@"orientation"],
+    if (source["orientation"].present()) {
+        const auto orientation = keyword(source["orientation"],
             std::array<std::string_view, 2>{"vertical", "horizontal"});
         if (!orientation) return reject("orientation", "orientation must be vertical or horizontal");
         spec.orientation = static_cast<vellum::graphics::PlotOrientation>(*orientation);
@@ -1851,14 +1801,13 @@ bool materialize_plot(
     // Whole numbers are checked as written, before any rounding to float, so
     // a value just past a whole number or the limit is refused as the
     // JavaScript validators refuse it.
-    const auto count = [&](NSString* key, std::uint32_t& value, std::uint32_t limit) {
-        id raw = source[key];
-        if (raw == nil) return true;
-        if (![raw isKindOfClass:NSNumber.class] ||
-            CFGetTypeID((__bridge CFTypeRef)raw) == CFBooleanGetTypeID()) {
+    const auto count = [&](std::string_view key, std::uint32_t& value, std::uint32_t limit) {
+        const Value& raw = source[key];
+        if (!raw.present()) return true;
+        if (!raw.is_number()) {
             return false;
         }
-        const double number = [static_cast<NSNumber*>(raw) doubleValue];
+        const double number = raw.number();
         if (!std::isfinite(number) || number < 0.0 || number != std::floor(number) ||
             number > static_cast<double>(limit)) {
             return false;
@@ -1866,49 +1815,48 @@ bool materialize_plot(
         value = static_cast<std::uint32_t>(number);
         return true;
     };
-    if (!count(@"slots", spec.slot_count, vellum::graphics::kMaxPlotSlots)) {
+    if (!count("slots", spec.slot_count, vellum::graphics::kMaxPlotSlots)) {
         return reject("slots", "slots must be a whole number of at most " +
             std::to_string(vellum::graphics::kMaxPlotSlots));
     }
-    if (!count(@"audioChannel", spec.audio_channel, vellum::graphics::kMaxPlotAudioChannel)) {
+    if (!count("audioChannel", spec.audio_channel, vellum::graphics::kMaxPlotAudioChannel)) {
         return reject("audioChannel", "audioChannel must be a whole number of at most " +
                                           std::to_string(vellum::graphics::kMaxPlotAudioChannel));
     }
-    const auto number = [&](NSString* key, float& value) {
-        id raw = source[key];
-        return raw == nil || finite_number(raw, value);
+    const auto number = [&](std::string_view key, float& value) {
+        const Value& raw = source[key];
+        return !raw.present() || finite_number(raw, value);
     };
-    for (const auto& [key, field] : std::array<std::pair<NSString*, float*>, 6>{{
-             {@"min", &spec.value_min}, {@"max", &spec.value_max},
-             {@"baseline", &spec.baseline}, {@"lineWidth", &spec.line_width},
-             {@"barGap", &spec.bar_gap}, {@"peakWidth", &spec.peak_width}}}) {
-        if (!number(key, *field)) return reject(cpp_string(key), cpp_string(key) + " must be a finite number");
+    for (const auto& [key, field] : std::array<std::pair<std::string_view, float*>, 6>{{
+             {"min", &spec.value_min}, {"max", &spec.value_max},
+             {"baseline", &spec.baseline}, {"lineWidth", &spec.line_width},
+             {"barGap", &spec.bar_gap}, {"peakWidth", &spec.peak_width}}}) {
+        if (!number(key, *field)) return reject(std::string(key), std::string(key) + " must be a finite number");
     }
-    for (const auto& [key, field] : std::array<std::pair<NSString*, vellum::graphics::Color*>, 3>{{
-             {@"lineColor", &spec.line_color}, {@"fillColor", &spec.fill_color},
-             {@"peakColor", &spec.peak_color}}}) {
-        if (source[key] == nil) continue;
+    for (const auto& [key, field] : std::array<std::pair<std::string_view, vellum::graphics::Color*>, 3>{{
+             {"lineColor", &spec.line_color}, {"fillColor", &spec.fill_color},
+             {"peakColor", &spec.peak_color}}}) {
+        if (!source[key].present()) continue;
         // Exactly # and six or eight hex digits, as the JavaScript validators
         // require; the shared parser also takes forms such as #0x12ab.
-        const auto strict = [](id value) {
-            if (![value isKindOfClass:NSString.class]) return false;
+        const auto strict = [](const Value& value) {
+            if (!value.is_string()) return false;
             const std::string text = cpp_string(value);
             if ((text.size() != 7U && text.size() != 9U) || text[0] != '#') return false;
             return std::all_of(text.begin() + 1, text.end(),
                                [](char c) { return std::isxdigit(static_cast<unsigned char>(c)) != 0; });
         };
         const auto color = strict(source[key]) ? parse_color(source[key]) : std::nullopt;
-        if (!color) return reject(cpp_string(key), cpp_string(key) + " must be a colour");
+        if (!color) return reject(std::string(key), std::string(key) + " must be a colour");
         *field = *color;
     }
     std::string reason;
     if (!vellum::graphics::plot_is_valid(spec, &reason)) {
         return reject("plot", "cannot be drawn: " + reason);
     }
-    NSArray* keys = [source.allKeys sortedArrayUsingSelector:@selector(compare:)];
-    for (id key in keys) {
-        if (![key isKindOfClass:NSString.class]) continue;
-        const std::string name = cpp_string(key);
+    const std::vector<std::string_view> keys = sorted_keys(source);
+    for (const std::string_view key : keys) {
+        const std::string name(key);
         if (contains(kPlotAttributes, name)) continue;
         context.diagnostics->push_back({
             .severity = LoweringDiagnostic::Severity::warning,
@@ -1946,39 +1894,38 @@ bool reject_image(
 // An image whose source is a SHA-256 content hash. The asset itself is
 // supplied by the host in `Scene::images`; the renderer reports a missing one.
 bool materialize_image(
-    NSDictionary* source, const std::string& identity, std::string content_hash,
+    const Value& source, const std::string& identity, std::string content_hash,
     MaterializeContext& context, vellum::graphics::SceneNode& output, std::string* error) {
     const auto reject = [&](std::string property, const std::string& problem) {
         return reject_image(context, identity, std::move(property),
             "image " + identity + " " + problem, error);
     };
-    id children = source[@"children"];
-    if (children != nil && (![children isKindOfClass:NSArray.class] ||
-                            static_cast<NSArray*>(children).count != 0U)) {
+    const Value& children = source["children"];
+    if (children.present() && (!children.is_array() || children.array().size() != 0U)) {
         return reject("children", "does not accept children");
     }
     vellum::graphics::ImageReference reference{.content_hash = std::move(content_hash)};
-    if (source[@"fit"] != nil) {
-        const auto fit = keyword(source[@"fit"],
+    if (source["fit"].present()) {
+        const auto fit = keyword(source["fit"],
             std::array<std::string_view, 4>{"fill", "contain", "cover", "none"});
         if (!fit) return reject("fit", "fit must be fill, contain, cover or none");
         reference.fit = static_cast<vellum::graphics::ImageFit>(*fit);
     }
-    if (source[@"sampling"] != nil) {
-        const auto sampling = keyword(source[@"sampling"],
+    if (source["sampling"].present()) {
+        const auto sampling = keyword(source["sampling"],
             std::array<std::string_view, 2>{"nearest", "linear"});
         if (!sampling) return reject("sampling", "sampling must be nearest or linear");
         reference.sampling = static_cast<vellum::graphics::ImageSampling>(*sampling);
     }
-    if (id raw = source[@"sourceRect"]; raw != nil) {
-        if (![raw isKindOfClass:NSDictionary.class]) {
+    if (const Value& raw = source["sourceRect"]; raw.present()) {
+        if (!raw.is_object()) {
             return reject("sourceRect", "sourceRect must be an object");
         }
-        NSDictionary* rect = raw;
+        const Value& rect = raw;
         vellum::graphics::Rect value;
-        if (!finite_number(rect[@"x"], value.x) || !finite_number(rect[@"y"], value.y) ||
-            !finite_number(rect[@"width"], value.width) ||
-            !finite_number(rect[@"height"], value.height) || value.width < 0.0F ||
+        if (!finite_number(rect["x"], value.x) || !finite_number(rect["y"], value.y) ||
+            !finite_number(rect["width"], value.width) ||
+            !finite_number(rect["height"], value.height) || value.width < 0.0F ||
             value.height < 0.0F) {
             return reject("sourceRect",
                 "sourceRect needs finite x, y and non-negative width and height");
@@ -2012,9 +1959,9 @@ bool materialize_image(
 constexpr std::size_t kMaximumTracksPerNode = vellum::graphics::kMaxTracksPerNode;
 constexpr std::size_t kMaximumKeyframesPerTrack = vellum::graphics::kMaxKeyframesPerTrack;
 
-std::optional<vellum::graphics::AnimatedProperty> animated_property(id value) {
+std::optional<vellum::graphics::AnimatedProperty> animated_property(const Value& value) {
     using vellum::graphics::AnimatedProperty;
-    if (![value isKindOfClass:NSString.class]) return std::nullopt;
+    if (!value.is_string()) return std::nullopt;
     static const std::array<std::pair<std::string_view, AnimatedProperty>, 11> names{{
         {"opacity", AnimatedProperty::opacity},
         {"translateX", AnimatedProperty::translate_x},
@@ -2037,19 +1984,19 @@ std::optional<vellum::graphics::AnimatedProperty> animated_property(id value) {
 
 // The first key of `source` outside `allowed`, or empty.
 template <std::size_t Size>
-std::string unknown_key(NSDictionary* source, const std::array<std::string_view, Size>& allowed) {
-    NSArray* keys = [source.allKeys sortedArrayUsingSelector:@selector(compare:)];
-    for (id key in keys) {
-        const std::string name = [key isKindOfClass:NSString.class] ? cpp_string(key) : "?";
+std::string unknown_key(const Value& source, const std::array<std::string_view, Size>& allowed) {
+    const std::vector<std::string_view> keys = sorted_keys(source);
+    for (const std::string_view key : keys) {
+        const std::string name(key);
         if (!contains(allowed, name)) return name;
     }
     return {};
 }
 
-bool index_field(NSDictionary* source, NSString* key, std::uint32_t& output) {
-    id raw = source[key];
+bool index_field(const Value& source, std::string_view key, std::uint32_t& output) {
+    const Value& raw = source[key];
     output = 0U;
-    if (raw == nil) return true;
+    if (!raw.present()) return true;
     float value = 0.0F;
     if (!finite_number(raw, value) || value < 0.0F || value > 65535.0F ||
         value != std::floor(value)) {
@@ -2059,11 +2006,11 @@ bool index_field(NSDictionary* source, NSString* key, std::uint32_t& output) {
     return true;
 }
 
-bool parse_easing(id raw, vellum::graphics::Easing& easing, std::string& reason) {
+bool parse_easing(const Value& raw, vellum::graphics::Easing& easing, std::string& reason) {
     using vellum::graphics::EasingKind;
     easing = {};
-    if (raw == nil) return true;
-    if ([raw isKindOfClass:NSString.class]) {
+    if (!raw.present()) return true;
+    if (raw.is_string()) {
         const std::string name = cpp_string(raw);
         const auto bezier = [&](float x1, float y1, float x2, float y2) {
             easing = {.kind = EasingKind::cubic_bezier, .x1 = x1, .y1 = y1, .x2 = x2, .y2 = y2};
@@ -2077,13 +2024,13 @@ bool parse_easing(id raw, vellum::graphics::Easing& easing, std::string& reason)
         reason = "easing " + name + " is not linear, ease, ease-in, ease-out or ease-in-out";
         return false;
     }
-    if (![raw isKindOfClass:NSDictionary.class]) {
+    if (!raw.is_object()) {
         reason = "easing must be a keyword or an object";
         return false;
     }
-    NSDictionary* source = raw;
+    const Value& source = raw;
     const std::string type =
-        [source[@"type"] isKindOfClass:NSString.class] ? cpp_string(source[@"type"]) : "";
+        source["type"].is_string() ? cpp_string(source["type"]) : "";
     const std::string extra = type == "cubicBezier"
         ? unknown_key(source, std::array<std::string_view, 5>{"type", "x1", "y1", "x2", "y2"})
         : type == "steps"
@@ -2098,8 +2045,8 @@ bool parse_easing(id raw, vellum::graphics::Easing& easing, std::string& reason)
     std::string* none = nullptr;
     if (type == "cubicBezier") {
         easing.kind = EasingKind::cubic_bezier;
-        if (!finite_number(source[@"x1"], easing.x1) || !finite_number(source[@"y1"], easing.y1) ||
-            !finite_number(source[@"x2"], easing.x2) || !finite_number(source[@"y2"], easing.y2)) {
+        if (!finite_number(source["x1"], easing.x1) || !finite_number(source["y1"], easing.y1) ||
+            !finite_number(source["x2"], easing.x2) || !finite_number(source["y2"], easing.y2)) {
             reason = "cubicBezier easing needs finite x1, y1, x2 and y2";
             return false;
         }
@@ -2108,15 +2055,15 @@ bool parse_easing(id raw, vellum::graphics::Easing& easing, std::string& reason)
     if (type == "steps") {
         easing.kind = EasingKind::steps;
         float steps = 0.0F;
-        if (!finite_number(source[@"steps"], steps) || steps < 1.0F || steps > 65535.0F ||
+        if (!finite_number(source["steps"], steps) || steps < 1.0F || steps > 65535.0F ||
             steps != std::floor(steps)) {
             reason = "steps easing needs a whole number of steps from 1 to 65535";
             return false;
         }
         easing.steps = static_cast<std::uint32_t>(steps);
-        const auto position = source[@"position"] == nil
+        const auto position = !source["position"].present()
             ? std::optional<std::size_t>{1U}
-            : keyword(source[@"position"],
+            : keyword(source["position"],
                       std::array<std::string_view, 4>{"start", "end", "none", "both"});
         if (!position) {
             reason = "steps position must be start, end, none or both";
@@ -2127,11 +2074,11 @@ bool parse_easing(id raw, vellum::graphics::Easing& easing, std::string& reason)
     }
     if (type == "spring") {
         easing.kind = EasingKind::spring;
-        if (!number_field(source, @"stiffness", 100.0F, easing.stiffness, "spring.stiffness",
+        if (!number_field(source, "stiffness", 100.0F, easing.stiffness, "spring.stiffness",
                           none) ||
-            !number_field(source, @"damping", 10.0F, easing.damping, "spring.damping", none) ||
-            !number_field(source, @"mass", 1.0F, easing.mass, "spring.mass", none) ||
-            !number_field(source, @"velocity", 0.0F, easing.initial_velocity,
+            !number_field(source, "damping", 10.0F, easing.damping, "spring.damping", none) ||
+            !number_field(source, "mass", 1.0F, easing.mass, "spring.mass", none) ||
+            !number_field(source, "velocity", 0.0F, easing.initial_velocity,
                           "spring.velocity", none)) {
             reason = "spring easing constants must be finite numbers";
             return false;
@@ -2142,21 +2089,21 @@ bool parse_easing(id raw, vellum::graphics::Easing& easing, std::string& reason)
     return false;
 }
 
-bool parse_tracks(id raw, const std::string& identity, vellum::graphics::SceneNode& output,
+bool parse_tracks(const Value& raw, const std::string& identity, vellum::graphics::SceneNode& output,
                   std::string* error) {
-    if (raw == nil) return true;
+    if (!raw.present()) return true;
     const auto fail = [&](const std::string& message) {
         set_error(error, "node " + identity + " tracks: " + message);
         return false;
     };
-    if (![raw isKindOfClass:NSArray.class]) return fail("must be an array");
-    NSArray* tracks = raw;
-    if (tracks.count > kMaximumTracksPerNode) return fail("a node has at most " + std::to_string(kMaximumTracksPerNode) + " tracks");
-    for (id track_value in tracks) {
-        if (![track_value isKindOfClass:NSDictionary.class]) return fail("a track must be an object");
-        NSDictionary* source = track_value;
+    if (!raw.is_array()) return fail("must be an array");
+    const Value& tracks = raw;
+    if (tracks.array().size() > kMaximumTracksPerNode) return fail("a node has at most " + std::to_string(kMaximumTracksPerNode) + " tracks");
+    for (const Value& track_value : tracks.array()) {
+        if (!track_value.is_object()) return fail("a track must be an object");
+        const Value& source = track_value;
         vellum::graphics::AnimationTrack track;
-        const auto property = animated_property(source[@"property"]);
+        const auto property = animated_property(source["property"]);
         if (!property) return fail("a track has an unknown property");
         track.property = *property;
         using vellum::graphics::AnimatedProperty;
@@ -2166,31 +2113,31 @@ bool parse_tracks(id raw, const std::string& identity, vellum::graphics::SceneNo
         const bool stopped = track.property == AnimatedProperty::gradient_stop_color;
         if (const auto extra = unknown_key(source, std::array<std::string_view, 4>{
                 "property", "index", "stop", "keyframes"});
-            !extra.empty() || (!indexed && source[@"index"] != nil) ||
-            (!stopped && source[@"stop"] != nil)) {
-            return fail("the " + cpp_string(source[@"property"]) + " track does not take " +
-                        (!extra.empty() ? extra : source[@"index"] != nil && !indexed
+            !extra.empty() || (!indexed && source["index"].present()) ||
+            (!stopped && source["stop"].present())) {
+            return fail("the " + cpp_string(source["property"]) + " track does not take " +
+                        (!extra.empty() ? extra : source["index"].present() && !indexed
                                                       ? std::string("index")
                                                       : std::string("stop")));
         }
-        if (!index_field(source, @"index", track.index) ||
-            !index_field(source, @"stop", track.stop)) {
+        if (!index_field(source, "index", track.index) ||
+            !index_field(source, "stop", track.stop)) {
             return fail("index and stop must be whole numbers from 0 to 65535");
         }
-        if (![source[@"keyframes"] isKindOfClass:NSArray.class]) {
+        if (!source["keyframes"].is_array()) {
             return fail("a track needs a keyframes array");
         }
-        NSArray* keyframes = source[@"keyframes"];
-        if (keyframes.count > kMaximumKeyframesPerTrack) {
+        const Value& keyframes = source["keyframes"];
+        if (keyframes.array().size() > kMaximumKeyframesPerTrack) {
             return fail("a track has at most " + std::to_string(kMaximumKeyframesPerTrack) +
                         " keyframes");
         }
         const bool color = vellum::graphics::is_color_property(track.property);
-        for (id key_value in keyframes) {
-            if (![key_value isKindOfClass:NSDictionary.class]) {
+        for (const Value& key_value : keyframes.array()) {
+            if (!key_value.is_object()) {
                 return fail("a keyframe must be an object");
             }
-            NSDictionary* key = key_value;
+            const Value& key = key_value;
             if (const auto extra = unknown_key(
                     key, std::array<std::string_view, 3>{"time", "value", "easing"});
                 !extra.empty()) {
@@ -2198,17 +2145,17 @@ bool parse_tracks(id raw, const std::string& identity, vellum::graphics::SceneNo
             }
             vellum::graphics::AnimationKeyframe keyframe;
             float time = 0.0F;
-            if (!finite_number(key[@"time"], time)) return fail("a keyframe needs a finite time");
-            keyframe.time = [static_cast<NSNumber*>(key[@"time"]) doubleValue];
+            if (!finite_number(key["time"], time)) return fail("a keyframe needs a finite time");
+            keyframe.time = key["time"].number();
             if (color) {
-                const auto parsed = parse_color(key[@"value"]);
+                const auto parsed = parse_color(key["value"]);
                 if (!parsed) return fail("a colour keyframe value must be #rrggbb or #rrggbbaa");
                 keyframe.color = *parsed;
-            } else if (!finite_number(key[@"value"], keyframe.value)) {
+            } else if (!finite_number(key["value"], keyframe.value)) {
                 return fail("a keyframe value must be a finite number");
             }
             std::string reason;
-            if (!parse_easing(key[@"easing"], keyframe.easing, reason)) return fail(reason);
+            if (!parse_easing(key["easing"], keyframe.easing, reason)) return fail(reason);
             track.keyframes.push_back(keyframe);
         }
         output.tracks.push_back(std::move(track));
@@ -2221,14 +2168,14 @@ bool parse_tracks(id raw, const std::string& identity, vellum::graphics::SceneNo
 }
 
 bool parse_grouping(
-    NSDictionary* style, const std::string& identity, const StyleUse& use,
+    const Value& style, const std::string& identity, const StyleUse& use,
     MaterializeContext& context, vellum::graphics::SceneNode& output, std::string* error) {
     const auto reject = [&](std::string property, const std::string& problem) {
         set_error(error, "node " + identity + " " + property + " " + problem);
         return false;
     };
     bool clip_box = false;
-    if (id overflow = style[@"overflow"]; overflow != nil) {
+    if (const Value& overflow = style["overflow"]; overflow.present()) {
         const auto value = keyword(overflow,
             std::array<std::string_view, 5>{"visible", "hidden", "clip", "auto", "scroll"});
         if (!value) return reject("overflow", "must be visible, hidden, clip, auto or scroll");
@@ -2245,8 +2192,8 @@ bool parse_grouping(
             });
         }
     }
-    if (id clip_path = style[@"clipPath"]; clip_path != nil) {
-        if (![clip_path isKindOfClass:NSString.class]) {
+    if (const Value& clip_path = style["clipPath"]; clip_path.present()) {
+        if (!clip_path.is_string()) {
             return reject_path(context, identity, "clipPath",
                 "node " + identity + " clipPath must be SVG path data", error);
         }
@@ -2292,18 +2239,18 @@ bool parse_grouping(
             });
         }
     }
-    if (id mode = style[@"maskMode"]; mode != nil && !use.root) {
+    if (const Value& mode = style["maskMode"]; mode.present() && !use.root) {
         const auto value = keyword(mode, std::array<std::string_view, 2>{"alpha", "luminance"});
         if (!value) return reject("maskMode", "must be alpha or luminance");
         output.mask = static_cast<vellum::graphics::MaskMode>(*value);
     }
-    if (id isolation = style[@"isolation"]; isolation != nil) {
+    if (const Value& isolation = style["isolation"]; isolation.present()) {
         const auto value = keyword(isolation, std::array<std::string_view, 2>{"auto", "isolate"});
         if (!value) return reject("isolation", "must be auto or isolate");
         output.isolate = *value == 1U;
     }
-    if (id blend = style[@"mixBlendMode"]; blend != nil) {
-        const auto mode = [blend isKindOfClass:NSString.class]
+    if (const Value& blend = style["mixBlendMode"]; blend.present()) {
+        const auto mode = blend.is_string()
             ? vellum::graphics::parse_blend_mode(cpp_string(blend))
             : std::nullopt;
         if (!mode) return reject("mixBlendMode", "must be a blend mode name");
@@ -2316,14 +2263,14 @@ bool parse_grouping(
 }
 
 bool validate_attributed_run(
-    NSDictionary* run, const std::string& parent_id, std::size_t depth,
+    const Value& run, const std::string& parent_id, std::size_t depth,
     MaterializeContext& context, std::string* error) {
     if (depth + 1U > kMaximumDepth || ++context.nodes > kMaximumNodes) {
         set_error(error, "authoring tree exceeds the node or depth limit");
         return false;
     }
     const std::string identity =
-        [run[@"id"] isKindOfClass:NSString.class] ? cpp_string(run[@"id"]) : std::string{};
+        run["id"].is_string() ? cpp_string(run["id"]) : std::string{};
     if (identity.empty()) {
         return reject_text_run(context, parent_id, "id",
             "text-run under " + parent_id + " requires a non-empty string id", error);
@@ -2332,21 +2279,21 @@ bool validate_attributed_run(
         return reject_text_run(context, identity, "id",
             "authoring tree contains an empty or duplicate node id: " + identity, error);
     }
-    if (![run[@"text"] isKindOfClass:NSString.class]) {
+    if (!run["text"].is_string()) {
         return reject_text_run(context, identity, "text",
             "text-run " + identity + " requires string text", error);
     }
-    if (run[@"children"] != nil && (![run[@"children"] isKindOfClass:NSArray.class] ||
-                                    static_cast<NSArray*>(run[@"children"]).count != 0U)) {
+    if (run["children"].present() && (!run["children"].is_array() ||
+                                    run["children"].array().size() != 0U)) {
         return reject_text_run(context, identity, "children",
             "text-run " + identity + " does not accept children", error);
     }
-    if (run[@"style"] != nil && ![run[@"style"] isKindOfClass:NSDictionary.class]) {
+    if (run["style"].present() && !run["style"].is_object()) {
         return reject_text_run(context, identity, "style",
             "text-run " + identity + " style must be an object", error);
     }
-    NSDictionary* style = dictionary_or_empty(run[@"style"]);
-    if (style[@"dropShadow"] != nil) {
+    const Value& style = dictionary_or_empty(run["style"]);
+    if (style["dropShadow"].present()) {
         return reject_text_run(context, identity, "style.dropShadow",
             "text-run " + identity + " does not support dropShadow", error);
     }
@@ -2357,7 +2304,7 @@ bool validate_attributed_run(
 // inset. A solid uniform border uses one even-odd path, so translucent
 // corners never blend twice. Individual sides share mitered edges.
 bool append_box_border(
-    NSDictionary* style, MaterializeContext& context,
+    const Value& style, MaterializeContext& context,
     vellum::graphics::SceneNode& output, std::string* error) {
     using namespace vellum::graphics;
     const float width = output.bounds.width;
@@ -2367,7 +2314,7 @@ bool append_box_border(
     std::array<float, 4> widths{};
     std::array<Color, 4> colors{};
     for (std::size_t side = 0; side < widths.size(); ++side) {
-        if (style[kBorderWidths[side]] == nil && style[kBorderColors[side]] == nil) continue;
+        if (!style[kBorderWidths[side]].present() && !style[kBorderColors[side]].present()) continue;
         const auto color = parse_color(style[kBorderColors[side]]);
         if (!finite_number(style[kBorderWidths[side]], widths[side]) ||
             widths[side] < 0.0F || !color) {
@@ -2620,7 +2567,7 @@ bool append_box_border(
 }
 
 bool materialize_node(
-    NSDictionary* source,
+    const Value& source,
     const vellum::graphics::Rect& proposed,
     float absolute_x,
     float absolute_y,
@@ -2633,13 +2580,12 @@ bool materialize_node(
         set_error(error, "authoring tree exceeds the node or depth limit");
         return false;
     }
-    if (![source[@"type"] isKindOfClass:NSString.class] ||
-        ![source[@"id"] isKindOfClass:NSString.class]) {
+    if (!source["type"].is_string() || !source["id"].is_string()) {
         set_error(error, "each authoring node requires string type and id fields");
         return false;
     }
-    NSString* type = source[@"type"];
-    const std::string identity = cpp_string(source[@"id"]);
+    const Value& type = source["type"];
+    const std::string identity = cpp_string(source["id"]);
     if (identity.empty() || !context.identities.insert(identity).second) {
         set_error(error, "authoring tree contains an empty or duplicate node id: " + identity);
         return false;
@@ -2657,76 +2603,62 @@ bool materialize_node(
         set_error(error, context.diagnostics->back().message);
         return false;
     }
-    NSDictionary* style = dictionary_or_empty(source[@"style"]);
-    NSDictionary* events = dictionary_or_empty(source[@"events"]);
-    const bool is_text_input = [type isEqualToString:@"text-input"];
-    NSString* input_value = nil;
-    NSString* input_placeholder = nil;
-    NSUInteger selection_start = 0U;
-    NSUInteger selection_end = 0U;
+    const Value& style = dictionary_or_empty(source["style"]);
+    const Value& events = dictionary_or_empty(source["events"]);
+    const bool is_text_input = equals(type, "text-input");
+    const std::string& input_value = (is_text_input ? source["value"] : kEmpty).string();
+    const std::string& input_placeholder =
+        (is_text_input ? source["placeholder"] : kEmpty).string();
+    std::size_t selection_start = 0U;
+    std::size_t selection_end = 0U;
     if (is_text_input) {
-        NSNumber* primitive_version = [source[@"primitiveVersion"]
-            isKindOfClass:NSNumber.class] ? source[@"primitiveVersion"] : nil;
-        input_value = [source[@"value"] isKindOfClass:NSString.class]
-            ? source[@"value"] : nil;
-        input_placeholder = [source[@"placeholder"] isKindOfClass:NSString.class]
-            ? source[@"placeholder"] : nil;
-        if (primitive_version == nil ||
-            CFGetTypeID((__bridge CFTypeRef)primitive_version) == CFBooleanGetTypeID() ||
-            primitive_version.doubleValue != 1.0 ||
-            input_value == nil ||
-            [input_value lengthOfBytesUsingEncoding:NSUTF8StringEncoding] >
-                kMaximumTextInputBytes ||
-            (source[@"placeholder"] != nil && input_placeholder == nil) ||
-            [input_placeholder lengthOfBytesUsingEncoding:NSUTF8StringEncoding] >
-                kMaximumPlaceholderBytes ||
-            ![events[@"change"] isKindOfClass:NSString.class]) {
+        if (!source["primitiveVersion"].is_number() || source["primitiveVersion"].number() != 1.0 ||
+            !source["value"].is_string() || input_value.size() > kMaximumTextInputBytes ||
+            (source["placeholder"].present() && !source["placeholder"].is_string()) ||
+            input_placeholder.size() > kMaximumPlaceholderBytes || !events["change"].is_string()) {
             set_error(error,
                 "text-input requires primitiveVersion 1, bounded string value/placeholder, "
                 "and a change action");
             return false;
         }
-        if (array_or_empty(source[@"children"]).count != 0U) {
+        if (source["children"].array().size() != 0U) {
             set_error(error, "text-input v1 does not accept retained-tree children");
             return false;
         }
-        selection_start = input_value.length;
-        selection_end = input_value.length;
-        if (source[@"selection"] != nil) {
-            if (![source[@"selection"] isKindOfClass:NSDictionary.class]) {
+        selection_start = utf16_length(input_value);
+        selection_end = selection_start;
+        if (source["selection"].present()) {
+            if (!source["selection"].is_object()) {
                 set_error(error, "text-input selection must be an object");
                 return false;
             }
-            NSDictionary* selection = source[@"selection"];
-            NSNumber* start = [selection[@"start"] isKindOfClass:NSNumber.class]
-                ? selection[@"start"] : nil;
-            NSNumber* end = [selection[@"end"] isKindOfClass:NSNumber.class]
-                ? selection[@"end"] : nil;
+            const Value& selection = source["selection"];
             std::uint64_t first = 0;
             std::uint64_t last = 0;
-            const std::uint64_t limit = static_cast<std::uint64_t>(input_value.length) + 1U;
-            if (!protocol_index(start, limit, first) || !protocol_index(end, limit, last) ||
+            const std::uint64_t limit = static_cast<std::uint64_t>(selection_end) + 1U;
+            if (!protocol_index(selection["start"], limit, first) ||
+                !protocol_index(selection["end"], limit, last) ||
                 first > last) {
                 set_error(error,
                     "text-input selection must be an ordered UTF-16 range within value");
                 return false;
             }
-            selection_start = static_cast<NSUInteger>(first);
-            selection_end = static_cast<NSUInteger>(last);
+            selection_start = static_cast<std::size_t>(first);
+            selection_end = static_cast<std::size_t>(last);
         }
     }
-    if (type_name == "text" && style[@"pointerEvents"] != nil) {
-        if ([style[@"pointerEvents"] isEqual:@"none"]) {
+    if (type_name == "text" && style["pointerEvents"].present()) {
+        if (equals(style["pointerEvents"], "none")) {
             context.pointer_transparent_nodes->insert(identity);
-        } else if (![style[@"pointerEvents"] isEqual:@"auto"]) {
+        } else if (!equals(style["pointerEvents"], "auto")) {
             set_error(error, "text pointerEvents must be auto or none");
             return false;
         }
     }
     output.id = identity;
     output.bounds = proposed;
-    output.corner_radius = std::max(0.0F, number_or(style, @"borderRadius", 0.0F));
-    output.fill = parse_color(style[@"backgroundColor"])
+    output.corner_radius = std::max(0.0F, number_or(style, "borderRadius", 0.0F));
+    output.fill = parse_color(style["backgroundColor"])
         .value_or(vellum::graphics::Color::rgba(0.0F, 0.0F, 0.0F, 0.0F));
     if (!parse_linear_gradient(style, output.fill_gradients, error) ||
         !parse_box_shadow(style, output.box_shadows, error) ||
@@ -2768,24 +2700,24 @@ bool materialize_node(
     const bool hit_testable =
         node_transform.a * node_transform.d - node_transform.b * node_transform.c != 0.0F;
     std::optional<std::string> image_hash;
-    if (type_name == "image" && [source[@"source"] isKindOfClass:NSString.class]) {
-        image_hash = vellum::graphics::normalize_content_hash(cpp_string(source[@"source"]));
+    if (type_name == "image" && source["source"].is_string()) {
+        image_hash = vellum::graphics::normalize_content_hash(cpp_string(source["source"]));
     }
     StyleUse style_use{
         .root = depth == 0U,
         .paints_text_background =
             !output.fill_gradients.empty() || !output.box_shadows.empty(),
         .draws_image = image_hash.has_value(),
-        .clips_to_box = [style[@"overflow"] isKindOfClass:NSString.class] &&
-            ![style[@"overflow"] isEqual:@"visible"] && style[@"clipPath"] == nil,
+        .clips_to_box = style["overflow"].is_string() &&
+            !equals(style["overflow"], "visible") && !style["clipPath"].present(),
     };
-    for (id child in array_or_empty(source[@"children"])) {
+    for (const Value& child : source["children"].array()) {
         if (!skipped_text_run(type, child)) style_use.lays_out_children = true;
     }
     report_dropped_style(style, identity, type_name,
         [&](std::string_view key) { return style_key_consumed(type_name, key, style_use); },
         context);
-    if (type_name == "image" && !image_hash && source[@"source"] != nil) {
+    if (type_name == "image" && !image_hash && source["source"].present()) {
         context.diagnostics->push_back({
             .severity = LoweringDiagnostic::Severity::warning,
             .disposition = LoweringDiagnostic::Disposition::lowered,
@@ -2816,23 +2748,22 @@ bool materialize_node(
         if (!materialize_image(source, identity, *image_hash, context, output, error)) {
             return false;
         }
-    } else if ([type isEqualToString:@"custom"]) {
-        if (![source[@"component"] isKindOfClass:NSString.class]) {
+    } else if (equals(type, "custom")) {
+        if (!source["component"].is_string()) {
             set_error(error, "custom authoring node requires a component identifier");
             return false;
         }
-        const auto properties = json_object(source[@"properties"]);
+        const auto properties = json_object(source["properties"]);
         if (!properties) {
             set_error(error, "custom authoring node properties must be a bounded JSON object");
             return false;
         }
         output.kind = vellum::graphics::SceneNode::Kind::custom;
-        output.custom_component = cpp_string(source[@"component"]);
+        output.custom_component = cpp_string(source["component"]);
         output.custom_properties_json = *properties;
-    } else if ([type isEqualToString:@"text"] || [type isEqualToString:@"text-run"]) {
-        if ([type isEqualToString:@"text"] &&
-            [source[@"text"] isKindOfClass:NSString.class] &&
-            array_or_empty(source[@"children"]).count > 0U) {
+    } else if (equals(type, "text") || equals(type, "text-run")) {
+        if (equals(type, "text") && source["text"].is_string() &&
+            source["children"].array().size() > 0U) {
             set_error(error, "text authoring nodes accept text or attributed children, not both");
             return false;
         }
@@ -2847,9 +2778,9 @@ bool materialize_node(
         output.underline = base_style.underline;
         output.strikethrough = base_style.strikethrough;
         output.italic = base_style.italic;
-        if (id anchor = style[@"textAnchor"]; anchor != nil) {
-            const bool centred = [anchor isEqual:@"center"];
-            if (!centred && ![anchor isEqual:@"end"]) {
+        if (const Value& anchor = style["textAnchor"]; anchor.present()) {
+            const bool centred = equals(anchor, "center");
+            if (!centred && !equals(anchor, "end")) {
                 set_error(error, "textAnchor must be center or end");
                 return false;
             }
@@ -2857,50 +2788,45 @@ bool materialize_node(
                 .align = centred ? vellum::graphics::TextAlign::center
                                  : vellum::graphics::TextAlign::end};
         }
-        if (NSDictionary* paint_box = [style[@"textPaintBox"] isKindOfClass:NSDictionary.class]
-                ? style[@"textPaintBox"] : nil) {
-            NSNumber* x = [paint_box[@"x"] isKindOfClass:NSNumber.class] ? paint_box[@"x"] : nil;
-            NSNumber* width = [paint_box[@"width"] isKindOfClass:NSNumber.class]
-                ? paint_box[@"width"] : nil;
-            if (!x || !width || !std::isfinite(x.floatValue) ||
-                !std::isfinite(width.floatValue) || width.floatValue <= 0.0F) {
+        if (const Value& paint_box = style["textPaintBox"]; paint_box.is_object()) {
+            const auto x = number_or_bool(paint_box["x"]);
+            const auto width = number_or_bool(paint_box["width"]);
+            if (!x || !width || !std::isfinite(static_cast<float>(*x)) ||
+                !std::isfinite(static_cast<float>(*width)) || static_cast<float>(*width) <= 0.0F) {
                 set_error(error, "textPaintBox requires finite x and positive width");
                 return false;
             }
             // The style x is label-local. The scene rectangle is absolute.
             output.text_paint_box = vellum::graphics::Rect{
-                absolute_box.x + x.floatValue, absolute_box.y,
-                width.floatValue, absolute_box.height};
+                absolute_box.x + static_cast<float>(*x), absolute_box.y,
+                static_cast<float>(*width), absolute_box.height};
         }
-        if ([type isEqualToString:@"text"]) {
-            for (id child_value in array_or_empty(source[@"children"])) {
-                if (![child_value isKindOfClass:NSDictionary.class]) continue;
-                NSDictionary* child = child_value;
-                if (![child[@"type"] isEqual:@"text-run"] ||
-                    ![child[@"text"] isKindOfClass:NSString.class]) {
+        if (equals(type, "text")) {
+            for (const Value& child_value : source["children"].array()) {
+                if (!child_value.is_object()) continue;
+                const Value& child = child_value;
+                if (!equals(child["type"], "text-run") || !child["text"].is_string()) {
                     continue;
                 }
                 const auto run_index = static_cast<std::uint32_t>(output.text_runs.size());
-                const auto run_style = dictionary_or_empty(child[@"style"]);
+                const auto run_style = dictionary_or_empty(child["style"]);
                 output.text_runs.push_back({
-                    .text = cpp_string(child[@"text"]),
+                    .text = cpp_string(child["text"]),
                     .style = text_style(run_style, base_style),
-                    .inherits_color = !parse_color(run_style[@"color"]).has_value(),
+                    .inherits_color = !parse_color(run_style["color"]).has_value(),
                 });
                 if (!bind_run_token_refs(child, run_index, context, output, error)) return false;
             }
         }
     } else if (is_text_input) {
         output.kind = vellum::graphics::SceneNode::Kind::rectangle;
-        output.fill = parse_color(style[@"backgroundColor"])
+        output.fill = parse_color(style["backgroundColor"])
             .value_or(vellum::graphics::Color::hex(0xFFFFFF));
         output.corner_radius = std::max(output.corner_radius, 6.0F);
-    } else if ([type isEqualToString:@"button"] ||
-               parse_color(style[@"backgroundColor"]).has_value() ||
+    } else if (equals(type, "button") || parse_color(style["backgroundColor"]).has_value() ||
                !output.fill_gradients.empty() || !output.box_shadows.empty()) {
         output.kind = vellum::graphics::SceneNode::Kind::rectangle;
-        if ([type isEqualToString:@"button"] &&
-            !parse_color(style[@"backgroundColor"]).has_value()) {
+        if (equals(type, "button") && !parse_color(style["backgroundColor"]).has_value()) {
             output.fill = vellum::graphics::Color::hex(0x14B8A6);
             output.corner_radius = std::max(output.corner_radius, 10.0F);
         }
@@ -2909,8 +2835,8 @@ bool materialize_node(
     }
 
     const bool generates_label =
-        ([type isEqualToString:@"button"] && !direct_text(source).empty()) ||
-        (is_text_input && (input_value.length > 0U || input_placeholder.length > 0U));
+        (equals(type, "button") && !direct_text(source).empty()) ||
+        (is_text_input && (!input_value.empty() || !input_placeholder.empty()));
     if (!bind_token_refs(source, style, type_name, generates_label, style_use.root, context,
             output, error)) {
         return false;
@@ -2923,108 +2849,102 @@ bool materialize_node(
         return false;
     }
 
-    for (NSString* event in events) {
-        if (![event isKindOfClass:NSString.class] ||
-            ![events[event] isKindOfClass:NSString.class]) {
+    for (const auto& [event, action] : events.object()) {
+        if (!action.is_string()) {
             set_error(error, "authoring node events must map strings to action strings");
             return false;
         }
         if (!hit_testable) continue;
         context.interactions->push_back({
             .node_id = identity,
-            .event = cpp_string(event),
-            .action = cpp_string(events[event]),
+            .event = event,
+            .action = action.string(),
             .bounds = frame_box,
         });
     }
 
     if (is_text_input && hit_testable) {
-        const auto action = [&](NSString* name) -> std::string {
-            return [events[name] isKindOfClass:NSString.class]
+        const auto action = [&](std::string_view name) -> std::string {
+            return events[name].is_string()
                 ? cpp_string(events[name]) : std::string{};
         };
         context.text_inputs->push_back({
             .node_id = identity,
-            .value = cpp_string(input_value),
-            .placeholder = cpp_string(input_placeholder),
-            .change_action = action(@"change"),
-            .submit_action = action(@"submit"),
-            .key_down_action = action(@"keyDown"),
-            .selection_change_action = action(@"selectionChange"),
-            .composition_start_action = action(@"compositionStart"),
-            .composition_update_action = action(@"compositionUpdate"),
-            .composition_end_action = action(@"compositionEnd"),
+            .value = input_value,
+            .placeholder = input_placeholder,
+            .change_action = action("change"),
+            .submit_action = action("submit"),
+            .key_down_action = action("keyDown"),
+            .selection_change_action = action("selectionChange"),
+            .composition_start_action = action("compositionStart"),
+            .composition_update_action = action("compositionUpdate"),
+            .composition_end_action = action("compositionEnd"),
             .selection_start = selection_start,
             .selection_end = selection_end,
             .bounds = frame_box,
         });
     }
 
-    if (source[@"importedFormState"] != nil) {
+    if (source["importedFormState"].present()) {
         ImportedFormControl control{.node_id = identity, .bounds = frame_box};
-        if (!read_imported_form_control(source[@"importedFormState"], type_name, control, error)) {
+        if (!read_imported_form_control(source["importedFormState"], type_name, control, error)) {
             return false;
         }
         if (hit_testable) {
-            control.change_action = cpp_string(events[@"change"]);
+            control.change_action = cpp_string(events["change"]);
             context.imported_form_controls->push_back(std::move(control));
         }
     }
 
-    const bool semantic = is_text_input || [type isEqualToString:@"button"] ||
-        [source[@"accessibilityLabel"] isKindOfClass:NSString.class] ||
-        [source[@"accessibilityValue"] isKindOfClass:NSString.class] ||
-        source[@"accessibilityRole"] != nil || source[@"accessibilityState"] != nil;
+    const bool semantic = is_text_input || equals(type, "button") ||
+        source["accessibilityLabel"].is_string() || source["accessibilityValue"].is_string() ||
+        source["accessibilityRole"].present() || source["accessibilityState"].present();
     if (semantic) {
-        if ((source[@"accessibilityLabel"] != nil &&
-             ![source[@"accessibilityLabel"] isKindOfClass:NSString.class]) ||
-            (source[@"accessibilityValue"] != nil &&
-             ![source[@"accessibilityValue"] isKindOfClass:NSString.class]) ||
-            (source[@"accessibilityRole"] != nil &&
-             ![source[@"accessibilityRole"] isKindOfClass:NSString.class]) ||
-            (source[@"accessibilityState"] != nil &&
-             ![source[@"accessibilityState"] isKindOfClass:NSDictionary.class])) {
+        if ((source["accessibilityLabel"].present() && !source["accessibilityLabel"].is_string()) ||
+            (source["accessibilityValue"].present() && !source["accessibilityValue"].is_string()) ||
+            (source["accessibilityRole"].present() && !source["accessibilityRole"].is_string()) ||
+            (source["accessibilityState"].present() && !source["accessibilityState"].is_object())) {
             set_error(error, "accessibility label/value/role/state has an invalid type");
             return false;
         }
-        NSDictionary* semantic_state = dictionary_or_empty(source[@"accessibilityState"]);
+        const Value& semantic_state = dictionary_or_empty(source["accessibilityState"]);
         AccessibilityNode node{
             .node_id = identity,
             .role = inferred_accessibility_role(type, source),
-            .label = [source[@"accessibilityLabel"] isKindOfClass:NSString.class]
-                ? cpp_string(source[@"accessibilityLabel"]) : direct_text(source),
-            .value = [source[@"accessibilityValue"] isKindOfClass:NSString.class]
-                ? cpp_string(source[@"accessibilityValue"])
-                : (is_text_input ? cpp_string(input_value) : std::string{}),
+            .label = source["accessibilityLabel"].is_string()
+                ? cpp_string(source["accessibilityLabel"]) : direct_text(source),
+            .value = source["accessibilityValue"].is_string()
+                ? cpp_string(source["accessibilityValue"])
+                : (is_text_input ? input_value : std::string{}),
             .bounds = frame_box,
         };
-        const auto boolean = [&](NSString* name, bool& destination, bool* present = nullptr) {
-            id raw = semantic_state[name];
-            if (raw == nil) return true;
-            if (![raw isKindOfClass:NSNumber.class]) return false;
-            destination = [raw boolValue];
+        const auto boolean = [&](std::string_view name, bool& destination, bool* present = nullptr) {
+            const Value& raw = semantic_state[name];
+            if (!raw.present()) return true;
+            if (!(raw.is_number() || raw.is_bool())) return false;
+            destination = bool_value(raw);
             if (present != nullptr) *present = true;
             return true;
         };
-        if (!boolean(@"disabled", node.state.disabled) ||
-            !boolean(@"selected", node.state.selected) ||
-            !boolean(@"expanded", node.state.expanded, &node.state.has_expanded)) {
+        if (!boolean("disabled", node.state.disabled) ||
+            !boolean("selected", node.state.selected) ||
+            !boolean("expanded", node.state.expanded, &node.state.has_expanded)) {
             set_error(error, "accessibility state values must be booleans");
             return false;
         }
-        if (semantic_state[@"checked"] != nil) {
+        if (semantic_state["checked"].present()) {
             node.state.has_checked = true;
-            if ([semantic_state[@"checked"] isKindOfClass:NSString.class] &&
-                [semantic_state[@"checked"] isEqualToString:@"mixed"]) {
+            if (semantic_state["checked"].is_string() &&
+                equals(semantic_state["checked"], "mixed")) {
                 node.state.mixed = true;
-            } else if ([semantic_state[@"checked"] isKindOfClass:NSNumber.class]) {
-                node.state.checked = [semantic_state[@"checked"] boolValue];
+            } else if ((semantic_state["checked"].is_number() || semantic_state["checked"].is_bool())) {
+                node.state.checked = bool_value(semantic_state["checked"]);
             } else {
                 set_error(error, "accessibility checked state must be boolean or mixed");
                 return false;
             }
         }
-        if ([events[@"press"] isKindOfClass:NSString.class]) {
+        if (events["press"].is_string()) {
             node.actions.push_back("press");
         }
         if (is_text_input) {
@@ -3034,15 +2954,15 @@ bool materialize_node(
         context.accessibility_nodes->push_back(std::move(node));
     }
 
-    NSArray* children = array_or_empty(source[@"children"]);
-    const bool is_stack = [type isEqualToString:@"stack"];
-    const bool horizontal = [style[@"direction"] isEqual:@"horizontal"];
-    const float padding = std::max(0.0F, number_or(style, @"padding", 0.0F));
-    const float gap = std::max(0.0F, number_or(style, @"gap", 0.0F));
-    const bool wrap = is_stack && [style[@"wrap"] boolValue];
+    const Value& children = array_or_empty(source["children"]);
+    const bool is_stack = equals(type, "stack");
+    const bool horizontal = equals(style["direction"], "horizontal");
+    const float padding = std::max(0.0F, number_or(style, "padding", 0.0F));
+    const float gap = std::max(0.0F, number_or(style, "gap", 0.0F));
+    const bool wrap = is_stack && bool_value(style["wrap"]);
     const float cross_gap = std::max(0.0F, number_or(
-        style, horizontal ? @"rowGap" : @"columnGap", 0.0F));
-    if ([type isEqualToString:@"button"]) {
+        style, horizontal ? "rowGap" : "columnGap", 0.0F));
+    if (equals(type, "button")) {
         const std::string label_text = direct_text(source);
         if (!label_text.empty()) {
             vellum::graphics::SceneNode label;
@@ -3059,20 +2979,20 @@ bool materialize_node(
             label.kind = vellum::graphics::SceneNode::Kind::text;
             label.bounds = {16.0F, (proposed.height - font_size * 1.4F) * 0.5F,
                             std::max(0.0F, proposed.width - 32.0F), font_size * 1.4F};
-            label.fill = parse_color(style[@"color"])
+            label.fill = parse_color(style["color"])
                 .value_or(vellum::graphics::Color::hex(0x041412));
-            if (!bind_token(source, @"color", context, label, error)) return false;
+            if (!bind_token(source, "color", context, label, error)) return false;
             label.font_size = font_size;
             label.text = label_text;
             output.children.push_back(std::move(label));
         }
     }
     if (is_text_input) {
-        const bool showing_placeholder = input_value.length == 0U;
-        NSString* display = showing_placeholder ? input_placeholder : input_value;
-        if (display.length > 0U) {
+        const bool showing_placeholder = input_value.empty();
+        const std::string& display = showing_placeholder ? input_placeholder : input_value;
+        if (!display.empty()) {
             vellum::graphics::SceneNode label;
-            const float font_size = std::max(1.0F, number_or(style, @"fontSize", 14.0F));
+            const float font_size = std::max(1.0F, number_or(style, "fontSize", 14.0F));
             label.id = identity + "/value";
             if (!context.identities.insert(label.id).second) {
                 set_error(error, "generated text-input value id collides: " + label.id);
@@ -3085,50 +3005,49 @@ bool materialize_node(
             label.kind = vellum::graphics::SceneNode::Kind::text;
             label.bounds = {12.0F, (proposed.height - font_size * 1.4F) * 0.5F,
                             std::max(0.0F, proposed.width - 24.0F), font_size * 1.4F};
-            label.fill = parse_color(style[@"color"]).value_or(
+            label.fill = parse_color(style["color"]).value_or(
                 vellum::graphics::Color::hex(showing_placeholder ? 0x94A3B8 : 0x111827));
-            if (!bind_token(source, @"color", context, label, error)) {
+            if (!bind_token(source, "color", context, label, error)) {
                 return false;
             }
             label.font_size = font_size;
-            label.text = cpp_string(display);
+            label.text = display;
             output.children.push_back(std::move(label));
         }
     }
     float cursor = padding;
     float cross_cursor = padding;
     float line_extent = 0.0F;
-    for (id child_value in children) {
-        if (![child_value isKindOfClass:NSDictionary.class]) {
+    for (const Value& child_value : children.array()) {
+        if (!child_value.is_object()) {
             set_error(error, "authoring node children must be retained-tree objects");
             return false;
         }
-        NSDictionary* child = static_cast<NSDictionary*>(child_value);
+        const Value& child = child_value;
         if (skipped_text_run(type, child)) {
             if (!validate_attributed_run(child, identity, depth, context, error)) return false;
-            if ([type isEqualToString:@"button"] &&
+            if (equals(type, "button") &&
                 !check_dropped_run_token_refs(
                     child,
-                    parse_color(style[@"color"]).value_or(vellum::graphics::Color::hex(0x041412)),
+                    parse_color(style["color"]).value_or(vellum::graphics::Color::hex(0x041412)),
                     context, output.id, error)) {
                 return false;
             }
-            report_dropped_style(dictionary_or_empty(child[@"style"]), cpp_string(child[@"id"]),
+            report_dropped_style(dictionary_or_empty(child["style"]), cpp_string(child["id"]),
                 "text-run",
                 [&](std::string_view key) { return text_run_style_key_consumed(type_name, key); },
                 context);
             continue;
         }
-        NSDictionary* child_style = dictionary_or_empty(child[@"style"]);
-        NSString* child_type = [child[@"type"] isKindOfClass:NSString.class]
-            ? child[@"type"] : @"view";
+        const Value& child_style = dictionary_or_empty(child["style"]);
+        const Value& child_type = child["type"];
         float width = number_or(
-            child_style, @"width",
+            child_style, "width",
             horizontal ? 0.0F : std::max(0.0F, proposed.width - padding * 2.0F));
         float height = number_or(
-            child_style, @"height", default_height(child_type, child_style, child));
-        float x = number_or(child_style, @"x", is_stack && horizontal ? cursor : padding);
-        float y = number_or(child_style, @"y", is_stack && !horizontal ? cursor : padding);
+            child_style, "height", default_height(child_type, child_style, child));
+        float x = number_or(child_style, "x", is_stack && horizontal ? cursor : padding);
+        float y = number_or(child_style, "y", is_stack && !horizontal ? cursor : padding);
         if (wrap && horizontal && x + width > proposed.width - padding && cursor > padding) {
             cursor = padding;
             cross_cursor += line_extent + cross_gap;
@@ -3144,13 +3063,13 @@ bool materialize_node(
         }
         // An explicit zero keeps paths in their parent's coordinate space
         // without moving the group's transform pivot.
-        const auto explicit_zero = [&](NSString* key) {
+        const auto explicit_zero = [&](std::string_view key) {
             float declared = 0.0F;
             return finite_number(child_style[key], declared) && declared == 0.0F;
         };
-        if (width <= 0.0F && horizontal && !explicit_zero(@"width"))
+        if (width <= 0.0F && horizontal && !explicit_zero("width"))
             width = std::max(0.0F, proposed.width - cursor - padding);
-        if (height <= 0.0F && !horizontal && !explicit_zero(@"height"))
+        if (height <= 0.0F && !horizontal && !explicit_zero("height"))
             height = std::max(0.0F, proposed.height - cursor - padding);
         vellum::graphics::SceneNode child_output;
         if (!materialize_node(
@@ -3165,7 +3084,7 @@ bool materialize_node(
             line_extent = std::max(line_extent, horizontal ? height : width);
         }
     }
-    return parse_tracks(source[@"tracks"], identity, output, error);
+    return parse_tracks(source["tracks"], identity, output, error);
 }
 
 }  // namespace
@@ -3181,29 +3100,30 @@ bool materialize_rendered_tree(
         set_error(error, "JavaScript authoring bridge JSON is invalid or too large");
         return false;
     }
-    NSData* data = [NSData dataWithBytes:rendered_json.data()
-                                  length:rendered_json.size()];
-    NSError* json_error = nil;
-    id value = [NSJSONSerialization JSONObjectWithData:data options:0 error:&json_error];
-    if (![value isKindOfClass:NSDictionary.class]) {
-        set_error(error, "JavaScript authoring bridge returned an invalid envelope: " +
-                         cpp_string(json_error.localizedDescription));
+    Value value;
+    std::string json_error;
+    if (!application_json::parse(rendered_json, value, &json_error)) {
+        set_error(error, "JavaScript authoring bridge returned an invalid envelope: " + json_error);
         return false;
     }
-    NSDictionary* envelope = static_cast<NSDictionary*>(value);
-    const bool legacy = [envelope[@"protocol"] isEqual:@"vellum.authoring-host.v1"];
+    if (!value.is_object()) {
+        set_error(error, "JavaScript authoring bridge returned an invalid envelope: ");
+        return false;
+    }
+    const Value& envelope = value;
+    const bool legacy = equals(envelope["protocol"], "vellum.authoring-host.v1");
     const bool asynchronous =
-        [envelope[@"protocol"] isEqual:@"vellum.authoring-host.v2"] &&
-        [envelope[@"kind"] isEqual:@"render-result"];
+        equals(envelope["protocol"], "vellum.authoring-host.v2") &&
+        equals(envelope["kind"], "render-result");
     if ((!legacy && !asynchronous) ||
-        ![envelope[@"tree"] isKindOfClass:NSDictionary.class]) {
+        !envelope["tree"].is_object()) {
         set_error(error, "JavaScript authoring bridge protocol mismatch");
         return false;
     }
-    NSDictionary* tree = envelope[@"tree"];
-    NSDictionary* style = dictionary_or_empty(tree[@"style"]);
-    const float width = number_or(style, @"width", 0.0F);
-    const float height = number_or(style, @"height", 0.0F);
+    const Value& tree = envelope["tree"];
+    const Value& style = dictionary_or_empty(tree["style"]);
+    const float width = number_or(style, "width", 0.0F);
+    const float height = number_or(style, "height", 0.0F);
     if (width <= 0.0F || height <= 0.0F) {
         set_error(error, "root authoring node requires positive numeric width and height");
         return false;
@@ -3212,7 +3132,7 @@ bool materialize_rendered_tree(
     // The envelope may name the scene version its tree was written for; a tree
     // that names none is written for the current version. The scene is built at
     // that version and refused when it carries a field the version lacks.
-    if (id raw_version = envelope[@"sceneVersion"]; raw_version != nil) {
+    if (const Value& raw_version = envelope["sceneVersion"]; raw_version.present()) {
         std::uint64_t version = 0;
         if (!protocol_index(raw_version,
                             static_cast<std::uint64_t>(vellum::graphics::kSceneVersion) + 1U,
@@ -3227,7 +3147,7 @@ bool materialize_rendered_tree(
                     .severity = LoweringDiagnostic::Severity::error,
                     .disposition = LoweringDiagnostic::Disposition::unsupported,
                     .code = std::string(vellum::graphics::kSceneVersionMismatchCode),
-                    .node_id = [tree[@"id"] isKindOfClass:NSString.class] ? cpp_string(tree[@"id"])
+                    .node_id = tree["id"].is_string() ? cpp_string(tree["id"])
                                                                          : std::string{},
                     .property = "sceneVersion",
                     .message = message,
@@ -3240,7 +3160,7 @@ bool materialize_rendered_tree(
     }
     candidate.scene.width = width;
     candidate.scene.height = height;
-    candidate.scene.background = parse_color(style[@"backgroundColor"])
+    candidate.scene.background = parse_color(style["backgroundColor"])
         .value_or(vellum::graphics::Color::hex(0xF8FAFC));
     if (!parse_token_table(tree, candidate.scene.tokens, error)) return false;
     MaterializeContext context{

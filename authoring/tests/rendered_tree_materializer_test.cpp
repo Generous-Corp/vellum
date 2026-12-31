@@ -9,6 +9,7 @@
 #include <vellum/graphics/hit_test.hpp>
 
 #include <algorithm>
+#include <array>
 #include <clocale>
 #include <cmath>
 #include <cstdint>
@@ -2085,6 +2086,29 @@ bool selection_counts_utf16_units() {
     return ok;
 }
 
+// Interactions follow the order the document lists its events in, however many
+// there are.
+bool interactions_keep_document_order() {
+    constexpr std::array<std::string_view, 10> kEvents{
+        "wheel", "press", "drag", "pointerUp", "blur", "focus", "change", "keyDown", "abort", "keyUp",
+    };
+    std::string events;
+    for (const auto event : kEvents) {
+        events += (events.empty() ? "\"" : ",\"") + std::string(event) + "\":\"a\"";
+    }
+    const std::string json =
+        R"({"protocol":"vellum.authoring-host.v2","kind":"render-result","tree":{"type":"stack",)"
+        R"("id":"r","style":{"width":200,"height":80},"children":[{"type":"button","id":"b",)"
+        R"("events":{)" + events + R"(},"children":[]}]}})";
+    vellum::authoring::RenderedApplication output;
+    std::string error;
+    const auto named = [](const auto& item, std::string_view event) { return item.event == event; };
+    return expect(vellum::authoring::materialize_rendered_tree(json, output, &error) &&
+                      std::equal(output.interactions.begin(), output.interactions.end(),
+                                 kEvents.begin(), kEvents.end(), named),
+                  "interactions keep the document's event order");
+}
+
 // Protocol integers are checked as doubles before any integer conversion.
 bool protocol_numbers() {
     bool ok = true;
@@ -2870,7 +2894,8 @@ int main() {
            image_nodes() && path_nodes() && plot_nodes() && grouping_keys() &&
            animation_tracks() && blend_mode_key() && token_receipts() && token_slots() &&
            scene_version_protocol() && protocol_numbers() &&
-           selection_counts_utf16_units() && root_background_receipts() &&
+           selection_counts_utf16_units() && interactions_keep_document_order() &&
+           root_background_receipts() &&
            token_kind_audit() && structured_box_paint()
                ? 0
                : 1;
