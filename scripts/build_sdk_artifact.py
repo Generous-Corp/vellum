@@ -95,6 +95,11 @@ RMLUI_UPSTREAM_PATTERNS = (
     "include/freetype2/*", "**/libfreetype*",
     "include/lua*", "**/liblua*", "**/libvellum-rmlui-lua*",
 )
+# Draco 1.5.9's Apache-2.0 license is part of every Draco-enabled SDK. Keep
+# the digest pinned so a placeholder or substituted notice cannot enter a
+# release artifact while avoiding a second copy of the third-party text here.
+DRACO_LICENSE_SHA256 = "d3709b0fb4b8a94bbb1d02b8a2e484f258b0d9c5c5a01f940391f3fe662cd1a4"
+DRACO_LICENSE_PATH = "mirror/share/licenses/draco/LICENSE"
 # The mirror's CMake package, and the targets in it that SDK consumers link:
 # an editor built on the mirror links MirrorView_core.
 MIRROR_CMAKE_PACKAGE = "mirror/lib/cmake/VellumMirror"
@@ -463,6 +468,15 @@ def check_profile_install(install_tree: Path, profile: SdkProfile, target: str) 
         raise ArtifactError(
             "--skia-archive build did not export the mirror's " + ", ".join(missing)
         )
+    if profile.draco:
+        if missing_package_files(install_tree, (DRACO_LICENSE_PATH,)):
+            raise ArtifactError(f"--skia-archive build did not install {DRACO_LICENSE_PATH}")
+        license_path = install_tree / DRACO_LICENSE_PATH
+        if hashlib.sha256(license_path.read_bytes()).hexdigest() != DRACO_LICENSE_SHA256:
+            raise ArtifactError(
+                f"--skia-archive build installed a Draco license that does not match "
+                f"the pinned {DRACO_LICENSE_PATH}"
+            )
     if leaks := upstream_rmlui_leaks(install_tree):
         raise ArtifactError("SDK install tree carries RmlUi's own files: " + ", ".join(leaks))
     if profile.application and (missing := missing_package_files(install_tree, RMLUI_PACKAGE_FILES)):
