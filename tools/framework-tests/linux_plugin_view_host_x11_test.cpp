@@ -441,7 +441,7 @@ FRAMEWORK_TEST(x11_desktop_scale_changes_and_host_override) {
     Display* display = open_input_display();
     if (!display) return;
     // A separate connection outlives Editor, which closes its connection.
-    Display* settings = XOpenDisplay(nullptr);
+    Display* settings = framework_test::open_x_display();
     CHECK(settings != nullptr);
     if (!settings) { XCloseDisplay(display); return; }
     {
