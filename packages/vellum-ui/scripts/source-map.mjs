@@ -201,10 +201,12 @@ export function runtimeFooter(map) {
 ;(() => {
   "use strict";
   const map = ${encoded};
-  // QuickJS names a frame's line but not its column.
-  const framePattern = /^(?:\\s*at\\s+)?(?:(.*?)@|(?:(.*?)\\s+\\()?)(.*?):(\\d+)(?::(\\d+))?\\)?$/;
+  const framePattern = /^(?:\\s*at\\s+)?(?:(.*?)@|(?:(.*?)\\s+\\()?)(.*?):(\\d+):(\\d+)\\)?$/;
+  // QuickJS names a frame's line but not its column. The "at" tells such a
+  // frame from a message that ends in a number, which V8 puts above the frames.
+  const lineOnlyPattern = /^\\s*at\\s+()(?:(.*?)\\s+\\()?(.*?):(\\d+)\\)?$/;
   function mappedFrame(line) {
-    const match = String(line).match(framePattern);
+    const match = String(line).match(framePattern) || String(line).match(lineOnlyPattern);
     if (!match) return null;
     const generatedLine = Number(match[4]);
     const segments = map.lines[generatedLine - 1];

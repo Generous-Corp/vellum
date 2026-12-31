@@ -40,6 +40,7 @@ constexpr const char* kHostScript = R"JS(
   const parse = JSON.parse, string = String, number = Number, evaluate = eval;
   const { apply, defineProperty } = Reflect;
   const split = Function.prototype.call.bind(String.prototype.split);
+  const join = Function.prototype.call.bind(Array.prototype.join);
   const callbacks = new Map();
   const get = callbacks.get.bind(callbacks), set = callbacks.set.bind(callbacks);
   const remove = callbacks.delete.bind(callbacks);
@@ -61,6 +62,16 @@ constexpr const char* kHostScript = R"JS(
     Date.now = () => epoch + clock();
     globalThis.performance = { now: () => clock() };
   }
+  // The engine has no locale data and would ignore the locale and the options.
+  for (const type of [Number, Date]) {
+    for (const name of ["toLocaleString", "toLocaleDateString", "toLocaleTimeString"]) {
+      if (!(name in type.prototype)) continue;
+      type.prototype[name] = () => {
+        throw new Error(`${type.name}.prototype.${name} is not available on this system: ` +
+                        "its script engine has no locale data");
+      };
+    }
+  }
   const describe = (error) => {
     let message = "JavaScript exception";
     try { message = split(string(error), "\0").join("\uFFFD"); } catch {}
@@ -76,7 +87,7 @@ constexpr const char* kHostScript = R"JS(
   const outcome = (body) => {
     try {
       const value = body();
-      // The engine's interface has no strings with a NUL, so they arrive in parts.
+      // The engine's interface has no strings with a NUL, so they travel in parts.
       if (typeof value === "string") return ["string", ...split(value, "\0")];
       if (typeof value === "boolean") return ["boolean", value ? "1" : ""];
       return ["other"];
@@ -127,10 +138,27 @@ constexpr const char* kHostScript = R"JS(
     },
   };
   defineProperty(globalThis, "__vellumHostCall", {
-    value: (name, ...values) => outcome(() => apply(operations[name], undefined, values)),
+    value: (name, ...values) => outcome(() => {
+      for (let index = 0; index < values.length; ++index) {
+        if (typeof values[index] !== "string") values[index] = join(values[index], "\0");
+      }
+      return apply(operations[name], undefined, values);
+    }),
   });
 })();
 )JS";
+
+/// `text` for the host script: a string, or its parts when it holds a NUL.
+choc::value::Value script_text(std::string_view text) {
+    if (text.find('\0') == std::string_view::npos) return choc::value::createString(text);
+    auto parts = choc::value::createEmptyArray();
+    while (true) {
+        const std::size_t end = text.find('\0');
+        parts.addArrayElement(choc::value::createString(text.substr(0, end)));
+        if (end == std::string_view::npos) return parts;
+        text.remove_prefix(end + 1U);
+    }
+}
 
 void set_error(std::string* destination, std::string value) {
     if (destination != nullptr) *destination = std::move(value);
@@ -534,7 +562,7 @@ private:
         std::vector<std::string> values;
         try {
             const choc::value::Value result = engine_.invoke(
-                "__vellumHostCall", std::string(operation), std::string(arguments)...);
+                "__vellumHostCall", std::string(operation), script_text(arguments)...);
             engine_.pump_message_loop();
             if (!result.isArray() || result.size() == 0U) {
                 return fail("VELLUM_SOURCE_MAP_MISSING", "the script engine returned no result", error);

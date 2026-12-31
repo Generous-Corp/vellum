@@ -138,6 +138,10 @@ test('a stack without columns, as QuickJS writes it, maps to the line', () => {
         assert.equal(value.source.function, 'throwMappedError');
         assert.equal(value.stack.length, 1);
         assert.throws(() => map('    at foo (<input>)\n    at bar (native)\n'), /NO_APPLICATION_FRAME/);
+        // V8 starts a stack with the message, which is no frame.
+        const message = `Error: connect to host:${line}`;
+        assert.throws(() => map(`${message}\n    at bar (native)`), /NO_APPLICATION_FRAME/);
+        assert.equal(map(`${message}\n    at throwMappedError (app.js:${line})`).stack.length, 1);
     } finally {
         removeFixture(fixture);
     }
