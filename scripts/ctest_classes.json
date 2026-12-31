@@ -113,6 +113,8 @@
       "vellum.framework.host-pointer-session",
       "vellum.framework.host-run-loop",
       "vellum.framework.host-window-input",
+      "vellum.framework.http-early-answer",
+      "vellum.framework.http-expect",
       "vellum.framework.http-reset",
       "vellum.framework.interaction-router",
       "vellum.framework.js-bytecode-embed",
