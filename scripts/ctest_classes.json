@@ -1254,6 +1254,11 @@
       "rmlui/tests/metal/cpu_vs_metal_test.mm",
       "rmlui/tests/metal/visual_common.hpp"
     ],
+    "vellum.rmlui.dawn-vs-metal": [
+      "rmlui/tests/metal/dawn_omission_control.hpp",
+      "rmlui/tests/metal/dawn_vs_metal_test.mm",
+      "rmlui/tests/metal/visual_common.hpp"
+    ],
     "vellum.rmlui.first-frame-transform": [
       "rmlui/tests/first_frame_transform_test.cpp",
       "rmlui/tests/test_support.hpp"
@@ -1451,6 +1456,7 @@
     "vellum.framework.threejs-scene": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
     "vellum.gpu-native-watchdog": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
     "vellum.install-consumer-nested-libdir": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
+    "vellum.rmlui.dawn-vs-metal": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
     "vellum.rmlui.install-consumer-native": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
     "vellum.rmlui.install-consumer-native-package": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
     "vellum.rmlui.metal-ios-cocoa-negative": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
