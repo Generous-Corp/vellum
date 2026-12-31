@@ -12,16 +12,19 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent.parent
 TEMPLATE = (ROOT / "cmake" / "VellumConfig.cmake.in").read_text(encoding="utf-8")
 BLOCK = TEMPLATE.split("# BEGIN msvc-runtime\n", 1)[1].split("# END msvc-runtime", 1)[0]
-STATIC = "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+BUILT_WITH = "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+STATIC = "MultiThreaded"
 CONSUMERS = ("apps/minimal-scene", "foundation/tests/value/install_consumer",
              "graphics/tests/legacy_install_consumer", "tools/mirror/value-consumer")
 
 
-def configure(block: str, body: str, msvc: bool = True) -> dict[str, str]:
+def configure(block: str, body: str, msvc: bool = True, debug_libraries: bool = False) -> dict[str, str]:
     """Run the package block and a consumer body in a project; return what the body printed as KEY=VALUE."""
     work = Path(tempfile.mkdtemp(prefix="msvc-runtime-"))
     try:
-        rendered = block.replace("@VELLUM_PACKAGE_MSVC_RUNTIME_LIBRARY@", STATIC)
+        rendered = block.replace("@VELLUM_PACKAGE_MSVC_RUNTIME_LIBRARY@", BUILT_WITH)
+        if debug_libraries:
+            (work / "VellumTargets-debug.cmake").touch()
         (work / "a.cpp").write_text("int main() { return 0; }\n", encoding="utf-8")
         (work / "CMakeLists.txt").write_text(
             "cmake_minimum_required(VERSION 3.25)\nproject(t CXX)\n"
@@ -52,6 +55,15 @@ class MsvcRuntimeBlockTest(unittest.TestCase):
         self.assertEqual(seen["linked"], STATIC)
         self.assertNotEqual(seen["before"], STATIC)
         self.assertNotEqual(seen["after"], STATIC)
+
+    def test_a_debug_consumer_gets_the_debug_runtime_only_from_a_package_with_debug_libraries(self) -> None:
+        # The SDK has release libraries alone. With the debug runtime a consumer's Debug build
+        # does not match them: it fails to link, or runs with two C++ runtimes that disagree.
+        body = "vellum_use_msvc_runtime(linked)\n" + PRINT + 'message("STATED=${Vellum_MSVC_RUNTIME_LIBRARY}")\n'
+        for debug_libraries, runtime in ((False, "MultiThreaded"), (True, BUILT_WITH)):
+            with self.subTest(debug_libraries=debug_libraries):
+                seen = configure(BLOCK, body, debug_libraries=debug_libraries)
+                self.assertEqual((seen["linked"], seen["STATED"]), (runtime, runtime))
 
     def test_the_function_does_nothing_off_msvc(self) -> None:
         seen = configure(BLOCK, "vellum_use_msvc_runtime(linked)\n" + PRINT, msvc=False)
