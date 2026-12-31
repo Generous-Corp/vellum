@@ -215,6 +215,11 @@ jobs:
           python cli/tests/test_installer_unpack.py
           python cli/tests/test_powershell_installer_contract.py
 
+      # On ARM64 a sign-in page of Windows covers every window the tests open.
+      - name: Free the screen for the window tests
+        shell: bash
+        run: python3 -I scripts/clear_windows_screen.py
+
       - name: Test the C++
         shell: bash
         run: |

@@ -1,7 +1,10 @@
-// The application host for systems whose window is not written yet. It runs an
-// application without a window and refuses to run it any other way.
+// The application host for Linux and Windows. macOS builds it for the tests that
+// need no window; there it refuses to open one, because the host in main.mm does.
 #include "application_files.hpp"
 #include "headless.hpp"
+#if !defined(__APPLE__)
+#include "sdl_window.hpp"
+#endif
 
 #include <filesystem>
 #include <iomanip>
@@ -18,10 +21,12 @@ int run(int argc, const char* argv[]) {
         host::print_usage();
         return 2;
     }
+#if defined(__APPLE__)
     if (!host::runs_headless(*options)) {
-        std::cerr << "this host has no window yet; pass --no-window to run without one\n";
+        std::cerr << "this host has no window on macOS; pass --no-window to run without one\n";
         return 2;
     }
+#endif
     std::string bundle;
     if (options->bundle.empty() || !host::read_file(options->bundle, bundle)) {
         std::cerr << "could not read application bundle: " << std::quoted(host::path_text(options->bundle)) << '\n';
@@ -33,6 +38,11 @@ int run(int argc, const char* argv[]) {
         std::cerr << error << '\n';
         return 2;
     }
+#if !defined(__APPLE__)
+    if (!host::runs_headless(*options)) {
+        return host::run_window(*options, bundle, application_options);
+    }
+#endif
     return host::run_headless(*options, bundle, application_options);
 }
 
