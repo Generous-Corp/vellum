@@ -66,6 +66,7 @@ jobs:
               --workflow product-quality.yml --job product-quality \
               --step "Set up Node.js" \
               --step "Verify CLI, installer, artifact, and agent contracts" \
+              --step "Run source-only mirror tests" \
               --step "Fetch the pinned CHOC checkout for mirror parser tests" \
               --step "Run the real CHOC JSON parser bounds regression" \
               --step "Test Chromium capture modules" \
