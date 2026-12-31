@@ -1,0 +1,14 @@
+{
+  "framework_path": "framework/core/view/platform/android/plugin_view_host_android.cpp",
+  "change": "added",
+  "target": "pulp-view-core",
+  "origin": "native",
+  "pulp_path": null,
+  "pulp_commits": [],
+  "framework_blob": null,
+  "reason": "Android has no plug-in editor host. PluginViewHost::create logs an error and returns null instead of failing to link. Written for Vellum.",
+  "platforms": [
+    "android-arm64-v8a",
+    "android-x86_64"
+  ]
+}

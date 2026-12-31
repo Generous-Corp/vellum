@@ -2,7 +2,7 @@
 
 // Failures that Vellum's own tests force on the window hosts. Only a build with
 // VELLUM_BUILD_TESTS reads the settings; the released SDK contains neither the
-// names nor the reads.
+// names nor the reads, and scripts/build_sdk_artifact.py checks that.
 
 #if defined(VELLUM_HOST_TEST_FAULTS)
 #include <cstdlib>
