@@ -144,12 +144,6 @@ jobs:
         with:
           chrome-version: 151.0.7922.47
 
-      # Ubuntu 24.04 restricts user namespaces for binaries outside /opt/google.
-      # The pinned browser needs its sandbox, so allow this job's sandboxed
-      # Chrome proof without weakening Chrome with --no-sandbox.
-      - name: Let the pinned browser use its sandbox
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-
       - name: Run the installed example in headless Chrome
         shell: bash
         env:
@@ -157,6 +151,10 @@ jobs:
           VELLUM_REQUIRE_CHROME_PROVENANCE: "1"
         run: |
           set -euo pipefail
+          # Ubuntu 24.04 restricts user namespaces for binaries outside
+          # /opt/google. The pinned browser needs its sandbox, so allow this
+          # job's Chrome proof without weakening Chrome with --no-sandbox.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           export VELLUM_CHROME_PROVENANCE="$RUNNER_TEMP/sdk/browser-provenance.json"
           python3 -I scripts/create_browser_provenance.py \
             --browser "$VELLUM_CHROME_PATH" --requested-version 151.0.7922.47 \
