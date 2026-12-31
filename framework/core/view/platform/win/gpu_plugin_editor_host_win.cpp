@@ -28,6 +28,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -53,22 +54,66 @@ HCURSOR load_cursor(View::CursorStyle style) {
 class WinPluginViewHost;
 LRESULT CALLBACK host_wnd_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
 
-ATOM register_host_class() {
-    static std::once_flag once;
-    static ATOM atom = 0;
-    std::call_once(once, [] {
+// The editor window's class. Its name carries this module's handle, so two
+// plug-ins in one process never run each other's window procedure, and it goes
+// with the last editor, so nothing of this module stays behind when the host
+// application unloads it.
+class HostWindowClass {
+public:
+    HostWindowClass() {
+        std::lock_guard lock(mutex());
+        if (users()++ > 0) {
+            registered_ = true;
+            return;
+        }
         WNDCLASSW wc{};
         wc.lpfnWndProc = host_wnd_proc;
-        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hInstance = module();
         wc.hCursor = load_cursor(View::CursorStyle::default_);
-        wc.lpszClassName = L"VellumPluginEditorHostWin32";
+        wc.lpszClassName = name();
         wc.style = CS_OWNDC;
-        atom = RegisterClassW(&wc);
-        if (!atom && GetLastError() == ERROR_CLASS_ALREADY_EXISTS)
-            atom = 1;
-    });
-    return atom;
-}
+        registered_ = RegisterClassW(&wc) != 0;
+        if (!registered_) --users();
+    }
+    // The window must be gone.
+    ~HostWindowClass() {
+        if (!registered_) return;
+        std::lock_guard lock(mutex());
+        if (--users() == 0) UnregisterClassW(name(), module());
+    }
+    HostWindowClass(const HostWindowClass&) = delete;
+    HostWindowClass& operator=(const HostWindowClass&) = delete;
+
+    explicit operator bool() const { return registered_; }
+
+    static HINSTANCE module() {
+        static const HINSTANCE handle = [] {
+            HMODULE found = nullptr;
+            GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                   GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               reinterpret_cast<LPCWSTR>(&host_wnd_proc), &found);
+            return found;
+        }();
+        return handle;
+    }
+    static const wchar_t* name() {
+        static const std::wstring text =
+            L"VellumPluginEditorHost_" +
+            std::to_wstring(reinterpret_cast<std::uintptr_t>(module()));
+        return text.c_str();
+    }
+
+private:
+    static std::mutex& mutex() {
+        static std::mutex lock;
+        return lock;
+    }
+    static int& users() {
+        static int count = 0;
+        return count;
+    }
+    bool registered_ = false;
+};
 
 class WinPluginViewHost final : public PluginViewHost {
 public:
@@ -79,15 +124,15 @@ public:
           enable_gpu_timing_(options.enable_gpu_timing),
           shares_keyboard_(options.keyboard == Options::Keyboard::shared_with_host) {
         mark_gpu_surface_pending();
-        if (!register_host_class()) {
+        if (!window_class_) {
             publish_gpu_surface(nullptr, GpuSurfaceState::unavailable);
             return;
         }
-        hwnd_ = CreateWindowExW(0, L"VellumPluginEditorHostWin32", L"",
+        hwnd_ = CreateWindowExW(0, HostWindowClass::name(), L"",
                                 WS_POPUP | WS_CLIPCHILDREN,
                                 0, 0, static_cast<int>(window_.native_width()),
                                 static_cast<int>(window_.native_height()), nullptr, nullptr,
-                                GetModuleHandleW(nullptr), this);
+                                HostWindowClass::module(), this);
         if (hwnd_) {
             use_window_dpi();
             accessibility_ = AccessibilityRegistration(init_uia_accessibility(root_, hwnd_, [this] {
@@ -881,6 +926,7 @@ private:
     render::FrameRetry retry_;
     render::FrameOutcome attempt_outcome_ = render::FrameOutcome::failed;
 #endif
+    HostWindowClass window_class_;
     View& root_;
     HWND hwnd_ = nullptr;
     AccessibilityRegistration accessibility_;

@@ -12,9 +12,11 @@
 #include <vellum/view/view.hpp>
 
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -106,6 +108,49 @@ HCURSOR system_cursor(Name name) {
 
 bool near_point(Point point, float x, float y) {
     return std::abs(point.x - x) < 0.51f && std::abs(point.y - y) < 0.51f;
+}
+
+HMODULE module_of(ULONG_PTR address) {
+    HMODULE module = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCWSTR>(address), &module);
+    return module;
+}
+
+// Every plug-in with an editor brings its own copy of this code. The window
+// class belongs to the copy that made the window and goes with its last editor.
+FRAMEWORK_TEST(the_window_class_belongs_to_the_module_that_runs_its_messages) {
+    // What an older copy left behind under the name they all used to share.
+    WNDCLASSW taken{};
+    taken.lpfnWndProc = DefWindowProcW;
+    taken.hInstance = GetModuleHandleW(nullptr);
+    taken.lpszClassName = L"VellumPluginEditorHostWin32";
+    CHECK(RegisterClassW(&taken) != 0);
+    wchar_t name[96]{};
+    HMODULE module = nullptr;
+    WNDCLASSW found{};
+    {
+        Editor first(1.0f);
+        first.click(110, 60);
+        CHECK(first.pad->count(MousePhase::press) == 1);
+        module = reinterpret_cast<HMODULE>(GetClassLongPtrW(first.child, GCLP_HMODULE));
+        CHECK(module != nullptr);
+        CHECK(module == module_of(GetClassLongPtrW(first.child, GCLP_WNDPROC)));
+        GetClassNameW(first.child, name, 96);
+        CHECK(std::wstring(name).find(std::to_wstring(reinterpret_cast<std::uintptr_t>(module))) !=
+              std::wstring::npos);
+        { Editor second(1.0f); }
+        CHECK(GetClassInfoW(module, name, &found));
+        first.click(110, 60);
+        CHECK(first.pad->count(MousePhase::press) == 2);
+    }
+    CHECK(!GetClassInfoW(module, name, &found));
+    // And an editor opened after that registers it again.
+    Editor later(1.0f);
+    CHECK(later.child != nullptr);
+    CHECK(GetClassInfoW(module, name, &found));
+    UnregisterClassW(L"VellumPluginEditorHostWin32", GetModuleHandleW(nullptr));
 }
 
 FRAMEWORK_TEST(the_window_has_the_scaled_size_and_the_api_the_logical_one) {
