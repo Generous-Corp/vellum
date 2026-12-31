@@ -30,6 +30,11 @@ LRESULT CALLBACK count_clicks(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
     if (msg == WM_LBUTTONDOWN) ++*reinterpret_cast<int*>(data);
     return DefSubclassProc(hwnd, msg, wp, lp);
 }
+LRESULT CALLBACK count_deactivations(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR,
+                                     DWORD_PTR data) {
+    if (msg == WM_ACTIVATEAPP && !wp) ++*reinterpret_cast<int*>(data);
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
 // A STATIC control is transparent to the mouse, so the test's windows have a class of their own.
 const wchar_t* plain_class() {
     static const ATOM registered = [] {
@@ -304,8 +309,13 @@ FRAMEWORK_TEST(parent_destroyed_reports_parent_closed) {
     Editor e;
     e.open();
     if (!e.popup) return;
+    int deactivated = 0;
+    SetWindowSubclass(e.owner, count_deactivations, 2, reinterpret_cast<DWORD_PTR>(&deactivated));
     DestroyWindow(e.owner);
+    std::printf("the active owner was deactivated %d time(s) before it was gone\n", deactivated);
     CHECK(pump([&] { return e.reports == 1; }));
+    std::printf("reported reason %d, parent_closed is %d\n", e.reason ? static_cast<int>(*e.reason) : -1,
+                static_cast<int>(PopupDismissReason::parent_closed));
     CHECK(e.reason == PopupDismissReason::parent_closed);
     CHECK(!e.popup->is_open());
 }
@@ -319,6 +329,8 @@ FRAMEWORK_TEST(parent_deactivated_by_its_own_destruction_reports_parent_closed) 
     CHECK(!e.popup->is_open());
     DestroyWindow(e.owner);
     CHECK(pump([&] { return e.reports == 1; }));
+    std::printf("reported reason %d, parent_closed is %d\n", e.reason ? static_cast<int>(*e.reason) : -1,
+                static_cast<int>(PopupDismissReason::parent_closed));
     CHECK(e.reason == PopupDismissReason::parent_closed);
     settle();
     CHECK(e.reports == 1);
