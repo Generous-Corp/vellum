@@ -127,6 +127,35 @@ esac
             cwd=self.repo, env=self.env, capture_output=True, timeout=60,
         )
 
+    def restart_daemon_with_fake_gh(self):
+        """Replace the daemon that `shipyard pr` started by one with this test's path.
+
+        Shipyard starts its daemon with a fixed path, so that one finds the installed `gh`. It
+        gets no answer about the fixture's pull request, and Shipyard then holds the job for two
+        minutes before it starts.
+        """
+        self.stop_daemon()
+        daemon = subprocess.Popen(
+            [SHIPYARD, "--mode", "isolated", "--state-dir", str(self.state), "daemon", "run"],
+            cwd=self.repo, env=self.env, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        self.addCleanup(daemon.wait, timeout=60)
+        self.addCleanup(self.stop_daemon)
+        self.addCleanup(self.wait_for_job)
+
+    def wait_for_job(self):
+        """Let the worker finish: it still writes to the state directory after the gate ran."""
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            status = subprocess.run(
+                [SHIPYARD, "--mode", "isolated", "--state-dir", str(self.state), "status"],
+                cwd=self.repo, env=self.env, capture_output=True, text=True, timeout=60,
+            ).stdout
+            if "running: 0" in status and "pending: 0" in status:
+                return
+            time.sleep(0.1)
+
     def test_plain_pr_selection_skips_opt_in_target(self):
         """Plain PR creation does not invoke a default=false local target."""
         result = self.run_pr_creation()
@@ -141,6 +170,7 @@ esac
         result = self.run_pr_creation("--target", "mac")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Queued", result.stdout)
+        self.restart_daemon_with_fake_gh()
         deadline = time.monotonic() + 120
         while not self.marker.exists() and time.monotonic() < deadline:
             time.sleep(0.1)

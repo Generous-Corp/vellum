@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-59227eeb29723b8b46feccb6823f9787018e47ed",
+  "kind": "resolution",
+  "created_at": "2026-12-30T05:02:34Z",
+  "resolves": "vellum-59227eeb29723b8b46feccb6823f9787018e47ed",
+  "disposition": "framework-only",
+  "rationale": "Lets the paint box of 90f4d8bac through the style check in packages/vellum-ui/src/runtime.js, which refused it. The check and the style belong to Vellum's UI runtime. Pulp has no style of that name to refuse. Pulp main 85c9d7a4db450045f09606afd86bd38912b5343a, files found by git grep -IlwF: textPaintBox (0), validateStyle (0); control GpuSurface (185). Ruled by the Vellum lead under the owner's 2026-11-30 delegation (pulp-planning DECISIONS 57a5c147c); any later resolution overrides it.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "59227eeb29723b8b46feccb6823f9787018e47ed"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#1768"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}

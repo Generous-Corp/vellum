@@ -421,6 +421,7 @@ import render_release_notes as release_notes  # noqa: E402
 NOTES = release_notes.render("o/r", TAG, {"SHA256SUMS", "release-assets-verification.json"})
 
 class ReleaseNotesTest(unittest.TestCase):
+    maxDiff = None
     REPOSITORY = "Generous-Corp/vellum"
     DARWIN_ASSETS = {
         "SHA256SUMS", "install.sh", "install_core.py", "release-assets-verification.json",
@@ -502,13 +503,183 @@ class ReleaseNotesTest(unittest.TestCase):
         page = self.render_fixture("v0.2.15", self.release_assets("0.2.15", ("windows-x64", "windows-arm64")))
         self.assertEqual(hashlib.sha256(page.encode()).hexdigest(), published, page)
 
+    def test_the_published_page_of_v0_2_12_does_not_change(self) -> None:
+        # The renderer changed its first paragraph after v0.2.12 was published, so this is what it wrote since then.
+        assets = {name for name in self.release_assets("0.2.12") if "linux" not in name} | {"install.sh", "install_core.py"}
+        page = self.render_fixture("v0.2.12", assets)
+        self.assertEqual(hashlib.sha256(page.encode()).hexdigest(),
+                         "260a10502c59faafc811543451e3243349b50cc536026366969e7210b646128c", page)
+
+    V0216_TARGETS = ("windows-x64", "windows-arm64", "ios-device-arm64", "ios-simulator-arm64")
+    V0216_TEXT = """\
+— means not available yet, planned. n/a means does not apply: the browser provides the graphics and page layout.
+
+What is in each column:
+
+- **Vellum SDK**: The `vellum` CLI, the GPU renderer, the framework libraries that Pulp uses, the authoring and C host libraries, the application host, RmlUi editor support, Node, the native design tools and the files for web output.
+- **GPU runtime**: Dawn and a small GPU library for surfaces and compute.
+- **RmlUi SDK**: RmlUi with a Metal renderer.
+
+\\* This Vellum SDK is smaller:
+
+- **macOS Universal**: everything except the files for web output.
+- **macOS Intel, Windows, Linux and iOS**: only the `vellum` CLI (for iOS, it runs on your Mac), the GPU renderer and the framework libraries that Pulp uses.
+
+New: the first SDKs for iPhone, iPad and the iOS simulator. Fixed on macOS: missing dots on imported knobs, edges cut off by opacity, solid blocks where shaders cannot run, and lost text alignment in imported browser designs (import them again).
+
+Main limits:
+
+- **macOS**: Do not destroy an editor or close a window inside its own callback: the program can crash. If the GPU hangs while an editor closes, the host can freeze ([issue 1585](https://github.com/Generous-Corp/vellum/issues/1585)).
+- **macOS**: Plug-ins with different Vellum versions older than v0.2.13 can crash one host. Rebuild them.
+- **macOS**: `pulp ship` in Pulp v1.312.0 and older refuses plug-ins with a scripted editor.
+- **Windows**: Build with `/MT`, also for debugging. `/MD` and `/MTd` do not link.
+- **Windows**: After catching an exception from Skia or Dawn, stop using them: they can hang. A C++ stream set to throw can end the process.
+- **Linux**: The x64 SDK needs glibc 2.35, and GCC 13 to build on Ubuntu 22.04.
+- **iOS**: You cannot type into text fields in editors yet, and VoiceOver does not work yet.
+
+[All known limits by platform](https://github.com/Generous-Corp/vellum/blob/v0.2.16/docs/platforms/known-limits.md).
+
+This release does not claim to match Pulp's own UI.
+
+- On Apple silicon (macOS 15+), use the [macOS installer](DOWNLOAD/install.sh).
+- On Windows, download [install_core.py](DOWNLOAD/install_core.py) and `SHA256SUMS`, then run `python install_core.py unpack --archive ARCHIVE --checksums SHA256SUMS --directory FOLDER`.
+- Check an SDK with [SHA256SUMS](DOWNLOAD/SHA256SUMS), another package with its `.sha256` file.
+"""
+
+    def v0216_page(self) -> str:
+        return self.render_fixture("v0.2.16", self.release_assets("0.2.16", self.V0216_TARGETS))
+
+    def test_the_exact_text_of_v0_2_16(self) -> None:
+        def blob(name: str) -> str:
+            return f"https://github.com/{self.REPOSITORY}/releases/download/v0.2.16/{name}"
+
+        first, table, text = re.fullmatch(r"([^\n]*\n)\n((?:\|[^\n]*\n)+)\n(.*)", self.v0216_page(), re.S).groups()
+        self.assertEqual(first, "Choose the package for your platform. If you combine packages, use the same version.\n")
+        expected = self.V0216_TEXT
+        for name in ("install.sh", "install_core.py", "SHA256SUMS"):
+            expected = expected.replace(f"(DOWNLOAD/{name})", f"({blob(name)})")
+        self.assertEqual(text, expected)
+        # The links apart, as a reader sees it.
+        self.assertLess(len(re.sub(r"\]\([^)]*\)", "]", first + text).split()), 390)
+
+        def sdk(target: str, star: str = "\\*") -> str:
+            name = f"vellum-sdk-0.2.16-{target}.tar.gz"
+            return f"[{name}]({blob(name)}){star}"
+
+        mac = "13.3+ for libraries; 15+ for packaged CLI or apps"
+        rows = [[cell.strip() for cell in line.strip("|").split(" | ")] for line in table.splitlines()[2:]]
+        self.assertEqual([row[:4] for row in rows[:3]], [
+            ["macOS", "arm64 (Apple silicon)", mac, sdk("darwin-arm64", "")],
+            ["macOS", "x86_64 (Intel)", mac, sdk("darwin-x64")],
+            ["macOS", "Universal (arm64 and x86_64)", mac, sdk("darwin-universal")]])
+        for row, target in zip(rows[:3], ("darwin-arm64", "darwin-x64", "darwin-universal")):
+            names = [f"vellum-{kind}-0.2.16-{target}.tar.gz" for kind in ("gpu-runtime", "rmlui-sdk")]
+            self.assertEqual(row[4:], [f"[{name}]({blob(name)})" for name in names])
+        self.assertEqual(rows[3:], [
+            ["Windows", "x64", "Windows 10+", sdk("windows-x64"), "—", "—"],
+            ["Windows", "arm64", "Windows 10+", sdk("windows-arm64"), "—", "—"],
+            ["Linux", "x64", "Ubuntu 22.04+", sdk("linux-x64"), "—", "—"],
+            ["Linux", "arm64", "Ubuntu 24.04+", sdk("linux-arm64"), "—", "—"],
+            ["iOS device", "arm64", "iOS 16.3+", sdk("ios-device-arm64"), "—", "—"],
+            ["iOS simulator", "arm64", "iOS 16.3+", sdk("ios-simulator-arm64"), "—", "—"],
+            ["Android", "arm64-v8a", "API 26+", "—", "—", "—"],
+            ["Android", "x86_64", "API 26+", "—", "—", "—"],
+            ["Web/Wasm", "wasm32", "WebAssembly-capable browser", "—", "n/a", "n/a"]])
+
+    def test_a_package_that_does_not_apply_is_marked_only_from_v0_2_16(self) -> None:
+        self.assertEqual(release_notes.NOT_APPLICABLE,
+                         {("Web/Wasm", "vellum-gpu-runtime"), ("Web/Wasm", "vellum-rmlui-sdk")})
+        for version, marks in (("0.2.14", 0), ("0.2.15", 0), ("0.2.16", 2), ("0.3.0", 2)):
+            page = self.render_fixture(f"v{version}", self.release_assets(version))
+            self.assertEqual(page.count("| n/a "), marks)
+            self.assertEqual(page.count("n/a means"), int(marks > 0))
+        # A package that ships is linked, whatever the mark says.
+        runtime = "vellum-gpu-runtime-0.2.16-wasm32.tar.gz"
+        self.assertIn(f"| — | [{runtime}](", self.render_fixture("v0.2.16", {runtime}))
+
+    def test_a_short_page_names_the_limits_of_its_own_platforms(self) -> None:
+        names = {"macOS": "darwin-arm64", "Windows": "windows-x64", "Linux": "linux-x64", "iOS": "ios-device-arm64"}
+        for family, target in names.items():
+            page = self.render_fixture("v0.2.16", {f"vellum-sdk-0.2.16-{target}.tar.gz"})
+            for other in names:
+                self.assertEqual(f"- **{other}**: " in page, other == family)
+        # A release without a parity record must name a limit of every platform it ships.
+        page = self.v0216_page()
+        shipped = {re.split(r"[ |]+", line)[1] for line in page.splitlines() if line.startswith("| ") and "[vellum-sdk-" in line}
+        self.assertEqual(shipped, {line.split("**")[1] for line in page.split("Main limits:")[1].splitlines() if line.startswith("- **")})
+        # A later release says the same until it gets its own entry, and links its own page. What was fixed stays with its tag.
+        later = self.render_fixture("v0.2.17", self.release_assets("0.2.17"))
+        self.assertIn("- **macOS**: Do not destroy an editor", later)
+        self.assertIn(f"/blob/v0.2.17/{release_notes.KNOWN_LIMITS_PAGE})", later)
+        self.assertNotIn("Fixed on macOS", later)
+
+    def test_a_short_page_refuses_an_sdk_without_a_main_limit(self) -> None:
+        for family, target in (("Android", "android-arm64-v8a"), ("Android", "android-x86_64"), ("Web/Wasm", "wasm32")):
+            for version in ("0.2.16", "0.3.0"):
+                sdk = f"vellum-sdk-{version}-{target}.tar.gz"
+                with self.subTest(target=target, version=version):
+                    with self.assertRaisesRegex(ValueError, f"no main limit for {family}, "):
+                        self.render_fixture(f"v{version}", self.release_assets(version) | {sdk})
+        # An older release keeps its page.
+        self.assertIn("vellum-sdk-0.2.15-android-x86_64.tar.gz",
+                      self.render_fixture("v0.2.15", {"vellum-sdk-0.2.15-android-x86_64.tar.gz"}))
+
+    def test_every_platform_a_release_builds_has_a_main_limit(self) -> None:
+        # Turning a platform on without its line fails here, not when its release is published.
+        # The finalizer takes Android and iOS from the jobs of this workflow, and the desktop and browser SDKs from their tables.
+        jobs = (ROOT / ".github/workflows/gpu-macos.yml").read_text(encoding="utf-8")
+        built = {"darwin-arm64", *(name for name, row in release_matrix.PRODUCER_LEGS.items() if row["enabled"])}
+        for job, platforms in (("sdk-android-release", release_matrix.ANDROID_PLATFORMS),
+                               ("sdk-ios-device-release", release_matrix.IOS_PLATFORMS)):
+            if re.search(rf"(?m)^  {job}:", jobs):
+                built.update(platforms)
+        families = {platform.split()[0] for platform, _, targets in release_notes.PLATFORMS if built & set(targets)}
+        self.assertLessEqual({"macOS", "iOS", "Linux", "Windows"}, families)
+        self.assertEqual(built - {target for _, _, targets in release_notes.PLATFORMS for target in targets}, set())
+        latest = release_notes.SHORT_LIMITS[max(release_notes.SHORT_LIMITS)]
+        self.assertEqual(families - {family for family, _ in latest}, set())
+
+    def test_the_ios_sdks_are_named_only_when_both_are_there(self) -> None:
+        full = self.release_assets("0.2.16", self.V0216_TARGETS)
+        device, simulator = (f"vellum-sdk-0.2.16-ios-{kind}-arm64.tar.gz" for kind in ("device", "simulator"))
+        for missing, new in ((set(), True), ({device}, False), ({simulator}, False), ({device, simulator}, False)):
+            page = self.render_fixture("v0.2.16", full - missing)
+            with self.subTest(missing=missing):
+                self.assertEqual("New: the first SDKs for iPhone" in page, new)
+                self.assertIn("Fixed on macOS: ", page)
+                self.assertEqual("(for iOS, it runs on your Mac)" in page, missing != {device, simulator})
+                self.assertEqual("**iOS**" in page, missing != {device, simulator})
+        self.assertNotIn("New: the first SDKs", self.render_fixture("v0.2.17", self.release_assets("0.2.17", self.V0216_TARGETS)))
+
+    def test_the_known_limits_page_has_what_left_the_release_page(self) -> None:
+        text = (ROOT / release_notes.KNOWN_LIMITS_PAGE).read_text(encoding="utf-8")
+        sections = {part.split("\n")[0]: part for part in text.split("\n## ")[1:]}
+        self.assertEqual(list(sections), ["macOS", "Linux and Windows", "Linux", "Windows", "iOS"])
+        for section, said in {
+            "macOS": ("Pulp v1.312.0 and older", "rebuilt with v0.2.13 or later", "not with VST3 or CLAP", "issues/1585",
+                      "use `PluginViewHost::close()`", "Call `set_size()`", "`PluginViewHost::set_idle_callback()` does nothing",
+                      "`acceptsMouseMovedEvents`", "something else causes a repaint", "cannot be reloaded", "until the process ends"),
+            "Linux and Windows": ("no app host, JavaScript app runtime", "import HTML or Claude Design files", "C interface to the app host",
+                                  "packaged Node runtime", "design debug runner", "timeline editor library", "Draco-compressed meshes",
+                                  "no design import tools"),
+            "Linux": ("does not accept dropped files", "about two seconds", "not tested in a DAW or on graphics hardware", "glibc 2.35",
+                      "ppa:ubuntu-toolchain-r/test", "display scale 1", "libdbus-1.so.3", "RTLD_GLOBAL", "no color emoji font",
+                      "while `avahi-daemon` runs"),
+            "Windows": ("python install_core.py unpack --archive", "`MSVC_RUNTIME_LIBRARY` property to `MultiThreaded`",
+                        "`vellum_copy_windows_runtime` copies them", "set `Options::use_gpu`, or it stays white", "takes no dropped files",
+                        "`SdlWindowHost` opens windows. `WindowHost::create()` returns null", "(`/MD`)", "Apple's Bonjour for Windows",
+                        "software graphics adapter", "Windows Server 2022", "did not run on ARM64", "exception can pass through", "`exceptions()`"),
+            "iOS": ("cannot be typed into yet", "VoiceOver does not work yet"),
+        }.items():
+            for limit in said:
+                with self.subTest(section=section, limit=limit):
+                    self.assertEqual(sections[section].count(limit), 1)
+
     def test_the_page_passes_the_text_check(self) -> None:
         import crisp_writing_check
 
         # The dash is the page's sign for a package that does not exist yet: a whole cell, and the line that explains it.
-        legend = "— means not available yet."
-
-        def findings(page):
+        def findings(page, legend):
             # A marker that turns the check off for a line belongs in source files, never on the page.
             found = [line for line in page.splitlines() if crisp_writing_check.SKIP in line]
             for number, line in enumerate(page.splitlines(), 1):
@@ -519,14 +690,15 @@ class ReleaseNotesTest(unittest.TestCase):
                 crisp_writing_check.scan_line("page.md", number, line, found)
             return found
 
-        for version, desktop in (("0.2.14", ()), ("0.2.15", ("windows-x64", "windows-arm64"))):
+        for version, desktop in (("0.2.14", ()), ("0.2.15", ("windows-x64", "windows-arm64")), ("0.2.16", ("windows-x64", "windows-arm64"))):
+            legend = self.V0216_TEXT.splitlines()[0] if version == "0.2.16" else "— means not available yet."
             page = self.render_fixture(f"v{version}", self.release_assets(version, desktop))
-            self.assertEqual(findings(page), [])
+            self.assertEqual(findings(page, legend), [])
             self.assertEqual(page.splitlines().count(legend), 1)
             for bad in ("A part — and more.", f"A part. <!-- {crisp_writing_check.SKIP} -->", f"A part — more. {crisp_writing_check.SKIP}",
                         legend + " |", "| " + legend + " |", " " + legend, "| a — b | — |"):
                 with self.subTest(version=version, bad=bad):
-                    self.assertEqual(len(findings(page + bad + "\n")), 1)
+                    self.assertEqual(len(findings(page + bad + "\n", legend)), 1)
 
     def test_a_cell_holds_only_the_link_named_after_its_file(self) -> None:
         notes = self.render_fixture("v0.2.15", self.release_assets("0.2.15", ("windows-x64", "windows-arm64")))
@@ -567,9 +739,7 @@ class ReleaseNotesTest(unittest.TestCase):
         more = self.render_fixture("v0.2.16", assets, {x64: (*self.SMALL_SDK, "bin/vellum-app-host.exe", "bin/vellum-design-tool.exe")})
         self.assertIn("- **Windows x64**: only the `vellum` CLI, the GPU renderer, the framework libraries that Pulp uses, "
                       "the application host and the native design tools.\n", more)
-        self.assertIn(f"- **Windows arm64**: {small}\n", more)
-        self.assertIn("The Vellum SDK for Linux contains the GPU renderer", more)
-        self.assertIn("The Vellum SDK for Linux also has no design import tools", more)
+        self.assertIn(f"- **macOS Intel, Windows arm64 and Linux**: {small}\n", more)
 
     def test_the_application_host_is_a_program_and_not_a_library(self) -> None:
         # The two published pages keep their old words, as the tests of their hashes show.
@@ -637,10 +807,10 @@ class ReleaseNotesTest(unittest.TestCase):
 
     def test_an_sdk_with_only_the_native_rmlui_lacks_its_editor_support(self) -> None:
         for platform in ("linux-x64", "windows-x64"):
-            name = f"vellum-sdk-0.2.16-{platform}.tar.gz"
+            name = f"vellum-sdk-0.2.15-{platform}.tar.gz"
             for extra, missing in (((), "RmlUi package"), (("lib/cmake/VellumRmlUiNativeConfig.cmake",), "RmlUi editor support")):
                 with self.subTest(platform=platform, missing=missing):
-                    notes = self.render_fixture("v0.2.16", {name}, {name: ("bin/vellum", "node/bin/node", *extra)})
+                    notes = self.render_fixture("v0.2.15", {name}, {name: ("bin/vellum", "node/bin/node", *extra)})
                     self.assertIn(f"The SDK has no app host, JavaScript app runtime, @vellum/ui, {missing} or design import tools.", notes)
                     self.assertEqual("RmlUi package" in notes, not extra)
 
@@ -722,26 +892,12 @@ class ReleaseNotesTest(unittest.TestCase):
 
         self.assertEqual(release_notes.NO_PARITY_CLAIM,
                          {tag for tag in MIRROR_PROMOTION_RELEASE_TAGS if version(tag) > (0, 2, 12)})
-        disclaimer = "This release does not claim that Vellum matches Pulp's own UI"
+        disclaimers = ("This release does not claim that Vellum matches Pulp's own UI", "This release does not claim to match Pulp's own UI.")
         for tag, stated in (("v0.2.13", True), ("v0.2.14", True), ("v0.2.15", True), ("v0.2.16", True), ("v0.2.17", False)):
             with self.subTest(tag=tag):
                 assets = {name.replace("0.2.8", tag[1:]) for name in self.DARWIN_ASSETS}
-                self.assertEqual(disclaimer in self.render_fixture(tag, assets), stated)
-
-    def test_v0216_macos_limits_are_current_and_v0215_keeps_its_published_ones(self) -> None:
-        old, new = release_notes.MACOS_LIMITS["v0.2.15"], release_notes.MACOS_LIMITS["v0.2.16"]
-        self.assertEqual(old, release_notes.MACOS_LIMITS["v0.2.14"])
-        block = "On a canvas that cannot run shaders, a knob or fader that uses one is drawn on a solid block."
-        self.assertEqual(old.index(block), 8)
-        kept = [limit for limit in old if limit != block]
-        self.assertEqual([i for i, pair in enumerate(zip(kept, new, strict=True)) if pair[0] != pair[1]], [0, 1, 4])
-        for tag, stated in (("v0.2.15", False), ("v0.2.16", True)):
-            notes = self.render_fixture(tag, {name.replace("0.2.8", tag[1:]) for name in self.DARWIN_ASSETS})
-            for text in ("Pulp v1.312.0 and older", "rebuilt with v0.2.13 or later", "use `PluginViewHost::close()`"):
-                with self.subTest(tag=tag, text=text):
-                    self.assertEqual(text in notes, stated)
-            self.assertEqual(block in notes, not stated)
-            self.assertEqual("Fixed on macOS:" in notes and "no longer gets a solid block behind it" in notes, stated)
+                page = self.render_fixture(tag, assets)
+                self.assertEqual(sum(page.count(text) for text in disclaimers), int(stated))
 
     def test_a_behavior_change_appears_only_in_the_release_that_has_it(self) -> None:
         change = "`this` in an `on()` handler is now `undefined`"
@@ -823,24 +979,13 @@ class ReleaseNotesTest(unittest.TestCase):
                 self.assertIn("The Vellum SDK for Linux also has no design import tools", notes)
                 self.assertIn("If it uses RTLD_GLOBAL, one plug-in can end up running the other's copy", notes)
 
-    def test_v0216_states_what_its_linux_editor_still_lacks(self) -> None:
-        for version, stated in (("0.2.15", False), ("0.2.16", True), ("0.2.17", False)):
-            with self.subTest(version=version):
-                notes = self.render_fixture(f"v{version}", {f"vellum-sdk-{version}-linux-x64.tar.gz"})
-                self.assertEqual("you cannot type into its text fields" in notes, version == "0.2.15")
-                self.assertEqual("the mouse cursor does not change shape" in notes, version == "0.2.15")
-                for text in ("takes mouse, wheel and keyboard input and runs animations, but does not accept dropped files",
-                             "stops for about two seconds when it draws its first text",
-                             "not tested in a DAW or on graphics hardware"):
-                    self.assertEqual(text in notes, stated, text)
-
     def test_the_linux_minimum_is_named_from_the_first_sdk_built_on_ubuntu_22_04(self) -> None:
         for version, declared in (("0.2.14", False), ("0.2.15", False), ("0.2.16", True), ("0.3.0", True)):
             with self.subTest(version=version):
                 notes = self.render_fixture(f"v{version}", {f"vellum-sdk-{version}-linux-x64.tar.gz"})
                 self.assertEqual("| Linux | x64 | Ubuntu 22.04+ |" in notes, declared)
                 self.assertEqual("| Linux | arm64 | Ubuntu 24.04+ |" in notes, declared)
-                self.assertEqual("runs with the C++ library of an untouched Ubuntu 22.04" in notes, declared)
+                self.assertEqual("The x64 SDK needs glibc 2.35, and GCC 13 to build on Ubuntu 22.04." in notes, declared)
                 self.assertEqual("does not declare a toolchain floor" in notes, not declared)
                 self.assertEqual("Linux toolchain floor not declared" in notes, not declared)
 
@@ -848,22 +993,26 @@ class ReleaseNotesTest(unittest.TestCase):
         for tag in sorted(release_notes.NO_PARITY_CLAIM):
             with self.subTest(tag=tag):
                 notes = self.render_fixture(tag, {name.replace("0.2.8", tag[1:]) for name in self.DARWIN_ASSETS})
-                self.assertEqual(notes.count("Known limits on macOS:"), 1)
+                if tag != "v0.2.16":
+                    self.assertEqual(notes.count("Known limits on macOS:"), 1)
+                    continue
+                self.assertEqual(notes.count("- **macOS**: "), 3)
+                self.assertIn(f"/blob/{tag}/{release_notes.KNOWN_LIMITS_PAGE})", notes)
 
     def test_each_windows_sdk_names_its_own_limits(self) -> None:
         heading = "Known limits on Windows {}:"
-        for version in ("0.2.15", "0.2.16"):
-            both = [f"vellum-sdk-{version}-windows-{arch}.tar.gz" for arch in ("x64", "arm64")]
-            for shipped in (both[:1], both[1:], both):
-                with self.subTest(version=version, shipped=shipped):
-                    notes = self.render_fixture(f"v{version}", set(shipped))
-                    for arch, name in zip(("x64", "arm64"), both):
-                        self.assertEqual(notes.count(heading.format(arch)), int(name in shipped))
-                    for text in ("takes mouse, wheel and keyboard input and runs animations, but no dropped files", "Build your program with `/MT`",
-                                 "The SDK has no C interface to the app host, packaged Node runtime, design debug runner"):
-                        self.assertEqual(notes.count(text), len(shipped), text)
-                    self.assertEqual("The GPU and plug-in editor tests did not run on ARM64" in notes, both[1] in shipped)
-                    self.assertEqual("Windows Server 2022" in notes, both[0] in shipped)
+        version = "0.2.15"
+        both = [f"vellum-sdk-{version}-windows-{arch}.tar.gz" for arch in ("x64", "arm64")]
+        for shipped in (both[:1], both[1:], both):
+            with self.subTest(version=version, shipped=shipped):
+                notes = self.render_fixture(f"v{version}", set(shipped))
+                for arch, name in zip(("x64", "arm64"), both):
+                    self.assertEqual(notes.count(heading.format(arch)), int(name in shipped))
+                for text in ("takes mouse, wheel and keyboard input and runs animations, but no dropped files", "Build your program with `/MT`",
+                             "The SDK has no C interface to the app host, packaged Node runtime, design debug runner"):
+                    self.assertEqual(notes.count(text), len(shipped), text)
+                self.assertEqual("The GPU and plug-in editor tests did not run on ARM64" in notes, both[1] in shipped)
+                self.assertEqual("Windows Server 2022" in notes, both[0] in shipped)
         companion = self.render_fixture("v0.2.15", {"vellum-gpu-runtime-0.2.15-windows-x64.tar.gz"})
         self.assertNotIn(heading.format("x64"), companion)
 
@@ -916,6 +1065,23 @@ class ReleaseNotesTest(unittest.TestCase):
         notes = release_notes.render(self.REPOSITORY, "v0.2.8",
                                      {"vellum-sdk-0.2.8-windows-x64.tar.gz"})
         self.assertIn("Not yet available: macOS, Linux, iOS, Android, Web/Wasm.", notes)
+
+    def test_published_ios_table_keeps_its_original_minimum(self) -> None:
+        for tag in ("v0.2.14", "v0.2.15"):
+            with self.subTest(tag=tag):
+                notes = self.render_fixture(tag, {f"vellum-sdk-{tag[1:]}-darwin-arm64.tar.gz"})
+                for kind in ("device", "simulator"):
+                    self.assertIn(f"| iOS {kind} | arm64 | iOS 16+ |", notes)
+
+    def test_first_ios_release_lists_both_archives(self) -> None:
+        ios = {f"vellum-sdk-0.2.16-ios-{kind}-arm64.tar.gz" for kind in ("device", "simulator")}
+        darwin = {"vellum-sdk-0.2.16-darwin-arm64.tar.gz"}
+        for archives in (darwin, darwin | ios):
+            with self.subTest(archives=archives):
+                notes = self.render_fixture("v0.2.16", archives)
+                for name in ios:
+                    self.assertEqual(f"/releases/download/v0.2.16/{name}" in notes, name in archives)
+                self.assertEqual(notes.count("| iOS 16.3+ |"), 2)
 
     def test_all_shipping_families_remove_not_yet_available_line(self) -> None:
         platforms = ("darwin-arm64", "windows-x64", "linux-x64", "ios-device-arm64",

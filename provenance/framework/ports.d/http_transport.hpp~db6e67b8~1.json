@@ -1,0 +1,10 @@
+{
+  "change": "added",
+  "framework_blob": null,
+  "framework_path": "framework/core/runtime/src/http_transport.hpp",
+  "origin": "native",
+  "pulp_commits": [],
+  "pulp_path": null,
+  "reason": "Socket setup shared by the HTTP clients, so a dropped connection is an error on Apple systems. Pulp's header differs, because its cpp-httplib carries a Linux change.",
+  "target": null
+}

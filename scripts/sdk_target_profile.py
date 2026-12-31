@@ -9,9 +9,8 @@ authoring runtime or the native application, so it needs no packaged Node or
 @vellum/ui. Linux and Windows archives follow their platform profiles. A target outside
 PROFILES has no pinned-Skia archive.
 
-WebAssembly has none. Its locked renderer rows are Ganesh archives without Dawn,
-so neither profile can build on them; the browser runtime ships inside a host SDK
-as the payload scripts/build_web_payload.py makes.
+The WebAssembly SDK uses scripts/web_sdk_producer.py. Its Ganesh archives
+have no Dawn and use a separate CMake package.
 
 A signed binary from another vendor cannot be normalized without breaking its
 signature, so it is installed verbatim; SIGNED_VENDOR_BINARIES names each one a
@@ -100,6 +99,14 @@ DESKTOP_RELEASE_LEGS = {
 }
 
 
+# The browser SDK, which the same producer run builds with scripts/web_sdk_producer.py.
+# The release reads this row like the desktop rows; sdk_release_matrix.py holds the
+# other copy, and scripts/test_web_sdk_producer.py compares them.
+WEB_RELEASE_LEGS = {
+    "web-wasm32": {"enabled": False, "runner": "ubuntu-24.04"},
+}
+
+
 # The renderer lock's WebAssembly rows. wasm32-simd is a renderer variant of
 # wasm32 (VELLUM_SKIA_WASM_SIMD), not another platform.
 WEBASSEMBLY_RENDERERS = ("wasm32", "wasm32-simd")
@@ -112,6 +119,8 @@ def require_sdk_archive_target(target: str) -> None:
     host's own binaries wasm32.
     """
 
+    if target == "web-wasm32":
+        raise ArtifactError("build web-wasm32 with scripts/web_sdk_producer.py")
     if target in WEBASSEMBLY_RENDERERS:
         raise ArtifactError(
             f"{target} has no SDK archive: build the browser runtime with "

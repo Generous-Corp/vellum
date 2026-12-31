@@ -25,6 +25,15 @@ import version_at_land as val  # noqa: E402
 import check_release_policy as release_policy  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.append(str(ROOT / "tools/provenance"))
+import git_test_environment  # noqa: E402,F401  (turns off git's background maintenance for this process)
+
+# Fixture repositories must not read the developer's git configuration. A
+# global tag.gpgsign, for one, turns every bare `git tag` into an annotated tag
+# that needs a message; CI runners have no global configuration at all. Every
+# git this process starts, in a fixture or in the code under test, inherits this.
+os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
+os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
 CMAKE = "cmake_minimum_required(VERSION 3.24)\nproject(Vellum\n    VERSION {v}\n    LANGUAGES CXX)\n"
 NO_RETIRED = {"schema": "vellum.retired-release-tags.v1", "tags": []}
 
@@ -51,8 +60,10 @@ class Repo:
         self.tick += 1
         stamp = f"@{1790000000 + self.tick} +0000"
         environment = {**os.environ, "GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp}
-        return subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True, text=True,
-                              env=environment).stdout.strip()
+        done = subprocess.run(["git", "-C", str(self.root), *args], capture_output=True, text=True, env=environment)
+        if done.returncode:
+            raise AssertionError(f"git {' '.join(args)} exited {done.returncode}: {done.stderr.strip()}")
+        return done.stdout.strip()
 
     def write(self, path: str, text: str) -> None:
         target = self.root / path
@@ -1262,6 +1273,33 @@ class Cli(unittest.TestCase):
         read.assert_not_called()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines()[:2], ["action=bump", "version=0.1.11"])
+
+
+class Fixture(unittest.TestCase):
+    def test_a_developers_signing_settings_do_not_reach_the_fixture(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            config = Path(temporary) / "gitconfig"
+            config.write_text("[tag]\n\tgpgsign = true\n[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = false\n")
+            result = subprocess.run(
+                [sys.executable, __file__, "Cli.test_retired_newest_tag_skips_the_release_endpoint"],
+                env={**os.environ, "GIT_CONFIG_GLOBAL": str(config)}, stdin=subprocess.DEVNULL,
+                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Ran 1 test", result.stderr)
+
+    def test_fixture_commits_start_no_background_maintenance(self) -> None:
+        # A detached repack writes into the repository while the test removes it.
+        with tempfile.TemporaryDirectory() as temporary:
+            trace = Path(temporary) / "trace"
+            with mock.patch.dict(os.environ, {"GIT_TRACE2_EVENT": str(trace)}):
+                Repo(self)
+            events = [json.loads(line) for line in trace.read_text().splitlines()]
+        self.assertTrue(any("commit" in event.get("argv", []) for event in events))
+        self.assertEqual([event["argv"] for event in events if "maintenance" in event.get("argv", [])], [])
+
+    def test_a_failed_git_command_states_gits_reason(self) -> None:
+        with self.assertRaisesRegex(AssertionError, "git tag v1 missing exited 128: fatal: .*missing"):
+            Repo(self).git("tag", "v1", "missing")
 
 
 if __name__ == "__main__":
