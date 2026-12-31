@@ -49,253 +49,140 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  windows:
-    name: Windows MSVC (${{ matrix.arch }})
+  build:
+    # sdk-release.yml finds each leg's job by this name.
+    name: sdk-${{ matrix.platform }}-release
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: x64
-            runs_on: '["windows-2022"]'
-            renderer_platform: windows-x64
-            mirror_gpu: 'ON'
-          - arch: ARM64
-            runs_on: '["windows-11-arm"]'
-            renderer_platform: windows-arm64
-            mirror_gpu: 'OFF'
-    runs-on: ${{ fromJSON(matrix.runs_on) }}
-    timeout-minutes: 120
+        platform: ["windows-x64", "windows-arm64"]
+    runs-on: ${{ fromJSON(matrix.platform == 'linux-x64' && '["ubuntu-22.04"]' || matrix.platform == 'linux-arm64' && '["ubuntu-24.04-arm"]' || matrix.platform == 'windows-x64' && '["windows-2022"]' || '["windows-11-arm"]') }}
+    timeout-minutes: 180
     env:
-      PYTHONUTF8: '1'
-      PYTHONIOENCODING: utf-8
-      WINDOWS_ARCH: ${{ matrix.arch }}
-      WINDOWS_RENDERER_PLATFORM: ${{ matrix.renderer_platform }}
-      WINDOWS_MIRROR_GPU: ${{ matrix.mirror_gpu }}
+      SDK_PLATFORM: ${{ matrix.platform }}
+      PYTHONUTF8: "1"
     steps:
       - name: Keep line endings as committed
         shell: bash
         run: |
-          # The runner image sets core.autocrlf=true, so a dependency the mirror
-          # fetches would hold CRLF bytes and miss the digests the closure
-          # record pins from the committed blobs.
+          # The Windows image checks files out with CRLF, which would change the
+          # installers and every file the archives are compared by.
           git config --global core.autocrlf false
           git config --global core.eol lf
 
-      - name: Check out
+      - name: Check out the release source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
-      - name: Verify system ordinals against the Windows SDK import libraries
+      - name: Select a Python with the release scripts' features
+        if: startsWith(matrix.platform, 'windows-') || matrix.platform == 'linux-x64'
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          # hashlib.file_digest needs 3.11; the image's default may be older.
+          python-version: '3.14'
+
+      - name: Install the Linux build dependencies
+        if: startsWith(matrix.platform, 'linux-')
+        shell: bash
+        run: bash scripts/install_linux_sdk_deps.sh "$SDK_PLATFORM"
+
+      - name: Download and verify the locked renderer archive
         shell: bash
         run: |
           set -euo pipefail
-          python3 - <<'PYTHON'
-          import os
-          import re
-          import winreg
-          from pathlib import Path
-          from tools.mirror.pe_symbols import SYSTEM_ORDINALS, validate_system_ordinals
+          archive="$(python3 -I scripts/desktop_sdk_producer.py fetch-renderer \
+            --platform "$SDK_PLATFORM" --directory "$RUNNER_TEMP/renderer")"
+          printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$archive" >> "$GITHUB_ENV"
 
-          with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
-                             r"SOFTWARE\Microsoft\Windows Kits\Installed Roots",
-                             access=winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
-              sdk_root, _ = winreg.QueryValueEx(key, "KitsRoot10")
-          arch = os.environ["WINDOWS_ARCH"].lower()
-          versions = [
-              path for path in (Path(sdk_root) / "Lib").iterdir()
-              if re.fullmatch(r"10\.0\.\d+\.\d+", path.name) and (path / "um" / arch).is_dir()
-          ]
-          if not versions:
-              raise SystemExit(f"No Windows SDK import library directory for {arch} in {sdk_root}")
-          sdk = max(versions, key=lambda path: tuple(map(int, path.name.split("."))))
-          root = sdk / "um" / arch
-          libraries = {name: root / (name.decode("ascii").removesuffix(".dll") + ".lib") for name in SYSTEM_ORDINALS}
-          validate_system_ordinals(libraries, os.environ["WINDOWS_RENDERER_PLATFORM"])
-          count = sum(len(values) for values in SYSTEM_ORDINALS.values())
-          print(f"verified {count} system ordinal pairs against Windows SDK {sdk.name} ({arch})")
-          PYTHON
-
-      - name: Download and verify the locked Skia and Dawn archive
+      - name: Download and verify the Node.js the SDK carries
         shell: bash
         run: |
           set -euo pipefail
-          pin="$(python3 -I - <<'PY'
-          import json, os, re
-          with open("gpu-runtime/renderer-lock.json", encoding="utf-8") as handle:
-              lock = json.load(handle)
-          platform = lock["platforms"][os.environ["WINDOWS_RENDERER_PLATFORM"]]
-          repository, milestone = lock["builder"]["repository"], lock["milestone"]
-          release = platform.get("release", milestone)
-          asset, sha256 = platform["asset"], platform["sha256"]
-          expected_asset = {
-              "windows-x64": "skia-build-win-x64-gpu-release.zip",
-              "windows-arm64": "skia-build-win-arm64-gpu-release.zip",
-          }[os.environ["WINDOWS_RENDERER_PLATFORM"]]
-          if (repository != "https://github.com/danielraffel/skia-builder"
-                  or not re.fullmatch(r"chrome/m[0-9]+", milestone)
-                  or not re.fullmatch(re.escape(milestone) + r"(-attested\.[0-9]+)?", release)
-                  or asset != expected_asset
-                  or not re.fullmatch(r"[0-9a-f]{64}", sha256)):
-              raise SystemExit("renderer lock names an unexpected Windows asset")
-          print(f"{repository}/releases/download/{release}/{asset}", asset, sha256)
-          PY
-          )"
-          read -r url asset sha256 <<< "${pin%$'\r'}"
-          archive="$(cygpath -u "$RUNNER_TEMP")/$asset"
-          curl --fail --location --silent --show-error \
-            --retry 12 --retry-max-time 180 --retry-all-errors --continue-at - \
-            "$url" --output "$archive"
-          printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
-          printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$(cygpath -m "$archive")" >> "$GITHUB_ENV"
+          python3 -I scripts/desktop_sdk_producer.py fetch-node \
+            --platform "$SDK_PLATFORM" --directory "$RUNNER_TEMP/node"
 
+      # Each platform is held to its own archive, whose name differs on Windows, so
+      # later steps read the path from the receipt. The release compares this receipt
+      # with the one its own fetch writes.
       - name: Fetch and verify the pinned Pulp view-audio archive
-        if: matrix.mirror_gpu == 'ON'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # The installed package test proves the mirror's view unit inert
-          # against this archive's symbols, so it has to be the Windows build.
-          tmp="$(cygpath -m "$RUNNER_TEMP")"
           python3 -I tools/mirror/fetch_view_audio_archive.py \
-            --root "$(cygpath -m "$GITHUB_WORKSPACE")" \
+            --root "$GITHUB_WORKSPACE" \
             --repository Generous-Corp/pulp \
-            --platform "$WINDOWS_RENDERER_PLATFORM" \
-            --output-dir "$tmp/pulp-view-audio"
-          printf 'VELLUM_VIEW_AUDIO_ARCHIVE=%s\n' \
-            "$tmp/pulp-view-audio/pulp-view-audio.lib" >> "$GITHUB_ENV"
+            --platform "$SDK_PLATFORM" \
+            --output-dir "$RUNNER_TEMP/pulp-view-audio" \
+            --json > "$RUNNER_TEMP/pulp-view-audio-archive.json"
 
-      - name: Configure
+      - name: Build the SDK twice and compare the archives
+        env:
+          CCACHE_DISABLE: "1"
         shell: bash
         run: |
           set -euo pipefail
-          renderer_args=()
-          if [ "$WINDOWS_MIRROR_GPU" = ON ]; then
-            renderer_args=(
-              -DCMAKE_BUILD_TYPE=Release
-              "-DVELLUM_SKIA_ARCHIVE=${VELLUM_SKIA_ARCHIVE:?missing locked renderer archive}"
-              "-DVELLUM_VIEW_AUDIO_ARCHIVE=${VELLUM_VIEW_AUDIO_ARCHIVE:?missing pinned view-audio archive}"
-            )
-          fi
-          cmake -S . -B build-windows \
-            -A "$WINDOWS_ARCH" \
-            -DVELLUM_BUILD_TESTS=ON \
-            "-DVELLUM_ENABLE_MIRROR=$WINDOWS_MIRROR_GPU" \
-            "-DVELLUM_ENABLE_GPU=$WINDOWS_MIRROR_GPU" \
-            -DVELLUM_BUILD_SMOKE_NATIVE=OFF \
-            ${renderer_args[@]+"${renderer_args[@]}"}
-
-      - name: Check what the configure enabled
-        shell: bash
-        run: |
-          set -euo pipefail
-          cache="$(tr -d '\r' < build-windows/CMakeCache.txt)"
-          grep -Fxq "CMAKE_GENERATOR_PLATFORM:INTERNAL=$WINDOWS_ARCH" <<< "$cache" \
-            || { echo "::error::configured for the wrong platform"; exit 1; }
-          for option in VELLUM_ENABLE_MIRROR VELLUM_ENABLE_GPU; do
-            grep -Fxq "$option:BOOL=$WINDOWS_MIRROR_GPU" <<< "$cache" \
-              || { echo "::error::$option must be $WINDOWS_MIRROR_GPU"; exit 1; }
+          for output in "$RUNNER_TEMP/sdk" "$RUNNER_TEMP/sdk-second"; do
+            python3 -I scripts/build_sdk_artifact.py --target "$SDK_PLATFORM" --graphics on \
+              --skia-archive "$VELLUM_SKIA_ARCHIVE" --node-binary "$VELLUM_NODE_BINARY" \
+              --node-license "$VELLUM_NODE_LICENSE" --node-provenance "$VELLUM_NODE_PROVENANCE" \
+              --output-dir "$output"
           done
+          archives=("$RUNNER_TEMP/sdk"/vellum-sdk-*-"$SDK_PLATFORM".tar.gz)
+          test "${#archives[@]}" = 1
+          archive="${archives[0]##*/}"
+          python3 -I scripts/compare_sdk_archives.py "$RUNNER_TEMP/sdk/$archive" "$RUNNER_TEMP/sdk-second/$archive"
+          cmp "$RUNNER_TEMP/sdk/SHA256SUMS" "$RUNNER_TEMP/sdk-second/SHA256SUMS"
+          python3 -I scripts/desktop_sdk_producer.py check-architecture \
+            --platform "$SDK_PLATFORM" --directory "$RUNNER_TEMP/sdk"
+          python3 -I scripts/scan_sdk_builder_paths.py --archive "$RUNNER_TEMP/sdk/$archive" \
+            --builder-roots-from-env --output "$RUNNER_TEMP/sdk/sdk-builder-paths.json"
 
-      - name: Build
+      - name: Stage the release files
         shell: bash
         env:
-          # --parallel only runs projects side by side; this compiles the files
-          # of each project in parallel too. Each project uses all cores, so keep
-          # it to hosted machines. Git Bash would rewrite /MP as a path.
-          CL: ${{ matrix.arch == 'x64' && '-MP' || '' }}
-        run: cmake --build build-windows --config Release --parallel 4
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -I scripts/desktop_sdk_producer.py stage --platform "$SDK_PLATFORM" \
+            --directory "$RUNNER_TEMP/sdk" --view-audio-receipt "$RUNNER_TEMP/pulp-view-audio-archive.json"
+          python3 -I scripts/build_sterile_acceptance_bundle.py \
+            --output "$RUNNER_TEMP/sdk/vellum-sterile-acceptance.tar.gz"
 
-      - name: Test the SDK installer
+      # Every run proves its SDK installs, so a dry run or a release tag fails here
+      # when it does not.
+      - name: Prepare the Linux check of the installed SDK
+        if: startsWith(matrix.platform, 'linux-')
+        shell: bash
+        run: bash scripts/install_linux_sdk_deps.sh "$SDK_PLATFORM" --validate
+
+      - name: Prepare the Windows check of the installed SDK
+        if: startsWith(matrix.platform, 'windows-')
+        shell: bash
+        run: python3 -I scripts/desktop_sdk_producer.py export-msvc --platform "$SDK_PLATFORM"
+
+      - name: Install and check the SDK
         shell: bash
         run: |
           set -euo pipefail
-          python cli/tests/test_installer_unpack.py
-          python cli/tests/test_powershell_installer_contract.py
+          python3 -I scripts/desktop_sdk_producer.py validate-installed --platform "$SDK_PLATFORM" \
+            --directory "$RUNNER_TEMP/sdk" --view-audio-receipt "$RUNNER_TEMP/pulp-view-audio-archive.json" \
+            --consumer "$RUNNER_TEMP/sdk-consumer"
 
-      - name: Test the C++
+      # The release checks the published archive the same way.
+      - name: Check the SDK on an untouched Ubuntu 22.04
+        if: matrix.platform == 'linux-x64'
         shell: bash
         run: |
           set -euo pipefail
-          # Every registered test that is not run by the Python interpreter:
-          # the C++ test binaries and the CMake install-consumer scripts. A new
-          # C++ test joins without editing this list. The Python repository
-          # tooling tests are POSIX-specific today and run on the macOS and
-          # Linux lanes. The host's own tests start a program that was built
-          # here, so they run although Python drives them.
-          ctest --test-dir build-windows -C Release --show-only=json-v1 > "$RUNNER_TEMP/tests.json"
-          regex="$(python3 -I - "$RUNNER_TEMP/tests.json" <<'PY'
-          import json, os, re, sys
-          tests = json.load(open(sys.argv[1], encoding="utf-8"))["tests"]
-          def python(test):
-              command = test.get("command") or [""]
-              return "python" in command[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
-          names = [t["name"] for t in tests if not python(t)
-                   or t["name"].startswith("vellum.app-host-quickjs.")]
-          # Controls: tests that must be here, so a broken selection or a
-          # configure that registered nothing cannot pass.
-          required = ["vellum.foundation", "vellum.runtime", "vellum.value.feed",
-                      "vellum.install-consumer", "gpu-runtime.bootstrap"]
-          if os.environ["WINDOWS_MIRROR_GPU"] == "ON":
-              required += ["vellum.framework.windows-accessibility",
-                           "vellum.app-host-quickjs.headless"]
-          for name in required:
-              if name not in names:
-                  sys.exit(f"::error::{name} is not registered")
-          if len(names) < 20:
-              sys.exit(f"::error::only {len(names)} C++ tests registered")
-          print(f"{len(names)} C++ tests of {len(tests)}", file=sys.stderr)
-          if not all(re.fullmatch(r"[A-Za-z0-9._-]+", n) for n in names):
-              sys.exit("::error::a test name needs escaping beyond '.' and '_'")
-          print("^(" + "|".join(n.replace(".", r"\.") for n in names) + ")$")
-          PY
-          )"
-          # Tests of the slow class (scripts/ctest_classes.json) rebuild or
-          # reinstall large trees, and one of them took 23 minutes and ate the
-          # step's budget. They run last, in their own ctest call with their own
-          # per-test timeout, so a slow or hung one cannot hide the fast
-          # results, and every test has a timeout so none can run unbounded.
-          fast_status=0
-          ctest --test-dir build-windows -C Release --output-on-failure \
-            --no-tests=error --label-exclude '^slow$' --timeout 300 -R "$regex" \
-            --output-junit "$RUNNER_TEMP/windows-ctest.xml" || fast_status=$?
-          # Only the GPU mirror build registers slow tests.
-          slow_no_tests=error
-          if [ "$WINDOWS_MIRROR_GPU" != ON ]; then slow_no_tests=ignore; fi
-          slow_status=0
-          ctest --test-dir build-windows -C Release --output-on-failure \
-            --no-tests="$slow_no_tests" --label-regex '^slow$' --timeout 1800 -R "$regex" \
-            --output-junit "$RUNNER_TEMP/windows-ctest-slow.xml" || slow_status=$?
-          if [ "$fast_status" -ne 0 ] || [ "$slow_status" -ne 0 ]; then
-            echo "::error::ctest exited $fast_status (fast tests) and $slow_status (slow tests)"
-            exit 1
-          fi
+          mkdir "$RUNNER_TEMP/sterile"
+          tar -xzf "$RUNNER_TEMP/sdk/vellum-sterile-acceptance.tar.gz" -C "$RUNNER_TEMP/sterile"
+          archives=("$RUNNER_TEMP/sdk"/vellum-sdk-*-linux-x64.tar.gz)
+          test "${#archives[@]}" = 1
+          view_audio="$(python3 -I scripts/sdk_release_matrix.py view-audio-archive)"
+          bash scripts/check_linux_x64_sdk.sh "${archives[0]}" "$RUNNER_TEMP/sdk/SHA256SUMS" "$view_audio" \
+            "$RUNNER_TEMP/sterile/vellum-sterile-acceptance" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/linux-x64-sdk-check.json"
 
-      # The static package on its own, on both architectures: a program that
-      # installs it links the locked Dawn archive directly.
-      - name: Test the installed gpu-runtime package
-        if: ${{ !cancelled() && env.VELLUM_SKIA_ARCHIVE != '' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          cmake -S gpu-runtime -B build-gpu-runtime -A "$WINDOWS_ARCH" \
-            "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded" \
-            "-DGPU_RUNTIME_RENDERER_ARCHIVE=$VELLUM_SKIA_ARCHIVE" \
-            -DGPU_RUNTIME_REQUIRE_DEVICE=ON -DGPU_RUNTIME_BUILD_TESTS=ON
-          cmake --build build-gpu-runtime --config Release --parallel 4 --target \
-            gpu-runtime-device gpu-runtime-skia-log-bridge
-          ctest --test-dir build-gpu-runtime -C Release --output-on-failure \
-            --no-tests=error --timeout 600 -R '^gpu-runtime\.windows-std-exceptions$'
-
-      - name: Upload test results
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: vellum-windows-${{ matrix.arch }}
-          path: |
-            ${{ runner.temp }}/windows-ctest.xml
-            ${{ runner.temp }}/windows-ctest-slow.xml
-          if-no-files-found: warn
-          retention-days: 30
