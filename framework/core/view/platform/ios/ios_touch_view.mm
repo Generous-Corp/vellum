@@ -13,6 +13,7 @@
 #include <vellum/view/overlay_dismissal.hpp>
 #include <vellum/view/pointer_dispatch.hpp>
 #include <vellum/view/ui_components.hpp>
+#include <vellum/view/view_lifecycle.hpp>
 
 namespace {
 
@@ -75,6 +76,7 @@ vellum::view::MouseEvent ios_mouse_event_from_touch(
 }
 
 - (void)becameActive:(NSNotification*)notification {
+    const vellum::view::EditorCallScope call;
     if ([notification.object isKindOfClass:[UIScene class]] &&
         notification.object != self.window.windowScene)
         return;
@@ -146,8 +148,11 @@ vellum::view::MouseEvent ios_mouse_event_from_touch(
 // pointerdown/up) + on_pointer_move (→ JS pointermove with full identity), and
 // bubble to ancestors that registered handlers. JS handlers reach into the
 // bridge and CAN throw across this ObjC frame, so each dispatch is wrapped in
-// try/catch exactly as the mac host does.
+// try/catch exactly as the mac host does. A handler may also close the host, which lets
+// go of this view, so each method keeps the view until the caller's pool drains.
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    const vellum::view::EditorCallScope call;
+    [[self retain] autorelease];
     for (UITouch* touch in touches) {
       vellum::view::View* root = self.rootView;
       if (!root) return;
@@ -198,6 +203,8 @@ vellum::view::MouseEvent ios_mouse_event_from_touch(
 }
 
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    const vellum::view::EditorCallScope call;
+    [[self retain] autorelease];
     for (UITouch* touch in touches) {
       vellum::view::View* root = self.rootView;
       if (!root) return;
@@ -247,6 +254,8 @@ vellum::view::MouseEvent ios_mouse_event_from_touch(
 }
 
 - (void)finishTouches:(NSSet<UITouch *> *)touches cancelled:(BOOL)cancelled {
+    const vellum::view::EditorCallScope call;
+    [[self retain] autorelease];
     for (UITouch* touch in touches) {
       vellum::view::View* root = self.rootView;
       try {
@@ -338,6 +347,8 @@ vellum::view::MouseEvent ios_mouse_event_from_touch(
 }
 
 - (void)gestureTick:(CADisplayLink*)link {
+    const vellum::view::EditorCallScope call;
+    [[self retain] autorelease];  // the display link may hold the last reference
     (void)link;
     if (!self.rootView) {
         [self syncDisplayLink];

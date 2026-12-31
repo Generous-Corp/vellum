@@ -15,7 +15,10 @@
 #include <functional>
 #include <vellum/canvas/cg_canvas.hpp>
 #include <vellum/view/drag_drop.hpp>
+#include <vellum/view/frame_clock.hpp>
+#include <vellum/view/host_frame_pump.hpp>
 #include <vellum/view/pointer_dispatch.hpp>
+#include <vellum/view/view_lifecycle.hpp>
 #include <string>
 #include <vector>
 
@@ -104,6 +107,8 @@
 
 - (UIDropProposal *)dropInteraction:(UIDropInteraction *)interaction
                    sessionDidUpdate:(id<UIDropSession>)session {
+    const vellum::view::EditorCallScope call;
+    [[self retain] autorelease];  // a callback may close the editor, which lets go of this object
     // Only advertise Copy when a DropReceiver / on_drop actually accepts the
     // point — otherwise the whole view looks droppable and performDrop loads the
     // files just to discard them. dispatch_drag_move forwards to the idempotent
@@ -117,12 +122,14 @@
         accepted = vellum::view::dispatch_drag_enter(*_root, _session, data,
                                                    [self rootPointFor:session]);
     }
-    return [[UIDropProposal alloc]
-        initWithDropOperation:accepted ? UIDropOperationCopy : UIDropOperationCancel];
+    return [[[UIDropProposal alloc]
+        initWithDropOperation:accepted ? UIDropOperationCopy : UIDropOperationCancel] autorelease];
 }
 
 - (void)dropInteraction:(UIDropInteraction *)interaction
          sessionDidExit:(id<UIDropSession>)session {
+    const vellum::view::EditorCallScope call;
+    [[self retain] autorelease];  // a callback may close the editor, which lets go of this object
     if (_root) vellum::view::dispatch_drag_exit(*_root, _session);
 }
 
@@ -135,6 +142,7 @@
     // the view tree here is thread-safe.
     [session loadObjectsOfClass:[NSURL class]
                      completion:^(NSArray<__kindof id<NSItemProviderReading>> *objects) {
+        const vellum::view::EditorCallScope call;
         VellumIOSDragDrop* strongSelf = retainedSelf;
         if (!strongSelf->_root) {
             [retainedSelf release];
@@ -171,9 +179,9 @@
     NSMutableArray<UIDragItem*>* items = [NSMutableArray array];
     for (NSString* path in _pendingPaths) {
         NSURL* url = [NSURL fileURLWithPath:path];
-        NSItemProvider* provider = [[NSItemProvider alloc] initWithContentsOfURL:url];
+        NSItemProvider* provider = [[[NSItemProvider alloc] initWithContentsOfURL:url] autorelease];
         if (!provider) continue;
-        [items addObject:[[UIDragItem alloc] initWithItemProvider:provider]];
+        [items addObject:[[[UIDragItem alloc] initWithItemProvider:provider] autorelease]];
     }
     [_pendingPaths removeAllObjects];  // consume the staged payload
     return items;
@@ -184,60 +192,74 @@
 // ── VellumPluginUIView: UIView subclass for DAW embedding on iOS ──────────────
 
 @interface VellumPluginUIView : VellumCpuTouchView
-// Runs once per display refresh while the view is in a window.
-@property (nonatomic, copy) void (^onIdle)(void);
+// Runs once per display refresh while the view is in a window, with the time that frame
+// will be on screen and the display's refresh period.
+@property (nonatomic, copy) void (^onFrame)(double time, double period);
+@property (nonatomic, copy) void (^onLayout)(void);
+// Whether the tree may be painted yet. Until then only the background shows.
+@property (nonatomic, copy) BOOL (^mayPresent)(void);
+@property (nonatomic, assign) vellum::canvas::Color background;
 @end
 
 @implementation VellumPluginUIView {
-    CADisplayLink* _idleLink;  // retains this view, so it lives only while the view has a window
+    CADisplayLink* _frameLink;  // retains this view, so it lives only while the view has a window
 }
 
 - (void)dealloc {
-    [_onIdle release];
+    [_onFrame release];
+    [_onLayout release];
+    [_mayPresent release];
     [super dealloc];
 }
 
-- (void)setOnIdle:(void (^)(void))onIdle {
-    if (onIdle != _onIdle) {
-        [_onIdle release];
-        _onIdle = [onIdle copy];
+- (void)setOnFrame:(void (^)(double, double))onFrame {
+    if (onFrame != _onFrame) {
+        [_onFrame release];
+        _onFrame = [onFrame copy];
     }
-    [self updateIdleLink];
+    [self updateFrameLink];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    if (_onLayout) _onLayout();
 }
 
 - (void)didMoveToWindow {
     [super didMoveToWindow];
-    [self updateIdleLink];
+    [self updateFrameLink];
 }
 
-- (void)updateIdleLink {
-    const BOOL wanted = self.window && _onIdle;
-    if (wanted == (_idleLink != nil)) return;
+- (void)updateFrameLink {
+    const BOOL wanted = self.window && _onFrame;
+    if (wanted == (_frameLink != nil)) return;
     if (wanted) {
-        _idleLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(idleTick:)];
-        [_idleLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+        _frameLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(frameTick:)];
+        [_frameLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
     } else {
-        [_idleLink invalidate];
-        _idleLink = nil;
+        [_frameLink invalidate];
+        _frameLink = nil;
     }
 }
 
-- (void)idleTick:(CADisplayLink*)link {
-    // The callback may close the editor, which clears the block, or replace it.
-    void (^idle)(void) = [[_onIdle retain] autorelease];
-    if (idle) idle();
+- (void)frameTick:(CADisplayLink*)link {
+    [[self retain] autorelease];  // a callback may close the editor, which lets go of this view
+    // The frame may close the editor, which clears the block.
+    void (^frame)(double, double) = [[_onFrame retain] autorelease];
+    if (frame) frame(link.targetTimestamp, link.duration);
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (self) {
-        self.backgroundColor = [UIColor blackColor];
         self.contentMode = UIViewContentModeRedraw;
     }
     return self;
 }
 
 - (void)drawRect:(CGRect)rect {
+    const vellum::view::EditorCallScope call;
+    [[self retain] autorelease];  // a callback may close the host, which lets go of this view
     CGContextRef ctx = UIGraphicsGetCurrentContext();
     if (!ctx) return;
 
@@ -254,18 +276,19 @@
         static_cast<float>(bounds.size.height));
 
     // Clear background
-    canvas.set_fill_color(vellum::canvas::Color::rgba8(30, 30, 46));
+    canvas.set_fill_color(_background);
     canvas.fill_rect(0, 0,
         static_cast<float>(bounds.size.width),
         static_cast<float>(bounds.size.height));
 
-    if (self.rootView) {
+    if (self.rootView && (!_mayPresent || _mayPresent())) {
+        // Layout runs widget callbacks, and one may close the editor, which clears rootView.
         self.rootView->set_bounds({0, 0,
             static_cast<float>(bounds.size.width),
             static_cast<float>(bounds.size.height)});
-        self.rootView->layout_children();
-        self.rootView->paint_all(canvas);
-        vellum::view::View::paint_overlays(canvas, self.rootView);
+        if (self.rootView) self.rootView->layout_children();
+        if (self.rootView) self.rootView->paint_all(canvas);
+        if (self.rootView) vellum::view::View::paint_overlays(canvas, self.rootView);
     }
 
     CGContextRestoreGState(ctx);
@@ -391,33 +414,56 @@ static bool clip_child_view_in_host(UIView* container,
 
 namespace vellum::view {
 
+// The layer's own colour, which shows before the first frame.
+static UIColor* ui_color(std::uint32_t rgb) {
+    return [UIColor colorWithRed:((rgb >> 16) & 0xFF) / 255.0
+                           green:((rgb >> 8) & 0xFF) / 255.0
+                            blue:(rgb & 0xFF) / 255.0
+                           alpha:1];
+}
+
 class IOSPluginViewHost : public PluginViewHost {
 public:
-    IOSPluginViewHost(View& root, Size size)
-        : root_(root), size_(size) {
+    IOSPluginViewHost(View& root, const Options& options)
+        : root_(root), size_(options.size) {
         @autoreleasepool {
-            CGRect frame = CGRectMake(0, 0, size.width, size.height);
+            root_.set_frame_clock(&frame_clock_);
+            CGRect frame = CGRectMake(0, 0, size_.width, size_.height);
             view_ = [[VellumPluginUIView alloc] initWithFrame:frame];
             view_.rootView = &root_;
+            view_.background = canvas::Color::hex(options.background_rgb & 0xFFFFFFu);
+            view_.backgroundColor = ui_color(options.background_rgb);
+            view_.autoresizingMask =
+                UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            view_.mayPresent = ^BOOL { return this->root_presentation_allowed(); };
+            view_.onFrame = ^(double time, double period) { this->tick(time, period); };
+            view_.onLayout = ^{ this->handle_layout(); };
             // Native drag-and-drop. The CPU view paints at logical 1:1, so a
             // drop point in view space IS root space — no transform needed.
             drag_drop_ = [[VellumIOSDragDrop alloc] initWithRoot:&root_
                                                       hostView:view_
                                                 pointTransform:nil];
-            [view_ addInteraction:[[UIDropInteraction alloc] initWithDelegate:drag_drop_]];
+            [view_ addInteraction:[[[UIDropInteraction alloc] initWithDelegate:drag_drop_] autorelease]];
             UIDragInteraction* drag =
-                [[UIDragInteraction alloc] initWithDelegate:drag_drop_];
+                [[[UIDragInteraction alloc] initWithDelegate:drag_drop_] autorelease];
             drag.enabled = YES;
             [view_ addInteraction:drag];
         }
     }
 
     ~IOSPluginViewHost() override {
+        alive_->store(false, std::memory_order_release);
         root_.set_plugin_view_host(nullptr);
         view_.rootView = nullptr;  // UIKit may keep the view after this host
-        view_.onIdle = nil;
+        view_.onFrame = nil;
+        view_.onLayout = nil;
+        view_.mayPresent = nil;
         [drag_drop_ invalidate];
         detach();
+        // Later, because a touch in the view may be what closes the editor.
+        [drag_drop_ autorelease];
+        [view_ autorelease];
+        root_.set_frame_clock(nullptr);
     }
 
     // Arm an outbound file drag (drag audio out to Files / another app). On iOS
@@ -469,13 +515,28 @@ public:
         }
     }
 
-    // This host has no frame loop. A scripted editor's timers and async results
-    // still need their pump, also when it only draws here because its GPU failed.
     void set_idle_callback(std::function<void()> callback) override {
-        if (callback)
-            view_.onIdle = ^{ callback(); };
-        else
-            view_.onIdle = nil;
+        idle_callback_ = std::move(callback);
+    }
+
+    // The same steps as the GPU editor's tick(). UIKit collects the repaints of a tick
+    // into one drawRect:, so only an animation has to ask for one here.
+    void tick(double time, double period) {
+        const EditorCallScope call;
+        const auto alive = alive_;  // outlives a host that a callback destroys
+        if (const auto idle = idle_callback_) idle();
+        if (!alive->load(std::memory_order_acquire)) return;
+        frame_pump_.set_nominal_dt(static_cast<float>(period));
+        const auto frame = begin_host_frame(&root_, frame_clock_, frame_pump_, time, false);
+        if (!alive->load(std::memory_order_acquire) || !frame.should_render) return;
+        advance_host_frame(&root_, frame_clock_, frame.dt);
+        if (alive->load(std::memory_order_acquire) && frame.animating) repaint();
+    }
+
+    void handle_layout() {
+        const CGSize bounds = view_.bounds.size;
+        if (bounds.width > 0 && bounds.height > 0)
+            size_ = {static_cast<uint32_t>(bounds.width), static_cast<uint32_t>(bounds.height)};
     }
 
     Size get_size() const override {
@@ -517,6 +578,10 @@ private:
     Size size_;
     VellumPluginUIView* view_ = nil;
     VellumIOSDragDrop* drag_drop_ = nil;
+    FrameClock frame_clock_;
+    HostFramePump frame_pump_;
+    std::function<void()> idle_callback_;
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
 };
 
 // ── GPU-accelerated iOS plugin view host ─────────────────────────────────
@@ -631,6 +696,7 @@ public:
             CGRect frame = CGRectMake(0, 0, opts.size.width, opts.size.height);
             metal_view_ = [[VellumMetalPluginView alloc] initWithFrame:frame];
             metal_view_.multipleTouchEnabled = YES;
+            metal_view_.backgroundColor = ui_color(background_rgb_);
             metal_view_.rootView = &root_;  // enable touch → JS pointer dispatch
             metal_view_.autoresizingMask =
                 UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -655,9 +721,9 @@ public:
                 VellumMetalPluginView* v = weak_view;
                 return (v && v.pointTransform) ? v.pointTransform(p) : p;
             }];
-            [metal_view_ addInteraction:[[UIDropInteraction alloc] initWithDelegate:drag_drop_]];
+            [metal_view_ addInteraction:[[[UIDropInteraction alloc] initWithDelegate:drag_drop_] autorelease]];
             UIDragInteraction* drag =
-                [[UIDragInteraction alloc] initWithDelegate:drag_drop_];
+                [[[UIDragInteraction alloc] initWithDelegate:drag_drop_] autorelease];
             drag.enabled = YES;
             [metal_view_ addInteraction:drag];
 
@@ -666,7 +732,7 @@ public:
             uint32_t ph = static_cast<uint32_t>(opts.size.height * scale_);
 
             CAMetalLayer* layer = [metal_view_ metalLayer];
-            layer.device = MTLCreateSystemDefaultDevice();
+            layer.device = [MTLCreateSystemDefaultDevice() autorelease];
             layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
             layer.framebufferOnly = NO;
             layer.drawableSize = CGSizeMake(pw, ph);
@@ -708,12 +774,16 @@ public:
             metal_view_.onLayout = nil;
             metal_view_.onActive = nil;
             [drag_drop_ invalidate];
+            [metal_view_ removeFromSuperview];
         }
         // Publish the teardown while the surfaces are still alive, so a
         // consumer holding the raw pointer drops it here rather than on its
         // next frame.
         publish_gpu_surface(nullptr, GpuSurfaceState::unavailable);
         release_gpu();
+        // Later, because a touch in the view may be what closes the editor.
+        [drag_drop_ autorelease];
+        [metal_view_ autorelease];
         root_.set_frame_clock(nullptr);
     }
 
@@ -761,29 +831,37 @@ public:
     void set_nominal_frame_dt(float dt) { frame_pump_.set_nominal_dt(dt); }
 
     void tick(double frame_time) {
-        const auto alive = alive_;  // outlives a host that the callback destroys
+        const EditorCallScope call;
+        const auto alive = alive_;  // outlives a host that a callback destroys
         if (!alive->load(std::memory_order_acquire)) return;
         // Pump idle (scripted poll: async results, timers, rAF) FIRST so any
         // request_repaint they trigger is seen below.
-        if (idle_callback_) idle_callback_();
+        if (const auto idle = idle_callback_) idle();
         if (!alive->load(std::memory_order_acquire)) return;
 
         const auto tick_result = begin_host_frame(
             &root_, frame_clock_, frame_pump_, frame_time,
             needs_repaint_.load(std::memory_order_relaxed));
+        if (!alive->load(std::memory_order_acquire)) return;
         if (tick_result.should_render) {
             advance_host_frame(&root_, frame_clock_, tick_result.dt);
+            if (!alive->load(std::memory_order_acquire)) return;
             needs_repaint_.store(true, std::memory_order_relaxed);
         }
         const auto now = render::FrameRetry::Clock::now();
         if (gpu_lost()) replace_lost_gpu(now);
         else if (gpu_start_.take_due(now)) restart_gpu(now);
         if (!alive->load(std::memory_order_acquire)) return;
+        // Until resume_presentation() callbacks run, but nothing is drawn.
+        if (!root_presentation_allowed()) return;
         const bool draw = take_frame_request(needs_repaint_, retry_, now);
         render::apply_display_rate_change((__bridge void*)display_link_,
                                           rate_boost_.on_vsync(draw));
-        if (draw)
-            settle_retry(retry_, render_frame(), now);
+        if (draw && gpu_surface_ && skia_surface_) {
+            lay_out();
+            if (!alive->load(std::memory_order_acquire)) return;
+        }
+        if (draw) settle_retry(retry_, render_frame(), now);
     }
 
     void set_size(uint32_t w, uint32_t h) override {
@@ -1003,6 +1081,7 @@ private:
             }
             if (display_link_target_) {
                 display_link_target_.host = nullptr;
+                [display_link_target_ autorelease];  // its tick may be running
                 display_link_target_ = nil;
             }
         }
@@ -1079,6 +1158,25 @@ private:
         restart_frames(needs_repaint_, retry_);
     }
 
+    bool design_transform(float& sx, float& sy, float& tx, float& ty) const {
+        return design_viewport_w_ > 0.0f && design_viewport_h_ > 0.0f &&
+               WindowHost::compute_design_viewport_transform(
+                   static_cast<float>(size_.width), static_cast<float>(size_.height),
+                   design_viewport_w_, design_viewport_h_, sx, sy, tx, ty, design_top_align_);
+    }
+
+    // Runs widget callbacks, and one may destroy this host. So it comes before the frame.
+    // With a design viewport the root keeps the design size, and painting scales it.
+    void lay_out() {
+        const auto alive = alive_;
+        float sx, sy, tx, ty;
+        if (design_transform(sx, sy, tx, ty))
+            root_.set_bounds({0, 0, design_viewport_w_, design_viewport_h_});
+        else
+            root_.set_bounds({0, 0, static_cast<float>(size_.width), static_cast<float>(size_.height)});
+        if (alive->load(std::memory_order_acquire)) root_.layout_children();
+    }
+
     render::FrameOutcome render_frame() {
         if (!gpu_surface_ || !skia_surface_) return render::FrameOutcome::failed;
         if (!gpu_surface_->begin_frame()) return render::FrameOutcome::failed;
@@ -1093,11 +1191,7 @@ private:
             cv->fill_rect(0, 0, bw, bh);
 
             float sx, sy, tx, ty;
-            const bool has_viewport =
-                design_viewport_w_ > 0.0f && design_viewport_h_ > 0.0f &&
-                WindowHost::compute_design_viewport_transform(
-                    bw, bh, design_viewport_w_, design_viewport_h_,
-                    sx, sy, tx, ty, design_top_align_);
+            const bool has_viewport = design_transform(sx, sy, tx, ty);
 
             if (has_viewport) {
                 // Pin the root to the design size and scale the painted output
@@ -1106,8 +1200,6 @@ private:
                 // paint + input stay consistent. paint_overlays MUST run inside
                 // the transform (overlays draw in root coords). Mirrors
                 // MacGpuPluginViewHost::paint_scene.
-                root_.set_bounds({0, 0, design_viewport_w_, design_viewport_h_});
-                root_.layout_children();
                 const int saved = cv->save_count();
                 cv->save();
                 cv->translate(tx, ty);
@@ -1116,8 +1208,6 @@ private:
                 View::paint_overlays(*cv, &root_);
                 cv->restore_to_count(saved);
             } else {
-                root_.set_bounds({0, 0, bw, bh});
-                root_.layout_children();
                 root_.paint_all(*cv);
                 View::paint_overlays(*cv, &root_);
             }
@@ -1174,7 +1264,7 @@ std::unique_ptr<PluginViewHost> make_platform_plugin_view_host(
         // (`warn_if_unexpected_cpu_fallback`) logs the mismatch loudly.
     }
 #endif
-    return std::make_unique<IOSPluginViewHost>(root, options.size);
+    return std::make_unique<IOSPluginViewHost>(root, options);
 }
 
 } // namespace vellum::view::detail

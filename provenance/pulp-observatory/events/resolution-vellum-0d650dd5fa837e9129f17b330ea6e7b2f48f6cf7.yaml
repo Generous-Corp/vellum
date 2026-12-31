@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-0d650dd5fa837e9129f17b330ea6e7b2f48f6cf7",
+  "kind": "resolution",
+  "created_at": "2026-12-30T05:02:34Z",
+  "resolves": "vellum-0d650dd5fa837e9129f17b330ea6e7b2f48f6cf7",
+  "disposition": "port-required",
+  "rationale": "Vellum's browser import drew an element with a hard-edged radial CSS mask, such as a ring, as a solid disc and said nothing. It now cuts the hole, and warns about any mask it cannot draw. Pulp's own import has the same fault at main 85c9d7a4db450045f09606afd86bd38912b5343a. tools/import-design/browser_capture_styles.cpp stores mask-image. The generated script passes it on (core/view/src/design_codegen.cpp), but save_layer_with_mask() in core/canvas/src/skia_canvas_mask.cpp draws linear-gradient and url() masks only and lets a radial-gradient fall back to no mask. The native route, core/view/src/design_import_native_common.cpp, applies no mask at all. No import diagnostic names a lost mask. Vellum's framework/core/canvas/src/skia_canvas_mask.cpp and framework/core/view/src/design_import_native_common.cpp, which came from Pulp and serve Pulp's Mac release, have the same gap. To port: draw or cut a radial mask, and report a mask that is not drawn. The other half of the commit, the browser's own upper and lower case text, needs no port: Pulp already takes the text from the browser's layout (browser_capture_styles.cpp, layout_text_). This is from reading the code; the fault was not reproduced in Pulp, and no Pulp issue tracks it yet. The mapped file is the pixel test for this change. Ruled by the Vellum lead under the owner's 2026-11-30 delegation (pulp-planning DECISIONS 57a5c147c); any later resolution overrides it.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "0d650dd5fa837e9129f17b330ea6e7b2f48f6cf7"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#1678"
+  ],
+  "contract_tests": [
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}

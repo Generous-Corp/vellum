@@ -10,6 +10,7 @@
 
 #include <vellum/view/view.hpp>
 #include <vellum/view/accessibility.hpp>
+#include <vellum/view/view_lifecycle.hpp>
 #import <UIKit/UIKit.h>
 
 #include <vector>
@@ -157,12 +158,14 @@ UIAccessibilityTraits access_role_to_traits(vellum::view::View::AccessRole role)
 // ── Adjustable support (sliders, knobs) ─────────────────────────────────
 
 - (void)accessibilityIncrement {
+    const vellum::view::EditorCallScope call;
     auto* view = [self liveView];
     if (!view) return;
     view->on_accessibility_adjust(0.05f);  // +5% step
 }
 
 - (void)accessibilityDecrement {
+    const vellum::view::EditorCallScope call;
     auto* view = [self liveView];
     if (!view) return;
     view->on_accessibility_adjust(-0.05f);  // -5% step
