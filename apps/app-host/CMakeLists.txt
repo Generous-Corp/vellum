@@ -1,4 +1,5 @@
 add_library(vellum-application-host STATIC
+    application_files.cpp
     grapheme_mac.mm
     main.mm
     macos_accessibility.mm
@@ -50,6 +51,12 @@ if(VELLUM_BUILD_TESTS)
         Vellum::ApplicationHost
         Vellum::Authoring)
     add_test(NAME vellum.app-host-steps COMMAND vellum-app-host-steps-test)
+    add_executable(vellum-app-host-files-test tests/application_files_test.cpp)
+    target_include_directories(vellum-app-host-files-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(vellum-app-host-files-test PRIVATE
+        Vellum::ApplicationHost
+        Vellum::Authoring)
+    add_test(NAME vellum.app-host-files COMMAND vellum-app-host-files-test)
     add_executable(vellum-application-host-header-consumer-test
         tests/application_host_header_consumer.cpp)
     target_link_libraries(vellum-application-host-header-consumer-test
