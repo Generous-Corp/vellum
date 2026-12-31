@@ -51,8 +51,19 @@ std::optional<int> drag_offset(std::string_view text) {
     return offset;
 }
 
+/// Windows gives these names to devices, whatever extension follows. They are
+/// refused everywhere, so that a scenario runs on every system.
+bool device_name(std::string_view name) {
+    std::string base(name.substr(0, name.find('.')));
+    std::transform(base.begin(), base.end(), base.begin(),
+                   [](char c) { return c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c; });
+    if (base == "CON" || base == "PRN" || base == "AUX" || base == "NUL") return true;
+    return base.size() == 4U && (base.starts_with("COM") || base.starts_with("LPT")) &&
+           base[3] >= '0' && base[3] <= '9';
+}
+
 bool valid_frame_name(std::string_view name) {
-    if (name.empty() || name.size() > 128U || name.front() == '.') return false;
+    if (name.empty() || name.size() > 128U || name.front() == '.' || device_name(name)) return false;
     return std::all_of(name.begin(), name.end(), [](char c) {
         return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
                (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.';

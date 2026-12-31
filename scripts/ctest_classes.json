@@ -377,10 +377,13 @@
       "vellum.app-host-design-anchor-dump",
       "vellum.app-host-embedded-view",
       "vellum.app-host-header-consumer",
+      "vellum.app-host-headless",
       "vellum.app-host-html-import-geometry",
       "vellum.app-host-html-import-pixels",
       "vellum.app-host-manual-clock-capture",
       "vellum.app-host-phase3-scenario",
+      "vellum.app-host-quickjs.headless",
+      "vellum.app-host-quickjs.manual-clock-capture",
       "vellum.app-host-state-persistence",
       "vellum.app-host-text-ime-accessibility",
       "vellum.app-host-visual-fixtures",
@@ -613,11 +616,16 @@
       "gpu-runtime/tests/install_consumer_test.cmake"
     ],
     "vellum.app-host": [
+      "apps/app-host/application_files.cpp",
+      "apps/app-host/atomic_file.cpp",
       "apps/app-host/component_registry.cpp",
+      "apps/app-host/grapheme_mac.mm",
+      "apps/app-host/headless.cpp",
       "apps/app-host/macos_accessibility.mm",
       "apps/app-host/main.cpp",
       "apps/app-host/main.mm",
       "apps/app-host/options.cpp",
+      "apps/app-host/pointer_events.cpp",
       "apps/app-host/tests/application_host_header_consumer.cpp",
       "apps/app-host/text_semantics.mm"
     ],
@@ -643,6 +651,9 @@
       "apps/app-host/include/vellum/app_host/application_host.hpp",
       "apps/app-host/tests/application_host_header_consumer.cpp"
     ],
+    "vellum.app-host-headless": [
+      "apps/app-host/test_headless_host.py"
+    ],
     "vellum.app-host-html-import-geometry": [
       "apps/app-host/test_html_import_geometry.py"
     ],
@@ -655,6 +666,14 @@
     ],
     "vellum.app-host-phase3-scenario": [
       "apps/app-host/test_phase3_scenario.py"
+    ],
+    "vellum.app-host-quickjs.headless": [
+      "apps/app-host/headless.cpp",
+      "apps/app-host/portable/main.cpp",
+      "apps/app-host/test_headless_host.py"
+    ],
+    "vellum.app-host-quickjs.manual-clock-capture": [
+      "apps/app-host/test_manual_clock_capture.py"
     ],
     "vellum.app-host-state-persistence": [
       "apps/app-host/test_state_persistence.py"
