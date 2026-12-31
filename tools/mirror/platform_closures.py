@@ -53,6 +53,11 @@ SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 UNIT_NAME = re.compile(r"[a-z0-9][a-z0-9-]*\Z")
 # The platform the historical export receipt's closures describe.
 RECEIPT_PLATFORM = "macos-arm64"
+# A closure artifact is a handful of JSON files. These bound what a verification
+# downloads and unpacks, far above any recorded closure.
+MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
+MAX_MEMBER_BYTES = 16 * 1024 * 1024
+MAX_TOTAL_MEMBER_BYTES = 64 * 1024 * 1024
 # Pulp builds its view-audio target for macOS only. Membership is read from the
 # recorded closure (the targets it carries and links), never from file names:
 # pulp-view-core itself owns sources such as midi_learn_menu.cpp.
@@ -82,6 +87,18 @@ def sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _read_member(handle: zipfile.ZipFile, name: str) -> bytes:
+    """Read one member without trusting the size its header declares.
+
+    An explicit length bounds each inflate step; ``ZipFile.read`` does not.
+    """
+    with handle.open(name) as stream:
+        data = stream.read(MAX_MEMBER_BYTES + 1)
+    if len(data) > MAX_MEMBER_BYTES:
+        raise RecordError(f"downloaded {name} exceeds the member size limit")
+    return data
+
+
 def verify_export_artifact(repo: Path, key: str, record: dict[str, Any], archive: bytes) -> None:
     """Prove a downloaded Pulp closure artifact is the one named by ``record``.
 
@@ -91,6 +108,8 @@ def verify_export_artifact(repo: Path, key: str, record: dict[str, Any], archive
     provenance lane accepts the platform.
     """
     export = record["export"]
+    if len(archive) > MAX_ARCHIVE_BYTES:
+        raise RecordError(f"{ROOT}/{key}/record.json: downloaded Pulp artifact exceeds the size limit")
     if hashlib.sha256(archive).hexdigest() != export["artifact_sha256"]:
         raise RecordError(f"{ROOT}/{key}/record.json: downloaded Pulp artifact digest differs from the record")
     try:
@@ -106,12 +125,17 @@ def verify_export_artifact(repo: Path, key: str, record: dict[str, Any], archive
         if set(names) != expected:
             raise RecordError(f"{ROOT}/{key}/record.json: downloaded Pulp artifact members {sorted(names)!r} "
                               f"do not equal {sorted(expected)!r}")
+        # Refuse on the declared sizes first; _read_member bounds what a header
+        # that understates them can inflate.
+        if any(member.file_size > MAX_MEMBER_BYTES for member in members) \
+                or sum(member.file_size for member in members) > MAX_TOTAL_MEMBER_BYTES:
+            raise RecordError(f"{ROOT}/{key}/record.json: downloaded Pulp artifact members exceed the size limit")
         if any(not name or name.startswith(("/", "\\")) or ".." in Path(name).parts
                for name in names):
             raise RecordError(f"{ROOT}/{key}/record.json: downloaded Pulp artifact contains an unsafe member")
         try:
-            export_meta = json.loads(handle.read("export.json"))
-        except (UnicodeDecodeError, ValueError, KeyError) as exc:
+            export_meta = json.loads(_read_member(handle, "export.json"))
+        except (UnicodeDecodeError, ValueError, KeyError, zipfile.BadZipFile) as exc:
             raise RecordError(f"{ROOT}/{key}/record.json: downloaded export.json is unreadable: {exc}") from exc
         expected_meta = {
             "platform": key,
@@ -125,7 +149,10 @@ def verify_export_artifact(repo: Path, key: str, record: dict[str, Any], archive
         downloaded_units = []
         for unit in record["units"]:
             name = f"{unit['name']}.json"
-            data = handle.read(name)
+            try:
+                data = _read_member(handle, name)
+            except zipfile.BadZipFile as exc:
+                raise RecordError(f"{ROOT}/{key}/record.json: downloaded {name} is unreadable: {exc}") from exc
             digest = hashlib.sha256(data).hexdigest()
             if digest != unit["closure_sha256"]:
                 raise RecordError(f"{ROOT}/{key}/record.json: downloaded {name} differs from the record")
