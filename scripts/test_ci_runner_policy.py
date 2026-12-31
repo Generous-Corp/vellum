@@ -4636,8 +4636,6 @@ class RunnerPolicyTests(unittest.TestCase):
     # Jobs of the queue's workflows without a time limit, and why.
     NO_TIME_LIMIT = {
         ("gpu-macos.yml", "sterile-consumer"): "a Mac job; how long it takes varies too much for a limit",
-        ("release-policy.yml", "release-policy"): "the base's RUN_ALLOWLIST judges its settings, so the policy "
-                                                  "lists the limit before the workflow can set it",
     }
 
     def jobs_without_a_time_limit(self, workflows: dict[str, str]) -> set[tuple[str, str]]:
