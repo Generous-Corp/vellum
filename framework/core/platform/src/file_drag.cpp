@@ -138,9 +138,10 @@ unsigned native_drag_mask(unsigned allowed) noexcept {
 DragOperation drag_operation_from_native(unsigned native_operation) noexcept {
     if (native_operation & (kNativeMove | kNativeDelete))
         return DragOperation::move;
-    if (native_operation & kNativeCopy)
-        return DragOperation::copy;
-    return DragOperation::none;
+    // Only 0 means nothing took the files. A destination may answer with
+    // generic, link or private rather than the copy it was offered; REAPER
+    // ends a good drop with generic.
+    return native_operation != 0 ? DragOperation::copy : DragOperation::none;
 }
 
 void set_file_drag_recorder(FileDragRecorder recorder) {

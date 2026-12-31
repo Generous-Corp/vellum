@@ -108,6 +108,9 @@ FRAMEWORK_TEST(native_operation_mapping) {
     CHECK(native_drag_mask(drag_copy | drag_move) == 17u);
     CHECK(drag_operation_from_native(0) == DragOperation::none);
     CHECK(drag_operation_from_native(1) == DragOperation::copy);
+    CHECK(drag_operation_from_native(2) == DragOperation::copy); // link
+    CHECK(drag_operation_from_native(4) == DragOperation::copy); // generic, REAPER's answer
+    CHECK(drag_operation_from_native(8) == DragOperation::copy); // private
     CHECK(drag_operation_from_native(16) == DragOperation::move);
     CHECK(drag_operation_from_native(32) == DragOperation::move); // Trash counts as a move
     CHECK(drag_operation_from_native(1 | 16) == DragOperation::move);

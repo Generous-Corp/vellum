@@ -124,8 +124,8 @@ void set_file_drag_recorder(FileDragRecorder recorder);
 /// The system drag-operation mask (macOS NSDragOperation bits) offered for
 /// `allowed`.
 unsigned native_drag_mask(unsigned allowed) noexcept;
-/// The operation a system drag-operation value reports. A drop on the Trash
-/// (delete) counts as a move.
+/// The operation a system drag-operation value reports. Move and delete (a drop
+/// on the Trash) count as a move, 0 as none, and any other answer as a copy.
 DragOperation drag_operation_from_native(unsigned native_operation) noexcept;
 
 namespace detail {
