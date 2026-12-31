@@ -4,7 +4,6 @@
 
 #include <vellum/render/skia_surface.hpp>
 
-#include <cstdlib>
 #include <utility>
 
 namespace vellum::render {
@@ -19,7 +18,7 @@ public:
     /// Runs `start`, which returns whether the GPU can draw now.
     template <class Start>
     bool attempt(Clock::time_point now, Start&& start) {
-        const bool started = ++attempts_ > failures_for_testing() && std::forward<Start>(start)();
+        const bool started = std::forward<Start>(start)();
         retry_.finish(started ? FrameOutcome::presented : FrameOutcome::failed, now);
         return started;
     }
@@ -34,14 +33,7 @@ public:
     }
 
 private:
-    // VELLUM_TEST_GPU_STARTS_FAIL=N makes each host's first N starts fail.
-    static unsigned long failures_for_testing() {
-        const char* count = std::getenv("VELLUM_TEST_GPU_STARTS_FAIL");
-        return count ? std::strtoul(count, nullptr, 10) : 0;
-    }
-
     FrameRetry retry_;
-    unsigned long attempts_ = 0;
 };
 
 }  // namespace vellum::render
