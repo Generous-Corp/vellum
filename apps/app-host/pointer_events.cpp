@@ -35,6 +35,16 @@ std::unordered_set<std::string> interactive_nodes(
     return ids;
 }
 
+std::optional<std::string> pick(const RenderedApplication& rendered, graphics::Point point,
+                                const std::unordered_set<std::string>& ids) {
+    if (ids.empty()) return std::nullopt;
+    const auto& ignored = rendered.pointer_transparent_nodes;
+    return graphics::pick(rendered.scene, point, {
+        .interactive = &ids,
+        .ignore_subtrees = ignored.empty() ? nullptr : &ignored,
+    });
+}
+
 }  // namespace
 
 std::string bound_action(const RenderedApplication& rendered, std::string_view node,
@@ -80,13 +90,16 @@ std::string pointer_payload(const graphics::PointerEvent& event) {
 
 std::optional<std::string> pick_pointer_target(
     const RenderedApplication& rendered, graphics::Point point, PointerTarget target) {
-    const auto ids = interactive_nodes(rendered, target);
-    if (ids.empty()) return std::nullopt;
-    const auto& ignored = rendered.pointer_transparent_nodes;
-    return graphics::pick(rendered.scene, point, {
-        .interactive = &ids,
-        .ignore_subtrees = ignored.empty() ? nullptr : &ignored,
-    });
+    return pick(rendered, point, interactive_nodes(rendered, target));
+}
+
+std::optional<std::string> pick_text_input(const RenderedApplication& rendered,
+                                           graphics::Point point) {
+    auto ids = interactive_nodes(rendered, PointerTarget::press);
+    for (const auto& input : rendered.text_inputs) ids.insert(input.node_id);
+    auto picked = pick(rendered, point, ids);
+    const auto is_picked = [&](const auto& input) { return input.node_id == picked; };
+    return std::ranges::any_of(rendered.text_inputs, is_picked) ? picked : std::nullopt;
 }
 
 }  // namespace vellum::app_host

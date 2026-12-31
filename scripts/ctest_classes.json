@@ -21,6 +21,7 @@
       "vellum.animation",
       "vellum.app-host-files",
       "vellum.app-host-quickjs.files",
+      "vellum.app-host-quickjs.session",
       "vellum.app-host-quickjs.steps",
       "vellum.app-host-steps",
       "vellum.application-json",

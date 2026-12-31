@@ -8,7 +8,8 @@ add_library(vellum-app-host-portable STATIC
     ../headless.cpp
     ../options.cpp
     ../pointer_events.cpp
-    ../text_semantics.mm)
+    ../text_semantics.mm
+    ../window_session.cpp)
 set_source_files_properties(../text_semantics.mm PROPERTIES LANGUAGE CXX)
 target_include_directories(vellum-app-host-portable
     PUBLIC ..
@@ -22,10 +23,12 @@ set_target_properties(vellum-app-host-portable PROPERTIES
     CXX_STANDARD_REQUIRED ON
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
 
-foreach(_test IN ITEMS files steps)
+foreach(_test IN ITEMS files session steps)
     set(_target "vellum-app-host-quickjs-${_test}-test")
     if(_test STREQUAL "files")
         add_executable("${_target}" ../tests/application_files_test.cpp)
+    elseif(_test STREQUAL "session")
+        add_executable("${_target}" ../tests/window_session_test.cpp)
     else()
         add_executable("${_target}" ../tests/text_semantics_test.cpp)
     endif()
