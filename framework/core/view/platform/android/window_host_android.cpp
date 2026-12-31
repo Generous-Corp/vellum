@@ -3,6 +3,7 @@
 #include "main_looper.hpp"
 #include "touch_router.hpp"
 
+#include <vellum/render/gpu_pass.hpp>
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/render/headless_surface.hpp>
 #include <vellum/render/render_loop.hpp>
@@ -85,10 +86,13 @@ public:
             }
         } else {
             surface_ = surface;
-            gpu_->resize(surface.width, surface.height);
-            skia_->resize(content_width(), content_height(), surface.density);
+            if (gpu_) {
+                gpu_->resize(surface.width, surface.height);
+                skia_->resize(content_width(), content_height(), surface.density);
+            }
         }
         retry_.cancel();
+        gpu_restarts_ = 0;
         failure_logged_ = false;
         if (!layout()) return false;
         mark_dirty();
@@ -99,8 +103,7 @@ public:
 
     void detach() {
         retry_.cancel();
-        skia_.reset();
-        gpu_.reset();
+        release_gpu();
         if (surface_.window) ANativeWindow_release(surface_.window);
         surface_.window = nullptr;
         frame_pump_.suspend();
@@ -108,13 +111,16 @@ public:
 
     void show() override {
         if (visible_) return;
-        loop_->start([this] { on_frame(); });
+        // After a throw the next repaint asks for the next frame.
+        loop_->start([this] { guard("a frame callback", [this] { on_frame(); }); });
         if (!loop_->is_running()) {
             runtime::log_error("Android window host: show() needs a thread with a Looper, such as "
                                "the app's main thread");
             return;
         }
         visible_ = true;
+        gpu_restarts_ = 0;
+        failure_logged_ = false;
         frame_pump_.suspend();
         mark_dirty();
     }
@@ -140,7 +146,7 @@ public:
         }
         // A handler that throws ends only its own touch.
         const auto alive = alive_;
-        while (*alive && touches_.any_down()) guard_input([&] { touches_.cancel_all(); });
+        while (*alive && touches_.any_down()) guard("a touch handler", [&] { touches_.cancel_all(); });
     }
 
     bool touch(MotionInput input) {
@@ -153,7 +159,7 @@ public:
         }
         const TouchPoint changed = input.pointers[input.changed];
         const auto alive = alive_;
-        guard_input([&] {
+        guard("a touch handler", [&] {
             switch (input.action) {
             case action_down:
                 if (!touches_.cancel_all()) return;
@@ -254,21 +260,42 @@ public:
     }
 
 private:
-    // A handler's exception must not reach the Java frame that sent the input.
-    template <typename Input> static void guard_input(Input input) {
+    // An exception must reach neither the Java frame that sent the input nor the
+    // Choreographer. False when `code` threw. Static, as it may destroy the host.
+    template <typename Code> static bool guard(const char* what, Code code, bool log = true) {
         try {
-            input();
+            code();
+            return true;
         } catch (const std::exception& error) {
-            runtime::log_error("Android window host: a touch handler threw: {}", error.what());
+            if (log) runtime::log_error("Android window host: {} threw: {}", what, error.what());
         } catch (...) {
-            runtime::log_error("Android window host: a touch handler threw");
+            if (log) runtime::log_error("Android window host: {} threw", what);
         }
+        return false;
     }
 
     float width() const { return static_cast<float>(surface_.width) / surface_.density; }
     float height() const { return static_cast<float>(surface_.height) / surface_.density; }
     std::uint32_t content_width() const { return static_cast<std::uint32_t>(std::lround(width())); }
     std::uint32_t content_height() const { return static_cast<std::uint32_t>(std::lround(height())); }
+
+    bool gpu_lost() const {
+        return !gpu_ || gpu_device_.is_lost();  // without a GPU, the last restart failed
+    }
+
+    // Android allows one GPU surface for a window, so the old one goes first.
+    void restart_gpu() {
+        ++gpu_restarts_;
+        frames_since_restart_ = 0;
+        release_gpu();
+        if (!create_gpu()) release_gpu();
+    }
+
+    void release_gpu() {
+        gpu_device_ = {};
+        skia_.reset();
+        gpu_.reset();
+    }
 
     bool create_gpu() {
         gpu_ = render::GpuSurface::create_dawn();
@@ -280,6 +307,13 @@ private:
             runtime::log_error("Android window host: the GPU could not use the app's surface");
             return false;
         }
+        auto device = render::GpuDevice::from_surface(*gpu_);
+        if (!device) {
+            runtime::log_error("Android window host: the GPU failed as it started: {}",
+                               device.error().message);
+            return false;
+        }
+        gpu_device_ = std::move(device).value();
         render::SkiaSurface::Config skia;
         skia.width = content_width();
         skia.height = content_height();
@@ -306,32 +340,43 @@ private:
     }
 
     void on_frame() {
-        if (!visible_ || !skia_) return;
+        if (!visible_ || !surface_.window) return;
         const auto alive = alive_;
         if (idle_callback_) {
             const auto idle = idle_callback_;
             idle();
-            if (!*alive || !visible_ || !skia_) return;
+            if (!*alive || !visible_ || !surface_.window) return;
         }
         const auto now = std::chrono::steady_clock::now();
         const auto tick = begin_host_frame(
             &root_, frame_clock_, frame_pump_,
             std::chrono::duration<double>(now.time_since_epoch()).count(), needs_repaint_);
         if (tick.should_render) advance_host_frame(&root_, frame_clock_, tick.dt);
-        if (!*alive || !visible_ || !skia_) return;
+        if (!*alive || !visible_ || !surface_.window) return;
 
         // A failed frame is tried again after a delay, a few times, not at every vsync.
-        if (retry_.pending() ? retry_.take_due(now) : needs_repaint_ || tick.animating) {
+        // A lost GPU is started again only then, so a GPU that keeps failing costs a
+        // few starts and not one for every frame of an animation.
+        const bool retrying = retry_.pending();
+        if (retrying ? retry_.take_due(now) : needs_repaint_ || tick.animating) {
             needs_repaint_ = false;
+            if (retrying && gpu_restarts_ < render::FrameRetry::limit && gpu_lost()) restart_gpu();
             draw([](render::SkiaSurface&) {});
             if (!*alive) return;
             retry_.finish(last_outcome_, now);
             if (render::frame_reached_output(last_outcome_)) {
                 failure_logged_ = false;
+                // A View that hangs the GPU is reported only after its frame counted as
+                // shown, so one frame does not prove that a restarted GPU works.
+                if (gpu_restarts_ != 0 && ++frames_since_restart_ >= kFramesToTrustGpu)
+                    gpu_restarts_ = 0;
             } else if (!retry_.pending() && !failure_logged_) {
                 failure_logged_ = true;
-                runtime::log_error("Android window host: the window is not being drawn; the next "
-                                   "repaint or surface change tries again");
+                const bool lost = gpu_lost();
+                runtime::log_error("Android window host: the window is not being drawn; {} tries again",
+                                   lost ? "the GPU was lost, and show() or a surface change"
+                                        : "the next repaint or surface change");
+                if (lost) release_gpu();  // an animation would go on drawing to it
             }
         }
         if (needs_repaint_ || retry_.pending() || tick.continuous || idle_callback_)
@@ -339,6 +384,23 @@ private:
         else
             frame_pump_.note_frame_skipped();
     }
+
+    // Marks the time a frame's canvas is open, also when a View throws or destroys the host.
+    class Drawing {
+    public:
+        explicit Drawing(AndroidWindowHost& host) : host_(host), alive_(host.alive_) {
+            host_.drawing_ = true;
+        }
+        ~Drawing() {
+            if (*alive_) host_.drawing_ = false;
+        }
+        Drawing(const Drawing&) = delete;
+        Drawing& operator=(const Drawing&) = delete;
+
+    private:
+        AndroidWindowHost& host_;
+        std::shared_ptr<bool> alive_;
+    };
 
     template <typename Capture> void draw(Capture capture) {
         last_outcome_ = render::FrameOutcome::failed;
@@ -350,21 +412,30 @@ private:
         const auto skia = skia_;
         if (!gpu->begin_frame()) return;
         auto* canvas = skia->begin_frame();
+        bool painted = false;
         if (canvas) {
-            drawing_ = true;
-            paint(*canvas);
+            {
+                const Drawing drawing(*this);
+                // An animation that throws at every vsync is logged only until the retries end.
+                painted = guard("painting", [&] { paint(*canvas); }, !failure_logged_);
+            }
             if (!*alive) return;
-            drawing_ = false;
             if (std::exchange(cancel_touches_after_paint_, false)) {
                 cancel_touches();
                 if (!*alive) return;
             }
             if (skia_ != skia) return;
         }
-        const auto submitted = canvas ? skia->end_frame() : skia->last_frame_outcome();
-        if (canvas) capture(*skia);
+        auto submitted = canvas ? skia->end_frame() : skia->last_frame_outcome();
+        // Half a frame is closed like any other, but never shown or captured.
+        if (canvas && !painted) submitted = render::FrameOutcome::failed;
+        if (painted) capture(*skia);
         last_outcome_ = skia->present_frame(*gpu, submitted);
+        // Dawn takes work for a lost GPU without an error, and shows nothing.
+        if (gpu_lost()) last_outcome_ = render::FrameOutcome::failed;
         if (render::settle_frame(last_outcome_).retire_damage) clear_pending_dirty();
+        // A View that hides the host while it paints is too early for hide() to do this.
+        if (!visible_) skia->trim_gpu_resources(render::SkiaSurface::TrimLevel::everything());
     }
 
     void paint(canvas::Canvas& canvas) {
@@ -399,7 +470,11 @@ private:
     std::unique_ptr<render::RenderLoop> loop_ = render::RenderLoop::create();
     std::shared_ptr<render::GpuSurface> gpu_;
     std::shared_ptr<render::SkiaSurface> skia_;
+    render::GpuDevice gpu_device_;  // goes before gpu_
     render::FrameRetry retry_;
+    static constexpr unsigned kFramesToTrustGpu = 120;
+    unsigned gpu_restarts_ = 0;
+    unsigned frames_since_restart_ = 0;
     render::FrameOutcome last_outcome_ = render::FrameOutcome::failed;
     ResizeCallback resize_callback_;
     std::function<void()> idle_callback_;

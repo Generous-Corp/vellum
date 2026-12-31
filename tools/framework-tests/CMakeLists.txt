@@ -153,6 +153,11 @@ vellum_add_direct_framework_test(binary-unique-name
     SOURCE binary_unique_name_test.cpp
     FRAMEWORK_SOURCES framework/core/platform/src/binary_unique_name.cpp)
 
+# Knob geometry validation is pure and shared by rendering and hit testing.
+vellum_add_direct_framework_test(knob-layout
+    SOURCE knob_layout_test.cpp)
+target_include_directories(vellum-framework-knob-layout-test PRIVATE
+    "${PROJECT_SOURCE_DIR}/framework/core/view/include")
 # Popup placement and focus decisions are pure arithmetic in popup_window.cpp.
 vellum_add_direct_framework_test(popup-placement
     SOURCE popup_placement_test.cpp
@@ -293,6 +298,25 @@ add_test(NAME vellum.framework.plugin-instance-hooks
     COMMAND vellum-framework-plugin-instance-hooks-test)
 set_tests_properties(vellum.framework.plugin-instance-hooks PROPERTIES LABELS framework)
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES plugin_instance_hooks_test.cpp)
+
+# Dropped HTTP connections. The two client sources compile here directly, because
+# the test needs the private entry points that replace the trusted certificates.
+# macOS only: the fix is a socket option that Linux does not have.
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET mbedtls)
+    vellum_add_direct_framework_test(http-reset
+        SOURCE http_reset_test.cpp
+        FRAMEWORK_SOURCES
+            framework/core/runtime/src/http.cpp
+            framework/core/runtime/src/model_download.cpp
+        LIBS mbedtls mbedx509 mbedcrypto "-framework Security" "-framework CoreFoundation"
+        TIMEOUT 180)
+    target_include_directories(vellum-framework-http-reset-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/runtime/src"
+        "${PROJECT_SOURCE_DIR}/framework/external/cpp-httplib")
+    target_compile_definitions(vellum-framework-http-reset-test PRIVATE CPPHTTPLIB_MBEDTLS_SUPPORT)
+else()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES http_reset_test.cpp)
+endif()
 
 # The offscreen switch's header is dependency-free; this test also proves ctest
 # sets VELLUM_TEST_OFFSCREEN for every registered test.
@@ -901,6 +925,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET
     target_include_directories(vellum-framework-canvas-path-raster-test PRIVATE
         "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
     vellum_framework_gpu_probe(canvas-path-raster)
+    # Pictures take the active blend mode, and restore() brings it back.
+    vellum_add_framework_test(canvas-image-blend
+        SOURCES canvas_image_blend_test.cpp
+        UNITS Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+    target_include_directories(vellum-framework-canvas-image-blend-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+    vellum_framework_gpu_probe(canvas-image-blend)
     # The glyph preblend every surface is created with, and that text agrees
     # across the surface, its retained layers and its scene target.
     vellum_add_framework_test(text-raster-policy
@@ -1189,7 +1220,7 @@ else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         "text_raster_policy_test.cpp" "paragraph_cache_sizes_test.cpp")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
-        "canvas_path_raster_test.cpp")
+        "canvas_path_raster_test.cpp" "canvas_image_blend_test.cpp")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         "skia_surface_frames_test.cpp")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
