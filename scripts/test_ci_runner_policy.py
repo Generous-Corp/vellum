@@ -1483,6 +1483,7 @@ REVIEWED_JOB_NAME_TEMPLATES = {
     ("sdk-desktop-release.yml", "build"): "sdk-${{ matrix.platform }}-release",
     ("windows.yml", "windows"): "Windows MSVC (${{ matrix.arch }})",
     ("rmlui.yml", "rmlui-cpu"): "rmlui CPU renderer (${{ matrix.name }})",
+    ("rmlui.yml", "rmlui-dawn"): "rmlui Dawn renderer (${{ matrix.platform }})",
 }
 PR_CONTROLLED_EVENTS = {"pull_request", "merge_group"}
 TOKEN_SCOPES = {
@@ -3250,11 +3251,19 @@ class RunnerPolicyTests(unittest.TestCase):
                 })
                 continue
             if path.name == "rmlui.yml":
-                cpu = load_workflow_strict(text)["jobs"]["rmlui-cpu"]
+                jobs = load_workflow_strict(text)["jobs"]
+                cpu = jobs["rmlui-cpu"]
                 self.assertEqual(cpu["runs-on"], "${{ fromJSON(matrix.runs_on) }}")
                 self.assertCountEqual(cpu["strategy"]["matrix"]["include"], [
                     {"name": "Linux", "runs_on": '["ubuntu-24.04"]'},
                     {"name": "Windows", "runs_on": '["windows-2022"]'},
+                ])
+                dawn = jobs["rmlui-dawn"]
+                self.assertEqual(dawn["runs-on"], "${{ fromJSON(matrix.runs_on) }}")
+                self.assertCountEqual(dawn["strategy"]["matrix"]["include"], [
+                    {"platform": "linux-x64", "runs_on": '["ubuntu-24.04"]'},
+                    {"platform": "linux-arm64", "runs_on": '["ubuntu-24.04-arm"]'},
+                    {"platform": "windows-x64", "runs_on": '["windows-2022"]'},
                 ])
             runs_on_lines = [
                 line.strip()
@@ -5528,6 +5537,7 @@ class NonInteractiveGitTests(unittest.TestCase):
         ("rmlui-metal", "Configure Vellum's default build, recording dependency requests"): 10,
         ("rmlui-metal", "Control - Vellum with the RmlUi module must request RmlUi"): 10,
         ("rmlui-cpu", "Configure"): 10,
+        ("rmlui-dawn", "Configure"): 10,
     }
 
     @staticmethod
