@@ -284,6 +284,17 @@ jobs:
         shell: bash
         run: python3 -I scripts/desktop_sdk_producer.py export-msvc --platform "$SDK_PLATFORM"
 
+      - name: Build and check the Windows GPU runtime
+        if: startsWith(matrix.platform, 'windows-')
+        shell: bash
+        timeout-minutes: 35
+        env:
+          CCACHE_DISABLE: "1"
+        run: |
+          set -euo pipefail
+          python3 -I scripts/desktop_sdk_producer.py windows-runtime --platform "$SDK_PLATFORM" \
+            --directory "$RUNNER_TEMP/sdk" --renderer "$VELLUM_SKIA_ARCHIVE"
+
       - name: Install and check the SDK
         shell: bash
         run: |

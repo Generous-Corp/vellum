@@ -1101,6 +1101,56 @@ class Workflows(unittest.TestCase):
     def step(self, name: str) -> str:
         return PRODUCER.read_text().split(f"      - name: {name}\n", 1)[1].split("\n      - name: ", 1)[0]
 
+    def test_windows_runtime_uses_the_native_toolchain_and_retained_directory(self) -> None:
+        name = "Build and check the Windows GPU runtime"
+        step = self.step(name)
+        self.assertTrue(step.startswith("        if: startsWith(matrix.platform, 'windows-')\n"))
+        self.assertIn('desktop_sdk_producer.py windows-runtime --platform "$SDK_PLATFORM"', step)
+        self.assertIn('--directory "$RUNNER_TEMP/sdk" --renderer "$VELLUM_SKIA_ARCHIVE"', step)
+        text = PRODUCER.read_text()
+        self.assertLess(text.index("export-msvc"), text.index(name))
+        self.assertLess(text.index(name), text.index("Retain the SDK and its release evidence"))
+        self.assertIn("path: ${{ runner.temp }}/sdk/*", self.step("Retain the SDK and its release evidence"))
+
+    def test_windows_runtime_runs_twice_and_rejects_different_archives(self) -> None:
+        import build_release_companions as companions
+        for target in ("windows-x64", "windows-arm64"):
+            for version, different in (("0.2.17", False), ("0.2.18", False), ("0.2.18", True)):
+                with self.subTest(target=target, version=version, different=different), \
+                        tempfile.TemporaryDirectory() as directory, \
+                        mock.patch.object(companions, "vellum_version", return_value=version), \
+                        mock.patch.object(producer.host, "machine", return_value=producer.MACHINES[target]):
+                    output = Path(directory)
+                    calls = []
+
+                    def run(command, *, check):
+                        self.assertTrue(check)
+                        calls.append(command)
+                        if "--output-dir" in command:
+                            path = Path(command[command.index("--output-dir") + 1])
+                            name = f"vellum-gpu-runtime-{version}-{target}.tar.gz"
+                            (path / name).write_bytes(b"other" if different and len(calls) == 2 else b"same")
+
+                    with mock.patch.object(companions.subprocess, "run", side_effect=run):
+                        if different:
+                            with self.assertRaisesRegex(ValueError, "repeated builds differ"):
+                                producer.windows_runtime(target, output, Path("renderer"), SOURCE)
+                            self.assertEqual(len(calls), 2)
+                            continue
+                        producer.windows_runtime(target, output, Path("renderer"), SOURCE)
+                    if version == "0.2.17":
+                        self.assertEqual(calls, [])
+                        continue
+                    self.assertEqual([Path(cmd[1]).name for cmd in calls], [
+                        "build_gpu_runtime_artifact.py", "build_gpu_runtime_artifact.py",
+                        "verify_gpu_runtime_artifact.py", "scan_sdk_builder_paths.py"])
+                    for cmd in calls[:2]:
+                        self.assertEqual(cmd[cmd.index("--source-commit") + 1], SOURCE)
+                        self.assertEqual(cmd[cmd.index("--target") + 1], target)
+                    self.assertIn("--consumer", calls[2])
+                    self.assertIn("--require-adapter", calls[2])
+                    self.assertTrue((output / "vellum-gpu-runtime.sha256").is_file())
+
     def test_a_manual_run_builds_a_commit_on_main(self) -> None:
         manual = "        if: github.event_name == 'workflow_dispatch'"
         ancestry = self.step("Require a manual run's commit to be on main")

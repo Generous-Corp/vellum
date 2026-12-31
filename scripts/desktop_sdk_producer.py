@@ -216,6 +216,18 @@ def validate_installed(platform: str, directory: Path, view_audio_receipt: Path,
         (directory / name).write_text(json.dumps(value, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def windows_runtime(platform: str, directory: Path, renderer: Path, commit: str) -> None:
+    """Use the SDK job's compiler and verified renderer for the standalone package."""
+    import build_release_companions as companions
+
+    check_machine(platform)
+    version = companions.vellum_version(ROOT)
+    if not release.gpu_runtime_available(version, platform):
+        print(f"No GPU runtime for {platform} at Vellum {version}")
+        return
+    companions.build(ROOT, directory, renderer, platform, commit, jobs=2)
+
+
 def export_msvc(platform: str, env: Mapping[str, str]) -> None:
     """Give the job's later steps the target's compiler, linker and dumpbin."""
     component, script_name = MSVC_TOOLS[platform]
@@ -251,6 +263,10 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("directory", "view-audio-receipt", "consumer"):
         commands.choices["validate-installed"].add_argument(f"--{name}", type=Path, required=True)
     commands.add_parser("export-msvc").add_argument("--platform", required=True, choices=sorted(MSVC_TOOLS))
+    runtime = commands.add_parser("windows-runtime")
+    runtime.add_argument("--platform", required=True, choices=sorted(MSVC_TOOLS))
+    runtime.add_argument("--directory", type=Path, required=True)
+    runtime.add_argument("--renderer", type=Path, required=True)
     args = parser.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(newline="\n")  # bash reads these lines on Windows too
@@ -272,6 +288,8 @@ def main(argv: list[str] | None = None) -> int:
             bind(args.platform, args.directory, args.renderer, os.environ)
         elif args.command == "check-machine":
             check_machine(args.platform)
+        elif args.command == "windows-runtime":
+            windows_runtime(args.platform, args.directory, args.renderer, os.environ["GITHUB_SHA"])
         elif args.command == "validate-installed":
             validate_installed(args.platform, args.directory, args.view_audio_receipt, args.consumer)
         else:
