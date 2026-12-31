@@ -1509,6 +1509,52 @@ class Gate(unittest.TestCase):
                 {"name": "Locked macOS GPU proof", "head_branch": "v0.1.11", "status": "completed", "id": 6}]
         self.assertEqual(dry.gate(ROOT, "schedule", "", "a" * 40, self.runs(*idle))[0], True)
 
+    def test_no_scheduled_or_manual_dry_run_beside_an_unfinished_push_run(self) -> None:
+        row = {"name": dry.TAG_WORKFLOW, "path": dry.TAG_WORKFLOW_PATH, "head_branch": "main", "event": "push",
+               "status": "in_progress", "id": 7}
+        self.assertIn(f"name: {dry.TAG_WORKFLOW}\n", (WORKFLOWS / "release-tag.yml").read_text())
+        self.assertEqual(ROOT / dry.TAG_WORKFLOW_PATH, WORKFLOWS / "release-tag.yml")
+
+        def without(*fields):
+            return {name: value for name, value in row.items() if name not in fields}
+
+        waits = [{**row, "status": status} for status in dry.ACTIVE]
+        # A renamed workflow and a path with its ref are still this one. A missing field never rules a row out.
+        waits += [{**row, "name": "renamed"}, {**row, "path": dry.TAG_WORKFLOW_PATH + "@refs/heads/main"},
+                  *(without(name) for name in ("name", "path", "event", "status")), without("name", "path"), {"id": 7},
+                  *({**row, "event": value} for value in (7, ["push"], {}, "", "unknown")),
+                  {**without("path"), "name": 7}, {**without("path"), "name": " "}]
+        # A path that names no file is a missing one, so the name decides.
+        unusable = (7, "", " ", "@", "@refs/heads/main", " @refs/heads/main")
+        waits += [{**row, "path": path} for path in unusable] + [{**without("name"), "path": path} for path in unusable]
+        # This run lists itself, a finished push run waits for nothing, and another workflow can have the same name.
+        ignored = [{**row, "event": "schedule"}, {**row, "event": "workflow_dispatch"}, {**row, "status": "completed"},
+                   {**row, "path": ".github/workflows/other.yml"}, {**without("path"), "name": "Other"},
+                   {**row, "path": "@refs/heads/main", "name": "Other"}]
+        for event in ("schedule", "workflow_dispatch"):
+            for other in waits:
+                with self.subTest(event=event, waits=other):
+                    run, reason = dry.gate(ROOT, event, "", "a" * 40, self.runs(other))
+                    self.assertFalse(run)
+                    self.assertIn("waiting for its own dry run: Sign the release tag (run 7)", reason)
+            for other in ignored:
+                with self.subTest(event=event, ignored=other):
+                    self.assertTrue(dry.gate(ROOT, event, "", "a" * 40, self.runs(other))[0])
+            for listing in ([None], [{}], [{"workflow_runs": ["x"]}], [{"workflow_runs": []}, 7]):
+                with self.subTest(event=event, listing=listing):
+                    run, reason = dry.gate(ROOT, event, "", "a" * 40, listing)
+                    self.assertFalse(run)
+                    self.assertIn("cannot be read", reason)
+            with self.assertRaises(TypeError):
+                dry.gate(ROOT, event, "", "a" * 40, [{"workflow_runs": None}])
+        # A push run lists itself too; it must still start the dry run its change needs.
+        self.assertTrue(self.push({"scripts/release_request.py": "x\n"}, self.runs(row))[0])
+
+    def test_push_runs_of_the_tag_workflow_share_one_queue(self) -> None:
+        # So only a scheduled or manual dry run can start beside a waiting push run, and the gate stops those.
+        self.assertIn("\nconcurrency:\n  group: ${{ github.event_name == 'push' && 'release-tag' || 'release-dry-run' }}\n"
+                      "  cancel-in-progress: false\n", (WORKFLOWS / "release-tag.yml").read_text())
+
     def test_a_missing_or_zero_before_falls_back_to_the_first_parent(self) -> None:
         import test_release_request as trr  # noqa: PLC0415
         history = trr.History(self)
@@ -1850,7 +1896,8 @@ class GreenRehearsal(unittest.TestCase):
 
     SIGNED = "2026-12-24T01:00:00Z"
     BOUNDARY = dry.LEGACY_BOUNDARY
-    GPU = (WORKFLOWS / "gpu-macos.yml").read_text()
+    RELEASE_GPU = (WORKFLOWS / "gpu-macos.yml").read_text()
+    GPU = re.sub(r"(?ms)^  sdk-ios-(?:device|simulator)-release:\n.*?(?=^  [\w-]+:\n)", "", RELEASE_GPU)
 
     def setUp(self) -> None:
         import test_release_request as trr  # noqa: PLC0415
@@ -1992,6 +2039,52 @@ class GreenRehearsal(unittest.TestCase):
         self.assertIn("sdk-intel-release", message)
         self.assertIn("provenance-verify", message)
 
+    def test_a_run_with_two_different_rows_never_counts_as_green(self) -> None:
+        for listing in ("runs", "finalizers"):
+            for change in ({"conclusion": "failure"}, {"status": "in_progress", "conclusion": None}, {"head_branch": "other"}):
+                for first in (True, False):
+                    with self.subTest(listing=listing, change=change, first=first):
+                        self.runs, self.finalizers, self.slept = [], [], 0
+                        self.dry_run()
+                        self.assertEqual(self.require(), DRY_TAG)
+                        rows = getattr(self, listing)
+                        rows.insert(0 if first else len(rows), dict(rows[0]))  # A page can repeat a row.
+                        self.assertEqual(self.require(), DRY_TAG)
+                        rows[0 if first else -1].update(change)
+                        self.assertIn("answer could not be read (ValueError)", self.refusal())
+
+    def test_a_run_listed_under_two_commits_never_counts_as_green(self) -> None:
+        # One answer per equivalent commit: the contradicting row can belong to a commit or a tag that is left out.
+        later = self.history.land(self.history.reconcile(self.commit))
+        self.dry_run(commit=later)
+        self.assertEqual(self.require(later), DRY_TAG)
+        for change in ({}, {"conclusion": "failure"}, {"head_branch": "main"}, {"path": ".github/workflows/other.yml"}):
+            with self.subTest(change=change):
+                self.slept, extra = 0, {**self.runs[0], "head_sha": self.commit, **change}
+                with mock.patch.object(self, "runs", [*self.runs, extra]):
+                    self.assertIn("answer could not be read (ValueError)", self.refusal(later))
+
+    def test_a_finalizer_listed_as_a_run_of_the_dry_run_never_counts_as_green(self) -> None:
+        self.dry_run()
+        self.finalizers.append({**self.finalizers[0], "id": self.runs[0]["id"]})
+        self.assertIn("answer could not be read (ValueError)", self.refusal())
+
+    def test_a_push_run_excluded_by_tag_selection_cannot_match_finalizer(self) -> None:
+        self.dry_run()
+        self.runs.append({**self.finalizers[0], "head_sha": self.commit,
+                          "path": ".github/workflows/other.yml", "head_branch": "other"})
+        required = dry.required_jobs(self.history.root, self.commit)
+        tag, selected, push_listing = dry.newest_dry_run([self.commit], "0.1.10", required, self.read)
+
+        def read(path: str, key: str, timeout: float = 1) -> list[dict]:
+            if path.startswith("runs/500/attempts/"):
+                return [{"run_id": 500, "run_attempt": 1, "head_sha": self.finalizers[0]["head_sha"], **row}
+                        for row in self.jobs[500]]
+            return self.read(path, key, timeout)
+
+        with self.assertRaises(ValueError):
+            dry.judge(self.history.root, tag, selected, required, read, push_listing)
+
     def finalized(self, *args, **conclusions) -> int:
         """A dry run whose GPU and provenance runs are green, with this finalizer run instead of a green one."""
         self.runs, self.finalizers, self.slept = [], [], 0
@@ -2039,6 +2132,25 @@ class GreenRehearsal(unittest.TestCase):
             self.finalizers = []
             self.finalizer(100)
 
+        self.assertEqual(self.require(sleep=sleep), DRY_TAG)
+        self.assertEqual(self.slept, dry.POLL_SECONDS)
+
+    def test_the_finalizer_run_itself_must_succeed(self) -> None:
+        # Its required jobs passed, but another one, such as the cleanup, did not or still runs.
+        for conclusion in ("failure", "cancelled", "timed_out"):
+            with self.subTest(conclusion=conclusion):
+                number = self.finalized()
+                self.finalizers[0]["conclusion"] = conclusion
+                self.assertIn(f"the {dry.FINALIZER_PATH} run concluded {conclusion}: https://example/runs/{number}", self.refusal())
+                self.assertEqual(self.slept, 0)
+        number = self.finalized("in_progress")
+        self.assertIn(f"has not finished {dry.FINALIZER_PATH} (run {number})", self.refusal())
+
+        def sleep(seconds: float) -> None:
+            self.sleep(seconds)
+            self.finalizers[0].update(status="completed", conclusion="success")
+
+        self.slept = 0
         self.assertEqual(self.require(sleep=sleep), DRY_TAG)
         self.assertEqual(self.slept, dry.POLL_SECONDS)
 
@@ -2291,6 +2403,28 @@ class GreenRehearsal(unittest.TestCase):
         self.dry_run(required={path: names for path, names in required.items() if path != matrix.DESKTOP_WORKFLOW})
         self.assertIn(f"has not finished {matrix.DESKTOP_WORKFLOW}", self.refusal())
 
+    def test_ios_proof_is_required_only_when_the_source_produces_both_sdks(self) -> None:
+        without_ios = self.enable_desktop_legs(*matrix.DESKTOP_RELEASE_LEGS)
+        self.dry_run("dry-run/v0.2.16/41-1", required=without_ios)
+        self.assertEqual(dry.already_green(self.history.root, self.commit, "0.2.16", self.read),
+                         "dry-run/v0.2.16/41-1")
+        self.commit = self.history.land(self.history.reconcile(self.workflow(self.RELEASE_GPU)))
+        required = dry.required_jobs(self.history.root, self.commit)
+        self.assertEqual(required[matrix.DESKTOP_WORKFLOW], without_ios[matrix.DESKTOP_WORKFLOW])
+        ios_producers = ("sdk-ios-device-release", "sdk-ios-simulator-release")
+        ios_checks = tuple(f"{dry.VALIDATE_JOB}{platform})" for platform in matrix.IOS_PLATFORMS)
+        self.assertEqual(required[GPU_RUN], (*without_ios[GPU_RUN], *ios_producers))
+        self.assertEqual(set(required[dry.FINALIZER_PATH]) - set(without_ios[dry.FINALIZER_PATH]), set(ios_checks))
+        for missing in (None, *ios_producers, *ios_checks):
+            with self.subTest(missing=missing):
+                self.runs, self.finalizers = [], []
+                self.dry_run(required=required, **({self.key(missing): "absent"} if missing in ios_producers else {}))
+                if missing in ios_checks:
+                    self.finalizers = []
+                    self.finalizer(100, extra=required[dry.FINALIZER_PATH][len(dry.FINALIZER_JOBS):],
+                                   **{self.key(missing): "absent"})
+                self.assertEqual(self.green(), DRY_TAG if missing is None else None)
+
     def test_a_validation_of_another_producer_attempt_does_not_count(self) -> None:
         required = self.enable_desktop_legs("linux-x64", "windows-arm64")
         checks = ("validate-sdk-artifacts (linux-x64)", "validate-sdk-artifacts (windows-arm64)")
@@ -2352,6 +2486,23 @@ class GreenRehearsal(unittest.TestCase):
                     (self.assertIn if name in refused else self.assertNotIn)(said, message)
                 self.assertIsNone(self.green())
 
+    def test_the_dry_run_holds_a_leg_to_the_image_its_own_source_names(self) -> None:
+        old, new = "ubuntu-24.04", "ubuntu-22.04"
+        for named, ran in ((old, old), (new, new), (new, old), (old, new)):
+            with self.subTest(named=named, ran=ran):
+                self.runs, self.finalizers = [], []
+                rows = {**matrix.DESKTOP_RELEASE_LEGS, "linux-x64": {"enabled": True, "runner": named}}
+                with mock.patch.dict(matrix.DESKTOP_RELEASE_LEGS, rows):
+                    required = self.enable_desktop_legs("linux-x64")
+                self.dry_run(required=required)
+                desktop = next(run for run in self.runs if run["path"] == matrix.DESKTOP_WORKFLOW)
+                self.jobs[desktop["id"]][0]["labels"] = [ran]
+                if named == ran:
+                    self.assertEqual(self.require(), DRY_TAG)
+                    continue
+                # Another image's job answers nothing, so the dry run is never green.
+                self.assertIn("the result is unknown", self.refusal())
+
     def test_conflicting_producer_markers_do_not_count(self) -> None:
         required = self.enable_desktop_legs("linux-x64")
         checks = ("validate-sdk-artifacts (linux-x64)",)
@@ -2380,10 +2531,12 @@ class GreenRehearsal(unittest.TestCase):
 
         gpu = jobs(GPU_RUN)
         tag_only = {name for name, body in gpu.items() if "startsWith(github.ref, 'refs/tags/dry-run/v')" in body}
-        self.assertEqual(set(dry.REQUIRED_JOBS[GPU_RUN]), tag_only | {"gpu-macos-arm64", "sterile-consumer"})
-        self.assertEqual(set(dry.REQUIRED_JOBS[PROVENANCE_RUN]), set(jobs(PROVENANCE_RUN)))
-        for path, required in dry.REQUIRED_JOBS.items():
-            for name in required:
+        source = self.workflow(self.RELEASE_GPU)
+        required = dry.required_jobs(self.history.root, source)
+        self.assertEqual(set(required[GPU_RUN]), tag_only | {"gpu-macos-arm64", "sterile-consumer"})
+        self.assertEqual(set(required[PROVENANCE_RUN]), set(jobs(PROVENANCE_RUN)))
+        for path in (GPU_RUN, PROVENANCE_RUN):
+            for name in required[path]:
                 shown = re.search(r"(?m)^    name: (.*)$", jobs(path)[name])
                 self.assertEqual(shown[1] if shown else name, name)
         finalizer = jobs(dry.FINALIZER_PATH)
@@ -2399,20 +2552,16 @@ class GreenRehearsal(unittest.TestCase):
         import yaml  # noqa: PLC0415
         steps = yaml.safe_load((ROOT / dry.FINALIZER_PATH).read_text())["jobs"]["release-platforms"]["steps"]
         body, = [step["run"] for step in steps if step.get("id") == "platforms"]
+        root, source = self.history.root, self.workflow(self.RELEASE_GPU)
         with tempfile.TemporaryDirectory() as directory:
-            root, output = Path(directory), Path(directory) / "output"
-            (root / GPU_RUN).parent.mkdir(parents=True)
-            (root / GPU_RUN).write_text((ROOT / GPU_RUN).read_text())
-            add_desktop_policy(root)
-            for command in (["init", "-q"], ["add", "."], ["-c", "user.name=T", "-c", "user.email=t@example.invalid",
-                                                           "commit", "-qm", "x"]):
-                subprocess.run(["git", *command], cwd=root, check=True)
-            head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+            output = Path(directory) / "output"
             subprocess.run(["bash", "-euo", "pipefail", "-c", body], cwd=root, check=True, timeout=30,
-                           env={**os.environ, "SOURCE_COMMIT": head, "GITHUB_OUTPUT": str(output), "GITHUB_WORKSPACE": str(ROOT)})
+                           env={**os.environ, "SOURCE_COMMIT": source, "GITHUB_OUTPUT": str(output),
+                                "GITHUB_WORKSPACE": str(ROOT)})
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        required = dry.required_jobs(root, source)[dry.FINALIZER_PATH]
         self.assertEqual([f"{dry.VALIDATE_JOB}{row['platform']})" for row in json.loads(outputs["matrix"])["include"]],
-                         [name for name in dry.FINALIZER_JOBS if name.startswith(dry.VALIDATE_JOB)])
+                         [name for name in required if name.startswith(dry.VALIDATE_JOB)])
         # The step that chose these legs is also what allows a run without the Intel and universal jobs.
         self.assertEqual(outputs["legacy-only"], "false")
 
@@ -2752,7 +2901,7 @@ class Wiring(unittest.TestCase):
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
             enabled = [platform for platform, _ in matrix.desktop_legs(source)]  # As HEAD's own table says.
             self.assertEqual(json.loads(outputs["matrix"]),
-                             json.loads(release_matrix("darwin-arm64", "darwin-x64", *enabled)))
+                             json.loads(release_matrix("darwin-arm64", "darwin-x64", *matrix.IOS_PLATFORMS, *enabled)))
             self.assertEqual(outputs["legacy-only"], "false")
         validation = job_text("sdk-release.yml", "validate-sdk-artifacts")
         self.assertIn("matrix: ${{ fromJSON(needs.release-platforms.outputs.matrix) }}", validation)
@@ -2896,7 +3045,7 @@ class IOSSdkReleaseContract(unittest.TestCase):
                         verify()
 
     def test_ios_renderer_downloads_use_target_specific_lock_entries(self) -> None:
-        workflow = (WORKFLOWS / "sdk-mobile-qualification.yml").read_text()
+        workflow = (WORKFLOWS / "gpu-macos.yml").read_text()
         reader = step_script("gpu-macos.yml", "Download and verify the locked Skia and Dawn archive")
         self.assertIn("platform_name = os.environ.get(\"VELLUM_RENDERER_PLATFORM\", \"macos-arm64\")", reader)
         self.assertIn("platform = lock[\"platforms\"][platform_name]", reader)
@@ -3005,7 +3154,7 @@ class IOSSdkReleaseContract(unittest.TestCase):
                     pass
                 for name in ("SHA256SUMS", "provider.dSYM.zip", "sdk-builder-paths.json"):
                     (gpu / name).write_text("unrelated output\n")
-                script = step_script("sdk-mobile-qualification.yml", f"Build the {family} SDK release artifact")
+                script = step_script("gpu-macos.yml", f"Build the {family} SDK release artifact")
                 checksum = next(line for line in script.splitlines()
                                 if "sort > SHA256SUMS" in line)
                 subprocess.run(["bash", "-euo", "pipefail", "-c", checksum], check=True,
@@ -3028,8 +3177,8 @@ class IOSSdkReleaseContract(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "both iOS SDK legs"):
             matrix.legs(missing)
 
-    def test_the_selector_reads_the_ios_legs_the_qualification_builds(self) -> None:
-        workflow = (WORKFLOWS / "sdk-mobile-qualification.yml").read_text()
+    def test_the_selector_reads_the_ios_legs_the_release_builds(self) -> None:
+        workflow = (WORKFLOWS / "gpu-macos.yml").read_text()
         self.assertIn("sdk-ios-device-release:", workflow)
         self.assertIn("sdk-ios-simulator-release:", workflow)
         self.assertIn("vellum-gpu-ios-device-arm64-evidence", workflow)
@@ -3051,7 +3200,7 @@ class IOSSdkReleaseContract(unittest.TestCase):
                 fake_python.chmod(0o755)
                 job = f"sdk-ios-{family}-release"
                 section = re.split(r"\n  [A-Za-z0-9_-]+:\n",
-                                   (WORKFLOWS / "sdk-mobile-qualification.yml").read_text().split(f"  {job}:\n", 1)[1],
+                                   (WORKFLOWS / "gpu-macos.yml").read_text().split(f"  {job}:\n", 1)[1],
                                    maxsplit=1)[0]
                 lines = section.splitlines()
                 start = next(i for i, line in enumerate(lines)
@@ -3072,7 +3221,7 @@ class IOSSdkReleaseContract(unittest.TestCase):
                 self.assertTrue((root / f"sdk-ios-{family}" / "pulp-view-audio-archive.json").is_file())
 
     def test_ios_sdk_legs_retain_complete_release_evidence(self) -> None:
-        workflow = (WORKFLOWS / "sdk-mobile-qualification.yml").read_text()
+        workflow = (WORKFLOWS / "gpu-macos.yml").read_text()
         for job, platform, label in (("sdk-ios-device-release", "ios-device-arm64", "iOS device"),
                                      ("sdk-ios-simulator-release", "ios-simulator-arm64", "iOS simulator")):
             with self.subTest(job=job):

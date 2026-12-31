@@ -76,10 +76,17 @@ endif()
 # a default for targets that do not ask, since that would also reach targets
 # that never link Vellum.
 set(Vellum_MSVC_RUNTIME_LIBRARY "@VELLUM_PACKAGE_MSVC_RUNTIME_LIBRARY@")
+# A package without debug libraries has them for the release runtime alone, so
+# that is the one for a consumer's Debug configuration too. Its own code still
+# compiles without optimization and with debug information.
+if(NOT EXISTS "${CMAKE_CURRENT_LIST_DIR}/VellumTargets-debug.cmake")
+    string(REPLACE "$<$<CONFIG:Debug>:Debug>" "" Vellum_MSVC_RUNTIME_LIBRARY
+        "${Vellum_MSVC_RUNTIME_LIBRARY}")
+endif()
 # Bound beside the imported targets, so the helper still finds it when the
 # import ran inside a function whose variables are gone by the time it is called.
 set_property(GLOBAL PROPERTY VELLUM_PACKAGE_MSVC_RUNTIME_LIBRARY
-    "@VELLUM_PACKAGE_MSVC_RUNTIME_LIBRARY@")
+    "${Vellum_MSVC_RUNTIME_LIBRARY}")
 
 # vellum_use_msvc_runtime(<target>...) gives each target the runtime Vellum was
 # built with. It does nothing off MSVC.
@@ -177,6 +184,13 @@ if(@VELLUM_PACKAGE_HAS_MIRROR@)
     if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
         include("${CMAKE_CURRENT_LIST_DIR}/VellumIOSAUv3Targets.cmake")
     endif()
+endif()
+
+# GCC 13's headers name a few C++ library functions that Ubuntu 22.04's library
+# lacks. The archive holds them.
+if(@VELLUM_PACKAGE_LINUX_CXX_RUNTIME@)
+    include("${CMAKE_CURRENT_LIST_DIR}/VellumLinuxCxxRuntimePackage.cmake")
+    vellum_link_linux_cxx_runtime("@PACKAGE_CMAKE_INSTALL_LIBDIR@/libvellum-linux-cxx-runtime.a")
 endif()
 
 # VELLUM_ENABLE_TRACING: ON when the foundation library carries the process's

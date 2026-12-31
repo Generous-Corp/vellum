@@ -42,6 +42,7 @@ window.__editorFixture = {
   running: () => call('input_running', 'number'),
   destroyOnPress: () => call('input_destroy_on_press', null),
   destroyOnPlacement: (calls) => call('input_destroy_on_placement', null, calls),
+  destroyOnResize: () => call('input_destroy_on_resize', null),
   destroyOnFocus: () => canvas.addEventListener('focus', () => call('input_stop', null), { once: true }),
   active: () => document.activeElement.id || document.activeElement.tagName,
   give: (id) => document.getElementById(id).focus(),
@@ -57,6 +58,14 @@ window.__editorFixture = {
   styles: () => canvas.getAttribute('style') || '',
   hideParent: (hidden) => { document.body.style.display = hidden ? 'none' : ''; },
   style: (name, value) => { canvas.style[name] = value; },
+  // Events that arrive before the browser has told anyone of the canvas's box.
+  showAnd: (x, y, ...events) => {
+    document.body.style.display = '';
+    const at = { clientX: x, clientY: y, bubbles: true, cancelable: true, isPrimary: true, pointerId: 1 };
+    for (const type of events)
+      canvas.dispatchEvent(type === 'wheel' ? new WheelEvent(type, { ...at, deltaY: 40 }) : new PointerEvent(type, at));
+    return call('input_events', 'string');
+  },
   loseCapture: (id) => canvas.releasePointerCapture(id),
   // A key as Windows reports it with AltGr held, which DevTools cannot send.
   key: (init, type = 'keydown') => field().dispatchEvent(new KeyboardEvent(type, { bubbles: true, cancelable: true, ...init })),

@@ -59,11 +59,15 @@ ANDROID_RELEASE_LEGS = (
 # cli/tests/test_gpu_mirror_validation.py holds the two equal. Whether a leg is
 # enabled is read from the tagged commit's table, never from this copy.
 DESKTOP_RELEASE_LEGS = {
-    "linux-x64": {"enabled": True, "runner": "ubuntu-24.04"},
+    "linux-x64": {"enabled": True, "runner": "ubuntu-22.04"},
     "linux-arm64": {"enabled": True, "runner": "ubuntu-24.04-arm"},
     "windows-x64": {"enabled": True, "runner": "windows-2022"},
     "windows-arm64": {"enabled": True, "runner": "windows-11-arm"},
 }
+# The hosted images that built a leg in earlier releases. A finalizer from main
+# also finishes a release tagged before its leg moved, and holds that release's
+# job to the image its own table names.
+EARLIER_DESKTOP_RUNNERS = {"linux-x64": ("ubuntu-24.04",)}
 DESKTOP_TABLE_SOURCE = "scripts/sdk_target_profile.py"
 DESKTOP_WORKFLOW = ".github/workflows/sdk-desktop-release.yml"
 DESKTOP_WORKFLOW_NAME = "Desktop SDK producer"
@@ -191,7 +195,8 @@ def desktop_release_table(text: str) -> dict[str, dict[str, object]]:
         if platform not in DESKTOP_RELEASE_LEGS:
             raise ValueError(f"the tagged desktop release table names an unknown platform {platform!r}")
         if (not isinstance(row, dict) or set(row) != {"enabled", "runner"} or type(row["enabled"]) is not bool
-                or row["runner"] != DESKTOP_RELEASE_LEGS[platform]["runner"]):
+                or row["runner"] not in (DESKTOP_RELEASE_LEGS[platform]["runner"],
+                                         *EARLIER_DESKTOP_RUNNERS.get(platform, ()))):
             raise ValueError(f"the tagged desktop release table has a malformed {platform} row")
     return table
 
@@ -214,9 +219,25 @@ def desktop_legs(source: str, root: Path | None = None) -> list[tuple[str, str]]
     for name in (DESKTOP_WORKFLOW, DESKTOP_TABLE_SOURCE):
         if name not in present:
             raise ValueError(f"the release source has no {name}")
-    text = subprocess.check_output(["git", "show", f"{source}:{DESKTOP_TABLE_SOURCE}"], cwd=root, text=True,
+    return desktop_legs_from_table(desktop_table_text(source, root))
+
+
+def desktop_table_text(source: str, root: Path | None = None) -> str:
+    return subprocess.check_output(["git", "show", f"{source}:{DESKTOP_TABLE_SOURCE}"], cwd=root, text=True,
                                    encoding="utf-8")
-    return desktop_legs_from_table(text)
+
+
+def desktop_runner(platform: str, source: str, root: Path | None = None) -> str:
+    """The hosted image the release source's own table builds a desktop leg on."""
+    if not re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", source):
+        raise ValueError("the release source is not a full commit")
+    try:
+        table = desktop_release_table(desktop_table_text(source, root))
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise ValueError(f"cannot read the desktop release table of {source}") from error
+    if platform not in table:
+        raise ValueError(f"the desktop release table of {source} has no {platform} row")
+    return table[platform]["runner"]
 
 
 def selected_desktop_platforms(platforms: list[str]) -> list[str]:
@@ -741,6 +762,11 @@ sterile_consumer_test installed_mirror_consumer installed_mirror_phase6_debts_in
 installed_mirror_single_skia_provider""".split())
 INTEL_GPU_MIRROR_CHECKS = GPU_MIRROR_CHECKS | {"installed_x64_binaries", "installed_cli_identity"}
 PROBED_GPU_MIRROR_CHECKS = GPU_MIRROR_CHECKS | {"installed_diagnose_gpu"}
+# A mobile SDK's consumers are linked but not run, and its receipt says so.
+LINKED_GPU_MIRROR_CHECKS = (GPU_MIRROR_CHECKS - {"sterile_consumer_test", "installed_mirror_consumer"}
+                            | {"installed_mirror_consumer_linked"})
+IOS_GPU_MIRROR_CHECKS = LINKED_GPU_MIRROR_CHECKS | {
+    "installed_app_and_extension_linked", "installed_second_skia_refused", "other_ios_sdk_refused"}
 NATIVE_RELEASE_COMMANDS = ("build", "run", "test", "capture", "package")
 INERT_CHECKS = set("""no-widgets-gate-definition no-audio-headers no-audio-symbols
 name-only-forward-declarations no-pulp-kept-references plugin-view-host-exports""".split())
@@ -823,15 +849,35 @@ def check_mirror_debts(mirror: dict, proof: dict) -> None:
                 raise ValueError(f"SDK mirror symbol debt lacks inspection evidence for {key}")
 
 
-def check_mirror(mirror: object) -> None:
+def gpu_mirror_checks(platform: str) -> set[str]:
+    """The checks a GPU + mirror SDK's installed receipt must carry, no more and no fewer."""
+    if platform in IOS_PLATFORMS:
+        return IOS_GPU_MIRROR_CHECKS
+    if platform in ANDROID_PLATFORMS:
+        return LINKED_GPU_MIRROR_CHECKS
+    if platform.startswith(("linux-", "windows-")):
+        return PROBED_GPU_MIRROR_CHECKS
+    return INTEL_GPU_MIRROR_CHECKS if platform == "darwin-x64" else GPU_MIRROR_CHECKS
+
+
+def linked_consumer_output(platform: str) -> str:
+    """What the receipt records for a mirror consumer no build host can run."""
+    return f"linked for {platform}, not run"
+
+
+def check_mirror(mirror: object, platform: str) -> None:
     if not isinstance(mirror, dict) or set(mirror) != {
         "export_id", "origin_commit", "mirror_sha", "consumer_output", "consumer_ran",
         "two_providers_refused", "inertness", "debt_probe_includes",
     }:
         raise ValueError("SDK mirror receipt fields differ")
-    if (mirror["consumer_ran"] is not True or mirror["two_providers_refused"] is not True
-            or not isinstance(mirror["consumer_output"], str)
-            or not mirror["consumer_output"].startswith("mirror consumer: ok")
+    output = mirror["consumer_output"]
+    if platform in (*IOS_PLATFORMS, *ANDROID_PLATFORMS):
+        consumer = mirror["consumer_ran"] is False and output == linked_consumer_output(platform)
+    else:
+        consumer = (mirror["consumer_ran"] is True and isinstance(output, str)
+                    and output.startswith("mirror consumer: ok"))
+    if (not consumer or mirror["two_providers_refused"] is not True
             or not isinstance(mirror["export_id"], str) or not mirror["export_id"].strip()
             or any(not isinstance(mirror[key], str) or not re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", mirror[key])
                    for key in ("origin_commit", "mirror_sha"))):
@@ -972,12 +1018,9 @@ def assess_sdk(record: dict, schema: str, digest: str, version: str, platform: s
             artifact.get("claims"), sort_keys=True, allow_nan=False
         ):
             raise ValueError("SDK receipt claims differ from the verified artifact")
-        check_mirror(record["mirror"])
+        check_mirror(record["mirror"], platform)
         if not application:
-            required = (INTEL_GPU_MIRROR_CHECKS if platform == "darwin-x64"
-                        else PROBED_GPU_MIRROR_CHECKS if platform.startswith(("linux-", "windows-"))
-                        else GPU_MIRROR_CHECKS)
-            if not success_checks(record.get("checks"), required):
+            if not success_checks(record.get("checks"), gpu_mirror_checks(platform)):
                 raise ValueError("SDK receipt has incomplete installed checks")
             return
         rmlui = record["rmlui"]
@@ -1031,8 +1074,10 @@ def check_mirror_install(mirror: dict, archive: tarfile.TarFile, export_path: Pa
             manifest = stream.read()
         json.loads(manifest, object_pairs_hook=reject_duplicates)
     images = {PurePosixPath("sdk") / name for name in runtime_images(manifest, platform).values()}
-    libraries = {path for path in installed_paths if path.parent == mirror / "lib"
-                 and any(path.match(pattern) for pattern in LIBRARY_GLOBS)}
+    # verify_mirror_inertness.py inspects an iOS SDK's libraries at any depth.
+    libraries = {path for path in installed_paths if any(path.match(pattern) for pattern in LIBRARY_GLOBS)
+                 and (path.parent == mirror / "lib"
+                      or platform in IOS_PLATFORMS and path.is_relative_to("sdk"))}
     windows = platform.startswith("windows-")
     if windows:
         libraries.update(path for path in installed_paths if path.parent == mirror / "bin"
@@ -1118,8 +1163,10 @@ def verify_sdk(root: Path, version: str, platform: str, commit: str) -> None:
     evidence = None
     if publication_contract(version, platform)["web_payload"]:
         evidence = read_json(gpu / "web-payload.json")
-        if set(evidence) != {"schema", "source_commit", "compiler", "backend", "files", "output"}:
+        if set(evidence) != {"schema", "source_commit", "compiler", "backend", "files", "view", "output"}:
             raise ValueError("web payload evidence fields differ")
+        if not isinstance(evidence["view"], dict) or not evidence["view"]:
+            raise ValueError("web payload evidence has no View library")
         if evidence["source_commit"] != commit or not isinstance(evidence["output"], str):
             raise ValueError("web payload evidence source differs")
     with tarfile.open(archive, "r:gz") as handle:
@@ -1242,14 +1289,18 @@ def job_evidence(job: dict) -> str:
     return json.dumps([job.get(key) for key in JOB_EVIDENCE])
 
 
-def producer_attempt(pages: object, platform: str, attempt: object, run_id: int, source: str) -> dict:
-    """The job a listing shows for a platform's SDK in this attempt. A desktop leg is held to its hosted runner too."""
-    desktop = DESKTOP_RELEASE_LEGS.get(platform)
+def producer_attempt(pages: object, platform: str, attempt: object, run_id: int, source: str,
+                     root: Path | None = None) -> dict:
+    """The job a listing shows for a platform's SDK in this attempt.
+
+    A desktop leg is also held to the hosted image the release source names.
+    """
+    desktop = platform in DESKTOP_RELEASE_LEGS
     try:
         job = attempt_job(pages, producer_job(platform), attempt, run_id, source,
                           DESKTOP_WORKFLOW_NAME if desktop else SOURCE_WORKFLOW_NAME)
-        if desktop and job.get("labels") != [desktop["runner"]]:
-            raise ValueError(f"attempt {attempt} did not build on the hosted runner {desktop['runner']}")
+        if desktop and job.get("labels") != [runner := desktop_runner(platform, source, root)]:
+            raise ValueError(f"attempt {attempt} did not build on the hosted runner {runner}")
     except ValueError as error:
         raise ValueError(f"{platform}: {error}") from error
     return job
@@ -1282,7 +1333,7 @@ def attempt_job(pages: object, name: str, attempt: object, run_id: int, source: 
     return job
 
 
-def newest_job(attempts: object, platform: str, run_id: int, source: str) -> dict:
+def newest_job(attempts: object, platform: str, run_id: int, source: str, root: Path | None = None) -> dict:
     """The job that last built a platform's SDK in this run, which must have succeeded.
 
     A partial rerun lists a job it did not run under a new id and attempt number.
@@ -1296,7 +1347,7 @@ def newest_job(attempts: object, platform: str, run_id: int, source: str) -> dic
         raise ValueError(f"{platform}: the producer run lists no attempt")
     newer = None
     for attempt in range(len(attempts), 0, -1):
-        job = producer_attempt(attempts[attempt - 1], platform, attempt, run_id, source)
+        job = producer_attempt(attempts[attempt - 1], platform, attempt, run_id, source, root)
         if newer is not None and (job["id"] == newer["id"] or any(
                 job[key] != newer[key] for key in ("started_at", "completed_at", "runner_id", "runner_name"))):
             raise ValueError(f"{platform}: attempt {attempt + 1} copies a {name} job that attempt {attempt} does not list")
@@ -1418,7 +1469,7 @@ def main() -> int:
     parser.add_argument("command", choices=("legs", "require-android", "publication-companions", "assets", "checksums", "verify-sdk", "bind-trust",
                                             "materialize-pin", "download-validation", "select-validation",
                                             "verify-renderer-binding", "download-source",
-                                            "desktop-legs", "await-desktop-run", "verify-desktop-run",
+                                            "desktop-legs", "desktop-runner", "await-desktop-run", "verify-desktop-run",
                                             "view-audio-archive", "view-audio-platform"))
     parser.add_argument("--validated", action="store_true")
     parser.add_argument("--platform")
@@ -1473,6 +1524,11 @@ def main() -> int:
                 raise ValueError("desktop-legs needs --source")
             print(json.dumps([{"platform": platform, "source_artifact": artifact}
                               for platform, artifact in desktop_legs(args.source)], separators=(",", ":")))
+            return 0
+        if args.command == "desktop-runner":
+            if args.source is None or args.platform is None:
+                raise ValueError("desktop-runner needs --source and --platform")
+            print(desktop_runner(args.platform, args.source))
             return 0
         matrix = legs(os.environ["RELEASE_MATRIX"])
         platforms = [platform for platform, _ in matrix]

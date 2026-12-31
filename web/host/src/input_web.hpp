@@ -16,7 +16,7 @@
 namespace vellum::view::web {
 
 /// The canvas as the page lays it out. Width and height are CSS pixels, and
-/// zero when there is no such canvas or it is not displayed. The canvas must
+/// zero when there is no such canvas or it is not visible. The canvas must
 /// have no border or padding: input is placed as if its content filled its box.
 struct CanvasBox {
     float width = 0;
@@ -24,6 +24,10 @@ struct CanvasBox {
     float device_pixel_ratio = 1;
 };
 CanvasBox measure_canvas(const std::string& selector);
+
+/// Makes Module.vellumStyles(element), which sets inline styles on an element of
+/// the page and gives back what the page had.
+void install_style_claims();
 
 /// Where the root view sits in the canvas: canvas = root * scale + (left, top).
 struct RootPlacement {
@@ -49,6 +53,10 @@ public:
     /// event. The host also calls it once per frame, because the tree can
     /// change either without one.
     void sync();
+    /// Calls `resized` with the canvas as it is now.
+    void measure();
+    /// Takes the keyboard from the text field.
+    void leave();
 
     struct State;
 
