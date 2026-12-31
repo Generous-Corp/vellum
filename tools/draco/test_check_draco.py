@@ -248,11 +248,9 @@ class BuildChecks(unittest.TestCase):
             root = Path(temporary)
             mirror = root / "mirror"
             (mirror / "tools/cmake").mkdir(parents=True)
-            (mirror / "core/canvas/include/vellum/canvas").mkdir(parents=True)
             (mirror / "tools/cmake/PulpEmbedData.cmake").write_text("", encoding="utf-8")
-            (mirror / "core/canvas/include/vellum/canvas/canvas.hpp").write_text(
-                "namespace vellum::canvas { struct Color { static Color from_hsv(float, float, float); }; }\n",
-                encoding="utf-8")
+            # canvas_provider_anchor.cpp compiles against the real canvas unit.
+            shutil.copytree(repo / "framework/core/canvas/include", mirror / "core/canvas/include")
 
             (root / "draco").mkdir()
             (root / "draco/CMakeLists.txt").write_text(
@@ -265,10 +263,6 @@ class BuildChecks(unittest.TestCase):
                 "#ifndef PULP_HAS_DRACO\n#error production Draco enablement is missing\n#endif\n"
                 "namespace draco { int decode(); }\n"
                 "extern \"C\" int mirror_render_decode() { return draco::decode(); }\n",
-                encoding="utf-8")
-            (root / "canvas.cpp").write_text(
-                "#include \"" + str(mirror / "core/canvas/include/vellum/canvas/canvas.hpp") + "\"\n"
-                "vellum::canvas::Color vellum::canvas::Color::from_hsv(float, float, float) { return {}; }\n",
                 encoding="utf-8")
             for name in ("foundation", "state_core"):
                 (root / f"{name}.cpp").write_text(
@@ -340,8 +334,8 @@ class BuildChecks(unittest.TestCase):
                 encoding="utf-8")
             plan.write_text(
                 plan.read_text(encoding="utf-8")
-                + "set(VELLUM_MIRROR_TARGET_PULP_CANVAS_SOURCES \"" + str(root / "canvas.cpp") + "\")\n"
-                + "set(VELLUM_MIRROR_TARGET_PULP_CANVAS_INCLUDE_DIRS)\n"
+                + "set(VELLUM_MIRROR_TARGET_PULP_CANVAS_SOURCES \"" + str(repo / "framework/core/canvas/src/color.cpp") + "\")\n"
+                + "set(VELLUM_MIRROR_TARGET_PULP_CANVAS_INCLUDE_DIRS \"" + str(mirror / "core/canvas/include") + "\")\n"
                 + "set(VELLUM_MIRROR_TARGET_PULP_CANVAS_DEFINITIONS)\n"
                 + "set(VELLUM_MIRROR_TARGET_PULP_CANVAS_INTERNAL_LINKS)\n"
                 + "set(VELLUM_MIRROR_TARGET_PULP_CANVAS_EXTERNAL_LINKS)\n"
