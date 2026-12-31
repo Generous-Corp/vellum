@@ -6,7 +6,6 @@
 #include <cstdio>
 #include <stdexcept>
 #include <thread>
-
 using namespace vellum::rmlui;
 void check(bool ok, const char* message) { if (!ok) throw std::runtime_error(message); }
 void validate(wgpu::Device device, wgpu::Instance instance) {

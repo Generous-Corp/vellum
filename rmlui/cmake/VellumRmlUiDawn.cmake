@@ -31,7 +31,6 @@ if(VELLUM_RMLUI_BUILD_TESTS)
     add_test(NAME vellum.rmlui.dawn-validation-control COMMAND vellum-rmlui-dawn-test --invalid)
     set_tests_properties(vellum.rmlui.dawn-validation-control PROPERTIES WILL_FAIL TRUE)
 endif()
-
 if(VELLUM_RMLUI_BUILD_TESTS AND VELLUM_RMLUI_METAL AND VELLUM_RMLUI_FONTS)
     add_executable(vellum-rmlui-dawn-vs-metal tests/metal/dawn_vs_metal_test.mm)
     target_compile_options(vellum-rmlui-dawn-vs-metal PRIVATE -fobjc-arc)

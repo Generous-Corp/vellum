@@ -39,9 +39,10 @@ _run("${CMAKE_COMMAND}" --install "${VELLUM_RMLUI_BUILD_DIR}"
 # and no FreeType, may be part of the Core package.
 file(GLOB_RECURSE _leaked
     "${_prefix}/include/RmlUi/*" "${_prefix}/include/freetype2/*"
+    "${_prefix}/include/vellum/rmlui/dawn_*"
     "${_prefix}/*/librmlui*" "${_prefix}/*/libfreetype*")
 if(_leaked)
-    message(FATAL_ERROR "the VellumRmlUi package installed RmlUi or FreeType files: ${_leaked}")
+    message(FATAL_ERROR "the VellumRmlUi package installed RmlUi, FreeType or Dawn renderer files: ${_leaked}")
 endif()
 # Core redistributes RmlUi inside its shared library, so the Core package
 # carries RmlUi's licence even without Native.
@@ -54,12 +55,6 @@ set(_native_headers native.hpp element_classes_native.hpp midi_learn_native.hpp
 if(NOT VELLUM_RMLUI_NATIVE_HOST)
     list(APPEND _native_headers native_parent_host.hpp)
 endif()
-# The Dawn renderer is not installed yet, so neither are its headers.
-foreach(_dawn_header IN ITEMS dawn_headless.hpp dawn_render_interface.hpp)
-    if(EXISTS "${_prefix}/include/vellum/rmlui/${_dawn_header}")
-        message(FATAL_ERROR "the VellumRmlUi package installed ${_dawn_header}, whose library it does not carry")
-    endif()
-endforeach()
 foreach(_native_header IN LISTS _native_headers)
     if(EXISTS "${_prefix}/include/vellum/rmlui/${_native_header}")
         message(FATAL_ERROR "the VellumRmlUi package installed the Native-only header ${_native_header}")
