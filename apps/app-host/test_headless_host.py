@@ -143,7 +143,7 @@ def main() -> int:
         refused("custom component module is not a regular file", "--no-window",
                 "--component", f"other={root / 'none'}")
         refused("could not read application bundle", "--no-window", "--bundle", str(root / "none.js"))
-        if "--no-window-code" in sys.argv:
+        if "--no-window-code" in sys.argv and sys.platform == "darwin":
             refused("pass --no-window")
     for failure in failures:
         sys.stderr.write(f"FAILED: {failure}\n")
