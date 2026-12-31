@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-90f4d8bac9123eef619d079a56d3e29abbb995f7",
+  "kind": "resolution",
+  "created_at": "2026-12-30T05:02:34Z",
+  "resolves": "vellum-90f4d8bac9123eef619d079a56d3e29abbb995f7",
+  "disposition": "framework-only",
+  "rationale": "Gives an imported label a separate paint box, so that aligned text can be drawn wider than the box used for clicks and accessibility. It adds the optional field text_paint_box to Vellum's scene.hpp and uses it in Vellum's damage and paint code. The field is empty by default. Pulp has no such label record and does not include scene.hpp; the Vellum graphics headers it includes are the Dawn, runtime, capture, diagnostics, trace and surface ones. Pulp main 85c9d7a4db450045f09606afd86bd38912b5343a, files found by git grep -IlwF: textPaintBox (0), text_paint_box (0); control GpuSurface (185). Ruled by the Vellum lead under the owner's 2026-11-30 delegation (pulp-planning DECISIONS 57a5c147c); any later resolution overrides it.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "90f4d8bac9123eef619d079a56d3e29abbb995f7"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#1768"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring",
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}

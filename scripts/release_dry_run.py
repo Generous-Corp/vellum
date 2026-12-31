@@ -28,7 +28,10 @@ is the one the next release of that version would carry. The release identity
             release-path file (RELEASE_PATHS), so the dry run tags a commit
             that contains the change; and never while a release tag's GPU
             proof or provenance run, or any SDK finalizer run, is waiting,
-            queued or in progress. A push whose commit release-tag.yml would
+            queued or in progress. A scheduled or manual one also stays away
+            while a push run of release-tag.yml is unfinished: that run may be
+            waiting for its own dry run, which the later one would replace as
+            the newest. A push whose commit release-tag.yml would
             tag starts one, because require_green holds that tag for it, unless
             a dry run of equivalent source is already green.
 
@@ -118,10 +121,12 @@ RELEASE_PATHS = (
     "scripts/build_sterile_acceptance_bundle.py",
     "scripts/compare_sdk_archives.py",
     "scripts/extract_workflow_step.py",
+    "scripts/ios_simulator_checks.py",
     "scripts/renderer_platform_evidence.py",
     "scripts/scan_sdk_builder_paths.py",
     "scripts/sdk_native_binaries.py",
     "scripts/sdk_target_profile.py",
+    "scripts/test_skia_dawn_platform_selection.cmake",
     "scripts/verify_sdk_artifact.py",
     "scripts/verify_sdk_renderer_platform.sh",
     "tools/mirror/fetch_view_audio_archive.py",
@@ -172,6 +177,8 @@ ACTIVE = ("queued", "in_progress", "waiting", "pending", "requested")
 # mean a real release may be in flight; a dry run then waits for next time.
 RELEASE_PIPELINE = ("Locked macOS GPU proof", "Provenance and forbidden dependencies")
 FINALIZER = "Finalize immutable SDK release"
+TAG_WORKFLOW = "Sign the release tag"
+TAG_WORKFLOW_PATH = ".github/workflows/release-tag.yml"
 ZERO = "0" * 40
 # The files the observatory health report is built from.
 OBSERVATORY_INPUTS = (
@@ -269,6 +276,27 @@ def busy(runs: object) -> list[str]:
     return found
 
 
+def tag_runs(runs: list) -> list[str]:
+    """Unfinished push runs of release-tag.yml, from the pages `busy` has checked.
+
+    The path names the workflow, because another one can have the same name. A row
+    without a usable path is judged by its name, and one without either counts. So does
+    a row whose event is not known to be another one, and a malformed page or row.
+    """
+    found = []
+    pages = [page.get("workflow_runs") if isinstance(page, dict) else None for page in runs]
+    for row in (row for page in pages for row in (page if isinstance(page, list) else [None])):
+        if not isinstance(row, dict):
+            found.append("a part of the runs listing that cannot be read")
+            continue
+        path, name = (value.strip() if isinstance(value, str) else "" for value in (row.get("path"), row.get("name")))
+        path = path.split("@")[0].strip()
+        ours = path == TAG_WORKFLOW_PATH if path else name in (TAG_WORKFLOW, "")
+        if ours and row.get("event") not in ("schedule", "workflow_dispatch") and row.get("status") != "completed":
+            found.append(f"{TAG_WORKFLOW} (run {row.get('id')})")
+    return found
+
+
 def waiting_release(root: Path, commit: str) -> str | None:
     """The tag release-tag.yml's select step would give `commit`, or None."""
     version = val.project_version(rr.git(root, "show", f"{commit}:{rr.CMAKELISTS}"))
@@ -292,6 +320,8 @@ def gate(root: Path, event: str, before: str, after: str, runs: object,
     if in_flight:
         return False, "a release run may be in flight: " + "; ".join(in_flight)
     if event in ("schedule", "workflow_dispatch"):
+        if waiting := tag_runs(runs):
+            return False, "a push run may be waiting for its own dry run: " + "; ".join(waiting)
         return True, f"{event} runs a dry run"
     if event != "push":
         return False, f"{event} never runs a dry run"
@@ -356,19 +386,31 @@ def gh_rows(path: str, key: str, timeout: float = READ_SECONDS) -> list[dict]:
     return [row for page in json.loads(done.stdout) for row in page[key]]
 
 
+def one_row_per_run(rows: list[dict]) -> list[dict]:
+    """`rows` without repeats; ValueError when two rows of one run differ, since either could be the wrong one."""
+    found: dict[int, dict] = {}
+    for row in rows:
+        if found.setdefault(row["id"], row) != row:
+            raise ValueError(f"two rows of workflow run {row['id']} contradict each other")
+    return list(found.values())
+
+
 def newest_dry_run(commits: list[str], version: str, required: dict[str, tuple[str, ...]],
-                   read: Callable[[str, str], list[dict]]) -> tuple[str, list[dict]]:
-    """The newest dry-run tag of `version` on any of `commits`, and its workflow runs."""
+                   read: Callable[[str, str], list[dict]]) -> tuple[str, list[dict], list[dict]]:
+    """The newest dry-run tag of `version`, its selected runs and the complete push listing."""
     found: dict[tuple[int, int], tuple[str, list[dict]]] = {}
-    for commit in commits:
-        for run in read(f"runs?head_sha={commit}&event=push&per_page=100", "workflow_runs"):
+    listed = {commit: read(f"runs?head_sha={commit}&event=push&per_page=100", "workflow_runs") for commit in commits}
+    all_runs = one_row_per_run([run for rows in listed.values() for run in rows])
+    for commit, rows in listed.items():
+        for run in one_row_per_run(rows):
             tag = str(run["head_branch"])
             match = DRY_RUN_TAG.fullmatch(tag)
             if (match and match["version"] == version and run["head_sha"] == commit
                     and run["path"] in required):
                 number, attempt = tag.rsplit("/", 1)[1].split("-")
                 found.setdefault((int(number), int(attempt)), (tag, []))[1].append(run)
-    return found[max(found)] if found else ("", [])
+    tag, runs = found[max(found)] if found else ("", [])
+    return tag, runs, all_runs
 
 
 def attempt_jobs(run: dict, read: Callable[[str, str], list[dict]]) -> list[dict]:
@@ -387,12 +429,13 @@ def tag_objects(rows: list[dict]) -> list[str]:
             if step.get("conclusion") == "success" and (match := TAG_STEP.fullmatch(step["name"]))]
 
 
-def finalizer_run(gpu: dict, read: Callable[[str, str], list[dict]]) -> tuple[dict, list[dict]] | None:
-    """The newest SDK finalizer run that this attempt of GPU run `gpu` started, and its jobs."""
+def finalizer_run(gpu: dict, runs: list[dict], read: Callable[[str, str], list[dict]]) -> tuple[dict, list[dict]] | None:
+    """The newest SDK finalizer run that this attempt of GPU run `gpu`, one of the dry run's `runs`, started, and its jobs."""
     name = SOURCE_STEP.format(gpu["id"], gpu["run_attempt"])
     rows = read(f"workflows/{Path(FINALIZER_PATH).name}/runs?event=workflow_run"
                 f"&created=%3E%3D{gpu['created_at']}&per_page=100", "workflow_runs")
-    for run in sorted(rows, key=lambda row: row["id"], reverse=True):
+    one_row_per_run([*runs, *rows])
+    for run in sorted(one_row_per_run(rows), key=lambda row: row["id"], reverse=True):
         if run["conclusion"] != "skipped":
             jobs = attempt_jobs(run, read)
             if any(step["name"] == name for job in jobs if job["name"] == SOURCE_JOB
@@ -455,8 +498,19 @@ def stale_validations(root: Path, desktop: dict | None, finalizer: dict, rows: l
     return found
 
 
+def whole_run(run: dict, path: str, found: tuple[list[str], list[str]]) -> tuple[list[str], list[str]]:
+    """`found` of unfinished(), or the run itself when its required jobs passed but it has not ended with success."""
+    if any(found):
+        return found
+    if run["status"] != "completed":
+        return [f"{path} (run {run['id']})"], []
+    if run["conclusion"] != "success":
+        return [], [f"the {path} run concluded {run['conclusion']}: {run['html_url']}"]
+    return found
+
+
 def judge(root: Path, tag: str, runs: list[dict], required: dict[str, tuple[str, ...]],
-          read: Callable[[str, str], list[dict]]) -> tuple[str, str]:
+          read: Callable[[str, str], list[dict]], push_listing: list[dict] | None = None) -> tuple[str, str]:
     """`passed`, `failed` or `pending` for one dry run, and the jobs that decided it.
 
     `required` is required_jobs of the tagged commit. Runs that do not all name
@@ -475,17 +529,13 @@ def judge(root: Path, tag: str, runs: list[dict], required: dict[str, tuple[str,
         jobs = attempt_jobs(run, read)
         if path in REQUIRED_JOBS:
             objects.append(tag_objects(jobs))
-        found = unfinished(run, jobs, names)
-        if not any(found) and run["status"] != "completed":
-            found = [f"{path} (run {run['id']})"], []
-        elif not any(found) and run["conclusion"] != "success":
-            found = [], [f"the {path} run concluded {run['conclusion']}: {run['html_url']}"]
-        elif not any(found) and path == GPU_PATH:
+        found = whole_run(run, path, unfinished(run, jobs, names))
+        if not any(found) and path == GPU_PATH:
             # Its finalizer starts when the whole GPU run succeeds, and only then.
-            finalizer = finalizer_run(run, read)
+            finalizer = finalizer_run(run, runs if push_listing is None else push_listing, read)
             if finalizer:
                 objects.append(tag_objects(finalizer[1]))
-                found = unfinished(*finalizer, required[FINALIZER_PATH])
+                found = whole_run(finalizer[0], FINALIZER_PATH, unfinished(*finalizer, required[FINALIZER_PATH]))
             else:
                 found = [f"the SDK finalizer (no run of it names GPU run {run['id']} attempt {run['run_attempt']})"], []
         waiting += found[0]
@@ -541,7 +591,7 @@ def required_jobs(root: Path, commit: str, timeout: float = READ_SECONDS) -> dic
     """The jobs a dry run of `commit` must pass, by workflow; refuses a legacy or unreadable source.
 
     REQUIRED_JOBS and FINALIZER_JOBS, the job that installs each leg the
-    finalizer selects, and the job that builds each desktop leg.
+    finalizer selects, and the producers for the selected iOS and desktop legs.
 
     The legs come from the table in that commit, which the release itself
     reads, so enabling a leg makes it required without a second edit here.
@@ -554,8 +604,10 @@ def required_jobs(root: Path, commit: str, timeout: float = READ_SECONDS) -> dic
     except (subprocess.CalledProcessError, ValueError) as error:
         raise DryRunError(f"the desktop release legs of {commit} cannot be read: {error}") from error
     desktop = {sdk.DESKTOP_WORKFLOW: tuple(sdk.desktop_job(platform) for platform in platforms)} if platforms else {}
+    ios = tuple(f"sdk-{platform.removesuffix('-arm64')}-release" for platform in sdk.IOS_PLATFORMS
+                if f"{VALIDATE_JOB}{platform})" in selected)
     checks = (*FINALIZER_JOBS, *selected, *(f"{VALIDATE_JOB}{platform})" for platform in platforms))
-    return {**REQUIRED_JOBS, **desktop, FINALIZER_PATH: tuple(dict.fromkeys(checks))}
+    return {**REQUIRED_JOBS, GPU_PATH: (*REQUIRED_JOBS[GPU_PATH], *ios), **desktop, FINALIZER_PATH: tuple(dict.fromkeys(checks))}
 
 
 def already_green(root: Path, commit: str, version: str,
@@ -563,8 +615,8 @@ def already_green(root: Path, commit: str, version: str,
     """The dry run that already lets `version` be tagged on `commit`, or None when there is none or it is unknown."""
     try:
         required = required_jobs(root, commit)
-        tag, runs = newest_dry_run(equivalent_commits(root, commit), version, required, read)
-        if runs and judge(root, tag, runs, required_jobs(root, runs[0]["head_sha"]), read)[0] == "passed":
+        tag, runs, push_listing = newest_dry_run(equivalent_commits(root, commit), version, required, read)
+        if runs and judge(root, tag, runs, required_jobs(root, runs[0]["head_sha"]), read, push_listing)[0] == "passed":
             return tag
     except (DryRunError, OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError) as error:
         print(f"the newest dry run could not be read ({type(error).__name__}), so another starts", file=sys.stderr)
@@ -604,8 +656,8 @@ def require_green(root: Path, commit: str, version: str, run_id: int, attempt: i
     own = {"id": run_id, "run_attempt": attempt, "head_sha": commit}
     while True:
         try:
-            tag, runs = newest_dry_run(commits, version, required[commit], rows)
-            state, reason = (judge(root, tag, runs, required[runs[0]["head_sha"]], rows) if runs
+            tag, runs, push_listing = newest_dry_run(commits, version, required[commit], rows)
+            state, reason = (judge(root, tag, runs, required[runs[0]["head_sha"]], rows, push_listing) if runs
                              else ("missing", "no dry run of equivalent source exists"))
             if state == "passed":
                 remaining()  # the last read can end after the deadline
