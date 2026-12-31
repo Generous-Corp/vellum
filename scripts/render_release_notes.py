@@ -53,7 +53,7 @@ PLATFORMS = (
 ARCHIVE_EXTENSIONS = ("tar.gz", "zip")
 # Releases that ship without a parity record. This file runs on its own in the
 # finalizer, so a test holds the list to verify_authority_expansion.py's.
-NO_PARITY_CLAIM = frozenset({"v0.2.13", "v0.2.14", "v0.2.15", "v0.2.16"})
+NO_PARITY_CLAIM = frozenset({"v0.2.13", "v0.2.14", "v0.2.15", "v0.2.16", "v0.2.17"})
 # What one release's notes say about its macOS SDK. Exact tags, because a retry
 # must render a published release's notes again without a change.
 MACOS_CHANGES = {
