@@ -1,20 +1,16 @@
 #include "text_semantics.hpp"
 
-#include "application_json.hpp"
 #include "grapheme.hpp"
+#include "text_payload.hpp"
 
 #include <algorithm>
-#include <initializer_list>
 #include <iterator>
-#include <optional>
 #include <utility>
 
 namespace vellum::app_host::text_semantics {
 namespace {
 
-namespace json = authoring::application_json;
-
-constexpr std::size_t kMaximumInputBytes = 64U * 1024U;
+using namespace text_payload;
 
 bool valid_key(std::string_view value) {
     constexpr std::string_view supported[] = {
@@ -23,46 +19,6 @@ bool valid_key(std::string_view value) {
     };
     return std::find(std::begin(supported), std::end(supported), value) !=
            std::end(supported);
-}
-
-json::Value text(std::string_view value) { return json::Value(std::string(value)); }
-
-json::Value object(std::initializer_list<json::Member> members) {
-    return json::Value(json::Object(members));
-}
-
-json::Value selection(std::size_t start, std::size_t end) {
-    const auto offset = [](std::size_t value) {
-        return json::Value(json::Number{static_cast<double>(value), value, true, false});
-    };
-    return object({{"start", offset(start)}, {"end", offset(end)}});
-}
-
-bool dispatch_payload(
-    authoring::JsApplication& application,
-    authoring::RenderedApplication& rendered,
-    std::string_view action,
-    const json::Value& payload,
-    std::string* error) {
-    const std::string encoded = json::write_sorted(payload);
-    if (encoded.size() > kMaximumInputBytes + 4096U) {
-        if (error) *error = "event payload could not be serialized within its bound";
-        return false;
-    }
-    return application.dispatch(action, encoded, rendered, error);
-}
-
-/// The byte at which UTF-16 unit `offset` of valid UTF-8 `value` starts, or
-/// nothing past the end or between the two units of one character.
-std::optional<std::size_t> byte_offset(std::string_view value, std::size_t offset) {
-    std::size_t units = 0;
-    for (std::size_t index = 0; index < value.size(); ++index) {
-        const auto byte = static_cast<unsigned char>(value[index]);
-        if ((byte & 0xC0U) == 0x80U) continue;
-        if (units >= offset) return units == offset ? std::optional(index) : std::nullopt;
-        units += byte >= 0xF0U ? 2U : 1U;
-    }
-    return units == offset ? std::optional(value.size()) : std::nullopt;
 }
 
 }  // namespace
@@ -118,7 +74,7 @@ bool input_node(
         return false;
     }
     const std::string action = input->change_action;
-    return dispatch_payload(
+    return dispatch(
         application, rendered, action,
         object({{"value", text(value)}, {"inputType", text(source)}}), error);
 }
@@ -145,7 +101,7 @@ bool key_node(
     bool dispatched = false;
     if (!input->key_down_action.empty()) {
         const std::string action = input->key_down_action;
-        if (!dispatch_payload(
+        if (!dispatch(
                 application, rendered, action,
                 object({{"key", text(key)}, {"repeat", json::Value(false)}, {"source", text(source)}}),
                 error)) {
@@ -160,7 +116,7 @@ bool key_node(
     }
     if (key == "Enter" && !input->submit_action.empty()) {
         const std::string action = input->submit_action;
-        if (!dispatch_payload(
+        if (!dispatch(
                 application, rendered, action,
                 object({{"value", text(input->value)}, {"source", text(source)}}), error)) {
             return false;
@@ -245,10 +201,10 @@ bool compose_node(
         {"value", text(next)}, {"inputType", text("insertCompositionText")},
         {"selection", selection(caret, caret)},
     });
-    return dispatch_payload(application, rendered, start_action, prior_payload, error) &&
-           dispatch_payload(application, rendered, update_action, composed_payload, error) &&
-           dispatch_payload(application, rendered, change_action, change_payload, error) &&
-           dispatch_payload(application, rendered, end_action, composed_payload, error);
+    return dispatch(application, rendered, start_action, prior_payload, error) &&
+           dispatch(application, rendered, update_action, composed_payload, error) &&
+           dispatch(application, rendered, change_action, change_payload, error) &&
+           dispatch(application, rendered, end_action, composed_payload, error);
 }
 
 bool assert_accessibility_node(

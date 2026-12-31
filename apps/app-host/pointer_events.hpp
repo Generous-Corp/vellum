@@ -25,4 +25,8 @@ namespace vellum::app_host {
     const authoring::RenderedApplication& rendered, graphics::Point point,
     graphics::PointerTarget target);
 
+/// The text field at `point`, unless something else is on top of it.
+[[nodiscard]] std::optional<std::string> pick_text_input(
+    const authoring::RenderedApplication& rendered, graphics::Point point);
+
 }  // namespace vellum::app_host
