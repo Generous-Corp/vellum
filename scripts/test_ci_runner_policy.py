@@ -2696,6 +2696,7 @@ class RunnerPolicyTests(unittest.TestCase):
         workflow = (WORKFLOWS / "windows.yml").read_text(encoding="utf-8")
         names = ["vellum.foundation", "vellum.runtime", "vellum.value.feed",
                  "vellum.install-consumer", "gpu-runtime.bootstrap",
+                 "vellum.framework.windows-popup-window",
                  "vellum.skia-dawn-platform-selection",
                  "vellum.framework.windows-accessibility"] + [f"fixture.{n}" for n in range(14)]
         tests = [{"name": name, "command": ["cmake", "-P", "fixture.cmake"]} for name in names]
@@ -5480,7 +5481,8 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
 
     def test_ctest_selection_requires_the_uia_test_on_the_mirror_leg(self) -> None:
         base = ["vellum.foundation", "vellum.runtime", "vellum.value.feed",
-                "vellum.install-consumer", "gpu-runtime.bootstrap"]
+                "vellum.install-consumer", "gpu-runtime.bootstrap",
+                "vellum.framework.windows-popup-window"]
         base += [f"vellum.filler-{i}" for i in range(20)]
         uia = "vellum.framework.windows-accessibility"
         missing = self.run_ctest_step("ON", base)
