@@ -3212,6 +3212,11 @@ class VerifyExtractionTests(unittest.TestCase):
     def nominmax_after(opening: bytes, rest: bytes = b"") -> bytes:
         return opening + b"\n#define NOMINMAX" + rest + b"\n#endif\n"
 
+    @staticmethod
+    def nominmax_guard(body: bytes) -> bytes:
+        """A header part that NOMINMAX guards as an include guard would."""
+        return b"#ifndef NOMINMAX\n#define NOMINMAX\n" + body + b"\n#endif // NOMINMAX\n"
+
     def nominmax_forms(self) -> dict[str, bytes]:
         """Each other form, in a header where the census finds the guard NOMINMAX."""
         plain, after = self.PLAIN_NOMINMAX, self.nominmax_after
@@ -3228,6 +3233,14 @@ class VerifyExtractionTests(unittest.TestCase):
             "not defined": after(b"#if !defined NOMINMAX"),
             "not defined() and a condition": after(b"#if !defined(NOMINMAX) && defined(_WIN32)"),
             "indented": after(b"  #ifndef NOMINMAX"),
+            "code in the block": self.nominmax_guard(b"struct Inside {};"),
+            "include in the block": self.nominmax_guard(b"#include <windows.h>"),
+            "blank line in the block": self.nominmax_guard(b""),
+            "else in the block": self.nominmax_guard(b"#else\nstruct Inside {};"),
+            "comment after the endif": plain.replace(b"#endif", b"#endif // c"),
+            "no endif": b"#ifndef NOMINMAX\n#define NOMINMAX\n",
+            "no endif and no newline": b"#ifndef NOMINMAX\n#define NOMINMAX",
+            "code and no endif": b"#ifndef NOMINMAX\n#define NOMINMAX\nstruct Inside {};\n",
         }
         # The census sees no guard in some of these, so the plain form goes first.
         for label, line in {
@@ -3271,6 +3284,14 @@ class VerifyExtractionTests(unittest.TestCase):
         with self.subTest("unguarded on both sides"):
             self.assertEqual(self.nominmax_errors(b"#define NOMINMAX\n", b"#define NOMINMAX\n"),
                              ["framework collision census: 1 macro collisions"])
+
+    def test_two_headers_that_nominmax_guards_still_collide(self) -> None:
+        self.hide_ci_git_base()
+        # Including one hides the code of the other, and no name collides.
+        first, second = (self.nominmax_guard(b"struct " + name + b" {};") for name in (b"First", b"Second"))
+        self.assertEqual(self.nominmax_errors(first, second), self.GUARD_REFUSED)
+        plain = self.PLAIN_NOMINMAX
+        self.assertEqual(self.nominmax_errors(plain + first, plain + second), self.GUARD_REFUSED)
 
     def test_another_native_header_may_not_name_the_windows_switch(self) -> None:
         self.hide_ci_git_base()
