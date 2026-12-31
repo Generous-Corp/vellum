@@ -1,0 +1,51 @@
+{
+  "class": "platform",
+  "contract_keys": [
+    "capture-primitives",
+    "macos-shell"
+  ],
+  "contract_tests": [
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "direction": "framework-to-Pulp",
+  "discovered_at": "2026-12-31T12:12:01Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "vellum-84c908f920e4782db83778a51fa568c307eb4386",
+  "include_dependency_deltas": [
+    "apps/app-host/portable/CMakeLists.txt",
+    "apps/app-host/sdl_window.hpp"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "capture-primitives",
+    "macos-shell"
+  ],
+  "mapped_paths": [
+    "apps/app-host/portable/CMakeLists.txt",
+    "apps/app-host/portable/main.cpp",
+    "apps/app-host/sdl_window.cpp",
+    "apps/app-host/sdl_window.hpp",
+    "apps/app-host/test_app_window.py",
+    "apps/app-host/test_headless_host.py"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "32cfe8ce52ea1f9c8d9d8cbb122bba5961916120",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "76230baedebdedeebfabb91fd910cbef3f0a3927",
+    "to_commit": "84c908f920e4782db83778a51fa568c307eb4386"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "84c908f920e4782db83778a51fa568c307eb4386",
+  "source_repository": "Generous-Corp/vellum",
+  "transitive_paths": []
+}
