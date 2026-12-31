@@ -1665,6 +1665,70 @@ bool expect(bool ok, const std::string& what) {
     return ok;
 }
 
+// Which JSON types a field takes, and where null counts as missing.
+bool json_types() {
+    const auto render = [](const std::string& node, vellum::authoring::RenderedApplication& output,
+                           std::string& error) {
+        return vellum::authoring::materialize_rendered_tree(
+            R"({"protocol":"vellum.authoring-host.v2","kind":"render-result","tree":{"type":"stack",)"
+            R"("id":"root","style":{"width":100,"height":100},"children":[)" + node + "]}}", output, &error);
+    };
+    const auto input = [](const std::string& fields) {
+        return R"({"type":"text-input","id":"node","value":"","events":{"change":"c"},)" + fields + "}";
+    };
+    const auto box = [](const std::string& style) {
+        return R"({"type":"stack","id":"node","style":{)" + style + "}}";
+    };
+    const auto label = [](const std::string& paint_box) {
+        return R"({"type":"text","id":"node","style":{"textPaintBox":)" + paint_box + "}}";
+    };
+    const auto state = [](const std::string& value) {
+        return R"({"type":"button","id":"node","accessibilityState":{"disabled":)" + value + "}}";
+    };
+    const std::string kInput = "text-input requires", kBorder = "border must be an object",
+                      kPaintBox = "textPaintBox requires", kState = "accessibility state values";
+    bool ok = true;
+    for (const auto& [node, refusal] : std::vector<std::pair<std::string, std::string>>{
+             {input(R"("primitiveVersion":1)"), ""},
+             {input(R"("primitiveVersion":true)"), kInput},
+             {input(R"("primitiveVersion":1,"placeholder":"p")"), ""},
+             {input(R"("primitiveVersion":1,"placeholder":null)"), kInput},
+             {box(R"("width":10)"), ""},
+             {box(R"("border":{"width":1,"color":"#000000"})"), ""},
+             {box(R"("border":null)"), kBorder},
+             {label(R"({"x":0,"width":5})"), ""},
+             {label(R"({"x":false,"width":true})"), ""},
+             {label(R"({"x":0,"width":"5"})"), kPaintBox},
+             {label("null"), ""},
+             {state("true"), ""},
+             {state("1"), ""},
+             {state("null"), kState},
+             {state("\"true\""), kState}}) {
+        vellum::authoring::RenderedApplication output;
+        std::string error;
+        const bool accepted = render(node, output, error);
+        ok &= expect(refusal.empty() ? accepted : !accepted && error.starts_with(refusal), node + ": " + error);
+    }
+    // A number wraps a row as true does; an object does not.
+    for (const auto& [wrap, second_y] : std::vector<std::pair<std::string, float>>{
+             {"true", 10.0F}, {"1", 10.0F}, {"0", 0.0F}, {"{}", 0.0F}, {"null", 0.0F}}) {
+        vellum::authoring::RenderedApplication output;
+        std::string error;
+        const std::string child = R"({"type":"stack","style":{"width":60,"height":10},"id":)";
+        ok &= expect(render(R"({"type":"stack","id":"node","style":{"direction":"horizontal","width":100,"height":50,"wrap":)" +
+                                wrap + R"(},"children":[)" + child + "\"a\"}," + child + "\"b\"}]}", output, error),
+                     "wrap " + wrap + ": " + error);
+        const auto* second = vellum::graphics::find_node(output.scene, "b");
+        ok &= expect(second != nullptr && second->bounds.y == second_y, "wrap " + wrap + " places the second box at " + (second ? std::to_string(second->bounds.y) : "none"));
+    }
+    vellum::authoring::RenderedApplication output;
+    std::string error;
+    ok &= expect(!vellum::authoring::materialize_rendered_tree("[]", output, &error) &&
+                     error == "JavaScript authoring bridge returned an invalid envelope: ",
+                 "an array is no envelope: " + error);
+    return ok;
+}
+
 // Every token slot kind reaches the scene from the retained tree, and a theme
 // switch re-resolves each one to what materializing the new theme yields.
 bool token_slots() {
@@ -2889,7 +2953,7 @@ int main() {
            rounded_border_corner_pixel_regression() && compositing_keys() &&
            explicit_zero_layout() && transform_pivots_once() && transform_ignores_locale() &&
            image_nodes() && path_nodes() && plot_nodes() && grouping_keys() &&
-           animation_tracks() && blend_mode_key() && token_receipts() && token_slots() &&
+           json_types() && animation_tracks() && blend_mode_key() && token_receipts() && token_slots() &&
            scene_version_protocol() && protocol_numbers() &&
            selection_counts_utf16_units() && interactions_keep_document_order() &&
            root_background_receipts() &&
