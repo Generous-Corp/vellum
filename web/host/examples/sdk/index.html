@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Vellum WebView example</title>
+<canvas id="editor" width="200" height="140"></canvas>
+<p id="status" role="status">Loading editor</p>
+<script type="module">
+const status = document.querySelector("#status");
+const report = {checks: 0, failures: []};
+
+try {
+    const {default: createEditor} = await import("./editor.js");
+    const editor = await createEditor();
+    if (editor._open_editor() !== 1) throw new Error("Could not open a WebGL2 editor");
+    report.checks++;
+    const deadline = performance.now() + 5000;
+    while (!editor._painted() && performance.now() < deadline) {
+        await new Promise(resolve => requestAnimationFrame(resolve));
+    }
+    if (!editor._painted()) throw new Error("The editor did not paint");
+    report.checks++;
+    if (editor._capture_size() <= 0) throw new Error("The editor did not capture its frame");
+    report.checks++;
+    status.textContent = "Editor ready";
+} catch (error) {
+    report.failures.push(String(error));
+    status.textContent = String(error);
+}
+
+if (new URLSearchParams(location.search).has("test")) {
+    await fetch("/result", {method: "POST", body: JSON.stringify(report)});
+}
+</script>
+</html>

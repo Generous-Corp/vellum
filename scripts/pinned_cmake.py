@@ -9,8 +9,8 @@ names. The archive is built on one host and held to its source on another, so
 both must generate those files with the same CMake or an exact comparison
 tells two hosts apart instead of two sources.
 
-gpu-runtime/cmake-lock.json names that CMake: a Kitware release, its macOS
-archive and the archive's SHA-256. The builder configures, builds and installs
+gpu-runtime/cmake-lock.json names the Kitware release and the SHA-256 for
+each platform's archive. The builder configures, builds and installs
 with it, and the verifier regenerates with it. Nothing on PATH takes part.
 
 The archive is fetched from Kitware's GitHub release, never from a URL the lock
@@ -38,11 +38,19 @@ import time
 from typing import Any, Callable
 import urllib.error
 import urllib.request
+import zipfile
 
 SCHEMA = "vellum.gpu-runtime-cmake-lock.v1"
 LOCK = Path("gpu-runtime/cmake-lock.json")
 PUBLISHER = "https://github.com/Kitware/CMake"
 PLATFORM = "macos-arm64"
+ASSET_SUFFIXES = {
+    PLATFORM: "macos-universal",
+    "linux-x64": "linux-x86_64",
+    "linux-arm64": "linux-aarch64",
+    "windows-x64": "windows-x86_64",
+    "windows-arm64": "windows-arm64",
+}
 VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 SHA = re.compile(r"^[0-9a-f]{64}$")
 CACHE_ENV = "VELLUM_PINNED_CMAKE_CACHE"
@@ -66,12 +74,18 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def read_lock(repo: Path) -> dict[str, str]:
+def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(pairs)
+    require(len(result) == len(pairs), f"{LOCK} contains a duplicate JSON key")
+    return result
+
+
+def read_lock(repo: Path, *, platform: str = PLATFORM) -> dict[str, str]:
     """`version`, `asset`, `sha256` and `url` of the CMake `repo` pins. The URL
     is built here from Kitware's release layout; the lock cannot name another."""
     path = repo / LOCK
     require(path.is_file(), f"{LOCK} is missing: the source pins no CMake for its package files")
-    lock = json.loads(path.read_text(encoding="utf-8"))
+    lock = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
     require(isinstance(lock, dict) and lock.get("schema") == SCHEMA, f"{LOCK} schema is unsupported")
     require(set(lock) == {"schema", "publisher", "version", "platforms"}, f"{LOCK} fields differ")
     require(lock["publisher"] == PUBLISHER, f"{LOCK} names another publisher than {PUBLISHER}")
@@ -79,15 +93,19 @@ def read_lock(repo: Path) -> dict[str, str]:
     require(isinstance(version, str) and VERSION.fullmatch(version) is not None,
             f"{LOCK} version is not <major>.<minor>.<patch>")
     platforms = lock["platforms"]
-    require(isinstance(platforms, dict) and set(platforms) == {PLATFORM}
-            and isinstance(platforms[PLATFORM], dict)
-            and set(platforms[PLATFORM]) == {"asset", "sha256"},
-            f"{LOCK} must pin exactly the {PLATFORM} archive")
-    asset, sha256 = platforms[PLATFORM]["asset"], platforms[PLATFORM]["sha256"]
-    require(asset == f"cmake-{version}-macos-universal.tar.gz",
-            f"{LOCK} asset is not Kitware's macOS archive of {version}")
-    require(isinstance(sha256, str) and SHA.fullmatch(sha256) is not None,
-            f"{LOCK} does not hold a sha256")
+    require(isinstance(platforms, dict)
+            and set(platforms) in ({PLATFORM}, {PLATFORM, "linux-x64", "linux-arm64"}, set(ASSET_SUFFIXES)),
+            f"{LOCK} must pin exactly a supported set of platform archives")
+    require(platform in platforms, f"{LOCK} has no archive for {platform}")
+    for name, row in platforms.items():
+        require(isinstance(row, dict) and set(row) == {"asset", "sha256"},
+                f"{LOCK} must pin exactly the asset and sha256 for {name}")
+        suffix = ".zip" if name.startswith("windows-") else ".tar.gz"
+        require(row["asset"] == f"cmake-{version}-{ASSET_SUFFIXES[name]}{suffix}",
+                f"{LOCK} asset is not Kitware's {name} archive of {version}")
+        require(isinstance(row["sha256"], str) and SHA.fullmatch(row["sha256"]) is not None,
+                f"{LOCK} does not hold a sha256 for {name}")
+    asset, sha256 = platforms[platform]["asset"], platforms[platform]["sha256"]
     return {"version": version, "asset": asset, "sha256": sha256,
             "url": f"{PUBLISHER}/releases/download/v{version}/{asset}"}
 
@@ -142,11 +160,18 @@ def reported_version(cmake: Path) -> str:
 def unpack(archive: Path, lock: dict[str, str], directory: Path) -> Path:
     """Extract the archive under `directory` and return its cmake executable."""
     directory.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(archive, mode="r:gz") as handle:
-        handle.extractall(directory, filter="data")
-    cmake = (directory / lock["asset"].removesuffix(".tar.gz")
-             / "CMake.app" / "Contents" / "bin" / "cmake")
-    require(cmake.is_file(), f"{lock['asset']} holds no CMake.app/Contents/bin/cmake")
+    if lock["asset"].endswith(".zip"):
+        with zipfile.ZipFile(archive) as handle:
+            handle.extractall(directory)
+        executable = "bin/cmake.exe"
+        cmake = directory / lock["asset"].removesuffix(".zip") / executable
+    else:
+        with tarfile.open(archive, mode="r:gz") as handle:
+            handle.extractall(directory, filter="data")
+        executable = ("CMake.app/Contents/bin/cmake" if "-macos-" in lock["asset"]
+                      else "bin/cmake")
+        cmake = directory / lock["asset"].removesuffix(".tar.gz") / executable
+    require(cmake.is_file(), f"{lock['asset']} holds no {executable}")
     found = reported_version(cmake)
     require(found == lock["version"],
             f"the pinned CMake reports version {found}, not the locked {lock['version']}")
@@ -160,10 +185,11 @@ def use(command: list[str], cmake: Path) -> list[str]:
 
 
 def provide(repo: Path, directory: Path,
-            opener: Callable[[str], Any] = urllib.request.urlopen) -> tuple[Path, str]:
+            opener: Callable[[str], Any] = urllib.request.urlopen,
+            *, platform: str = PLATFORM) -> tuple[Path, str]:
     """`(cmake executable, version)` for the CMake `repo` pins, unpacked under
     `directory`, which the caller owns and removes."""
-    lock = read_lock(repo)
+    lock = read_lock(repo, platform=platform)
     return unpack(fetch(lock, cache_root(), opener), lock, directory), lock["version"]
 
 
@@ -172,9 +198,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--directory", type=Path, required=True,
                         help="unpack the pinned CMake here and print its path")
+    parser.add_argument("--platform", choices=ASSET_SUFFIXES, default=PLATFORM)
     args = parser.parse_args(argv)
     try:
-        cmake, _ = provide(args.repo.resolve(), args.directory.resolve())
+        cmake, _ = provide(args.repo.resolve(), args.directory.resolve(), platform=args.platform)
     except (PinnedCMakeError, OSError, ValueError, tarfile.TarError, EOFError) as error:
         print(f"pinned-cmake: {error}", file=sys.stderr)
         return 1

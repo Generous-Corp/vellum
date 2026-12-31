@@ -43,7 +43,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sdk_release_matrix import COMPANION_TARGETS
+from sdk_release_matrix import COMPANION_TARGETS, publication_companions
 
 SCHEMA = "vellum.gpu-runtime-release-verification.v1"
 TARGET = "darwin-arm64"
@@ -170,10 +170,15 @@ def source_head(source_root: Path) -> str:
                           check=True).stdout.strip()
 
 
+def qualified_platform(version: str, platform: str) -> bool:
+    return platform in COMPANION_TARGETS and (
+        not platform.startswith("linux-") or bool(publication_companions(version, platform)))
+
+
 def validate(gpu_dir: Path, source_root: Path, version: str, source_commit: str, *,
              platform: str = TARGET, verify_fn=trusted_verify, closure_fn=trusted_closure, fetch_fn=fetch_renderer,
              head_fn=source_head) -> dict[str, Any]:
-    require(platform in COMPANION_TARGETS, f"gpu-runtime release validation is unqualified for {platform}")
+    require(qualified_platform(version, platform), f"gpu-runtime release validation is unqualified for {platform}")
     require(bool(COMMIT.fullmatch(source_commit)), "the release source commit is not a full sha")
     require(head_fn(source_root) == source_commit, "the source checkout is not at the release source commit")
     name = archive_name(version, platform)
@@ -227,7 +232,9 @@ def bind_source_pins(record: dict, source_pins: Path) -> None:
             f"the validated gpu-runtime record renderer_lock_sha256 differs from the release source's {LOCK}")
     pinned = load_sibling("pinned_cmake", HERE / "pinned_cmake.py")
     try:
-        version = pinned.read_lock(source_pins)["version"]
+        target = record["target"]
+        platform = target if target.startswith("linux-") else pinned.PLATFORM
+        version = pinned.read_lock(source_pins, platform=platform)["version"]
     except pinned.PinnedCMakeError as error:
         raise ReleaseError(f"the release source's CMake pin is unusable: {error}") from error
     require(record["package_files_cmake"] == version,
@@ -238,7 +245,7 @@ def finalize(gpu_dir: Path, record_path: Path, version: str, source_commit: str,
              *, source_pins: Path, platform: str = TARGET) -> str:
     """Bind the archive the finalizer publishes to the validated record, and write
     the published checksum from those bytes."""
-    require(platform in COMPANION_TARGETS, f"gpu-runtime release finalization is unqualified for {platform}")
+    require(qualified_platform(version, platform), f"gpu-runtime release finalization is unqualified for {platform}")
     record = json.loads(record_path.read_text(encoding="utf-8"), object_pairs_hook=reject_duplicate_keys)
     check_proof(record, finalized=True)
     name = archive_name(version, platform)

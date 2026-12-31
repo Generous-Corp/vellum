@@ -71,6 +71,7 @@ def is_digest(value: object) -> bool:
     return isinstance(value, str) and HEX_64.fullmatch(value) is not None
 HEX_40 = re.compile(r"(?:[0-9a-f]{64}|[0-9a-f]{40})")
 EMSDK_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+EMSDK_RECEIPT_SCHEMA = "skia-builder.emsdk-toolchain-receipt.v1"
 ATTESTED = re.compile(r"chrome/m[0-9]+-attested\.[0-9]+")
 BUILD_WORKFLOW = ".github/workflows/build-skia.yml"
 # The skia-builder asset each lock key is published as. A row naming another
@@ -388,11 +389,8 @@ def derive(repository: str, release: str, fetcher: Fetcher,
                 raise DeriveError(f"{toolchain_name}: bytes do not match its digest")
             try:
                 toolchain = json.loads(toolchain_bytes)
-                toolchain_name_value = toolchain["toolchain"]
-                if not isinstance(toolchain_name_value, str) or not toolchain_name_value.startswith("emsdk-"):
-                    raise ValueError
-                emscripten_version = toolchain_name_value.removeprefix("emsdk-")
-                if not EMSDK_VERSION.fullmatch(emscripten_version):
+                emscripten_version = toolchain["emsdk"]["version"]
+                if toolchain["schema"] != EMSDK_RECEIPT_SCHEMA or not EMSDK_VERSION.fullmatch(emscripten_version):
                     raise ValueError
             except (ValueError, KeyError, TypeError, json.JSONDecodeError) as error:
                 raise DeriveError(f"{toolchain_name}: missing emsdk toolchain version") from error

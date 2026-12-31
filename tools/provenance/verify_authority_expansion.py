@@ -226,9 +226,10 @@ RELEASE_PIPELINE_ATTESTER = "release-pipeline:Generous-Corp/vellum"
 # 2026-12-23 because the parity ports are not finished, and v0.2.13 by the same
 # delegation on 2026-12-24 on the same terms (owner: @vellum-lead), and v0.2.14
 # likewise on 2026-12-25, because it carries the first Linux SDK, v0.2.15
-# likewise on 2026-12-27, because it carries the first Windows SDKs, and v0.2.16
-# likewise on 2026-12-29, because the parity record is not finished. The set is
-# exact names, never a pattern, and every release after v0.2.16 needs
+# likewise on 2026-12-27, because it carries the first Windows SDKs, v0.2.16
+# likewise on 2026-12-29, because the parity record is not finished, and v0.2.17
+# likewise on 2026-12-31, because it carries the first Android and Web SDKs.
+# The set is exact names, never a pattern, and every release after v0.2.17 needs
 # parity-completion-1.json at its release commit.
 AUTHORITY_PROMOTION_KIND = "vellum-authority-promotion-attestation"
 MIRROR_PROMOTION_KIND = "vellum-mirror-promotion-attestation"
@@ -236,7 +237,7 @@ MIRROR_PROMOTION_ATTESTATION_ID = "full-design-import-render-v1-mirror-promotion
 MIRROR_PROMOTION_PARITY = "not-proven-deferred-to-matrix-refreeze"
 MIRROR_PROMOTION_RELEASE_TAGS = frozenset({"v0.1.10", "v0.1.11", "v0.2.0", "v0.2.1", "v0.2.2", "v0.2.3", "v0.2.4",
                                            "v0.2.5", "v0.2.6", "v0.2.7", "v0.2.8", "v0.2.9", "v0.2.11",
-                                           "v0.2.12", "v0.2.13", "v0.2.14", "v0.2.15", "v0.2.16"})
+                                           "v0.2.12", "v0.2.13", "v0.2.14", "v0.2.15", "v0.2.16", "v0.2.17"})
 MIRROR_RECEIPT_INDEX_PATH = "provenance/mirror/receipts/index.json"
 MIRROR_RECEIPT_INDEX_SCHEMA = "vellum.mirror-receipt-index.v1"
 MIRROR_RECEIPT_PATH = re.compile(r"^provenance/mirror/receipts/[A-Za-z0-9][A-Za-z0-9._-]*\.json$")
