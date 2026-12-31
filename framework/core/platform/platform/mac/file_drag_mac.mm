@@ -183,15 +183,22 @@ bool drag_button_down(void* event_handle) {
         return true;
     NSEvent* event = (__bridge NSEvent*)event_handle;
     const auto button = event.buttonNumber;
-    const bool appkit = ([NSEvent pressedMouseButtons] & (NSUInteger{1} << button)) != 0;
-    const bool system = CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState,
-                                                 static_cast<CGMouseButton>(button));
+    // Any button, not only the event's own: with left and right swapped it is
+    // not documented whether these answers name the physical button or the
+    // logical one.
+    const auto down = [](CGMouseButton which) {
+        return CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, which);
+    };
+    const NSUInteger appkit = [NSEvent pressedMouseButtons];
+    const bool system = down(kCGMouseButtonLeft) || down(kCGMouseButtonRight) ||
+                        down(static_cast<CGMouseButton>(button));
 #if defined(VELLUM_DRAG_TEST_SWITCHES)
-    NSLog(@"pulp drag: button %ld down: AppKit %d, event source %d", (long)button, appkit, system);
+    NSLog(@"pulp drag: button %ld pressed: AppKit %lu, event source %d", (long)button,
+          (unsigned long)appkit, system);
 #endif
-    // Refuse only when both say it is up: a host process that cannot read one
-    // of them must not lose dragging altogether.
-    return appkit || system;
+    // Refuse only when both say nothing is down: a host process that cannot read
+    // one of them must not lose dragging altogether.
+    return appkit != 0 || system;
 }
 
 bool drag_event_anchors(NativeViewHandle view_handle, void* event_handle) {

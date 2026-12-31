@@ -106,7 +106,9 @@ struct FileDragEnd {
 /// When the mouse button is already up, or while an earlier system drag in this
 /// process has not reported its end, returns none, starts nothing and reports
 /// DragOperation::none to `on_end` on a later run loop turn. The earlier drag
-/// is not touched, and the next press can drag once it has ended.
+/// is not touched, and the next press can drag once it has ended. A second
+/// request from the same press is refused and reported on its own; the first
+/// drag goes on.
 FileDragError begin_file_drag(MainThreadScope& scope, NativeViewHandle view,
                               const FileDragRequest& request,
                               std::function<void(FileDragEnd)> on_end,
@@ -169,7 +171,7 @@ void release_system_drag(std::uint64_t claim);
 /// macOS: whether `event` (an NSEvent*) can anchor a drag from `view`: a
 /// mouse-down or mouse-drag in the view's window.
 bool drag_event_anchors(NativeViewHandle view, void* event);
-/// macOS: whether the mouse button of `event` is still down.
+/// macOS: whether a mouse button is still down, for the drag `event` would start.
 bool drag_button_down(void* event);
 /// macOS: an NSImage (autoreleased) for `image`, sized in points; nullptr when
 /// the pixel buffer does not match its size.

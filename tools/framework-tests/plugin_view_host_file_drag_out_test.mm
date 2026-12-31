@@ -332,6 +332,20 @@ FRAMEWORK_TEST(no_drag_starts_once_the_button_is_up) {
     });
 }
 
+// With left and right swapped, the button reported down may not be the one the
+// event names.
+FRAMEWORK_TEST(a_drag_starts_while_any_button_is_still_down) {
+    both_paths([](Editor& e) {
+        e.first->immediate = false; // motion waits for the frame
+        e.press_and_move(*e.first); // a left drag
+        g_buttons = 2;              // only the right button reads as down
+        e.frame();
+        CHECK(e.first->started);
+        CHECK(g_sessions.size() == 1);
+        if (!g_sessions.empty()) end(g_sessions.back().source);
+    });
+}
+
 FRAMEWORK_TEST(held_motion_delivered_after_the_release_starts_nothing) {
     both_paths([](Editor& e) {
         e.first->immediate = false;
