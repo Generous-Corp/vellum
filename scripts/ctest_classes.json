@@ -188,6 +188,7 @@
       "vellum.framework.stationary-hover",
       "vellum.framework.stitch-transport-bar-parity",
       "vellum.framework.test-visibility",
+      "vellum.framework.text-button-alignment",
       "vellum.framework.text-button-measure",
       "vellum.framework.text-shaper-break-anywhere",
       "vellum.framework.trace-consumer",

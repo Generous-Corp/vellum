@@ -1677,6 +1677,10 @@ vellum_add_framework_test(painted-bounds
     SOURCES painted_bounds_test.cpp
     UNITS Vellum::MirrorView_core)
 
+vellum_add_framework_test(text-button-alignment
+    SOURCES text_button_alignment_test.cpp
+    UNITS Vellum::MirrorView_core Vellum::MirrorCanvas)
+
 vellum_add_framework_test(jsx-lock
     SOURCES jsx_lock_test.cpp
     UNITS Vellum::MirrorView_script)
