@@ -152,6 +152,15 @@ class ParsingTest(unittest.TestCase):
         with self.assertRaisesRegex(aic.CheckFailed, "restarted the activity"):
             session.wait("burst")
 
+    def test_nonfinite_touch_coordinates_are_refused(self) -> None:
+        for coordinate in ("x", "y"):
+            for value in ("nan", "NaN", "inf", "-inf"):
+                fields = {"x": "75", "y": "225", coordinate: value}
+                line = f"touch-press id=1 x={fields['x']} y={fields['y']} finger=1"
+                with self.subTest(coordinate=coordinate, value=value):
+                    with self.assertRaises(aic.CheckFailed):
+                        aic.expect_touch(line, 1, 75, 225)
+
     def test_a_wait_ends_and_names_what_never_came(self) -> None:
         session = aic.Session(None, Path("."))
         session.lines = lambda: ["libraries loaded=true", "layout x=0"]

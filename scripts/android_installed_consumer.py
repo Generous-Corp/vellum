@@ -11,6 +11,7 @@ import argparse
 import colorsys
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -596,7 +597,9 @@ def tree_point(layout: Layout, x: float, y: float) -> tuple[float, float]:
 
 def expect_touch(line: str, pointer: int, x: float, y: float) -> None:
     values = expect_fields(line, id=str(pointer), finger="1")
-    if abs(float(values["x"]) - x) > 2 or abs(float(values["y"]) - y) > 2:
+    actual = (float(values["x"]), float(values["y"]))
+    if not all(math.isfinite(a) and abs(a - wanted) <= 2
+               for a, wanted in zip(actual, (x, y))):
         raise CheckFailed(f"a touch at {x:.0f},{y:.0f} arrived as: {line}")
 
 
