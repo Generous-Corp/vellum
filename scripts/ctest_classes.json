@@ -209,6 +209,7 @@
       "vellum.framework.windows-editor-keyboard",
       "vellum.framework.windows-editor-pointer",
       "vellum.framework.windows-popup-window",
+      "vellum.framework.x11-display-scale",
       "vellum.framework.x11-resize-echo",
       "vellum.framework.xml-properties-file-backup",
       "vellum.gpu-runtime-artifact-unit",

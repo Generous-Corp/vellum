@@ -663,7 +663,7 @@ This release does not claim to match Pulp's own UI.
                                   "packaged Node runtime", "design debug runner", "timeline editor library",
                                   "no design import tools"),
             "Linux": ("does not accept dropped files", "about two seconds", "not tested in a DAW or on graphics hardware", "glibc 2.35", "glibc 2.38",
-                      "ppa:ubuntu-toolchain-r/test", "display scale 1", "libdbus-1.so.3", "RTLD_GLOBAL", "no color emoji font",
+                      "ppa:ubuntu-toolchain-r/test", "Scales other than 1, 1.25, 1.5 and 2 were not tested", "libdbus-1.so.3", "RTLD_GLOBAL", "no color emoji font",
                       "while `avahi-daemon` runs"),
             "Windows": ("cannot decode Draco-compressed meshes", "python install_core.py unpack --archive",
                         "`MSVC_RUNTIME_LIBRARY` property to `MultiThreaded`",

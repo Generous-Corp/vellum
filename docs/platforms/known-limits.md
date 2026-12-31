@@ -33,7 +33,7 @@ These hold for the SDKs of both platforms.
 - On a computer without a graphics driver, an editor stops for about two seconds when it draws its first text.
 - Plug-in editors were not tested in a DAW or on graphics hardware.
 - The x64 SDK needs glibc 2.35 and runs with the C++ library of an untouched Ubuntu 22.04. A plug-in built with GCC 13 against it does too, unless it uses a part of GCC 13's C++ library that 22.04 lacks, such as the time zone database. To build one on Ubuntu 22.04, install GCC 13 from the `ppa:ubuntu-toolchain-r/test` archive. Plug-in editors were tested on Ubuntu 22.04 and 24.04 in containers with software graphics. The ARM64 SDK needs glibc 2.38, so Ubuntu 24.04 or later. It is built and checked on Ubuntu 24.04.
-- Linux plug-in editors are supported at display scale 1. Other X11 display scales are not qualified.
+- A plug-in editor uses the display scale its host gives it, or the desktop's `Xft.dpi` setting when the host gives none. Scales other than 1, 1.25, 1.5 and 2 were not tested.
 - Accessibility uses the SDK's libdbus-1.so.3 at runtime. A plug-in editor does not start that connection, so accessibility in plug-in editors remains a known limit.
 - Plug-ins built with different Vellum versions can run in one host if the host loads them with RTLD_LOCAL, the default of dlopen. If it uses RTLD_GLOBAL, one plug-in can end up running the other's copy of Vellum.
 - The SDK contains no color emoji font. Emoji are drawn with a font installed on the system, Noto Color Emoji first. Without a font that has them, they are missing. On Ubuntu, install `fonts-noto-color-emoji`.

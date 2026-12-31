@@ -3,6 +3,7 @@
 #include <vellum/view/click_counter.hpp>
 #include <vellum/view/frame_clock.hpp>
 #include <vellum/view/host_frame_pump.hpp>
+#include <vellum/view/host_window_scale.hpp>
 #include <vellum/view/hover_cursor.hpp>
 #include <vellum/view/overlay_dismissal.hpp>
 #include <vellum/view/plugin_key_routing.hpp>
@@ -25,6 +26,7 @@
 #include <X11/keysym.h>
 
 #include "x11_cursor.hpp"
+#include "x11_display_scale.hpp"
 #include "x11_resize_echo.hpp"
 #include "x11_screen_reader.hpp"
 #include "x11_text_input.hpp"
@@ -140,10 +142,21 @@ bool is_input(int type) {
 bool is_wheel(unsigned button) { return button >= 4 && button <= 7; }
 
 class X11PluginViewHost final : public PluginViewHost {
+    // Says whether the editor is still open and attached as it is now. Every
+    // callback may destroy, detach or move it, and what the caller was doing
+    // ends with that.
+    // Stands first, because its type is known only after its body.
+    auto still_here() const {
+        return [this, alive = pointer_.alive_token(), attachment = attachment_] {
+            return *alive && attachment_ == attachment;
+        };
+    }
+
 public:
     X11PluginViewHost(View& root, const Options& options)
         : root_(root), owns_keyboard_(options.keyboard == Options::Keyboard::owned),
-          size_(options.size), background_rgb_(options.background_rgb),
+          dimensions_(x11_logical_size(options.size.width, 1.0f),
+                      x11_logical_size(options.size.height, 1.0f), 1.0f), background_rgb_(options.background_rgb),
           vsync_(options.present_policy == PresentPolicy::vsync) {
         if (root_.frame_clock() == nullptr) root_.set_frame_clock(&frame_clock_);
         mark_gpu_surface_pending();
@@ -153,9 +166,15 @@ public:
             return;
         }
 
+        const IgnoreXErrors ignore(display_);
+        desktop_scale_.open(display_);
+        dimensions_.set_scale(desktop_scale_.read(display_));
+        dimensions_.set_logical_size(x11_logical_size(options.size.width, dimensions_.scale()),
+                                     x11_logical_size(options.size.height, dimensions_.scale()));
         window_ = XCreateSimpleWindow(display_, DefaultRootWindow(display_), 0, 0,
-                                      size_.width, size_.height, 0, 0, background_rgb_);
+                                      dimensions_.native_width(), dimensions_.native_height(), 0, 0, background_rgb_);
         if (!window_) {
+            desktop_scale_.close(display_);
             XCloseDisplay(display_);
             display_ = nullptr;
             publish_gpu_surface(nullptr, GpuSurfaceState::unavailable);
@@ -187,7 +206,10 @@ public:
         gpu_device_ = {};
         skia_.reset();
         gpu_.reset();
-        if (display_) XCloseDisplay(display_);
+        if (display_) {
+            desktop_scale_.close(display_);
+            XCloseDisplay(display_);
+        }
     }
 
     NativeViewHandle native_handle() override {
@@ -223,7 +245,8 @@ public:
         XMapWindow(display_, window_);
         if (owns_keyboard_) {
             attached_parent_ = parent_window;
-            XSelectInput(display_, parent_window, FocusChangeMask | StructureNotifyMask);
+            XSelectInput(display_, parent_window,
+                         desktop_scale_.events_for(parent_window, FocusChangeMask | StructureNotifyMask));
         }
         XFlush(display_);
         attached_ = true;
@@ -272,24 +295,23 @@ public:
 
     void set_size(uint32_t width, uint32_t height) override {
         const IgnoreXErrors ignore(display_);
-        size_ = {width, height};
-        if (display_ && window_) {
-            resize_echo_.note_self_resize(XNextRequest(display_));
-            XResizeWindow(display_, window_, width, height);
-        }
-        if (!try_given_up_gpu_again()) return;
+        dimensions_.set_logical_size(x11_logical_size(width, dimensions_.scale()),
+                                     x11_logical_size(height, dimensions_.scale()));
+        apply_native_size();
+        const auto here = still_here();
+        if (!try_given_up_gpu_again() || !here()) return;
         resize_surfaces();
         repaint();
     }
 
-    Size get_size() const override { return size_; }
+    Size get_size() const override { return {dimensions_.width(), dimensions_.height()}; }
 
     void set_design_viewport(float width, float height) override {
         design_width_ = width;
         design_height_ = height;
         root_.set_bounds(has_design_viewport()
             ? Rect{0, 0, design_width_, design_height_}
-            : Rect{0, 0, static_cast<float>(size_.width), static_cast<float>(size_.height)});
+            : Rect{0, 0, static_cast<float>(dimensions_.width()), static_cast<float>(dimensions_.height())});
         root_.layout_children_if_needed();
         repaint();
     }
@@ -301,12 +323,12 @@ public:
 
     Point window_to_root_point(Point point) const override {
         return WindowHost::design_viewport_window_to_root(
-            point, size_.width, size_.height, design_width_, design_height_, design_top_align_);
+            point, dimensions_.width(), dimensions_.height(), design_width_, design_height_, design_top_align_);
     }
 
     bool design_viewport_transform(float& sx, float& sy, float& tx, float& ty) const override {
         return WindowHost::compute_design_viewport_transform(
-            size_.width, size_.height, design_width_, design_height_, sx, sy, tx, ty,
+            dimensions_.width(), dimensions_.height(), design_width_, design_height_, sx, sy, tx, ty,
             design_top_align_);
     }
 
@@ -325,14 +347,12 @@ public:
     }
 
     void set_scale_factor(float scale) override {
-        if (scale <= 0.0f) return;
-        const IgnoreXErrors ignore(display_);
-        scale_factor_ = scale;
-        resize_surfaces();
-        repaint();
+        if (!valid_x11_scale(scale)) return;
+        scale_from_caller_ = true;
+        apply_scale(scale);
     }
 
-    float scale_factor() const override { return scale_factor_; }
+    float scale_factor() const override { return dimensions_.scale(); }
 
     void set_idle_callback(std::function<void()> callback) override {
         idle_callback_ = std::move(callback);
@@ -401,6 +421,10 @@ private:
         while (XPending(display_)) {
             XEvent event{};
             XNextEvent(display_, &event);
+            if (desktop_scale_.changed(event)) {
+                if (!scale_from_caller_ && !apply_scale(desktop_scale_.read(display_))) return false;
+                continue;
+            }
             // A callback may have detached the editor with more input queued.
             if (!attached_ && is_input(event.type)) continue;
             // Read first: Xlib clears the key code of a press that ends a letter.
@@ -436,14 +460,17 @@ private:
                 if (resize_echo_.is_stale(event.xconfigure.serial)) continue;
                 const auto width = static_cast<uint32_t>(std::max(0, event.xconfigure.width));
                 const auto height = static_cast<uint32_t>(std::max(0, event.xconfigure.height));
-                if (width != size_.width || height != size_.height) {
-                    size_ = {width, height};
+                const auto change = dimensions_.note_native_size(width, height);
+                if (change.native) {
+                    const auto here = still_here();
                     // Detached, it only keeps the size: nobody listens.
-                    if (attached_ && !try_given_up_gpu_again()) return false;
+                    if (attached_ && (!try_given_up_gpu_again() || !here())) return false;
                     resize_surfaces();
                     // A copy, because the callback may destroy the host.
                     const auto resized = resize_callback_;
-                    if (resized && attached_) resized(width, height);
+                    if (change.logical && resized && attached_)
+                        resized(dimensions_.width(), dimensions_.height());
+                    if (!here()) return false;
                 }
             } else if (event.type == UnmapNotify) {
                 next_look_ = 0.0;  // hidden, or only moved to another parent
@@ -501,16 +528,7 @@ private:
     }
 
     Point root_point(int x, int y) const {
-        return window_to_root_point({static_cast<float>(x), static_cast<float>(y)});
-    }
-
-    // Says whether the editor is still open and attached as it is now. Every
-    // callback may destroy, detach or move it, and what the caller was doing
-    // ends with that.
-    auto still_here() const {
-        return [this, alive = pointer_.alive_token(), attachment = attachment_] {
-            return *alive && attachment_ == attachment;
-        };
+        return window_to_root_point(dimensions_.to_logical(x, y));
     }
 
     // Any delivery below may end this attachment, so what follows one checks.
@@ -586,8 +604,8 @@ private:
     }
 
     bool inside(int x, int y) const {
-        return x >= 0 && y >= 0 && x < static_cast<int>(size_.width) &&
-               y < static_cast<int>(size_.height);
+        return x >= 0 && y >= 0 && x < static_cast<int>(dimensions_.native_width()) &&
+               y < static_cast<int>(dimensions_.native_height());
     }
 
     void pointer_at(int x, int y) {
@@ -780,7 +798,8 @@ private:
 
     // Before the window goes to another parent, or to none.
     void leave_parent() {
-        if (attached_parent_) XSelectInput(display_, attached_parent_, NoEventMask);
+        if (attached_parent_)
+            XSelectInput(display_, attached_parent_, desktop_scale_.events_for(attached_parent_, NoEventMask));
         attached_parent_ = None;
         unmapped_ = false;
         lost_by_hiding_ = false;
@@ -997,7 +1016,8 @@ private:
             scale = 1;
             offset_x = offset_y = 0;
         }
-        accessibility_set_window_geometry(provider, x, y, scale, offset_x, offset_y);
+        accessibility_set_window_geometry(provider, x, y, scale * dimensions_.scale(),
+                                          offset_x * dimensions_.scale(), offset_y * dimensions_.scale());
     }
 
     // A frame that did not reach the screen is painted again when it is due,
@@ -1043,7 +1063,7 @@ private:
             return false;
         }
         canvas->set_fill_color(canvas::Color::hex(background_rgb_));
-        canvas->fill_rect(0, 0, size_.width, size_.height);
+        canvas->fill_rect(0, 0, dimensions_.exact_width(), dimensions_.exact_height());
         if (root_presentation_allowed()) {
             float sx, sy, tx, ty;
             if (design_viewport_transform(sx, sy, tx, ty)) {
@@ -1100,17 +1120,17 @@ private:
         gpu_ = render::GpuSurface::create_dawn();
         if (!gpu_) return no_gpu_painting("this build has no Dawn device");
         render::GpuSurface::Config config;
-        config.width = static_cast<uint32_t>(size_.width * scale_factor_);
-        config.height = static_cast<uint32_t>(size_.height * scale_factor_);
+        config.width = dimensions_.native_width();
+        config.height = dimensions_.native_height();
         config.vsync = vsync_;
         render::GpuSurface::X11NativeHandle native{display_, window_};
         config.native_surface_handle = &native;
         if (!gpu_->initialize(config))
             return no_gpu_painting("the X11 surface did not initialize");
         render::SkiaSurface::Config skia_config;
-        skia_config.width = size_.width;
-        skia_config.height = size_.height;
-        skia_config.scale_factor = scale_factor_;
+        skia_config.width = dimensions_.width();
+        skia_config.height = dimensions_.height();
+        skia_config.scale_factor = dimensions_.scale();
         skia_ = render::SkiaSurface::create(*gpu_, skia_config);
         if (!skia_ || !skia_->is_available())
             return no_gpu_painting("Skia could not draw on the surface");
@@ -1184,11 +1204,40 @@ private:
         return *alive;
     }
 
+    void apply_native_size() {
+        if (!display_ || !window_) return;
+        resize_echo_.note_self_resize(XNextRequest(display_));
+        XResizeWindow(display_, window_, dimensions_.native_width(), dimensions_.native_height());
+        XFlush(display_);
+    }
+
+    bool apply_scale(float scale) {
+        const IgnoreXErrors ignore(display_);
+        if (scale == dimensions_.scale()) return true;
+        // Clamp before multiplying by the new scale, including a caller moving
+        // between the smallest and largest representable scales.
+        dimensions_.set_logical_size(x11_logical_size(dimensions_.width(), scale),
+                                     x11_logical_size(dimensions_.height(), scale));
+        dimensions_.set_scale(scale);
+        apply_native_size();
+        const auto here = still_here();
+        if (!try_given_up_gpu_again() || !here()) return false;
+        resize_surfaces();
+        repaint();
+        // A still pointer is now over a different logical position.
+        if (attached_ && hover_cursor_.has_pointer()) {
+            hover_cursor_.set_pointer(root_point(hover_x_, hover_y_));
+            deliver_hover_move(root_, root_point(hover_x_, hover_y_));
+            if (!here()) return false;
+        }
+        return true;
+    }
+
     void resize_surfaces() {
         if (gpu_release_in_progress_ || !gpu_) return;
-        gpu_->resize(static_cast<uint32_t>(size_.width * scale_factor_),
-                     static_cast<uint32_t>(size_.height * scale_factor_));
-        if (skia_) skia_->resize(size_.width, size_.height, scale_factor_);
+        gpu_->resize(dimensions_.native_width(),
+                     dimensions_.native_height());
+        if (skia_) skia_->resize(dimensions_.width(), dimensions_.height(), dimensions_.scale());
     }
 
 #if SK_MILESTONE >= 160
@@ -1223,7 +1272,9 @@ private:
     Window previous_focus_ = None;
     int previous_revert_ = RevertToNone;
     unsigned long returned_focus_serial_ = 0;
-    Size size_{};
+    HostWindowScale dimensions_;
+    X11DisplayScale desktop_scale_;
+    bool scale_from_caller_ = false;
     uint32_t background_rgb_ = kEditorHostClearRgb;
     bool vsync_ = true;
     FrameClock frame_clock_;
@@ -1241,7 +1292,6 @@ private:
     bool gpu_release_in_progress_ = false;
     bool gpu_recovery_requested_ = false;
     bool gpu_recovery_dispatching_ = false;
-    float scale_factor_ = 1.0f;
     float design_width_ = 0.0f;
     float design_height_ = 0.0f;
     bool design_top_align_ = false;
