@@ -130,6 +130,20 @@ LRESULT CALLBACK track_title(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR
     if (msg == WM_NCACTIVATE) *reinterpret_cast<bool*>(data) = wp != FALSE;
     return DefSubclassProc(hwnd, msg, wp, lp);
 }
+FRAMEWORK_TEST(escape_without_popup_focus_passes_through) {
+    Editor e;
+    e.open(false);
+    if (!e.popup) return;
+    SetFocus(e.view);
+    INPUT input[2]{};
+    input[0].type = input[1].type = INPUT_KEYBOARD;
+    input[0].ki.wVk = input[1].ki.wVk = VK_ESCAPE;
+    input[1].ki.dwFlags = KEYEVENTF_KEYUP;
+    CHECK(SendInput(2, input, sizeof(INPUT)) == 2);
+    settle();
+    CHECK(e.popup->is_open());
+    CHECK(e.reports == 0);
+}
 FRAMEWORK_TEST(escape_uses_the_keyboard_queue) {
     bool title_active = false;
     Editor e;

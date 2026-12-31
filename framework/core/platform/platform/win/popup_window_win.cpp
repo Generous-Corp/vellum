@@ -191,7 +191,20 @@ LRESULT CALLBACK mouse_hook(int code, WPARAM message, LPARAM data) {
             // The target respects a child's capture. No popup capture steals child input.
             RECT bounds{};
             GetWindowRect(self->window, &bounds);
-            if (!contains(self->window, mouse->hwnd) || !PtInRect(&bounds, mouse->pt)) {
+            bool inside_popup = contains(self->window, mouse->hwnd) && PtInRect(&bounds, mouse->pt);
+            if (!inside_popup) {
+                for (auto it = popups.begin(); it != popups.end(); ++it) {
+                    if (auto other = it->lock(); other && other->open && other.get() != self.get()) {
+                        RECT other_bounds{};
+                        if (GetWindowRect(other->window, &other_bounds) &&
+                            contains(other->window, mouse->hwnd) && PtInRect(&other_bounds, mouse->pt)) {
+                            inside_popup = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (!inside_popup) {
                 self->dismiss(PopupDismissReason::outside_click);
                 return 1;
             }
@@ -203,8 +216,11 @@ LRESULT CALLBACK mouse_hook(int code, WPARAM message, LPARAM data) {
 LRESULT CALLBACK keyboard_hook(int code, WPARAM key, LPARAM data) {
     if (code == HC_ACTION && key == VK_ESCAPE && !(data & (1LL << 31))) {
         if (auto self = top_popup()) {
-            self->dismiss(PopupDismissReason::escape);
-            return 1;
+            const HWND focus = GetFocus();
+            if (contains(self->window, focus)) {
+                self->dismiss(PopupDismissReason::escape);
+                return 1;
+            }
         }
     }
     return CallNextHookEx(nullptr, code, key, data);
@@ -243,10 +259,14 @@ LRESULT CALLBACK popup_proc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
     case WM_NCDESTROY:
         SetWindowLongPtrW(window, GWLP_USERDATA, 0);
         self->window = self->content = nullptr;
-        // The class cannot be unregistered until this native destruction returns.
+        self->open = false;
+        // Defer twice so an owner WM_DESTROY can establish parent_closed before
+        // the native window's single dismissal report is selected.
         self->handle.post([self] {
-            self->dismiss(IsWindow(self->owner) ? PopupDismissReason::client
-                                                : PopupDismissReason::parent_closed);
+            self->handle.post([self] {
+                self->dismiss(IsWindow(self->owner) ? PopupDismissReason::client
+                                                    : PopupDismissReason::parent_closed);
+            });
         });
         break;
     default: break;
