@@ -1556,9 +1556,16 @@ if(WIN32)
         PROPERTIES RESOURCE_LOCK windows-desktop)
     vellum_add_framework_test(windows-editor-keyboard
         SOURCES windows_editor_keyboard_test.cpp
-        UNITS Vellum::MirrorView_core)
+        UNITS Vellum::MirrorView_core
+        ARGS --except composition_messages_show_and_commit_the_input_methods_strings)
     set_tests_properties(vellum.framework.windows-editor-keyboard
         PROPERTIES RESOURCE_LOCK windows-desktop)
+    # On its own, since a Windows without an input method may skip it.
+    add_test(NAME vellum.framework.windows-editor-composition-strings
+        COMMAND vellum-framework-windows-editor-keyboard-test
+            --cases composition_messages_show_and_commit_the_input_methods_strings)
+    set_tests_properties(vellum.framework.windows-editor-composition-strings
+        PROPERTIES LABELS framework RESOURCE_LOCK windows-desktop SKIP_RETURN_CODE 77)
     vellum_add_framework_test(windows-editor-frames
         SOURCES windows_editor_frames_test.cpp
         UNITS Vellum::MirrorView_core)
