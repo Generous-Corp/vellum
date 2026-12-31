@@ -106,7 +106,12 @@ def backend_invocation(root: Path, command: str, arguments: list[str]) -> list[s
         candidate = bin_dir / name
         if candidate.is_file():
             return [str(candidate)]
-    if command in IMPORT_COMMANDS | DESIGN_COMMANDS and not os.environ.get("VELLUM_SDK_ROOT"):
+    # An unpacked SDK has no launchers; its backends are beside this file.
+    own = root.resolve() == Path(__file__).resolve().parent
+    module = root / (Path(names[-1]).stem.replace("-", "_") + ".py")
+    if own and module.is_file():
+        return [sys.executable, str(module)]
+    if command in IMPORT_COMMANDS | DESIGN_COMMANDS and (own or not os.environ.get("VELLUM_SDK_ROOT")):
         design_ir = root / "design-ir/bin/vellum-backend.js"
         if design_ir.is_file():
             local_node = root / "node/bin" / ("node.exe" if os.name == "nt" else "node")

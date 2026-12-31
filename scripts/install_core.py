@@ -1536,13 +1536,9 @@ def prefix_launcher() -> str:
     ])
 
 
-def prepare_install_root(
-    root: Path,
-    metadata: dict[str, object],
-    archive: Path,
-    digest: str,
-) -> None:
-    manifest = {
+def install_manifest(metadata: dict[str, object], archive: Path, digest: str) -> str:
+    """The record in an SDK's folder of the verified archive it came from."""
+    return json.dumps({
         "schema": INSTALL_SCHEMA,
         "verified": True,
         "artifact": archive.name,
@@ -1550,12 +1546,16 @@ def prepare_install_root(
         "framework_version": metadata["framework_version"],
         "target": metadata["target"],
         "source_commit": metadata["source_commit"],
-    }
-    write_text_atomic(
-        root / "install-manifest.json",
-        json.dumps(manifest, indent=2, sort_keys=True) + "\n",
-        0o644,
-    )
+    }, indent=2, sort_keys=True) + "\n"
+
+
+def prepare_install_root(
+    root: Path,
+    metadata: dict[str, object],
+    archive: Path,
+    digest: str,
+) -> None:
+    write_text_atomic(root / "install-manifest.json", install_manifest(metadata, archive, digest), 0o644)
     bin_dir = root / "bin"
     bin_dir.mkdir(exist_ok=True)
     write_text_atomic(bin_dir / "vellum", sdk_launcher(), 0o755)
@@ -2064,6 +2064,8 @@ def unpack(
     staging.mkdir()
     try:
         extract_archive(archive, staging, verification["sha256"])
+        (staging / "install-manifest.json").write_text(
+            install_manifest(verification, archive, verification["sha256"]), encoding="utf-8")
         try:
             rename_new(staging, final)
         except FileExistsError as error:

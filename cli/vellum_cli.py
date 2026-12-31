@@ -80,15 +80,24 @@ TEMPLATE_TOKEN_RE = re.compile(r"{{([A-Z][A-Z0-9_]*)}}")
 def sdk_tools_root() -> Path | None:
     """The SDK whose tools this CLI runs: $VELLUM_SDK_ROOT, else the unpacked SDK it is in.
 
-    The launcher of an installed SDK sets the variable. The one in an unpacked
-    archive does not, and that folder has no install manifest or backend
-    launchers, so only the lookups of tools and their data use this root.
+    The launcher of an installed SDK sets the variable, and adopt_unpacked_sdk
+    sets it for a folder `install_core.py unpack` made. An archive unpacked by
+    other means has no install manifest, so only the lookups of tools and their
+    data use this root.
     """
     configured = os.environ.get("VELLUM_SDK_ROOT")
     if configured:
         return Path(configured).expanduser()
     root = Path(__file__).resolve().parent
     return root if (root / "metadata.json").is_file() and (root / "sdk/bin").is_dir() else None
+
+
+def adopt_unpacked_sdk() -> None:
+    """Make the verified SDK folder this CLI is in the SDK of its commands, unless one is set."""
+    root = Path(__file__).resolve().parent
+    if "VELLUM_SDK_ROOT" not in os.environ and all(
+            (root / name).is_file() for name in ("metadata.json", "install-manifest.json")):
+        os.environ["VELLUM_SDK_ROOT"] = str(root)
 
 
 def rmlui_renderer_catalog() -> dict[str, Any]:
@@ -953,13 +962,14 @@ def locate_backend() -> Path | None:
         candidate = Path(override).expanduser()
         return candidate.resolve() if candidate.is_file() and os.access(candidate, os.X_OK) else None
     sdk_root = os.environ.get("VELLUM_SDK_ROOT")
+    root = Path(__file__).resolve().parent
     if sdk_root:
         for name in BACKEND_NAMES:
             candidate = Path(sdk_root).expanduser() / "bin" / name
             if candidate.is_file() and os.access(candidate, os.X_OK):
                 return candidate.resolve()
-    else:
-        root = Path(__file__).resolve().parent
+    # An unpacked SDK has no launchers; its dispatcher is beside this file.
+    if not sdk_root or Path(sdk_root).expanduser().resolve() == root:
         dispatcher = root / "vellum_backend.py"
         if (root / "metadata.json").is_file() and dispatcher.is_file():
             return dispatcher
@@ -2446,6 +2456,7 @@ def design_debug_command(arguments: list[str], *, json_output: bool) -> int:
 
 def main(argv: Iterable[str] | None = None) -> int:
     raw = list(argv if argv is not None else sys.argv[1:])
+    adopt_unpacked_sdk()
     if len(raw) >= 2 and raw[0] == "design" and raw[1] in DESIGN_TOOL_VERBS:
         return design_tool_command(raw[1], raw[2:])
     if len(raw) >= 3 and raw[:2] == ["--json", "design"] and raw[2] in DESIGN_TOOL_VERBS:
