@@ -11,7 +11,7 @@ const report = {checks: 0, failures: []};
 try {
     const {default: createEditor} = await import("./editor.js");
     const editor = await createEditor();
-    if (editor._open_editor() !== 1) throw new Error("This editor needs WebGL2. The browser does not support it, or it is turned off.");
+    if (editor._open_editor() !== 1) throw new Error("The browser cannot draw this editor.");
     report.checks++;
     const deadline = performance.now() + 5000;
     while (!editor._painted() && performance.now() < deadline) {

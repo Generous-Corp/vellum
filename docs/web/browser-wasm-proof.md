@@ -126,7 +126,17 @@ editor.ccall("editor_open", null, ["string"], ["#canvas"]);
 
 `create()` fails in a browser that cannot run the module. The error's message is
 written for a reader, so catch it and show it in the page; otherwise the canvas
-stays empty. The SDK's example does this, and also says when WebGL2 is missing.
+stays empty. The SDK's example does this, and also says when the browser cannot
+draw the editor.
+
+The canvas belongs to the window until the host is destroyed. How the window
+draws may change between releases, and so may single pixels. A page must not:
+
+- call `getContext()` on the canvas, or listen for its WebGL events;
+- read pixels from the canvas, for example with `toBlob()` or `drawImage()`.
+
+For a picture, the editor calls `WindowHost::capture_png()`. The result is empty
+when the browser cannot give one at that moment, so check it before using it.
 
 Which files a build writes besides `editor.js` may change between releases, so
 publish them all. They must stay in one folder, which need not be the page's. A
@@ -138,6 +148,10 @@ Each asset opens as `/<file name>`. An editor is single-threaded, with a 512 KB 
 that `-sSTACK_SIZE` in its own link options changes. SDKs carry only
 Skia's scalar build, so an editor cannot be built against its SIMD one. To link the
 library into some other kind of target, use `Vellum::WebView` directly.
+
+The folder also carries Skia's headers, because the canvas headers need them.
+Those for its GPU backends (`include/gpu`) are not a stable interface: an editor
+that uses them may not build with the next release.
 
 `web/host/tests/consumer` is a complete example. `scripts/build_web_payload.py`
 builds it against the folder it is about to ship and runs it in Node, so a
