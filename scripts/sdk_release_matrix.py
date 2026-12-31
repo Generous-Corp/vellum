@@ -83,9 +83,9 @@ DESKTOP_WORKFLOW = ".github/workflows/sdk-desktop-release.yml"
 DESKTOP_WORKFLOW_NAME = "Desktop SDK producer"
 # The last commit on main before the workflow and the table landed.
 DESKTOP_HISTORICAL_TIP = "fe2eb00c0ee0e64fcf183f439367d7d3de47682c"
-# A commit on main from before the web table landed: v0.2.15, the last release
+# A commit on main from before the web table landed: v0.2.16, the last release
 # without a browser SDK. A retry of a release up to it has no web leg.
-WEB_HISTORICAL_TIP = "4f9b307a6b957877cef51d8df9247e3cad0e5024"
+WEB_HISTORICAL_TIP = "7e34218e2b8d48c04fedac31e7374fee9d87382c"
 # How long the release waits for the producer run its tag started, and how long
 # that run may take to appear in the runs list.
 DESKTOP_RUN_TIMEOUT = 3 * 60 * 60

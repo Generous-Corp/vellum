@@ -212,7 +212,8 @@ class Selection(unittest.TestCase):
     def test_only_a_source_proven_to_predate_the_web_table_may_lack_it(self) -> None:
         linux = [(name, f"vellum-gpu-{name}-evidence") for name in ("linux-x64", "linux-arm64")]
         with contextlib.chdir(ROOT), mock.patch.dict(release.WEB_RELEASE_LEGS["web-wasm32"], enabled=True):
-            for source in ("c9a05abaebc79a7f26c1f8990b7ec7b4faee3a8f", release.WEB_HISTORICAL_TIP):  # v0.2.14, v0.2.15
+            for source in ("c9a05abaebc79a7f26c1f8990b7ec7b4faee3a8f", "4f9b307a6b957877cef51d8df9247e3cad0e5024",
+                           release.WEB_HISTORICAL_TIP):  # v0.2.14, v0.2.15, v0.2.16
                 self.assertEqual([leg for leg in release.desktop_legs(source) if leg[0].startswith("linux")], linux)
                 self.assertNotIn("web-wasm32", dict(release.desktop_legs(source)))
         table = re.sub(r"\nWEB_RELEASE_LEGS = \{.*?\n\}\n", "\n", self.enable("linux-x64"), flags=re.DOTALL)
