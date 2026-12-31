@@ -766,6 +766,26 @@ jobs:
             open_pr_repositories_text="$(python3 -I tools/provenance/collect_release_evidence.py repositories)"
             mapfile -t open_pr_repositories <<<"$open_pr_repositories_text"
             test "${#open_pr_repositories[@]}" -gt 0
+            # The reads every changed path of one pull request comes from, for
+            # $repository, $pull_number, $base_commit and $head_commit. It
+            # stops at the first read that fails, also under `if` and `||`,
+            # where the shell ignores `set -e`.
+            read_open_pr_paths() {
+              local trees="$1" merge_base_commit merge_base_tree head_tree
+              gh api "repos/$repository/compare/$base_commit...$head_commit" \
+                > "$trees/$pull_number-compare.json" &&
+              merge_base_commit="$(python3 -I tools/provenance/collect_release_evidence.py merge-base-commit --compare "$trees/$pull_number-compare.json")" &&
+              gh api "repos/$repository/git/commits/$merge_base_commit" \
+                > "$trees/$pull_number-merge-base-commit.json" &&
+              gh api "repos/$repository/git/commits/$head_commit" \
+                > "$trees/$pull_number-head-commit.json" &&
+              merge_base_tree="$(python3 -I tools/provenance/collect_release_evidence.py commit-tree --commit "$trees/$pull_number-merge-base-commit.json")" &&
+              head_tree="$(python3 -I tools/provenance/collect_release_evidence.py commit-tree --commit "$trees/$pull_number-head-commit.json")" &&
+              gh api "repos/$repository/git/trees/$merge_base_tree?recursive=1" \
+                > "$trees/$pull_number-merge-base-tree.json" &&
+              gh api "repos/$repository/git/trees/$head_tree?recursive=1" \
+                > "$trees/$pull_number-head-tree.json"
+            }
             collect_open_pr_snapshot() {
               local snapshot_root="$1"
               mkdir "$snapshot_root"
@@ -797,19 +817,7 @@ jobs:
                       > "$repository_root/trees/$pull_number-coordinates.txt"
                     read -r base_commit head_commit \
                       < "$repository_root/trees/$pull_number-coordinates.txt"
-                    gh api "repos/$repository/compare/$base_commit...$head_commit" \
-                      > "$repository_root/trees/$pull_number-compare.json"
-                    merge_base_commit="$(python3 -I tools/provenance/collect_release_evidence.py merge-base-commit --compare "$repository_root/trees/$pull_number-compare.json")"
-                    gh api "repos/$repository/git/commits/$merge_base_commit" \
-                      > "$repository_root/trees/$pull_number-merge-base-commit.json"
-                    gh api "repos/$repository/git/commits/$head_commit" \
-                      > "$repository_root/trees/$pull_number-head-commit.json"
-                    merge_base_tree="$(python3 -I tools/provenance/collect_release_evidence.py commit-tree --commit "$repository_root/trees/$pull_number-merge-base-commit.json")"
-                    head_tree="$(python3 -I tools/provenance/collect_release_evidence.py commit-tree --commit "$repository_root/trees/$pull_number-head-commit.json")"
-                    gh api "repos/$repository/git/trees/$merge_base_tree?recursive=1" \
-                      > "$repository_root/trees/$pull_number-merge-base-tree.json"
-                    gh api "repos/$repository/git/trees/$head_tree?recursive=1" \
-                      > "$repository_root/trees/$pull_number-head-tree.json"
+                    read_open_pr_paths "$repository_root/trees"
                     if cmp -s "$repository_root/trees/$pull_number-listed-coordinates.txt" \
                       "$repository_root/trees/$pull_number-coordinates.txt"; then
                       settled=1
@@ -884,6 +892,31 @@ jobs:
                 --cursor-root "$cursor_root" \
                 --output "$destination"
             }
+            # Lists every open pull request again and sets $open_pr_moves to why
+            # the snapshot no longer holds, or to nothing. A pull request that
+            # is new or has another head or base has its paths read again:
+            # without an exact route, before and now, it cannot change the
+            # judgment and does not count. A failed read counts as a move.
+            compare_live_open_prs() {
+              local when="$1"
+              local reads repository pull_number base_commit head_commit
+              local cursor="$RUNNER_TEMP/open-pr-cursor-$when.json"
+              write_live_open_pr_cursor "$cursor"
+              reads="$(mktemp -d "$RUNNER_TEMP/open-pr-moved-reads.XXXXXX")"
+              python3 -I tools/provenance/collect_release_evidence.py moved-open-prs \
+                --snapshot "$RUNNER_TEMP/open-pr-snapshot.json" --cursor "$cursor" > "$reads/moved.txt"
+              while read -r repository pull_number base_commit head_commit; do
+                echo "$repository#$pull_number is new or moved since the snapshot; reading its paths at $head_commit"
+                mkdir -p "$reads/${repository//\//__}"
+                read_open_pr_paths "$reads/${repository//\//__}" ||
+                  echo "::warning::$repository#$pull_number: reading its paths failed; it counts as a move"
+              done < "$reads/moved.txt"
+              python3 -I tools/provenance/collect_release_evidence.py open-pr-moves \
+                --snapshot "$RUNNER_TEMP/open-pr-snapshot.json" --cursor "$cursor" --reads "$reads" \
+                --vellum-checkout "$GITHUB_WORKSPACE" --output "$RUNNER_TEMP/open-pr-moves-$when.txt"
+              open_pr_moves="$(cat "$RUNNER_TEMP/open-pr-moves-$when.txt")"
+              if [[ -n "$open_pr_moves" ]]; then echo "$open_pr_moves"; fi
+            }
             # Push and tag runs judge the authority evidence against live Pulp
             # main: the judgment counts only if the commit it read is still
             # main after it ran. Main is fast-forward only, so equal reads
@@ -891,10 +924,11 @@ jobs:
             # moves between this job's checkout and this point, which is long
             # after it, so the checkout is first brought to the live main read
             # here, exactly that commit, and the window left is the judgment
-            # itself. If main or an open pull request moves inside it, the whole
-            # read is retried after a bounded wait: each attempt collects fresh
-            # evidence and judges it against one main, and only an attempt
-            # whose reads held still counts. A judgment that fails is final.
+            # itself. If main or an open pull request that changes an exact route
+            # moves inside it, the whole read is retried after a bounded wait:
+            # each attempt collects fresh evidence and judges it against one
+            # main, and only an attempt whose reads held still counts. A
+            # judgment that fails is final.
             bind_exact_boundary_pulp_to_live_main() {
               local checked_out
               checked_out="$(git -C .exact-boundary-pulp rev-parse HEAD)"
@@ -918,14 +952,8 @@ jobs:
             for live_attempt in $(seq 1 "$live_attempts"); do
               moved=""
               collect_open_pr_snapshot "$RUNNER_TEMP/open-pr-snapshot-input-$live_attempt"
-              write_live_open_pr_cursor "$RUNNER_TEMP/open-pr-cursor-before.json"
-              cursor_differs=0
-              cmp "$RUNNER_TEMP/open-pr-cursor.json" "$RUNNER_TEMP/open-pr-cursor-before.json" || cursor_differs=$?
-              if [[ "$cursor_differs" -gt 1 ]]; then
-                echo "::error::cannot compare the open-PR cursors"
-                exit 1
-              fi
-              if [[ "$cursor_differs" == 1 ]]; then
+              compare_live_open_prs before
+              if [[ -n "$open_pr_moves" ]]; then
                 moved="the open PRs changed while their snapshot was collected"
               else
                 bind_exact_boundary_pulp_to_live_main
@@ -934,14 +962,8 @@ jobs:
                 if [[ "$after_pulp_main" != "$live_pulp_main" ]]; then
                   moved="Pulp main moved from $live_pulp_main (judged) to $after_pulp_main (live) while the authority evidence was judged"
                 else
-                  write_live_open_pr_cursor "$RUNNER_TEMP/open-pr-cursor-after.json"
-                  cursor_differs=0
-                  cmp "$RUNNER_TEMP/open-pr-cursor.json" "$RUNNER_TEMP/open-pr-cursor-after.json" || cursor_differs=$?
-                  if [[ "$cursor_differs" -gt 1 ]]; then
-                    echo "::error::cannot compare the open-PR cursors"
-                    exit 1
-                  fi
-                  if [[ "$cursor_differs" == 1 ]]; then
+                  compare_live_open_prs after
+                  if [[ -n "$open_pr_moves" ]]; then
                     moved="the open PRs changed while the authority evidence was judged"
                   fi
                 fi
@@ -1186,6 +1208,8 @@ jobs:
             ${{ runner.temp }}/open-pr-cursor.json
             ${{ runner.temp }}/open-pr-cursor-before.json
             ${{ runner.temp }}/open-pr-cursor-after.json
+            ${{ runner.temp }}/open-pr-moves-before.txt
+            ${{ runner.temp }}/open-pr-moves-after.txt
             ${{ runner.temp }}/promotion-release-tag-trust.json
             ${{ runner.temp }}/authority-tag-trust.json
           if-no-files-found: error
