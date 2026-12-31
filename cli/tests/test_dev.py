@@ -171,6 +171,8 @@ class DevLoopTests(unittest.TestCase):
                 [record["command"] for record in records],
                 ["build", "run", "build", "run"],
             )
+            self.assertNotIn("--dev-reload", records[0]["argv"])
+            self.assertEqual(records[2]["argv"][-1], "--dev-reload")
             self.assertEqual(records[-1]["argv"][-2:], ["--no-build", "--dev-reload"])
 
     def test_test_mode_is_required_to_be_bounded(self) -> None:

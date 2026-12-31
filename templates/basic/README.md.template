@@ -5,14 +5,14 @@ Application behavior belongs in `src/`; generated design material belongs in
 `ui/generated/` and should not be hand-edited.
 
 ```sh
-vellum doctor --fix --require-target macos
-vellum build --target macos
-vellum dev --target macos
-vellum test --target macos
-vellum run --target macos
+vellum doctor --fix --require-target macos  # or linux, windows
+vellum build
+vellum dev
+vellum test
+vellum run
 vellum capture --scenario smoke --output artifacts/smoke.png
 vellum capture --matrix tests/capture-matrix.json --montage --output artifacts/montage.png
-vellum package --target macos --output dist
+vellum package --output dist
 ```
 
 The optional browser lane requires Chrome:
@@ -32,6 +32,9 @@ build; it does not leave a hidden background process.
 transcript under `.vellum/state/`. Native reload is a process restart (with
 continuity only for explicit `persistence = "state-v1"`); web reload is a
 full-page reload and currently resets in-memory state.
+
+These commands build for the system they run on. `[targets].desktop` in
+`app.toml` lists the systems the application is for.
 
 `app.toml` is the sole editable application, target, capability, and packaging
 manifest. `framework.lock` pins the exact SDK artifact and JavaScript package
