@@ -499,6 +499,11 @@ side by side, and removing one means deleting its folder. Nothing is added to
 `PATH`. Put the `sdk` folder in `CMAKE_PREFIX_PATH`, and `sdk\bin` in `PATH`
 for the `vellum` command.
 
+The folder's `install-manifest.json` records which archive it came from.
+`sdk\bin\vellum` therefore uses the SDK in that folder without `VELLUM_SDK_ROOT`,
+and `vellum create` pins the archive in `framework.lock`, as after an install on
+macOS. Set `VELLUM_SDK_ROOT` to use another SDK.
+
 In a source checkout, `scripts\install.ps1` does the same:
 
 ```powershell
