@@ -54,19 +54,25 @@ def main() -> int:
     try:
         with tempfile.TemporaryDirectory(
                 prefix="vellum-web-host-") as profile:
-            process = subprocess.Popen([
-                chrome, *headless_mode_arguments(chrome), "--no-first-run",
-                "--disable-background-networking", "--enable-unsafe-swiftshader",
-                f"--user-data-dir={profile}",
-                f"http://127.0.0.1:{server.server_port}/{args.page}",
-            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                start_new_session=os.name == "posix")
-            try:
-                wait_for_proof(progress, process)
-            except ProofTimeout as timeout:
-                raise SystemExit(f"{args.page}: {timeout}") from None
-            finally:
-                stop_browser(process, process_group=process.pid if os.name == "posix" else None)
+            chrome_stderr = Path(profile) / "chrome.stderr"
+            with chrome_stderr.open("w+b") as stderr:
+                process = subprocess.Popen([
+                    chrome, *headless_mode_arguments(chrome), "--no-first-run",
+                    "--disable-background-networking", "--enable-unsafe-swiftshader",
+                    f"--user-data-dir={profile}",
+                    f"http://127.0.0.1:{server.server_port}/{args.page}",
+                ], stdout=subprocess.DEVNULL, stderr=stderr,
+                    start_new_session=os.name == "posix")
+                try:
+                    wait_for_proof(progress, process)
+                except ProofTimeout as timeout:
+                    stderr.flush()
+                    stderr.seek(0)
+                    diagnostic = stderr.read().decode(errors="replace").strip()
+                    raise SystemExit(
+                        f"{args.page}: {timeout}\nChrome stderr:\n{diagnostic or '(empty)'}") from None
+                finally:
+                    stop_browser(process, process_group=process.pid if os.name == "posix" else None)
     finally:
         server.shutdown()
 
