@@ -24,7 +24,7 @@ This version does not claim that Vellum matches Pulp's own UI in every respect: 
 
 These hold for the SDKs of both platforms.
 
-- The SDK has no app host, JavaScript app runtime, `@vellum/ui` or RmlUi, so the CLI cannot build, run, test, capture or package apps there, or import HTML or Claude Design files into a project. It also has no C interface to the app host, packaged Node runtime, design debug runner or timeline editor library, and it cannot decode Draco-compressed meshes.
+- The SDK has no app host, JavaScript app runtime, `@vellum/ui` or RmlUi, so the CLI cannot build, run, test, capture or package apps there, or import HTML or Claude Design files into a project. It also has no C interface to the app host, packaged Node runtime, design debug runner or timeline editor library.
 - The SDK has no design import tools in this version. There, `vellum import` cannot read Pencil, v0, Stitch or DESIGN.md files, detect a source with `--detect-only`, or write C++ or SwiftUI with `--emit`. `vellum design` commands such as `md-lint` and `scene` do not run.
 
 ## Linux
@@ -43,6 +43,7 @@ These hold for the SDKs of both platforms.
 
 - To install the SDK, download it with `SHA256SUMS` and `install_core.py`, then run `python install_core.py unpack --archive ARCHIVE --checksums SHA256SUMS --directory FOLDER`.
 - Build your program with the static release runtime, `/MT`, also in a debug configuration. In CMake, set the target's `MSVC_RUNTIME_LIBRARY` property to `MultiThreaded`. There are no libraries for the dynamic runtime (`/MD`) or for the debug runtime (`/MTd`).
+- The SDK cannot decode Draco-compressed meshes.
 - Your program needs the SDK's DLLs, its ICU data file and fonts beside it. `vellum_copy_windows_runtime` copies them.
 - A plug-in editor made with `PluginViewHost` draws only on the GPU: set `Options::use_gpu`, or it stays white.
 - A plug-in editor takes no dropped files and cannot hold a native child window, such as a web view. Text from an input method appears once it is committed, without a preview. Frames come from a timer, not from the display's refresh.
