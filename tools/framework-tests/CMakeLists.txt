@@ -1563,6 +1563,9 @@ endif()
 vellum_add_framework_test(atspi-mapping
     SOURCES atspi_mapping_test.cpp
     UNITS Vellum::MirrorView_core)
+vellum_add_framework_test(x11-display-scale
+    SOURCES x11_display_scale_test.cpp
+    UNITS Vellum::MirrorView_core)
 vellum_add_framework_test(x11-resize-echo
     SOURCES x11_resize_echo_test.cpp
     UNITS Vellum::MirrorView_core)
