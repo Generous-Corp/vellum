@@ -2698,7 +2698,8 @@ class RunnerPolicyTests(unittest.TestCase):
                  "vellum.skia-dawn-platform-selection",
                  "vellum.framework.windows-accessibility"] + [f"fixture.{n}" for n in range(14)]
         tests = [{"name": name, "command": ["cmake", "-P", "fixture.cmake"]} for name in names]
-        tests.append({"name": "fixture.python", "command": ["python3", "fixture.py"]})
+        host = "vellum.app-host-quickjs.headless"
+        tests += [{"name": name, "command": ["python3", "fixture.py"]} for name in ("fixture.python", host)]
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             for tool in ("cmake", "ctest"):
@@ -2737,6 +2738,8 @@ class RunnerPolicyTests(unittest.TestCase):
             pattern = args[args.index("-R") + 1]
             self.assertRegex("vellum.skia-dawn-platform-selection", pattern)
             self.assertNotRegex("fixture.python", pattern)
+            # It runs a program that this job built.
+            self.assertRegex(host, pattern)
             # With the GPU build the slow pass still fails on an empty selection.
             with_gpu = dict(env, WINDOWS_MIRROR_GPU="ON")
             done = subprocess.run(["bash", "-c", run_block(workflow, "Test the C++")],
@@ -5481,12 +5484,13 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
         base = ["vellum.foundation", "vellum.runtime", "vellum.value.feed",
                 "vellum.install-consumer", "gpu-runtime.bootstrap"]
         base += [f"vellum.filler-{i}" for i in range(20)]
-        uia = "vellum.framework.windows-accessibility"
-        missing = self.run_ctest_step("ON", base)
-        self.assertNotEqual(missing.returncode, 0)
-        self.assertIn(f"{uia} is not registered", missing.stdout + missing.stderr)
-        self.assertFalse(missing.selected, "ctest ran after the guard rejected the inventory")
-        present = self.run_ctest_step("ON", base + [uia])
+        needed = ["vellum.framework.windows-accessibility", "vellum.app-host-quickjs.headless"]
+        for name in needed:
+            missing = self.run_ctest_step("ON", base + [n for n in needed if n != name])
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn(f"{name} is not registered", missing.stdout + missing.stderr)
+            self.assertFalse(missing.selected, "ctest ran after the guard rejected the inventory")
+        present = self.run_ctest_step("ON", base + needed)
         self.assertEqual(present.returncode, 0, present.stdout + present.stderr)
         self.assertTrue(present.selected)
         without_mirror = self.run_ctest_step("OFF", base)

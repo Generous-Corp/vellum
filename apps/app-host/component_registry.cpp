@@ -2,7 +2,12 @@
 
 #include <vellum/components/abi.h>
 
+#if defined(_WIN32)
+#define NOMINMAX
+#include <windows.h>
+#else
 #include <dlfcn.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -23,6 +28,33 @@ namespace vellum::app_host {
 namespace {
 
 constexpr std::size_t kMaximumCommandsPerComponent = 4096U;
+
+#if defined(_WIN32)
+void* open_module(const std::filesystem::path& path, std::string& failure) {
+    HMODULE module = LoadLibraryW(path.c_str());
+    if (module == nullptr) failure = "Windows error " + std::to_string(GetLastError());
+    return module;
+}
+void* module_symbol(void* module, const char* name) {
+    return reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(module), name));
+}
+void close_module(void* module) { FreeLibrary(static_cast<HMODULE>(module)); }
+#else
+void* open_module(const std::filesystem::path& path, std::string& failure) {
+    void* module = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (module != nullptr) return module;
+    const char* reason = dlerror();
+    failure = reason == nullptr ? "unknown dlopen error" : reason;
+    return nullptr;
+}
+void* module_symbol(void* module, const char* name) { return dlsym(module, name); }
+void close_module(void* module) { dlclose(module); }
+#endif
+/// UTF-8: on Windows path::string() throws for a name outside the code page.
+std::string path_text(const std::filesystem::path& path) {
+    const auto text = path.u8string();
+    return {text.begin(), text.end()};
+}
 constexpr std::size_t kMaximumTextBytes = 1024U * 1024U;
 
 void set_error(std::string* destination, std::string value) {
@@ -201,7 +233,7 @@ public:
                 material->id, material.get());
         }
         for (auto iterator = modules_.rbegin(); iterator != modules_.rend(); ++iterator) {
-            if (iterator->handle != nullptr) dlclose(iterator->handle);
+            if (iterator->handle != nullptr) close_module(iterator->handle);
         }
     }
 
@@ -215,24 +247,21 @@ public:
         const auto path = std::filesystem::weakly_canonical(spec.path, filesystem_error);
         if (filesystem_error || !std::filesystem::is_regular_file(path)) {
             set_error(error, "custom component module is not a regular file: " +
-                             spec.path.string());
+                             path_text(spec.path));
             return false;
         }
-        void* handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+        std::string failure;
+        void* handle = open_module(path, failure);
         if (handle == nullptr) {
-            const char* load_error = dlerror();
-            set_error(error, "could not load custom component module: " +
-                             std::string(load_error == nullptr ? "unknown dlopen error" : load_error));
+            set_error(error, "could not load custom component module: " + failure);
             return false;
         }
-        dlerror();
         auto entry = reinterpret_cast<const vellum_component_descriptor_v1* (*)()>(
-            dlsym(handle, VELLUM_COMPONENT_ENTRY_SYMBOL));
-        const char* symbol_error = dlerror();
-        if (symbol_error != nullptr || entry == nullptr) {
+            module_symbol(handle, VELLUM_COMPONENT_ENTRY_SYMBOL));
+        if (entry == nullptr) {
             set_error(error, "custom component module has no "
                              VELLUM_COMPONENT_ENTRY_SYMBOL " entry point");
-            dlclose(handle);
+            close_module(handle);
             return false;
         }
         const vellum_component_descriptor_v1* descriptor = nullptr;
@@ -240,7 +269,7 @@ public:
             descriptor = entry();
         } catch (...) {
             set_error(error, "custom component entry point threw an exception");
-            dlclose(handle);
+            close_module(handle);
             return false;
         }
         const auto descriptor_id = descriptor == nullptr
@@ -250,7 +279,7 @@ public:
             !descriptor_id || descriptor->render == nullptr ||
             *descriptor_id != spec.component_id) {
             set_error(error, "custom component descriptor does not match its declaration or ABI");
-            dlclose(handle);
+            close_module(handle);
             return false;
         }
         modules_.push_back({handle, path, descriptor});
@@ -270,7 +299,7 @@ public:
             return false;
         }
         if (definition.provenance.source.empty()) {
-            definition.provenance.source = module->path.string();
+            definition.provenance.source = path_text(module->path);
         }
         auto id = definition.id;
         auto& shared = vellum::graphics::MaterialRegistry::shared();
@@ -462,7 +491,9 @@ bool parse_component_module_spec(
         return false;
     }
     output = {.component_id = id,
-              .path = std::filesystem::path(value.substr(separator + 1U))};
+              .path = std::filesystem::path(std::u8string(
+                  reinterpret_cast<const char8_t*>(value.data()) + separator + 1U,
+                  value.size() - separator - 1U))};
     return true;
 }
 
