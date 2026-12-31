@@ -3,7 +3,7 @@
 
 vellum-gpu-runtime-<version>-<target>.tar.gz is gpu-runtime's installed CMake
 package: the device API headers, the Bootstrap, Device and SkiaLogBridge static
-libraries, the locked libdawn_combined.a (exactly the bytes the renderer lock
+libraries, the locked Dawn library (exactly the bytes the renderer lock
 names, never rewritten), the renderer lock and its readers, the license and the
 third-party notices for everything linked from it, and gpu-runtime-artifact.json,
 which names the source commit, the lock and every file's digest. An audio-only
@@ -34,9 +34,12 @@ sys.path.insert(0, str(REPO / "scripts"))
 
 import pinned_cmake  # noqa: E402
 import sdk_native_binaries  # noqa: E402
-from sdk_release_matrix import COMPANION_TARGETS, publication_companions  # noqa: E402
+from sdk_release_matrix import GPU_RUNTIME_TARGETS, gpu_runtime_available  # noqa: E402
 from build_sdk_artifact import (  # noqa: E402
     ArtifactError,
+    build_root,
+    deterministic_build_flags,
+    windows_builder_roots,
     normalize_static_archive,
     payload_files,
     sha256,
@@ -57,10 +60,13 @@ LIBRARIES = (
 # Fixed, so PATH cannot change the build graph and with it the archive bytes.
 GENERATOR = "Unix Makefiles"
 DAWN_LIBRARY = "lib/libdawn_combined.a"
+WINDOWS_DAWN = "lib/dawn_combined.lib"
+WINDOWS_LIBRARIES = tuple(name.replace("lib/lib", "lib/").removesuffix(".a") + ".lib" for name in LIBRARIES)
+WINDOWS_OBJECT = f"{PACKAGE_DIR}/windows_std_exceptions.obj"
 DOC_DIR = "share/doc/VellumGpuRuntime"
 DOC_FILES = (f"{DOC_DIR}/LICENSE.md", f"{DOC_DIR}/NOTICE.md")
 DAWN_ARCHIVE = "libdawn_combined.a"
-MACOS_ARCHITECTURES = {target: row[0] for target, row in COMPANION_TARGETS.items()
+MACOS_ARCHITECTURES = {target: row[0] for target, row in GPU_RUNTIME_TARGETS.items()
                        if target.startswith("darwin-")}
 MACOS_LOCK_PLATFORM = "macos-arm64"
 APACHE_HEADING = "Apache License, Version 2.0"
@@ -119,7 +125,7 @@ def require_architecture(path: Path, architecture: str) -> None:
                             f"not {architecture}: {completed.stderr.strip()}")
 
 
-def toolchain_identity(build_dir: Path, *, linux: bool = False) -> dict[str, str]:
+def toolchain_identity(build_dir: Path, *, linux: bool = False, windows: bool = False) -> dict[str, str]:
     """The compiler, SDK and CMake this build actually used, read from the
     configured build rather than from whatever is first on PATH."""
     cache = (build_dir / "CMakeCache.txt").read_text(encoding="utf-8")
@@ -137,26 +143,26 @@ def toolchain_identity(build_dir: Path, *, linux: bool = False) -> dict[str, str
     identity = {
         "compiler": cached("CMAKE_CXX_COMPILER"),
         "compiler_version": version,
-        "sysroot": cached("CMAKE_SYSROOT" if linux else "CMAKE_OSX_SYSROOT"),
+        "sysroot": cached("CMAKE_SYSROOT" if linux or windows else "CMAKE_OSX_SYSROOT"),
         "cmake": f"{cached('CMAKE_CACHE_MAJOR_VERSION')}.{cached('CMAKE_CACHE_MINOR_VERSION')}."
                  f"{cached('CMAKE_CACHE_PATCH_VERSION')}",
         "generator": cached("CMAKE_GENERATOR"),
     }
-    if not identity["compiler"] or not version or identity["generator"] != GENERATOR:
+    if not identity["compiler"] or not version or identity["generator"] != ("Ninja" if windows else GENERATOR):
         raise ArtifactError("could not read the build's toolchain from its CMake cache")
     return identity
 
 
 def configure_command(repo: Path, renderer_archive: Path, build_dir: Path, prefix: Path,
-                      flags: str = "", *, architecture: str, linux: bool = False) -> list[str]:
+                      flags: str = "", *, architecture: str, linux: bool = False, windows: bool = False) -> list[str]:
     """The one configure both the builder and the verifier's regeneration use,
     so the generated package files they produce are comparable byte for byte.
     Both run it through pinned_cmake.use(), with the CMake the source pins."""
     command = [
         "cmake", "-S", str(repo / "gpu-runtime"), "-B", str(build_dir),
-        "-G", GENERATOR,
+        "-G", "Ninja" if windows else GENERATOR,
         "-DCMAKE_BUILD_TYPE=Release",
-        *(["-DCMAKE_INSTALL_LIBDIR=lib"] if linux else [
+        *(["-DCMAKE_INSTALL_LIBDIR=lib"] if linux or windows else [
             f"-DCMAKE_OSX_ARCHITECTURES={architecture}",
             "-DCMAKE_OSX_DEPLOYMENT_TARGET=13.3",
         ]),
@@ -166,7 +172,14 @@ def configure_command(repo: Path, renderer_archive: Path, build_dir: Path, prefi
         f"-DGPU_RUNTIME_RENDERER_ARCHIVE={renderer_archive}",
         f"-DCMAKE_INSTALL_PREFIX={prefix}",
     ]
-    if flags:
+    if windows:
+        command += ["-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded"]
+        target = {"AMD64": "windows-x64", "ARM64": "windows-arm64"}[architecture]
+        for name, value in deterministic_build_flags(target, build_dir, "").items():
+            if name == "CMAKE_CXX_FLAGS_INIT":
+                value += " /utf-8 /DNOMINMAX"
+            command.append(f"-D{name}={value}")
+    elif flags:
         for language in (("CXX",) if linux else ("CXX", "OBJCXX")):
             command.append(f"-DCMAKE_{language}_FLAGS={flags}")
     return command
@@ -213,8 +226,9 @@ def expected_headers(repo: Path) -> list[str]:
                   for path in (root / "gpu_runtime").rglob("*.hpp"))
 
 
-def expected_files(repo: Path) -> list[str]:
-    return sorted([*expected_headers(repo), *LIBRARIES, DAWN_LIBRARY, *PACKAGE_FILES,
+def expected_files(repo: Path, *, windows: bool = False) -> list[str]:
+    binaries = (*WINDOWS_LIBRARIES, WINDOWS_DAWN, WINDOWS_OBJECT) if windows else (*LIBRARIES, DAWN_LIBRARY)
+    return sorted([*expected_headers(repo), *binaries, *PACKAGE_FILES,
                    *DOC_FILES, METADATA_NAME])
 
 
@@ -264,6 +278,11 @@ def dawn_notice(repo: Path) -> str:
 
 def artifact_notice(repo: Path, target: str) -> str:
     notice = dawn_notice(repo)
+    if target.startswith("windows-"):
+        notice = notice.replace("`libdawn_combined.a`", "`dawn_combined.lib`", 1)
+        notice = notice.replace("`libgpu-runtime-skia-log-bridge.a`", "`gpu-runtime-skia-log-bridge.lib`", 1)
+        title, body = notice.split("\n\n", 1)
+        return f"{title}\n\nWindows release qualification target: software graphics.\n\n{body}"
     if target.startswith("linux-"):
         title, body = notice.split("\n\n", 1)
         return f"{title}\n\nLinux release qualification target: software graphics.\n\n{body}"
@@ -279,17 +298,22 @@ def build(args: argparse.Namespace) -> dict[str, object]:
     version = vellum_version(repo)
     target = args.target or target_name()
     linux = target.startswith("linux-")
-    if linux:
-        if target not in COMPANION_TARGETS or not publication_companions(version, target):
+    windows = target.startswith("windows-")
+    if linux or windows:
+        if target not in GPU_RUNTIME_TARGETS or not gpu_runtime_available(version, target):
             raise ArtifactError(f"gpu-runtime is unavailable for {target} at Vellum {version}")
-        sdk_native_binaries.require_native_linux(target)
-        architecture = COMPANION_TARGETS[target][0]
+        if windows:
+            sdk_native_binaries.require_native_windows(target)
+        else:
+            sdk_native_binaries.require_native_linux(target)
+        architecture = GPU_RUNTIME_TARGETS[target][0]
     else:
         architecture = macos_architecture(target, "gpu-runtime")
     output_dir = args.output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    with tempfile.TemporaryDirectory(prefix="vellum-gpu-runtime-artifact-") as temporary_text:
+    scratch = build_root(target) if windows else tempfile.TemporaryDirectory(prefix="vellum-gpu-runtime-artifact-")
+    with scratch as temporary_text:
         temporary = Path(temporary_text)
         build_dir = temporary / "build"
         payload = temporary / "payload"
@@ -303,21 +327,27 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             maps.append(f"-f{flag}-prefix-map={repo}={canonical_source}")
         flags = " ".join(maps)
         env = dict(os.environ, ZERO_AR_DATE="1")
-        cmake_platform = target if linux else pinned_cmake.PLATFORM
+        cmake_platform = target if linux or windows else pinned_cmake.PLATFORM
         cmake, cmake_version = pinned_cmake.provide(repo, temporary / "cmake", platform=cmake_platform)
         configure = configure_command(repo, renderer_archive, build_dir, payload, flags,
-                                      architecture=architecture, linux=linux)
+                                      architecture=architecture, linux=linux, windows=windows)
         run(pinned_cmake.use(configure, cmake), env=env)
         jobs = str(max(1, min(args.jobs, os.cpu_count() or 1)))
         run([str(cmake), "--build", str(build_dir), "--parallel", jobs], env=env)
         run([str(cmake), "--install", str(build_dir)], env=env)
-        toolchain = toolchain_identity(build_dir, linux=linux)
+        toolchain = toolchain_identity(build_dir, linux=linux, windows=windows)
         if toolchain["cmake"] != cmake_version:
             raise ArtifactError(f"the build was configured by CMake {toolchain['cmake']}, "
                                 f"not the pinned {cmake_version}")
-        for relative in LIBRARIES:
+        dawn = WINDOWS_DAWN if windows else DAWN_LIBRARY
+        if windows:
+            sdk_native_binaries.rewrite_builder_roots(payload, windows_builder_roots(temporary, repo), [dawn])
+            sdk_native_binaries.require_windows_object((payload / WINDOWS_OBJECT).read_bytes(), WINDOWS_OBJECT, target)
+        for relative in WINDOWS_LIBRARIES if windows else LIBRARIES:
             library = payload / relative
-            if linux:
+            if windows:
+                sdk_native_binaries.require_windows_library(library.read_bytes(), library.name, target)
+            elif linux:
                 sdk_native_binaries.require_linux_archive(library.read_bytes(), library.name, target)
             else:
                 require_architecture(library, architecture)
@@ -326,13 +356,13 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             if (payload / name).read_bytes() != data:
                 raise ArtifactError(f"installed {name} differs from the generated one")
         lock = json.loads((repo / LOCK).read_text(encoding="utf-8"))
-        locked_dawn = lock["platforms"][COMPANION_TARGETS[target][1]]["archives"][DAWN_ARCHIVE]
-        if sha256(payload / DAWN_LIBRARY) != locked_dawn:
-            raise ArtifactError("the installed libdawn_combined.a differs from the lock")
+        locked_dawn = lock["platforms"][GPU_RUNTIME_TARGETS[target][1]]["archives"][Path(dawn).name]
+        if sha256(payload / dawn) != locked_dawn:
+            raise ArtifactError(f"the installed {dawn} differs from the lock")
         docs = payload / DOC_DIR
         docs.mkdir(parents=True, exist_ok=True)
         (docs / "LICENSE.md").write_bytes((repo / "LICENSE.md").read_bytes())
-        (docs / "NOTICE.md").write_text(artifact_notice(repo, target), encoding="utf-8")
+        (docs / "NOTICE.md").write_bytes(artifact_notice(repo, target).encode("utf-8"))
 
         lock_bytes = (repo / LOCK).read_bytes()
         if (payload / PACKAGE_DIR / "renderer-lock.json").read_bytes() != lock_bytes:
@@ -354,9 +384,10 @@ def build(args: argparse.Namespace) -> dict[str, object]:
 
         found = sorted(path.relative_to(payload).as_posix()
                        for path in payload.rglob("*") if path.is_file())
-        if found != expected_files(repo):
-            missing = sorted(set(expected_files(repo)) - set(found))
-            extra = sorted(set(found) - set(expected_files(repo)))
+        expected = expected_files(repo, windows=windows)
+        if found != expected:
+            missing = sorted(set(expected) - set(found))
+            extra = sorted(set(found) - set(expected))
             raise ArtifactError(f"unexpected installed files; missing {missing}, extra {extra}")
         output = output_dir / archive_name(version, target)
         write_archive(payload, output)
@@ -376,7 +407,7 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--renderer-archive", type=Path, required=True,
                         help="the locked skia-builder asset named by gpu-runtime/renderer-lock.json")
     result.add_argument("--output-dir", type=Path, required=True)
-    result.add_argument("--target", choices=sorted(COMPANION_TARGETS),
+    result.add_argument("--target", choices=sorted(GPU_RUNTIME_TARGETS),
                         help="the target to build for (default: this host)")
     result.add_argument("--source-commit", help="require HEAD to be exactly this commit")
     result.add_argument("--allow-dirty", action="store_true",
