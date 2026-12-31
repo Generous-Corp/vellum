@@ -9,15 +9,18 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build_gpu_runtime_artifact import vellum_version
-from sdk_release_matrix import COMPANION_TARGETS, checksum_line, companion_kinds
+from sdk_release_matrix import COMPANION_TARGETS, checksum_line, companion_kinds, publication_companions
 
 
 def build(repo: Path, output: Path, renderer: Path, target: str, commit: str, jobs: int) -> None:
     if target not in COMPANION_TARGETS:
         raise ValueError(f"no companion build for {target}")
-    output.mkdir(parents=True, exist_ok=True)
     version = vellum_version(repo)
-    kinds = [kind.removeprefix("vellum-") for kind in companion_kinds(target)]
+    packages = publication_companions(version, target) if target.startswith("linux-") else companion_kinds(target)
+    if not packages:
+        raise ValueError(f"no companion build for {target} at Vellum {version}")
+    output.mkdir(parents=True, exist_ok=True)
+    kinds = [kind.removeprefix("vellum-") for kind in packages]
     for kind in kinds:
         script = kind.replace("-", "_")
         name = f"vellum-{kind}-{version}-{target}.tar.gz"

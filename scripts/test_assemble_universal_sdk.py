@@ -99,14 +99,19 @@ class UniversalAssemblyTest(unittest.TestCase):
         self.assertTrue(matrix.publication_contract("1.2.3", "darwin-universal")["companions"])
         self.assertIn("vellum-gpu-runtime-1.2.3-darwin-universal.tar.gz", rows)
 
-    def test_one_table_row_selects_companions_without_claiming_a_metal_port(self):
-        with mock.patch.dict(matrix.COMPANION_TARGETS, {"linux-x64": ("x86_64", "linux-x64", None)}):
-            self.assertEqual(matrix.archives("1.2.3", "linux-x64"),
-                             ("vellum-sdk-1.2.3-linux-x64.tar.gz", "vellum-gpu-runtime-1.2.3-linux-x64.tar.gz"))
-            rows = matrix.asset_rows(self.root, "1.2.3", ["linux-x64"])
-            self.assertIn("gpu-runtime-verification-linux-x64.json", rows)
-            self.assertNotIn("rmlui-sdk-verification-linux-x64.json", rows)
-        self.assertEqual(matrix.archives("1.2.3", "linux-x64"), ("vellum-sdk-1.2.3-linux-x64.tar.gz",))
+    def test_linux_companions_start_in_0_2_17_and_exclude_rmlui(self):
+        for target in ("linux-x64", "linux-arm64"):
+            for version in ("0.2.13", "0.2.14", "0.2.16", "0.2.17", "0.3.0"):
+                with self.subTest(target=target, version=version):
+                    supported = version in ("0.2.17", "0.3.0")
+                    archives = (f"vellum-sdk-{version}-{target}.tar.gz",)
+                    if supported:
+                        archives += (f"vellum-gpu-runtime-{version}-{target}.tar.gz",)
+                    self.assertEqual(matrix.archives(version, target), archives)
+                    rows = matrix.asset_rows(self.root, version, [target])
+                    self.assertEqual(f"gpu-runtime-verification-{target}.json" in rows, supported)
+                    self.assertEqual(f"vellum-gpu-runtime-{target}.sha256" in rows, supported)
+                    self.assertNotIn(f"rmlui-sdk-verification-{target}.json", rows)
         with self.assertRaisesRegex(ValueError, "no pinned-Skia SDK profile"):
             matrix.publication_contract("1.2.3", "unknown-cpu")
 

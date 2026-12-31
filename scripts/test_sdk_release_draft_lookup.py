@@ -626,9 +626,9 @@ This release does not claim to match Pulp's own UI.
 
     def test_every_platform_a_release_builds_has_a_main_limit(self) -> None:
         # Turning a platform on without its line fails here, not when its release is published.
-        # The finalizer takes Android and iOS from the jobs of this workflow, and the desktop SDKs from their table.
+        # The finalizer takes Android and iOS from the jobs of this workflow, and the desktop and browser SDKs from their tables.
         jobs = (ROOT / ".github/workflows/gpu-macos.yml").read_text(encoding="utf-8")
-        built = {"darwin-arm64", *(name for name, row in release_matrix.DESKTOP_RELEASE_LEGS.items() if row["enabled"])}
+        built = {"darwin-arm64", *(name for name, row in release_matrix.PRODUCER_LEGS.items() if row["enabled"])}
         for job, platforms in (("sdk-android-release", release_matrix.ANDROID_PLATFORMS),
                                ("sdk-ios-device-release", release_matrix.IOS_PLATFORMS)):
             if re.search(rf"(?m)^  {job}:", jobs):
