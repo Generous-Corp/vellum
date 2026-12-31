@@ -2061,6 +2061,30 @@ bool blend_mode_key() {
     return true;
 }
 
+// Two emoji and a letter are three characters, five UTF-16 units and nine bytes.
+bool selection_counts_utf16_units() {
+    const auto render = [](std::string_view selection, vellum::authoring::RenderedApplication& output,
+                           std::string& error) {
+        const std::string json =
+            R"({"protocol":"vellum.authoring-host.v2","kind":"render-result","tree":{"type":"stack",)"
+            R"("id":"r","style":{"width":200,"height":80},"children":[{"type":"text-input","id":"t",)"
+            R"("primitiveVersion":1,"value":"\uD83D\uDE00a😀","events":{"change":"t:change"},)" +
+            std::string(selection) + R"("children":[]}]}})";
+        return vellum::authoring::materialize_rendered_tree(json, output, &error);
+    };
+    vellum::authoring::RenderedApplication output;
+    std::string error;
+    bool ok = expect(render("", output, error) && output.text_inputs.front().selection_start == 5U &&
+                         output.text_inputs.front().selection_end == 5U,
+                     "an unstated selection is at the end, in UTF-16 units");
+    ok &= expect(render(R"("selection":{"start":2,"end":5},)", output, error) &&
+                     output.text_inputs.front().selection_start == 2U,
+                 "a selection may reach the last UTF-16 unit");
+    ok &= expect(!render(R"("selection":{"start":2,"end":6},)", output, error),
+                 "a selection past the last UTF-16 unit is refused");
+    return ok;
+}
+
 // Protocol integers are checked as doubles before any integer conversion.
 bool protocol_numbers() {
     bool ok = true;
@@ -2845,7 +2869,8 @@ int main() {
            explicit_zero_layout() && transform_pivots_once() && transform_ignores_locale() &&
            image_nodes() && path_nodes() && plot_nodes() && grouping_keys() &&
            animation_tracks() && blend_mode_key() && token_receipts() && token_slots() &&
-           scene_version_protocol() && protocol_numbers() && root_background_receipts() &&
+           scene_version_protocol() && protocol_numbers() &&
+           selection_counts_utf16_units() && root_background_receipts() &&
            token_kind_audit() && structured_box_paint()
                ? 0
                : 1;
