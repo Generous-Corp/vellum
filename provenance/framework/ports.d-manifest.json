@@ -73,6 +73,7 @@
     "provenance/framework/ports.d/hit_test.hpp~f4bc609d~1.json": "a4066743018f27758ac7812ad054aa035f1999cb2984e39e99643bbc99b680f5",
     "provenance/framework/ports.d/host_test_faults.hpp~49654bf5~1.json": "adbffd5054d6ae2437a214c2a3ec4717dabf73e92b1789276ff869dfec68122e",
     "provenance/framework/ports.d/host_window_scale.hpp~4fbb1eac~1.json": "cf4824655436dce3546b59d4162c2a5473e1300c881a210474e99dcc2ac000ec",
+    "provenance/framework/ports.d/http_transport.hpp~db6e67b8~1.json": "41bd5569fb834be469d6b27ef58c719701af95ffdc489ac87c5ba0153bd2980d",
     "provenance/framework/ports.d/ios_frame_request.hpp~c8b6c262~1.json": "a174ec2afecf2084076bb0dc7e9cdaeaa03344cd98c28342898692776da9fb8a",
     "provenance/framework/ports.d/ios_touch_view.hpp~ae390ef6~1.json": "2d35371b506455f68b9424fb0b613e20eb8a4176af3b4b3c018cf99b728f63aa",
     "provenance/framework/ports.d/ios_touch_view.mm~21b23020~1.json": "ba8ad80894732c707aeb6da906544c582da8bd0af4ebf599ef38ddc547539a9e",
