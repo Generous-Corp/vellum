@@ -2922,8 +2922,10 @@ def verify_framework(root: Path, pulp_root: Path | None, pulp_main_ref: str,
 def names_nominmax_plainly(text: str) -> bool:
     """Whether each line of a header that names NOMINMAX is one of the allowed lines.
 
-    They are `#ifndef NOMINMAX` with `#define NOMINMAX` as the next line,
-    `#endif // NOMINMAX`, and a line that starts with `//` and holds no `*/`.
+    They are the block `#ifndef NOMINMAX`, `#define NOMINMAX`, `#endif` on three
+    lines in a row, where the last may be `#endif // NOMINMAX`, and a line that
+    starts with `//` and holds no `*/`. Nothing else may stand in the block: a
+    header with its code there uses NOMINMAX as its include guard.
     Lines are compared whole, as written. Comments and literals are not
     stripped first: a stripper that misreads one could hide a definition. A
     line after a line continuation is refused, and so is a name that a
@@ -2935,16 +2937,16 @@ def names_nominmax_plainly(text: str) -> bool:
     name = r"\bNOMINMAX\b"
     if len(re.findall(name, text)) != len(re.findall(name, re.sub(continuation + "\n", "", text))):
         return False
-    test, define = "#ifndef NOMINMAX", "#define NOMINMAX"
-    lines = ["", *text.split("\n"), ""]
+    blocks = [["#ifndef NOMINMAX", "#define NOMINMAX", end] for end in ("#endif", "#endif // NOMINMAX")]
+    lines = ["", *text.split("\n")]
+    in_block = {index + offset for index in range(len(lines)) if lines[index:index + 3] in blocks
+                for offset in range(3)}
     for index, line in enumerate(lines):
         if not re.search(name, line):
             continue
         if re.search(continuation + r"\Z", lines[index - 1]):
             return False
-        allowed = (line == test and lines[index + 1] == define or line == define and lines[index - 1] == test
-                   or line == "#endif // NOMINMAX" or line.startswith("//") and "*/" not in line)
-        if not allowed:
+        if index not in in_block and (not line.startswith("//") or "*/" in line):
             return False
     return True
 
