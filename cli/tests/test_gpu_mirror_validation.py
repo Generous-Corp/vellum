@@ -50,6 +50,7 @@ class FakeToolchain:
     def __init__(self, package_dir: str | None = None, conflict: str = CONFLICT) -> None:
         self.conflict = conflict
         self.has_adapter = True
+        self.draco_output = "draco consumer: ok\n"
         self.commands: list[list[str]] = []
         self.environments: dict[str, dict[str, str] | None] = {}
         # Where configure "resolves" Vellum: the SDK on the prefix path unless named.
@@ -69,10 +70,14 @@ class FakeToolchain:
                 # A project's own directories are not packages it resolved.
                 "VellumMinimalScene_BINARY_DIR:STATIC=/elsewhere/build\n", encoding="utf-8")
             (build / "vellum-mirror-consumer.exe").write_bytes(b"")
+            (build / "vellum-draco-consumer.exe").write_bytes(b"")
             return SimpleNamespace(stdout="")
         if Path(arguments[0]).name.startswith("vellum-mirror-consumer"):
             self.environments["consumer"] = env
             return SimpleNamespace(stdout="mirror consumer: ok\n")
+        if Path(arguments[0]).name.startswith("vellum-draco-consumer"):
+            self.environments["draco"] = env
+            return SimpleNamespace(stdout=self.draco_output)
         return SimpleNamespace(stdout="")
 
     def subprocess_run(self, arguments, *, env=None, cwd=None, **_):
@@ -306,6 +311,29 @@ class GpuMirrorValidation(unittest.TestCase):
             for absent in ("bin/vellum-app-host", "lib/libvellum-authoring.dylib", "lib/cmake/VellumRmlUi"):
                 self.assertFalse((sdk / absent).exists(), absent)
             self.assertFalse((root / "work/extracted/ui").exists())
+
+    def test_only_a_linux_sdk_must_decode_a_draco_mesh(self):
+        for target in LAYOUTS:
+            if target.startswith("android-"):
+                continue  # no consumer toolchain
+            linux = target.startswith("linux-")
+            for output in ("draco consumer: ok\n", ""):
+                with self.subTest(target=target, output=output), tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    (root / "archive").mkdir()
+                    (root / "work").mkdir()
+                    archive = gpu_archive(root / "archive", target, files=MIRROR_FILES)
+                    consumer = runpy.run_path(str(CONSUMER))
+                    toolchain = FakeToolchain()
+                    toolchain.draco_output = output
+                    toolchain.install(consumer["validate_installed_mirror"].__globals__)
+                    judge = lambda: consumer["validate_gpu_mirror_sdk"](verification_of(archive), archive, root / "work")
+                    if linux and not output:
+                        with self.assertRaisesRegex(consumer["ValidationError"], "did not decode a Draco mesh"):
+                            judge()
+                    else:
+                        judge()
+                    self.assertEqual("draco" in toolchain.environments, linux)
 
     def test_the_minimal_scene_consumer_builds_and_runs_against_the_package(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -82,6 +82,8 @@ SUPPORT_FILES = (
     "tools/mirror/consumer/ios-installed/second_skia_main.mm",
     "tools/framework-tests/ios_au_editor_controller_test.mm",
     "tools/framework-tests/ios_installed_app_test.mm",
+    "tools/mirror/draco-consumer/CMakeLists.txt",
+    "tools/mirror/draco-consumer/main.cpp",
     "tools/mirror/provider-conflict/CMakeLists.txt",
     "graphics/tests/test_dawn_provider_topology.py",
     "tools/mirror/verify_mirror_inertness.py",
