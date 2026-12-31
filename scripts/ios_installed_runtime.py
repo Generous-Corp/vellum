@@ -22,6 +22,11 @@ APP = "org.vellum.installed-ios-runtime"
 RUNNER = f"{APP}.tests.xctrunner"
 DEVICE_TYPE = "com.apple.CoreSimulator.SimDeviceType."
 TIMEOUT = 1800
+START_ATTEMPTS = 3
+
+
+class RunnerDidNotStart(Exception):
+    """No test ran, so nothing is known about the app."""
 
 
 def run(command: list[str], **options) -> str:
@@ -33,11 +38,13 @@ def run(command: list[str], **options) -> str:
     return result.stdout
 
 
-def newest_ios_runtime(listing: str) -> str:
+def newest_ios_runtime(listing: str, model: str) -> str:
+    """Return the newest iOS runtime that can run the model. Some runtimes are for one iPhone only."""
     runtimes = [entry for entry in json.loads(listing)["runtimes"]
-                if entry["isAvailable"] and ".iOS-" in entry["identifier"]]
+                if entry["isAvailable"] and ".iOS-" in entry["identifier"]
+                and any(kind["identifier"] == DEVICE_TYPE + model for kind in entry["supportedDeviceTypes"])]
     if not runtimes:
-        raise RuntimeError("no iOS simulator runtime is installed")
+        raise RuntimeError(f"no installed iOS simulator runtime can run {model}")
     return max(runtimes, key=lambda entry: [int(part) for part in entry["version"].split(".")])["identifier"]
 
 
@@ -60,22 +67,47 @@ def unfinished(output: str, status: int) -> str | None:
     return None
 
 
+# How each test must fail in the run with the broken app. The first draws a cyan corner. The
+# others keep their GPU, so the white card stays where the mark of the first new GPU belongs.
+_LIGHT = r"2(?:4[7-9]|5[0-5])"
+BROKEN_APP_FAILURES = {
+    "testWindowDrawsAndAnimates": rf"window-portrait: corner 0 of \d+x\d+ is [0-8],{_LIGHT},{_LIGHT}\b",
+    "testWindowReplacesALostGpu": rf"lost-replaced-1 is {_LIGHT},{_LIGHT},{_LIGHT}\b",
+    "testEditorReplacesALostGpu": rf"lost-editor-replaced-1 is {_LIGHT},{_LIGHT},{_LIGHT}\b",
+}
+
+
 def accepted_broken_app(output: str, status: int) -> str | None:
-    """Why the run with a wrong corner colour is not the expected failure, or None. A runner that
-    never started or crashed, or a test that failed for another reason, does not show that the check works.
+    """Why the run with the broken app is not the expected failure, or None. A runner that
+    never started or crashed, or a test that failed for another reason, does not show that the checks work.
     The runner ends with status 0 when a test fails and the suite finishes."""
     if status:
-        return f"with a wrong corner colour the test runner ended with status {status}"
+        return f"with the broken app the test runner ended with status {status}"
     results = re.findall(r"Test Case '-\[RuntimeTests (\w+)\]' (passed|failed|skipped)", output)
-    if results != [("testWindowDrawsAndAnimates", "failed")]:
-        return f"with a wrong corner colour the tests reported {results}, not one failure"
-    corner = re.search(r"window-portrait: corner 0 of \d+x\d+ is (\d+),(\d+),(\d+)", output)
-    if not corner or not (int(corner[1]) <= 8 and int(corner[2]) >= 247 and int(corner[3]) >= 247):
-        return "with a wrong corner colour the test failed for another reason"
-    if not re.search(r"^Test Suite 'All tests' failed at .*\s+Executed 1 test, with 1 failure \(0 unexpected\)",
+    if sorted(results) != sorted((name, "failed") for name in BROKEN_APP_FAILURES):
+        return f"with the broken app the tests reported {results}, not one failure each"
+    for name, reason in BROKEN_APP_FAILURES.items():
+        if not re.search(rf"error: -\[RuntimeTests {name}\] : .*{reason}", output):
+            return f"with the broken app {name} failed for another reason"
+    count = len(BROKEN_APP_FAILURES)
+    if not re.search(rf"^Test Suite 'All tests' failed at .*\s+Executed {count} tests, with {count} failures \(0 unexpected\)",
                      output, re.MULTILINE):
-        return "with a wrong corner colour the test suite did not finish"
+        return "with the broken app the test suite did not finish"
     return None
+
+
+# What XCTest prints only once a test runs: its start, steps, assertions and result, and the
+# suite's result. A log can be cut off anywhere, so each of them counts.
+TEST_RAN = re.compile(r"Test Case '|-\[RuntimeTests\b|\bui_tests\.m:\d+|Start Test at |"
+                      r"Test Suite '[^'\n]*' (?:passed|failed)|Executed \d+ tests?\b")
+
+
+def start_failure(output: str) -> str | None:
+    """Why XCTest began no test at all, or None when anything shows that one began."""
+    if TEST_RAN.search(output):
+        return None
+    reason = re.search(r"Failed to initialize for UI testing: .*?(?= UserInfo=|$)", output, re.MULTILINE)
+    return reason.group(0) if reason else "it ended without a reason"
 
 
 def build(prefix: Path, work: Path) -> Path:
@@ -99,9 +131,22 @@ def drive(device: str, products: Path, evidence: Path) -> tuple[str, int, str, i
         SIMCTL_CHILD_DYLD_FRAMEWORK_PATH=f"{platform}/Library/Frameworks:{platform}/Library/PrivateFrameworks",
         SIMCTL_CHILD_DYLD_LIBRARY_PATH=f"{platform}/usr/lib")
     log = evidence / "tests.log"
-    with log.open("w") as output:
-        status = subprocess.run(["xcrun", "simctl", "launch", "--console-pty", device, RUNNER], stdout=output,
-                                stderr=subprocess.STDOUT, env=environment, timeout=TIMEOUT, check=False).returncode
+    # A new simulator can be too busy to start the runner. Only that is tried again: once
+    # a test has begun, its result stands.
+    for attempt in range(1, START_ATTEMPTS + 1):
+        with log.open("w") as output:
+            status = subprocess.run(["xcrun", "simctl", "launch", "--console-pty", "--terminate-running-process",
+                                     device, RUNNER], stdout=output, stderr=subprocess.STDOUT, env=environment,
+                                    timeout=TIMEOUT, check=False).returncode
+        failure = start_failure(log.read_text(errors="replace"))
+        if not failure:
+            break
+        print(f"attempt {attempt} of {START_ATTEMPTS}: the test runner did not start: {failure}", flush=True)
+        subprocess.run(["xcrun", "simctl", "io", device, "screenshot", str(evidence / f"start-{attempt}.png")],
+                       capture_output=True, check=False)
+        shutil.copyfile(log, evidence / f"start-{attempt}.log")
+    else:
+        raise RunnerDidNotStart(failure)
     # Simulator processes cannot open files on every host volume, so each app writes in
     # its own container.
     for bundle in (APP, RUNNER):
@@ -129,16 +174,21 @@ def main() -> None:
     work = args.work_directory.resolve()
     work.mkdir(parents=True)
     products = build(args.prefix.resolve(), work)
-    runtime = newest_ios_runtime(run(["xcrun", "simctl", "list", "runtimes", "-j"]))
+    listing = run(["xcrun", "simctl", "list", "runtimes", "-j"])
     expected = test_names((SOURCES / "ui_tests.m").read_text())
     failures = {}
+    unstarted = {}
     for model in args.device_type or ["iPhone-17", "iPad-A16"]:
         evidence = work / model
         evidence.mkdir()
         device = run(["xcrun", "simctl", "create", f"vellum-runtime-{os.getpid()}-{model}",
-                      DEVICE_TYPE + model, runtime]).split()[-1]
+                      DEVICE_TYPE + model, newest_ios_runtime(listing, model)]).split()[-1]
         try:
             output, status, broken, broken_status = drive(device, products, evidence)
+        except RunnerDidNotStart as error:
+            print(f"{model}: no test ran, evidence in {evidence}")
+            unstarted[model] = str(error)
+            continue
         finally:
             subprocess.run(["xcrun", "simctl", "shutdown", device], capture_output=True, check=False)
             subprocess.run(["xcrun", "simctl", "delete", device], capture_output=True, check=False)
@@ -149,11 +199,15 @@ def main() -> None:
         if problem := accepted_broken_app(broken, broken_status):
             missing.append(problem)
         else:
-            print(f"{model}: testWindowDrawsAndAnimates failed as it must when the app draws a wrong corner")
+            print(f"{model}: {', '.join(BROKEN_APP_FAILURES)} failed as they must with the broken app")
         if missing:
             failures[model] = missing
+    errors = [f"error: {model}: the simulator's test runner did not start, so no test ran: {reason}"
+              for model, reason in unstarted.items()]
     if failures:
-        raise SystemExit(f"error: not passed: {json.dumps(failures)}")
+        errors.append(f"error: not passed: {json.dumps(failures)}")
+    if errors:
+        raise SystemExit("\n".join(errors))
 
 
 if __name__ == "__main__":
