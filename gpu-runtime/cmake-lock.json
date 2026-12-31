@@ -14,6 +14,14 @@
     "linux-arm64": {
       "asset": "cmake-4.3.3-linux-aarch64.tar.gz",
       "sha256": "9ea38356dbd3e32e51029a3e09a0f2f8e117ef4fbcaad7a21ffb36409bbd5cb4"
+    },
+    "windows-x64": {
+      "asset": "cmake-4.3.3-windows-x86_64.zip",
+      "sha256": "935ade9e5e8723583c07f44c5592cea2a1c8f65c56ca7e07b34c025c880e0bd6"
+    },
+    "windows-arm64": {
+      "asset": "cmake-4.3.3-windows-arm64.zip",
+      "sha256": "db6e902b5ba6a08d0abed136763c4bd95adda17e882d659c0f5d14fe158f7395"
     }
   }
 }

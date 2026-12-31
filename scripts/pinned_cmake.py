@@ -38,6 +38,7 @@ import time
 from typing import Any, Callable
 import urllib.error
 import urllib.request
+import zipfile
 
 SCHEMA = "vellum.gpu-runtime-cmake-lock.v1"
 LOCK = Path("gpu-runtime/cmake-lock.json")
@@ -47,6 +48,8 @@ ASSET_SUFFIXES = {
     PLATFORM: "macos-universal",
     "linux-x64": "linux-x86_64",
     "linux-arm64": "linux-aarch64",
+    "windows-x64": "windows-x86_64",
+    "windows-arm64": "windows-arm64",
 }
 VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 SHA = re.compile(r"^[0-9a-f]{64}$")
@@ -91,13 +94,14 @@ def read_lock(repo: Path, *, platform: str = PLATFORM) -> dict[str, str]:
             f"{LOCK} version is not <major>.<minor>.<patch>")
     platforms = lock["platforms"]
     require(isinstance(platforms, dict)
-            and set(platforms) in ({PLATFORM}, set(ASSET_SUFFIXES)),
-            f"{LOCK} must pin exactly the macOS archive or all supported archives")
+            and set(platforms) in ({PLATFORM}, {PLATFORM, "linux-x64", "linux-arm64"}, set(ASSET_SUFFIXES)),
+            f"{LOCK} must pin exactly a supported set of platform archives")
     require(platform in platforms, f"{LOCK} has no archive for {platform}")
     for name, row in platforms.items():
         require(isinstance(row, dict) and set(row) == {"asset", "sha256"},
                 f"{LOCK} must pin exactly the asset and sha256 for {name}")
-        require(row["asset"] == f"cmake-{version}-{ASSET_SUFFIXES[name]}.tar.gz",
+        suffix = ".zip" if name.startswith("windows-") else ".tar.gz"
+        require(row["asset"] == f"cmake-{version}-{ASSET_SUFFIXES[name]}{suffix}",
                 f"{LOCK} asset is not Kitware's {name} archive of {version}")
         require(isinstance(row["sha256"], str) and SHA.fullmatch(row["sha256"]) is not None,
                 f"{LOCK} does not hold a sha256 for {name}")
@@ -156,11 +160,17 @@ def reported_version(cmake: Path) -> str:
 def unpack(archive: Path, lock: dict[str, str], directory: Path) -> Path:
     """Extract the archive under `directory` and return its cmake executable."""
     directory.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(archive, mode="r:gz") as handle:
-        handle.extractall(directory, filter="data")
-    executable = ("CMake.app/Contents/bin/cmake" if "-macos-" in lock["asset"]
-                  else "bin/cmake")
-    cmake = directory / lock["asset"].removesuffix(".tar.gz") / executable
+    if lock["asset"].endswith(".zip"):
+        with zipfile.ZipFile(archive) as handle:
+            handle.extractall(directory)
+        executable = "bin/cmake.exe"
+        cmake = directory / lock["asset"].removesuffix(".zip") / executable
+    else:
+        with tarfile.open(archive, mode="r:gz") as handle:
+            handle.extractall(directory, filter="data")
+        executable = ("CMake.app/Contents/bin/cmake" if "-macos-" in lock["asset"]
+                      else "bin/cmake")
+        cmake = directory / lock["asset"].removesuffix(".tar.gz") / executable
     require(cmake.is_file(), f"{lock['asset']} holds no {executable}")
     found = reported_version(cmake)
     require(found == lock["version"],

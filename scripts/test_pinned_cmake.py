@@ -13,6 +13,8 @@ import tarfile
 import tempfile
 import unittest
 import urllib.error
+import zipfile
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -130,6 +132,21 @@ class PinnedCMakeTest(unittest.TestCase):
                 (self.repo / pinned_cmake.LOCK).write_text(raw, encoding="utf-8")
                 with self.assertRaisesRegex(pinned_cmake.PinnedCMakeError, "duplicate JSON key"):
                     pinned_cmake.read_lock(self.repo)
+
+    def test_windows_pins_select_and_check_native_zip(self) -> None:
+        for target, arch in (("windows-x64", "x86_64"), ("windows-arm64", "arm64")):
+            with self.subTest(target=target):
+                lock = pinned_cmake.read_lock(ROOT, platform=target)
+                stem = f"cmake-4.3.3-windows-{arch}"
+                self.assertEqual(lock["asset"], stem + ".zip")
+                archive = self.root / lock["asset"]
+                with zipfile.ZipFile(archive, "w") as handle:
+                    handle.writestr(f"{stem}/bin/cmake.exe", b"fixture")
+                with mock.patch.object(pinned_cmake, "reported_version", return_value=lock["version"]):
+                    self.assertEqual(pinned_cmake.unpack(archive, lock, self.root),
+                                     self.root / stem / "bin/cmake.exe")
+                with self.assertRaisesRegex(pinned_cmake.PinnedCMakeError, "locked digest"):
+                    pinned_cmake.fetch(lock, self.cache, Opener(archive.read_bytes()))
 
     def test_linux_pins_select_kitware_asset_and_unpack_bin_cmake(self) -> None:
         rows = {}
