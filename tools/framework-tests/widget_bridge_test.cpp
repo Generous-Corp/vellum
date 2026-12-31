@@ -1705,6 +1705,25 @@ FRAMEWORK_TEST(parameter_callback_repaints_an_unmarked_style_change_once) {
     CHECK(repaints == 1);
 }
 
+FRAMEWORK_TEST(event_callback_repaints_once_per_publication) {
+    int repaints = 0;
+    vellum::dataplane::ValueChannelSet channels;
+    auto* events = channels.declare_events("changes");
+    CHECK(events != nullptr);
+    if (!events) return;
+    Harness h;
+    h.bridge.set_value_channels(&channels);
+    h.bridge.load_script("bindEvents('value:changes', function() { setOpacity('', 0.75); });");
+    h.bridge.set_repaint_callback([&] { ++repaints; });
+    const vellum::dataplane::ValueEvent event{};
+    events->publish(&event, 1);
+    h.bridge.service_frame_callbacks();
+    CHECK(h.root.opacity() == 0.75f);
+    CHECK(repaints == 1);
+    h.bridge.service_frame_callbacks();
+    CHECK(repaints == 1);
+}
+
 FRAMEWORK_TEST(timer_repaints_once_and_idle_frames_stay_quiet) {
     int repaints = 0;
     Harness h;
