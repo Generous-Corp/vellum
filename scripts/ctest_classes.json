@@ -207,6 +207,7 @@
       "vellum.framework.windows-editor-composition-strings",
       "vellum.framework.windows-editor-frames",
       "vellum.framework.windows-editor-keyboard",
+      "vellum.framework.windows-editor-overlays",
       "vellum.framework.windows-editor-pointer",
       "vellum.framework.windows-popup-window",
       "vellum.framework.x11-display-scale",
