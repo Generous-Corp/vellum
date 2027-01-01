@@ -20,7 +20,7 @@ namespace vellum::view {
 // ── FileBrowser ────────────────────────────────────────────────────────
 
 FileBrowser::FileBrowser() {
-    set_background_color(canvas::Color::rgba(30, 30, 40));
+    set_background_color(canvas::Color::rgba8(30, 30, 40));
 }
 
 void FileBrowser::refresh() {
@@ -70,8 +70,8 @@ void FileBrowser::paint(canvas::Canvas& canvas) {
 
     for (auto& entry : entries_) {
         auto color = entry.is_directory
-            ? resolve_color("accent.primary", canvas::Color::rgba(100, 150, 255))
-            : resolve_color("text.primary", canvas::Color::rgba(200, 200, 210));
+            ? resolve_color("accent.primary", canvas::Color::rgba8(100, 150, 255))
+            : resolve_color("text.primary", canvas::Color::rgba8(200, 200, 210));
         canvas.set_fill_color(color);
         canvas.fill_text((entry.is_directory ? "📁 " : "  ") + entry.name, 8.0f, y + 16.0f);
         y += row_h;
@@ -82,7 +82,7 @@ void FileBrowser::paint(canvas::Canvas& canvas) {
 // ── FileTree ───────────────────────────────────────────────────────────
 
 FileTree::FileTree() {
-    set_background_color(canvas::Color::rgba(30, 30, 40));
+    set_background_color(canvas::Color::rgba8(30, 30, 40));
 }
 
 using FileTreeNode = FileTree::FileTreeNode;
@@ -135,13 +135,13 @@ void FileTree::paint(canvas::Canvas& canvas) {
 
         // Icon
         canvas.set_fill_color(node.is_directory
-            ? canvas::Color::rgba(200, 180, 80)   // Folder: yellow
-            : canvas::Color::rgba(150, 170, 200)); // File: blue-gray
+            ? canvas::Color::rgba8(200, 180, 80)   // Folder: yellow
+            : canvas::Color::rgba8(150, 170, 200)); // File: blue-gray
         canvas.fill_text(node.is_directory ? "\xf0\x9f\x93\x81" : "\xf0\x9f\x93\x84",
                         indent - 14.0f, y + 15.0f);
 
         // Name
-        canvas.set_fill_color(canvas::Color::rgba(210, 210, 220));
+        canvas.set_fill_color(canvas::Color::rgba8(210, 210, 220));
         canvas.fill_text(node.name, indent, y + 15.0f);
 
         y += row_h;
@@ -207,7 +207,7 @@ void ContentSharer::share_text(const std::string&, void*) {}
 // ── MultiDocumentPanel ─────────────────────────────────────────────────
 
 MultiDocumentPanel::MultiDocumentPanel() {
-    set_background_color(canvas::Color::rgba(25, 25, 35));
+    set_background_color(canvas::Color::rgba8(25, 25, 35));
 }
 
 void MultiDocumentPanel::add_document(std::string title, std::unique_ptr<View> content) {
@@ -256,13 +256,13 @@ void MultiDocumentPanel::paint(canvas::Canvas& canvas) {
         float tab_w = canvas.measure_text(documents_[static_cast<size_t>(i)].title) + 24.0f;
         bool active = (i == active_);
 
-        auto bg = active ? resolve_color("bg.surface", canvas::Color::rgba(50, 50, 65))
-                          : resolve_color("bg.secondary", canvas::Color::rgba(35, 35, 45));
+        auto bg = active ? resolve_color("bg.surface", canvas::Color::rgba8(50, 50, 65))
+                          : resolve_color("bg.secondary", canvas::Color::rgba8(35, 35, 45));
         canvas.set_fill_color(bg);
         canvas.fill_rect(x, 0, tab_w, tab_h);
 
-        auto text_color = active ? resolve_color("text.primary", canvas::Color::rgba(220, 220, 230))
-                                  : resolve_color("text.secondary", canvas::Color::rgba(150, 150, 160));
+        auto text_color = active ? resolve_color("text.primary", canvas::Color::rgba8(220, 220, 230))
+                                  : resolve_color("text.secondary", canvas::Color::rgba8(150, 150, 160));
         canvas.set_fill_color(text_color);
         canvas.set_text_align(canvas::TextAlign::center);
         canvas.fill_text(documents_[static_cast<size_t>(i)].title, x + tab_w / 2.0f, tab_h * 0.65f);

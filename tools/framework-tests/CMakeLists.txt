@@ -802,6 +802,14 @@ vellum_add_framework_test(knob-fine-drag
     SOURCES knob_fine_drag_test.cpp
     UNITS Vellum::MirrorView_core)
 
+add_test(NAME vellum.framework.rgba-literals
+    COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/test_rgba_literals.py")
+set_tests_properties(vellum.framework.rgba-literals PROPERTIES LABELS framework)
+
+vellum_add_framework_test(view-palette
+    SOURCES view_palette_test.cpp
+    UNITS Vellum::MirrorView_core Vellum::MirrorCanvas)
+
 vellum_add_framework_test(shader-widget-placeholder
     SOURCES shader_widget_placeholder_test.cpp
     UNITS Vellum::MirrorView_core Vellum::MirrorCanvas)
