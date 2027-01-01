@@ -175,6 +175,20 @@ SHORT_LIMITS = {
         ("Linux", "The x64 SDK needs glibc 2.35, and GCC 13 to build on Ubuntu 22.04."),
         ("iOS", "You cannot type into text fields in editors yet, and VoiceOver does not work yet."),
     ),
+    (0, 2, 18): (
+        ("macOS", "Do not destroy an editor or close a window inside its own callback: the program can crash. "
+                  "If the GPU hangs while an editor closes, the host can freeze "
+                  "([issue 1585](https://github.com/Generous-Corp/vellum/issues/1585))."),
+        ("macOS", "Plug-ins with different Vellum versions older than v0.2.13 can crash one host. Rebuild them."),
+        ("macOS", "`pulp ship` in Pulp v1.312.0 and older refuses plug-ins with a scripted editor."),
+        ("Windows", "Build with `/MT`, also for debugging. `/MD` and `/MTd` do not link."),
+        ("Windows", "After catching an exception from Skia or Dawn, stop using them: they can hang. "
+                    "A C++ stream set to throw can end the process."),
+        ("Linux", "The x64 SDK needs glibc 2.35, and GCC 13 to build on Ubuntu 22.04."),
+        ("iOS", "An iPhone simulator test read plug-in editor labels and values and adjusted a control through the accessibility API. "
+                "You cannot type into text fields in editors yet. "
+                "VoiceOver speech and a physical device were not tested."),
+    ),
 }
 PACKAGES = (
     ("vellum-sdk", "Vellum SDK", "the `vellum` CLI and libraries for apps and plug-ins, with Skia and [Dawn](https://dawn.googlesource.com/dawn) for GPU rendering and your own GPU work."),

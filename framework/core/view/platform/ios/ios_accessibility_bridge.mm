@@ -8,6 +8,7 @@
 #include <TargetConditionals.h>
 #if TARGET_OS_IOS
 
+#include "ios_touch_view.hpp"
 #include <vellum/view/view.hpp>
 #include <vellum/view/accessibility.hpp>
 #include <vellum/view/view_lifecycle.hpp>
@@ -137,17 +138,27 @@ UIAccessibilityTraits access_role_to_traits(vellum::view::View::AccessRole role)
     return access_role_to_traits(view->access_role());
 }
 
-- (CGRect)accessibilityFrame {
+- (CGRect)accessibilityFrameInContainerSpace {
     auto* view = [self liveView];
     if (!view) return CGRectZero;
     const auto painted = view->painted_bounds_in_root();
-    CGRect localRect = CGRectMake(painted.x, painted.y, painted.width, painted.height);
-    // Convert from container view coordinates to screen coordinates
-    UIView* container = (UIView*)self.accessibilityContainer;
-    if (container) {
-        return UIAccessibilityConvertFrameToScreenCoordinates(localRect, container);
+    id container = self.accessibilityContainer;
+    if ([container isKindOfClass:[VellumTouchView class]]) {
+        auto transform = [(VellumTouchView*)container rootToViewTransform];
+        if (transform) {
+            const auto a = transform({painted.x, painted.y});
+            const auto b = transform({painted.x + painted.width, painted.y + painted.height});
+            return CGRectMake(a.x, a.y, b.x - a.x, b.y - a.y);
+        }
     }
-    return localRect;
+    return CGRectMake(painted.x, painted.y, painted.width, painted.height);
+}
+
+- (CGRect)accessibilityFrame {
+    CGRect frame = self.accessibilityFrameInContainerSpace;
+    UIView* container = (UIView*)self.accessibilityContainer;
+    if (!container || CGRectIsEmpty(frame)) return frame;
+    return UIAccessibilityConvertFrameToScreenCoordinates(frame, container);
 }
 
 - (BOOL)isAccessibilityElement {
@@ -157,23 +168,39 @@ UIAccessibilityTraits access_role_to_traits(vellum::view::View::AccessRole role)
 
 // ── Adjustable support (sliders, knobs) ─────────────────────────────────
 
-- (void)accessibilityIncrement {
+- (void)adjustBy:(float)delta {
     const vellum::view::EditorCallScope call;
     auto* view = [self liveView];
     if (!view) return;
-    view->on_accessibility_adjust(0.05f);  // +5% step
+    [[self retain] autorelease];
+    const vellum::view::DispatchLease lease(*view);
+    view->on_accessibility_adjust(delta);
+    if (auto* live = [self liveView]) live->request_repaint();
 }
 
-- (void)accessibilityDecrement {
-    const vellum::view::EditorCallScope call;
-    auto* view = [self liveView];
-    if (!view) return;
-    view->on_accessibility_adjust(-0.05f);  // -5% step
-}
+- (void)accessibilityIncrement { [self adjustBy:0.05f]; }
+- (void)accessibilityDecrement { [self adjustBy:-0.05f]; }
 
 @end
 
 namespace vellum::view {
+
+bool accessibility_elements_have_same_views(NSArray* first, NSArray* second) {
+    if (first.count != second.count)
+        return false;
+    for (NSUInteger index = 0; index < first.count; ++index) {
+        id firstElement = first[index];
+        id secondElement = second[index];
+        if (![firstElement isKindOfClass:[VellumAccessibilityElement class]] ||
+            ![secondElement isKindOfClass:[VellumAccessibilityElement class]])
+            return false;
+        auto* firstView = [(VellumAccessibilityElement*)firstElement liveView];
+        auto* secondView = [(VellumAccessibilityElement*)secondElement liveView];
+        if (firstView != secondView)
+            return false;
+    }
+    return true;
+}
 
 // ── Helper: collect accessible views ────────────────────────────────────
 
@@ -204,6 +231,7 @@ NSArray<UIAccessibilityElement *>* create_accessibility_elements(
             [[VellumAccessibilityElement alloc] initWithAccessibilityContainer:container];
         [element captureView:view root:&root];
         [elements addObject:element];
+        [element release];
     }
     return elements;
 }

@@ -7,7 +7,9 @@
 #include <cstdio>
 #include <exception>
 #include <functional>
+#include <algorithm>
 #include <string>
+#include <vector>
 #include <unordered_map>
 #include <unordered_set>
 #include <vellum/view/overlay_dismissal.hpp>
@@ -62,12 +64,15 @@ vellum::view::MouseEvent ios_mouse_event_from_touch(
     // Pointers whose press was offered to the gesture recognizers. An open dropdown
     // or overlay keeps its touches from recognizers on the views underneath.
     std::unordered_set<int> _gesturePointers;
+    NSArray<UIAccessibilityElement *>* _vellumAccessibilityElements;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (self) {
         self.multipleTouchEnabled = YES;
+        _vellumAccessibilityElements = nil;
+        self.rootToViewTransform = nil;
         // An app gets the first, an app extension the second. Both end with the view.
         for (NSNotificationName name in @[ UISceneDidActivateNotification, NSExtensionHostDidBecomeActiveNotification ])
             [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(becameActive:) name:name object:nil];
@@ -84,9 +89,65 @@ vellum::view::MouseEvent ios_mouse_event_from_touch(
 }
 
 - (void)dealloc {
+    [_vellumAccessibilityElements release];
     self.pointTransform = nil;
+    self.rootToViewTransform = nil;
     self.onActive = nil;
     [super dealloc];
+}
+
+// ── UIAccessibilityContainer ────────────────────────────────────────────
+// Both CPU and Metal plug-in editor views derive from VellumTouchView. The
+// standalone iOS window host has its own subclass implementation, while this
+// common implementation keeps an embedded AUv3 editor on the same VoiceOver
+// bridge and traversal order.
+- (BOOL)isAccessibilityElement {
+    return NO;
+}
+
+- (void)setRootView:(vellum::view::View*)rootView {
+    if (_rootView == rootView) return;
+    _rootView = rootView;
+    if ([self refreshVellumAccessibilityElements])
+        UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, nil);
+}
+
+- (NSArray *)accessibilityElements {
+    [self refreshVellumAccessibilityElements];
+    return _vellumAccessibilityElements ?: @[];
+}
+
+- (BOOL)refreshVellumAccessibilityElements {
+    NSArray* next = self.rootView
+        ? vellum::view::create_accessibility_elements(*self.rootView, self)
+        : @[];
+    NSArray* previous = _vellumAccessibilityElements ?: @[];
+    const BOOL changed = !vellum::view::accessibility_elements_have_same_views(previous, next);
+    if (changed) {
+        [_vellumAccessibilityElements release];
+        _vellumAccessibilityElements = [next retain];
+    }
+    return changed;
+}
+
+- (NSInteger)accessibilityElementCount {
+    return [[self accessibilityElements] count];
+}
+
+- (id)accessibilityElementAtIndex:(NSInteger)index {
+    NSArray* elements = [self accessibilityElements];
+    if (index >= 0 && index < (NSInteger)elements.count) return elements[index];
+    return nil;
+}
+
+- (NSInteger)indexOfAccessibilityElement:(id)element {
+    return [[self accessibilityElements] indexOfObject:element];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    if ([self refreshVellumAccessibilityElements])
+        UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, nil);
 }
 
 - (int)stableIdForTouch:(UITouch*)touch {
@@ -320,7 +381,11 @@ vellum::view::MouseEvent ios_mouse_event_from_touch(
       }
     }
     // A click can close the editor, which clears rootView.
-    if (self.rootView) self.rootView->request_repaint();
+    if (self.rootView) {
+        self.rootView->request_repaint();
+        if ([self refreshVellumAccessibilityElements])
+            UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, nil);
+    }
 }
 
 @end

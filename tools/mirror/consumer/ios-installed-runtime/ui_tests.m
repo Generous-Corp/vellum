@@ -1,4 +1,4 @@
-// Drives app.mm with real touches and rotation, and judges it only by screenshots.
+// Drives app.mm with real touches and rotation, and checks screenshots and accessibility values.
 #import <UIKit/UIKit.h>
 #import <XCTest/XCTest.h>
 
@@ -212,6 +212,22 @@ static CGRect whole(Shot *shot) { return CGRectMake(0, 0, shot.width, shot.heigh
 - (void)testTouchReachesTheViewUnderTheFinger { [self checkTouches:@"window"]; }
 - (void)testCpuWindowTouches { [self checkTouches:@"window cpu"]; }
 - (void)testCpuEditorTouches { [self checkTouches:@"editor cpu"]; }
+
+- (void)testHostedEditorVoiceOverQueries {
+    [self launch:@"input-editor"];
+    XCUIElementQuery *all = [self.app descendantsMatchingType:XCUIElementTypeAny];
+    XCUIElement *gain = all[@"Gain"];
+    XCTAssertTrue([gain waitForExistenceWithTimeout:10]);
+    XCTAssertEqualObjects(gain.label, @"Gain");
+    XCTAssertEqualObjects(gain.value, @"0");
+    NSLog(@"VoiceOver hosted label=%@ value=%@", gain.label, gain.value);
+    [all[@"Adjust"] tap];
+    XCTAssertEqualObjects(gain.value, @"1");
+    NSLog(@"VoiceOver hosted increment=%@", gain.value);
+    [all[@"Adjust"] tap];
+    XCTAssertEqualObjects(gain.value, @"0");
+    NSLog(@"VoiceOver hosted decrement=%@", gain.value);
+}
 
 // The strip changes at every 30th call of the editor's idle callback.
 - (void)testCpuEditorRunsItsIdleCallback {

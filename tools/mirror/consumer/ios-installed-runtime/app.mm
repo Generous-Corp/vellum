@@ -10,6 +10,7 @@
 //   close         the same, closed and destroyed by a drag, which leaves plain UIViews
 //   still         the same without a frame loop; the slider changes colour in the background
 //   editor        the same page in the plug-in editor host, as an AUv3 shows it
+//   input-editor  adjustable Gain in the plug-in editor
 //   still-editor  that editor without a frame loop, told that its extension became active
 //   lost, lost-editor  the window or editor, which loses its GPU at every tap on the button and
 //                 gets a mark in another colour for each new one
@@ -98,6 +99,12 @@ struct Slider : vv::View {
         if (held) recolour(*this, 0xFF8000);
     }
     bool held = false;
+    int accessibility_value = 0;
+    void on_accessibility_adjust(float delta) override {
+        accessibility_value += delta > 0 ? 1 : -1;
+        set_access_value(std::to_string(accessibility_value));
+        std::fprintf(stderr, "VoiceOver hosted adjusted value=%d\n", accessibility_value);
+    }
 };
 
 struct Popover : vv::View {
@@ -185,6 +192,14 @@ struct Page {
             };
         strip = add(*card, std::make_unique<vv::View>(), 0x000000);
         strip->set_bounds({20, 210, 200, 20});
+        if (mode == "input-editor") {
+            slider->set_access_role(vv::View::AccessRole::slider);
+            slider->set_access_label("Gain");
+            slider->set_access_value("0");
+            button->set_bounds({20, 60, 200, 40});
+            button->set_access_role(vv::View::AccessRole::button);
+            button->set_access_label("Adjust");
+        }
         if (popover) popover->claim_overlay();
     }
 
@@ -475,6 +490,19 @@ struct GuardedPage {
         if ([argument(1) isEqualToString:@"lost-editor"]) lose_gpu_at_each_press(*_page, *_host);
         if ([argument(1) isEqualToString:@"losing-editor"]) keep_losing_gpu(*_page, *_host);
         _host->attach_to_parent(self);
+        if ([mode isEqualToString:@"input-editor"]) {
+            UIView* editor = (__bridge UIView*)_host->native_handle();
+            // XCUI slider drags can change a value without exercising the
+            // accessibility action. Dispatch that action on the queried element.
+            page->on_press = [editor, page] {
+                for (UIAccessibilityElement* element in editor.accessibilityElements) {
+                    if (![element.accessibilityLabel isEqual:@"Gain"] ||
+                        !(element.accessibilityTraits & UIAccessibilityTraitAdjustable)) continue;
+                    if (page->pressed) [element accessibilityIncrement];
+                    else [element accessibilityDecrement];
+                }
+            };
+        }
         if ([mode isEqualToString:@"stuck-editor"]) ((UIView*)_host->native_handle()).autoresizingMask = 0;
     } else if (![argument(1) isEqualToString:@"fit-editor"] && ![argument(1) isEqualToString:@"stuck-editor"]) {
         _host->set_size(width, height);
