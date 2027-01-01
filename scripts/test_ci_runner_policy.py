@@ -4097,7 +4097,8 @@ class RunnerPolicyTests(unittest.TestCase):
         for attempt in ("1", "2"):
             for job, body in jobs.items():
                 for step in body.get("steps", []):
-                    if not str(step.get("uses")).startswith("actions/upload-artifact@") or step.get("continue-on-error"):
+                    if step.get("continue-on-error") or (step.get("uses") != "./.github/actions/upload-release"
+                            and not str(step.get("uses")).startswith("actions/upload-artifact@")):
                         continue
                     if "failure()" in step.get("if", ""):
                         continue  # Diagnostics of a job that has already failed.
@@ -7878,6 +7879,55 @@ class ChocParserStepTests(unittest.TestCase):
                 self.assertNotIn("Ran 1 test", step.stdout)
 
 
+class ReleaseTransferTests(unittest.TestCase):
+    def test_release_transfers_retry_and_node_precedes_builds(self):
+        scripts = [(ROOT / "scripts" / name).read_text() for name in ("build-sdk-artifact.sh", "select_gcc13.sh")]
+        uploads = 0
+        for workflow in ("gpu-macos", "gpu-macos-intel", "sdk-desktop-release"):
+            jobs = load_workflow_strict((WORKFLOWS / f"{workflow}.yml").read_text())["jobs"]
+            for job, body in jobs.items():
+                if workflow == "gpu-macos" and job != "gpu-macos-arm64" and not job.endswith("-release"):
+                    continue
+                steps = body.get("steps", [])
+                scripts.extend(s["run"] for s in steps if "run" in s and s.get("if") != "github.event_name == 'merge_group'")
+                if job in ("gpu-macos-arm64", "sdk-intel-release"):
+                    names = [s.get("name") for s in steps]
+                    with self.subTest(job=job):
+                        build = "Build the release GPU slice" if job == "gpu-macos-arm64" else "Build the Intel SDK twice and compare the archives"
+                        self.assertLess(names.index("Fetch Node for the universal payload"), names.index(build))
+                        self.assertNotIn("curl", steps[names.index("Build matching universal application payload")]["run"])
+                for step in steps:
+                    name = step.get("with", {}).get("name", "")
+                    if job.endswith("-release") or workflow == "sdk-desktop-release" or name.startswith((
+                            "vellum-sdk-reproducibility-", "vellum-universal-payload-", "vellum-gpu-macos-arm64-evidence-")):
+                        if "if-no-files-found" in step.get("with", {}):
+                            uploads += 1
+                            self.assertEqual(step["uses"], "./.github/actions/upload-release", name)
+                            self.assertIn("github.run_attempt", name)
+        self.assertGreaterEqual(uploads, 12)
+        commands = [command for script in scripts for line in script.replace("\\\n", " ").splitlines()
+                    for part in re.split(r"[|;&]", re.split(r"(?:^|\s)#", line, maxsplit=1)[0]) if "apt-get install" not in part
+                    for command in re.findall(r"(?:^|[\s(])(?:/[\w./-]+/)?curl\s+([^)]+)", part)]
+        self.assertGreaterEqual(len(commands), 7)
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertIn("--retry-all-errors", command)
+                self.assertIn("--connect-timeout 20", command)
+                self.assertRegex(command, r"--retry (?:8 --retry-delay 15|12 --retry-max-time 180)\b")
+
+    def test_release_upload_retries_once_and_propagates_failure(self):
+        action = load_workflow_strict((ROOT / ".github/actions/upload-release/action.yml").read_text())
+        first, pause, retry = action["runs"]["steps"]
+        self.assertEqual(first["uses"], "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a")
+        self.assertEqual(first["with"], {key: "${{ inputs." + key + " }}" for key in action["inputs"]})
+        self.assertEqual(retry["uses"], first["uses"])
+        self.assertIs(first["continue-on-error"], True)
+        self.assertNotIn("continue-on-error", retry)
+        for step in (pause, retry):
+            self.assertEqual(step["if"], f"${{{{ !cancelled() && steps.{first['id']}.outcome == 'failure' }}}}")
+        self.assertEqual(retry["with"], {**first["with"], "overwrite": True})
+
+
 class ProviderDsymEvidenceWorkflowTests(unittest.TestCase):
     def test_failed_sidecar_comparisons_keep_both_zips_and_diagnostic(self) -> None:
         jobs = workflow_jobs((WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8"))
@@ -7886,7 +7936,7 @@ class ProviderDsymEvidenceWorkflowTests(unittest.TestCase):
                 body = jobs[job]
                 self.assertIn("compare_sdk_archives.py", body)
                 self.assertIn("provider-dsym-difference.txt", body)
-                self.assertIn("actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a", body)
+                self.assertIn("./.github/actions/upload-release", body)
                 self.assertIn("*-provider.dSYM.zip", body)
         # SHA256SUMS also covers the sidecar, so comparing it first would end
         # the step before the comparison that names the difference.

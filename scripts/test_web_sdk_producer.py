@@ -385,7 +385,7 @@ class Producer(unittest.TestCase):
                          (release.WEB_BROWSER["source_action"], release.WEB_BROWSER["version"]))
         self.assertIn(f"--requested-version {release.WEB_BROWSER['version']}", proof["run"])
         self.assertIn(f"--source-action {release.WEB_BROWSER['source_action']}", proof["run"])
-        self.assertTrue(upload["uses"].startswith("actions/upload-artifact@"))
+        self.assertEqual(upload["uses"], "./.github/actions/upload-release")
         self.assertEqual(upload["with"]["name"], f"vellum-gpu-{WEB}-evidence-attempt-${{{{ github.run_attempt }}}}")
         self.assertFalse([step["name"] for step in job["steps"] if "if" in step or "continue-on-error" in step])
 

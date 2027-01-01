@@ -35,7 +35,7 @@ files=()
 while read -r sha256 address; do
   file="$packages/${address##*/}"
   # A download may be tried again; a file with another hash never is.
-  curl -fsSL --proto '=https' --proto-redir '=https' --retry 5 --retry-all-errors --retry-delay 5 -o "$file" "$address"
+  curl -fsSL --proto '=https' --proto-redir '=https' --retry 8 --retry-delay 15 --retry-all-errors --connect-timeout 20 -o "$file" "$address"
   printf '%s  %s\n' "$sha256" "$file" | sha256sum --check --quiet --strict
   files+=("$file")
 done < "$lock"

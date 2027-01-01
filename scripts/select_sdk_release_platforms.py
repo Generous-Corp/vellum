@@ -72,7 +72,8 @@ def trusted_producer(job, name, runner):
         if not any("compare_sdk_archives.py" in step.get("run", "") for step in steps):
             return False
     return named and any(step.get("uses", "").startswith("actions/checkout@") for step in steps) and any(
-        step.get("uses", "").startswith("actions/upload-artifact@") for step in steps)
+        step.get("uses") == "./.github/actions/upload-release"
+        or step.get("uses", "").startswith("actions/upload-artifact@") for step in steps)
 
 
 def required_legs(jobs, source_commit):

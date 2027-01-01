@@ -59,7 +59,7 @@ jobs:
           read -r url sha256 < "$RUNNER_TEMP/intel-renderer.txt"
           archive="$RUNNER_TEMP/intel-skia.zip"
           curl --fail --location --silent --show-error --retry 12 --retry-max-time 180 \
-            --retry-all-errors --continue-at - --output "$archive" "$url"
+            --retry-all-errors --connect-timeout 20 --continue-at - --output "$archive" "$url"
           printf '%s  %s\n' "$sha256" "$archive" | shasum -a 256 -c -
           printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$archive" >> "$GITHUB_ENV"
 

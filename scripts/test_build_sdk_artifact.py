@@ -123,7 +123,7 @@ case "$2" in
 esac
 """)
         curl = binary_dir / "curl"
-        curl.write_text("#!/bin/sh\nprintf '%s  node-v20.1.0-darwin-arm64.tar.gz\\n' \"$DIST_SHA\"\n")
+        curl.write_text("#!/bin/sh\nprintf '%s  node-v20.1.0-darwin-arm64.tar.gz\\n' \"$DIST_SHA\" > \"$2\"\n")
         self.node.chmod(0o755)
         curl.chmod(0o755)
         (scripts / "build_sdk_artifact.py").write_text("""
@@ -151,12 +151,22 @@ print(json.dumps({
             "VELLUM_SKIA_ARCHIVE": str(self.root / "skia archive.zip"),
             "VELLUM_MIRROR_DEPS_DIR": str(self.root / "mirror dependencies"),
             "VELLUM_BUILD_JOBS": "6",
+            "GITHUB_REF": "refs/heads/main",
             "GITHUB_EVENT_NAME": "push",
         }
 
     def run_entry_point(self, single_build):
         return subprocess.run([str(self.script), single_build], cwd=self.root, env=self.env,
                               capture_output=True, text=True, timeout=20)
+
+    def test_release_requires_the_early_node_checksums(self):
+        self.env["GITHUB_REF"] = "refs/tags/dry-run/v0.2.18"
+        self.assertNotEqual(self.run_entry_point("true").returncode, 0)
+        sums = self.run_dir / "node-20.1.0.sums"
+        sums.write_text("b" * 64 + "  node-v20.1.0-darwin-arm64.tar.gz\n")
+        result = self.run_entry_point("true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads((self.run_dir / "node-provenance.json").read_text())["distribution_sha256"], "b" * 64)
 
     def test_ci_entry_point_passes_exact_build_and_provenance_inputs(self):
         result = self.run_entry_point("true")
