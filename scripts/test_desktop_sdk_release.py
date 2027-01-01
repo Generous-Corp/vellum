@@ -1210,6 +1210,99 @@ class Workflows(unittest.TestCase):
         self.assertIn('--platform "$SDK_PLATFORM" ', fetch)
         self.assertNotIn("--check", fetch)
 
+    def test_linux_runtime_is_built_after_driver_setup_and_kept_with_the_sdk(self) -> None:
+        steps = yaml.safe_load(PRODUCER.read_text())["jobs"]["build"]["steps"]
+        names = [step["name"] for step in steps]
+        title = "Build and check the Linux GPU runtime"
+        self.assertEqual(names.count(title), 1)
+        index = names.index(title)
+        self.assertLess(names.index("Prepare the Linux check of the installed SDK"), index)
+        upload = names.index("Retain the SDK and its release evidence")
+        self.assertLess(index, upload)
+        self.assertEqual(steps[upload]["with"]["path"], "${{ runner.temp }}/sdk/*")
+        step = steps[index]
+        self.assertEqual(step["if"], "startsWith(matrix.platform, 'linux-')")
+        self.assertEqual(step["shell"], "bash")
+        self.assertEqual(step["env"], {"CCACHE_DISABLE": "1"})
+        self.assertNotIn("continue-on-error", step)
+
+    def test_linux_runtime_step_uses_the_pinned_renderer_and_checks_both_builds(self) -> None:
+        import build_release_companions as companions
+
+        step = step_script(PRODUCER, "Build and check the Linux GPU runtime")
+        for target in ("linux-x64", "linux-arm64"):
+            with self.subTest(target=target), tempfile.TemporaryDirectory(prefix="sdk job ") as tmp:
+                root = Path(tmp).resolve()
+                renderer = root / "locked renderer.tar.gz"
+                output = root / "sdk"
+                env = dict(os.environ, RUNNER_TEMP=str(root), VELLUM_SKIA_ARCHIVE=str(renderer),
+                           SDK_PLATFORM=target, GITHUB_SHA=SOURCE)
+                # Exercise the workflow's actual argument expansion, including spaces in paths.
+                shell = r"""python3() { printf '%s\0' "$@"; }""" + "\n" + step
+                args = subprocess.run(["bash", "-c", shell], env=env, capture_output=True,
+                                      check=True).stdout.decode().split("\0")[:-1]
+                self.assertEqual(args[:2], ["-I", "scripts/build_release_companions.py"])
+                commands = []
+
+                def run(command, *, check):
+                    self.assertTrue(check)
+                    commands.append(command)
+                    if "--output-dir" in command:
+                        directory = Path(command[command.index("--output-dir") + 1])
+                        (directory / name).write_bytes(b"runtime")
+
+                with mock.patch.object(companions.subprocess, "run", side_effect=run):
+                    for version in ("0.2.16", "0.2.18"):
+                        name = f"vellum-gpu-runtime-{version}-{target}.tar.gz"
+                        with mock.patch.object(companions, "vellum_version", return_value=version):
+                            companions.main(args[2:])
+                        if version == "0.2.16":
+                            self.assertEqual(commands, [])
+                            self.assertFalse(output.exists())
+                self.assertEqual([Path(cmd[1]).name for cmd in commands], [
+                    "build_gpu_runtime_artifact.py", "build_gpu_runtime_artifact.py",
+                    "verify_gpu_runtime_artifact.py", "scan_sdk_builder_paths.py"])
+                for cmd in commands[:2]:
+                    self.assertEqual(cmd[cmd.index("--target") + 1], target)
+                    self.assertEqual(cmd[cmd.index("--source-commit") + 1], SOURCE)
+                for cmd in commands[:3]:
+                    self.assertEqual(cmd[cmd.index("--renderer-archive") + 1], str(renderer))
+                verify = commands[2]
+                self.assertIn("--consumer", verify)
+                self.assertIn("--require-adapter", verify)
+                self.assertEqual(verify[verify.index("--archive") + 1], str(output / name))
+                self.assertEqual(verify[verify.index("--output") + 1],
+                                 str(output / "gpu-runtime-verification.json"))
+                self.assertEqual((output / "vellum-gpu-runtime.sha256").read_text(),
+                                 release.checksum_line(output / name))
+                self.assertIn(str(output / name), commands[3])
+
+    def test_linux_runtime_step_rejects_different_archives_and_failed_verification(self) -> None:
+        import build_release_companions as companions
+
+        for fault, error in (("repeat", ValueError), ("verify", subprocess.CalledProcessError)):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp).resolve()
+                archive = "vellum-gpu-runtime-0.2.18-linux-x64.tar.gz"
+
+                def run(command, *, check):
+                    self.assertTrue(check)
+                    if Path(command[1]).name == "verify_gpu_runtime_artifact.py":
+                        self.assertEqual(fault, "verify")
+                        raise subprocess.CalledProcessError(1, command)
+                    directory = Path(command[command.index("--output-dir") + 1])
+                    changed = fault == "repeat" and directory != output
+                    (directory / archive).write_bytes(b"different" if changed else b"runtime")
+
+                with mock.patch.object(companions, "vellum_version", return_value="0.2.18"), \
+                        mock.patch.object(companions.subprocess, "run", side_effect=run), \
+                        self.assertRaises(error) as caught:
+                    companions.main(["--if-available", "--output-dir", str(output), "--target", "linux-x64",
+                                     "--source-commit", SOURCE, "--renderer-archive", "renderer"])
+                if fault == "repeat":
+                    self.assertIn("repeated builds differ", str(caught.exception))
+                self.assertFalse((output / "vellum-gpu-runtime.sha256").exists())
+
     def test_linux_runs_natively_without_browser_setup_and_retains_validation(self) -> None:
         workflow = FINALIZER.read_text()
         job = workflow.split("\n  validate-sdk-artifacts:\n", 1)[1].split("\n  validate-universal-sdk:\n", 1)[0]
