@@ -366,7 +366,8 @@ class LinkMap(NamedTuple):
     objects: dict[int, str]       # the link's input files, by index
 
 
-def read_link_map(link_map: Path, arch: str) -> LinkMap:
+def read_link_map(link_map: Path, arch: str, *,
+                  direct_symbols: dict[str, set[tuple[int, str]]] | None = None) -> LinkMap:
     """The map ld writes with -map. Every input-file line and every record in
     the symbol sections must parse, and each record must name a listed input;
     a malformed or truncated map is an InspectionError.
@@ -418,7 +419,12 @@ def read_link_map(link_map: Path, arch: str) -> LinkMap:
                 or int(match.group(2)) not in objects:
             raise InspectionError(f"{link_map}: malformed symbol record: {line[:200]}")
         if section == "kept":
-            kept.setdefault(match.group(3), set()).add(int(match.group(1), 16))
+            address, name = int(match.group(1), 16), match.group(3)
+            kept.setdefault(name, set()).add(address)
+            if direct_symbols is not None:
+                source = objects[int(match.group(2))]
+                if source.endswith(".o"):
+                    direct_symbols.setdefault(source, set()).add((address, name))
         else:
             dead.add(match.group(3))
     if not kept:
