@@ -24,9 +24,9 @@ is the one the next release of that version would carry. The release identity
             Any other name is refused.
   gate      whether this run of release-tag.yml starts a dry run: always on
             the weekly schedule and by hand; on a push to main only when it is
-            an observatory reconcile whose newly reconciled range changes a
-            release-path file (RELEASE_PATHS), so the dry run tags a commit
-            that contains the change; and never while a release tag's GPU
+            an observatory reconcile that gives a dry run a new commit to tag,
+            and a release-path file (RELEASE_PATHS) differs from the commit the
+            last one would have tagged; and never while a release tag's GPU
             proof or provenance run, or any SDK finalizer run, is waiting,
             queued or in progress. A scheduled or manual one also stays away
             while a push run of release-tag.yml is unfinished: that run may be
@@ -327,10 +327,10 @@ def gate(root: Path, event: str, before: str, after: str, runs: object,
         return True, f"{release_tag} is waiting for a green dry run of {after}"
     if event == "push" and on_push == "off":
         return False, "dry runs on pushes that make no release are switched off"
-    in_flight = busy(runs)
-    if in_flight:
-        return False, "a release run may be in flight: " + "; ".join(in_flight)
+    in_flight = "; ".join(busy(runs))
     if event in ("schedule", "workflow_dispatch"):
+        if in_flight:
+            return False, f"refused, because a release run may be in flight: {in_flight}"
         if waiting := tag_runs(runs):
             return False, "a push run may be waiting for its own dry run: " + "; ".join(waiting)
         return True, f"{event} runs a dry run"
@@ -351,16 +351,32 @@ def gate(root: Path, event: str, before: str, after: str, runs: object,
         return False, f"the cursor cannot be read ({(error.stderr or '').strip()[:200]}); no dry run"
     if old == new:
         return False, "the push reconciles no new Vellum commit"
-    # The two trees are compared: a release file changed and then changed back
-    # inside the range does not count, which is accepted.
+    # A record that landed behind other merges leaves the newest reconciled
+    # commit where it was, and a dry run would only test that commit again. Its
+    # release files count once a later record reconciles them.
     try:
-        changed = rr.git(root, "diff", "--name-only", "--no-renames", old, new).split()
+        target = reconciled_target(root, after)
+    except DryRunError as error:
+        return False, f"there is no commit a dry run could tag ({error})"
+    try:
+        tested = reconciled_target(root, previous)
+    except DryRunError:
+        tested = old
+    if tested == target:
+        return False, f"the push gives a dry run no new commit: the newest reconciled one is still {target[:12]}"
+    # The two trees are compared: a release file changed and then changed back
+    # between them does not count, which is accepted.
+    try:
+        changed = rr.git(root, "diff", "--name-only", "--no-renames", tested, target).split()
     except subprocess.CalledProcessError as error:
-        return False, f"the reconciled range {old[:12]}..{new[:12]} cannot be read ({error.stderr.strip()[:200]})"
+        return False, f"the range {tested[:12]}..{target[:12]} cannot be read ({error.stderr.strip()[:200]})"
     touched = sorted(set(changed) & set(RELEASE_PATHS))
     if not touched:
-        return False, f"the reconciled range {old[:12]}..{new[:12]} changes no release-path file"
-    return True, f"the reconciled range {old[:12]}..{new[:12]} changes " + ", ".join(touched)
+        return False, f"{tested[:12]}..{target[:12]} changes no release-path file"
+    if in_flight:
+        return False, (f"refused, because a release run may be in flight: {in_flight}. No later record makes up for "
+                       f"{target[:12]}: start a dry run by hand (Run workflow) when that run is done")
+    return True, f"{tested[:12]}..{target[:12]} changes " + ", ".join(touched)
 
 
 def equivalent(root: Path, older: str, newer: str) -> bool:

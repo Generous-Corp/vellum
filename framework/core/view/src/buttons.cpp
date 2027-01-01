@@ -80,6 +80,9 @@ void TextButton::paint_label(canvas::Canvas& canvas) {
         : resolve_color("text.primary", canvas::Color::rgba8(220, 220, 230));
     canvas.set_fill_color(text_color);
     canvas.set_font("system", 14.0f);
+    // The label is centred by measuring it, which holds only for left-aligned
+    // text. The canvas keeps the last alignment any widget set.
+    canvas.set_text_align(canvas::TextAlign::left);
     constexpr float kButtonHPad = 8.0f;
     std::string draw_label = text_overflow_ellipsis()
         ? truncate_to_width(canvas, label_, std::max(0.0f, w - kButtonHPad * 2.0f))

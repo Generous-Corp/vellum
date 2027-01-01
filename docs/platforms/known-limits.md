@@ -33,7 +33,7 @@ These hold for the SDKs of both platforms.
 - On a computer without a graphics driver, an editor stops for about two seconds when it draws its first text.
 - Plug-in editors were not tested in a DAW or on graphics hardware.
 - The x64 SDK needs glibc 2.35 and runs with the C++ library of an untouched Ubuntu 22.04. A plug-in built with GCC 13 against it does too, unless it uses a part of GCC 13's C++ library that 22.04 lacks, such as the time zone database. To build one on Ubuntu 22.04, install GCC 13 from the `ppa:ubuntu-toolchain-r/test` archive. Plug-in editors were tested on Ubuntu 22.04 and 24.04 in containers with software graphics. The ARM64 SDK needs glibc 2.38, so Ubuntu 24.04 or later. It is built and checked on Ubuntu 24.04.
-- Linux plug-in editors are supported at display scale 1. Other X11 display scales are not qualified.
+- A plug-in editor uses the display scale its host gives it, or the desktop's `Xft.dpi` setting when the host gives none. Scales other than 1, 1.25, 1.5 and 2 were not tested.
 - Accessibility uses the SDK's libdbus-1.so.3 at runtime. A plug-in editor does not start that connection, so accessibility in plug-in editors remains a known limit.
 - Plug-ins built with different Vellum versions can run in one host if the host loads them with RTLD_LOCAL, the default of dlopen. If it uses RTLD_GLOBAL, one plug-in can end up running the other's copy of Vellum.
 - The SDK contains no color emoji font. Emoji are drawn with a font installed on the system, Noto Color Emoji first. Without a font that has them, they are missing. On Ubuntu, install `fonts-noto-color-emoji`.
@@ -46,8 +46,9 @@ These hold for the SDKs of both platforms.
 - The SDK cannot decode Draco-compressed meshes.
 - Your program needs the SDK's DLLs, its ICU data file and fonts beside it. `vellum_copy_windows_runtime` copies them.
 - A plug-in editor made with `PluginViewHost` draws only on the GPU: set `Options::use_gpu`, or it stays white.
-- A plug-in editor takes no dropped files and cannot hold a native child window, such as a web view. Text from an input method appears once it is committed, without a preview. Frames come from a timer, not from the display's refresh.
-- `SdlWindowHost` opens windows. `WindowHost::create()` returns null until your program supplies a host with `WindowHost::set_factory()`, and `PopupWindow::open()` always returns null.
+- A plug-in editor takes no dropped files and cannot hold a native child window, such as a web view.
+- In a plug-in editor, only a `TextEditor` shows text while an input method is composing it. This was tested with simulated input, not with an installed input method.
+- `SdlWindowHost` opens windows. `WindowHost::create()` returns null until your program supplies a host with `WindowHost::set_factory()`.
 - Service discovery (`ServiceBrowser`, `ServicePublisher`) works only where Apple's Bonjour for Windows is installed. It was tried on x64, on one computer.
 - Drawing was tested with Microsoft's software graphics adapter, not on graphics hardware. Plug-in editors were not tested in a DAW.
 - x64: The tests ran on Windows Server 2022, not on Windows 10 or 11.

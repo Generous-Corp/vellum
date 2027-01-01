@@ -10,6 +10,7 @@
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/render/skia_surface.hpp>
 #include <vellum/view/plugin_view_host.hpp>
+#include <vellum/view/ui_components.hpp>
 #include <vellum/view/view.hpp>
 
 #include "webgpu/webgpu_cpp.h"  // before Xlib, whose macros break its names
@@ -20,6 +21,7 @@
 #include <X11/extensions/XTest.h>
 #include <unistd.h>
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -189,6 +191,76 @@ FRAMEWORK_TEST(x11_pixels_a_larger_editor_fills_its_new_size) {
     CHECK(editor.daw.shows(150, 110, kRed));
 }
 
+// The menu starts below the field at y=42. Sample the highlighted first row
+// at (96, 54), to the right of its text and outside the field.
+void open_menu(Editor& editor) {
+    auto combo = std::make_unique<vellum::view::ComboBox>();
+    combo->set_items({"One", "Two"});
+    combo->set_color("accent.primary", Color::hex(kYellow));
+    combo->set_bounds({10, 16, 100, 24});
+    combo->set_position(vellum::view::View::Position::absolute);
+    combo->set_left(10);
+    combo->set_top(16);
+    combo->flex().preferred_width = 100;
+    combo->flex().preferred_height = 24;
+    auto* field = combo.get();
+    editor.root.add_child(std::move(combo));
+    field->restore_open_state();
+    CHECK(field->is_open());
+}
+
+void show_frame(Editor& editor) {
+    CHECK(editor.host->present_first_frame());
+    CHECK(editor.root.interaction().overlay_queue.empty());
+}
+
+FRAMEWORK_TEST(x11_pixels_a_dropdown_disappears_when_closed) {
+    Editor editor(shared_display);
+    CHECK(editor.daw.shows(96, 54, kEditor));
+    open_menu(editor);
+    show_frame(editor);
+    CHECK(editor.daw.shows(96, 54, kYellow));
+    vellum::view::ComboBox::close_active_popup(editor.root);
+    show_frame(editor);
+    CHECK(editor.daw.shows(96, 54, kEditor));
+}
+
+FRAMEWORK_TEST(x11_pixels_a_dropdown_follows_the_design_viewport) {
+    Editor editor(shared_display);
+    open_menu(editor);
+    editor.host->set_design_viewport(160, 150);  // twice the size, 40 pixels from the left
+    show_frame(editor);
+    CHECK(editor.daw.shows(232, 108, kYellow));
+    CHECK(editor.daw.shows(50, 108, kEditor));
+    vellum::view::ComboBox::close_active_popup(editor.root);
+    show_frame(editor);
+    CHECK(editor.daw.shows(232, 108, kEditor));
+}
+
+FRAMEWORK_TEST(x11_pixels_only_the_editor_with_an_open_dropdown_shows_it) {
+    Editor first(shared_display);
+    Editor second(shared_display);
+    // Keep both sample points visible to XGetImage.
+    XMoveWindow(shared_display, second.daw.window, 300, 0);
+    XSync(shared_display, False);
+    open_menu(first);
+    show_frame(first);
+    CHECK(first.daw.shows(96, 54, kYellow));
+    second.quad->color = kBlue;
+    show_frame(second);
+    CHECK(second.daw.shows(150, 110, kBlue));
+    CHECK(second.daw.shows(96, 54, kEditor));
+    CHECK(first.daw.shows(96, 54, kYellow));
+}
+
+FRAMEWORK_TEST(x11_pixels_each_frame_drains_its_dropdown_queue) {
+    Editor editor(shared_display);
+    open_menu(editor);
+    for (int i = 0; i < 3; ++i) show_frame(editor);
+    vellum::view::ComboBox::close_active_popup(editor.root);
+    show_frame(editor);
+}
+
 FRAMEWORK_TEST(x11_pixels_a_design_viewport_is_drawn_at_the_windows_size) {
     Editor editor(shared_display);
     // Under a design viewport the host lays the tree out before it paints, so
@@ -206,6 +278,65 @@ FRAMEWORK_TEST(x11_pixels_a_design_viewport_is_drawn_at_the_windows_size) {
     CHECK(editor.daw.shows(196, 146, kRed));
     CHECK(editor.daw.shows(96, 125, kEditor));
     CHECK(editor.daw.shows(204, 125, kEditor));
+}
+
+FRAMEWORK_TEST(x11_pixels_scaled_window_surface_and_edges_agree) {
+    Editor editor(shared_display);
+    for (float scale : {1.0f, 1.25f, 1.5f, 2.0f}) {
+        editor.host->set_size(201, 151);
+        editor.host->set_scale_factor(scale);
+        editor.host->pump_x_events();
+        editor.tick();
+        XWindowAttributes attributes{};
+        CHECK(XGetWindowAttributes(shared_display, static_cast<Window>(
+            reinterpret_cast<uintptr_t>(editor.host->native_handle())), &attributes));
+        const int width = std::lround(201 * scale), height = std::lround(151 * scale);
+        CHECK(attributes.width == width && attributes.height == height);
+        CHECK(editor.host->gpu_surface()->width() == static_cast<unsigned>(width));
+        CHECK(editor.host->gpu_surface()->height() == static_cast<unsigned>(height));
+        CHECK(editor.daw.shows(100 * scale, 100 * scale, kRed));
+        CHECK(editor.daw.shows(100 * scale - 1, 100 * scale, kEditor));
+        CHECK(editor.daw.shows(200 * scale - 1, 100 * scale, kRed));
+        CHECK(editor.daw.shows(200 * scale, 100 * scale, kEditor));
+        CHECK(editor.daw.shows(width - 1, height - 1, kEditor));
+        CHECK(editor.daw.shows(width, height - 1, kDaw));
+    }
+    // A native resize can have no integral logical size. Its last pixel still
+    // belongs to both surfaces and is cleared, including at a half-pixel scale.
+    editor.host->set_scale_factor(1.5f);
+    editor.host->pump_x_events();
+    XResizeWindow(shared_display, static_cast<Window>(
+        reinterpret_cast<uintptr_t>(editor.host->native_handle())), 301, 227);
+    XSync(shared_display, False);
+    for (int i = 0; i < 20; ++i) { editor.host->pump_x_events(); usleep(4000); }
+    editor.tick();
+    CHECK(editor.host->gpu_surface()->width() == 301);
+    CHECK(editor.host->gpu_surface()->height() == 227);
+    CHECK(editor.daw.shows(300, 226, kEditor));
+    CHECK(editor.daw.shows(301, 226, kDaw));
+}
+
+struct FineStripes : vellum::view::View {
+    void paint(vellum::canvas::Canvas& canvas) override {
+        for (int i = 0; i < 8; ++i) {
+            canvas.set_fill_color(Color::hex(i % 2 ? 0xFFFFFF : 0x000000));
+            canvas.fill_rect(i * 0.5f, 0, 0.5f, 8);
+        }
+    }
+};
+
+FRAMEWORK_TEST(x11_pixels_scale_two_resolves_half_unit_stripes) {
+    Editor editor(shared_display);
+    auto stripes = std::make_unique<FineStripes>();
+    stripes->set_bounds({20, 20, 4, 8});
+    editor.root.add_child(std::move(stripes));
+    editor.host->set_size(201, 151);
+    editor.host->set_scale_factor(2);
+    editor.host->pump_x_events();
+    editor.tick();
+    // Eight separate columns cannot come from stretching a four-pixel image.
+    for (int i = 0; i < 8; ++i)
+        CHECK(editor.daw.shows(40 + i, 45, i % 2 ? 0xFFFFFF : 0x000000));
 }
 
 using State = PluginViewHost::GpuSurfaceState;

@@ -188,6 +188,7 @@
       "vellum.framework.stationary-hover",
       "vellum.framework.stitch-transport-bar-parity",
       "vellum.framework.test-visibility",
+      "vellum.framework.text-button-alignment",
       "vellum.framework.text-button-measure",
       "vellum.framework.text-shaper-break-anywhere",
       "vellum.framework.trace-consumer",
@@ -203,10 +204,12 @@
       "vellum.framework.windows-accessibility",
       "vellum.framework.windows-bonjour-backend",
       "vellum.framework.windows-bonjour-dnssd",
+      "vellum.framework.windows-editor-composition-strings",
       "vellum.framework.windows-editor-frames",
       "vellum.framework.windows-editor-keyboard",
       "vellum.framework.windows-editor-pointer",
       "vellum.framework.windows-popup-window",
+      "vellum.framework.x11-display-scale",
       "vellum.framework.x11-resize-echo",
       "vellum.framework.xml-properties-file-backup",
       "vellum.gpu-runtime-artifact-unit",
@@ -418,6 +421,8 @@
       "vellum.framework.plugin-view-host-live-resize-required-failure",
       "vellum.framework.plugin-view-host-offscreen",
       "vellum.framework.plugin-view-host-offscreen-required-failure",
+      "vellum.framework.plugin-view-host-overlay-paint",
+      "vellum.framework.plugin-view-host-overlay-paint-required-failure",
       "vellum.framework.plugin-view-host-pointer-move",
       "vellum.framework.plugin-view-host-pointer-move-required-failure",
       "vellum.framework.plugin-view-host-reentrant-paint",
@@ -857,6 +862,16 @@
       "tools/framework-tests/framework_test.hpp",
       "tools/framework-tests/gpu_required.hpp",
       "tools/framework-tests/plugin_view_host_offscreen_test.mm"
+    ],
+    "vellum.framework.plugin-view-host-overlay-paint": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
+      "tools/framework-tests/plugin_view_host_overlay_paint_test.mm"
+    ],
+    "vellum.framework.plugin-view-host-overlay-paint-required-failure": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
+      "tools/framework-tests/plugin_view_host_overlay_paint_test.mm"
     ],
     "vellum.framework.plugin-view-host-pointer-move": [
       "tools/framework-tests/framework_test.hpp",
