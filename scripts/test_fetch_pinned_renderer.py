@@ -15,8 +15,6 @@ from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
-import release_download as transfer
 
 
 class ArchiveName(unittest.TestCase):
@@ -64,6 +62,7 @@ class ArchiveName(unittest.TestCase):
                 self.assertIn("must be https", run.stderr)
 
     def test_a_platform_names_its_own_locked_archive(self) -> None:
+        sys.path.insert(0, str(ROOT / "scripts"))
         import fetch_pinned_renderer
         lock = json.loads((ROOT / "gpu-runtime/renderer-lock.json").read_text())["platforms"]["wasm32"]
         artifact = fetch_pinned_renderer.locked_artifact("wasm32")
@@ -86,8 +85,11 @@ class ArchiveName(unittest.TestCase):
         self.assertLessEqual(float(args[args.index("--max-time") + 1]), 120)
 
     def test_retry_policy_is_observed_at_the_subprocess_boundary(self) -> None:
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import release_download as transfer
         digest = hashlib.sha256(b"ok").hexdigest()
         for code, status, data, calls in ((6, 0, b"", 2), (7, 0, b"", 2), (22, 503, b"", 2),
+                                          (0, 206, b"1" * 64 + b"  node.tar.gz\n", 1),
                                           (22, 404, b"", 1), (0, 200, b"bad", 1), (18, 200, b"o", 2)):
             with self.subTest(code=code, status=status), tempfile.TemporaryDirectory() as directory:
                 target = Path(directory) / "archive"
@@ -95,22 +97,21 @@ class ArchiveName(unittest.TestCase):
                 def attempt(args, **kwargs):
                     self.assertEqual(float(args[args.index("--max-time") + 1]), kwargs["timeout"])
                     self.assertEqual(target.read_bytes(), b"old")
+                    self.assertEqual("--continue-at" in args, status != 206)
                     path = Path(args[args.index("--output") + 1])
-                    if run.call_count == 1:
-                        path.write_bytes(data)
-                        return subprocess.CompletedProcess(args, code, str(status))
-                    path.write_bytes(b"ok")
-                    return subprocess.CompletedProcess(args, 0, "200")
+                    path.write_bytes(data if run.call_count == 1 else b"ok")
+                    result, http = (code, status) if run.call_count == 1 else (0, 200)
+                    return subprocess.CompletedProcess(args, result, str(http))
                 with mock.patch.object(transfer.subprocess, "run", side_effect=attempt) as run, \
                      mock.patch.object(transfer.time, "sleep") as sleep:
                     with self.assertRaises(ValueError) if calls == 1 else nullcontext():
-                        transfer.download("https://example.invalid", target, digest)
+                        expected = "node.tar.gz" if status == 206 else digest
+                        transfer.download("https://example.invalid", target, expected, node_sums=status == 206)
                     self.assertEqual(sleep.call_args_list, [] if calls == 1 else [mock.call(2)])
                     self.assertEqual(run.call_count, calls)
                     self.assertEqual(target.read_bytes(), b"old" if calls == 1 else b"ok")
                     self.assertEqual(list(target.parent.iterdir()), [target])
 
-    def test_stalled_transfer_stops_at_remaining_budget(self):
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(
                 transfer.subprocess, "run", side_effect=subprocess.TimeoutExpired("curl", 1)) as run:
             with self.assertRaises(TimeoutError):

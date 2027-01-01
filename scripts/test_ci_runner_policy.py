@@ -3042,8 +3042,6 @@ class RunnerPolicyTests(unittest.TestCase):
         for workflow in ("gpu-macos", "gpu-macos-intel", "sdk-desktop-release"):
             jobs = load_workflow_strict((WORKFLOWS / f"{workflow}.yml").read_text())["jobs"]
             for job, body in jobs.items():
-                if workflow == "gpu-macos" and job != "gpu-macos-arm64" and not job.endswith("-release"):
-                    continue
                 steps = body.get("steps", [])
                 scripts.extend(s["run"] for s in steps if "run" in s and s.get("if") != "github.event_name == 'merge_group'")
                 if job in ("gpu-macos-arm64", "sdk-intel-release"):
@@ -3051,14 +3049,15 @@ class RunnerPolicyTests(unittest.TestCase):
                     build = "Build the release GPU slice" if job == "gpu-macos-arm64" else "Build the Intel SDK twice and compare the archives"
                     self.assertLess(names.index("Fetch Node for the universal payload"), names.index(build))
                     self.assertNotIn("release_download", steps[names.index("Build matching universal application payload")]["run"])
-        self.assertEqual(sum(script.count("release_download.py") for script in scripts), 7)
-        for line in "\n".join(scripts).splitlines():
-            if not line.lstrip().startswith("#"):
-                self.assertNotRegex(line.replace("ca-certificates curl binutils", ""), r"\bcurl\b")
+        scripts.append((ROOT / "scripts/linux_x64_sdk_check.Dockerfile").read_text())
+        self.assertEqual(sum(script.count("release_download.py") for script in scripts), 9)
+        commands = re.sub(r"(?m)^\s*#.*$", "", "\n".join(scripts))
+        self.assertNotRegex(commands.replace("ca-certificates curl binutils", ""), r"\bcurl\b")
 
     def test_locked_gpu_archive_download_is_resumable_and_hash_gated(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
-        self.assertIn('scripts/release_download.py "$url" "$archive" "$sha256"', gpu)
+        step = gpu.split("- name: Download and verify the locked Skia and Dawn archive", 1)[1]
+        self.assertIn('scripts/release_download.py "$url" "$archive" "$sha256"', step.split("\n      - name:", 1)[0])
         # The workflow reads the pin from gpu-runtime's lock; running its own
         # reader must yield exactly the archive the release lock pins.
         step = gpu.split("- name: Download and verify the locked Skia and Dawn archive", 1)[1]

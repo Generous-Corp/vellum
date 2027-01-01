@@ -12,11 +12,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # The same with the locked GCC 13, which replaces the C++ library.
 FROM untouched AS compiler
-COPY install_linux_sdk_deps.sh select_gcc13.sh linux_x64_gcc13.sha256 /setup/
-RUN bash /setup/install_linux_sdk_deps.sh linux-x64
+COPY install_linux_sdk_deps.sh select_gcc13.sh linux_x64_gcc13.sha256 release_download.py /setup/
+RUN ln -s /usr/bin/python3.11 /usr/local/bin/python3 && bash /setup/install_linux_sdk_deps.sh linux-x64
 # The SDK's package needs a newer CMake than Ubuntu 22.04 has.
-RUN curl -fsSL --retry 5 --retry-all-errors -o /setup/cmake.tar.gz \
+RUN python3 -I /setup/release_download.py \
       https://github.com/Kitware/CMake/releases/download/v4.3.3/cmake-4.3.3-linux-x86_64.tar.gz \
-    && echo "927b2368a946c37269c3a66225ab00544e756459cdd0b5d0da438694fb9ff802  /setup/cmake.tar.gz" | sha256sum --check --strict \
-    && tar -xzf /setup/cmake.tar.gz -C /usr/local --strip-components=1 \
-    && ln -s /usr/bin/python3.11 /usr/local/bin/python3
+      /setup/cmake.tar.gz 927b2368a946c37269c3a66225ab00544e756459cdd0b5d0da438694fb9ff802 \
+    && tar -xzf /setup/cmake.tar.gz -C /usr/local --strip-components=1

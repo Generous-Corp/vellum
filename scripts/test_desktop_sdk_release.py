@@ -780,7 +780,8 @@ class ProducerHelper(unittest.TestCase):
         def wrong_bytes(args, **kwargs):
             Path(args[args.index("--output") + 1]).write_bytes(b"x")
             return subprocess.CompletedProcess(args, 0, "200")
-        with tempfile.TemporaryDirectory() as temp, mock.patch.object(subprocess, "run", side_effect=wrong_bytes):
+        with tempfile.TemporaryDirectory() as temp, \
+                mock.patch.object(subprocess, "run", side_effect=wrong_bytes):
             with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
                 producer.fetch_renderer("windows-x64", Path(temp) / "renderer")
             self.assertEqual(list((Path(temp) / "renderer").iterdir()), [])
@@ -1247,6 +1248,9 @@ class Workflows(unittest.TestCase):
         self.assertNotRegex(check, r"docker\.sock|--privileged|GH_TOKEN|GITHUB_TOKEN")
         self.assertEqual(re.findall(r'--volume "\$[1-9]:\$[1-9]"', check), [])
         image = (ROOT / "scripts/linux_x64_sdk_check.Dockerfile").read_text()
+        before_setup = image.split("bash /setup/install_linux_sdk_deps.sh")[0]
+        self.assertRegex(before_setup, r"(?m)^COPY .*release_download.py /setup/$")
+        self.assertIn("ln -s /usr/bin/python3.11 /usr/local/bin/python3", before_setup)
         self.assertRegex(image, r"(?m)^FROM ubuntu:22\.04@sha256:[0-9a-f]{64} AS untouched$")
 
     def test_the_container_check_covers_the_producer_too(self) -> None:

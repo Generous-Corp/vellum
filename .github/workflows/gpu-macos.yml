@@ -888,11 +888,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          case "$GITHUB_REF" in
-            refs/tags/v*) ;;
-            refs/tags/dry-run/v*) ;;
-            *) exit 0 ;;
-          esac
+          [[ "$GITHUB_REF" == refs/tags/v* || "$GITHUB_REF" == refs/tags/dry-run/v* ]] || exit 0
           version=20.20.2
           case "$(uname -m)" in
             arm64) arch=arm64 ;;
@@ -2825,8 +2821,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 -I scripts/extract_workflow_step.py \
-            --workflow .github/workflows/gpu-macos.yml --job gpu-macos-arm64 \
+          python3 -I scripts/extract_workflow_step.py --workflow .github/workflows/gpu-macos.yml --job gpu-macos-arm64 \
             --step "Fetch Node for the universal payload" --output "$RUNNER_TEMP/fetch-node.sh"
           bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/fetch-node.sh"
 

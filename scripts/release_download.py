@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Stage an HTTPS release input beside its destination and verify before replacing."""
-import argparse
 import hashlib
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -20,13 +20,13 @@ def download(url, destination, expected, *, budget=180, timeout=120, node_sums=F
                 raise TimeoutError(f"download budget exhausted for {url}")
             args = ["curl", "-q", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
                     "--connect-timeout", "20", "--max-time", str(limit), "--write-out", "%{http_code}",
-                    "--continue-at", "-", "--output", str(part), "--url", url]
+                    *([] if node_sums else ["--continue-at", "-"]), "--output", str(part), "--url", url]
             try:
                 result = subprocess.run(args, stdout=subprocess.PIPE, text=True, timeout=limit)
                 code, status = result.returncode, int(result.stdout or "0")
             except subprocess.TimeoutExpired:
                 code, status = 28, 0
-            if code == 0 and status in (200, 206):
+            if code == 0 and (status == 200 or (status == 206 and not node_sums)):
                 break
             if 400 <= status < 500 and status not in (408, 429):
                 raise ValueError(f"HTTP {status} for {url}")
@@ -51,11 +51,7 @@ def download(url, destination, expected, *, budget=180, timeout=120, node_sums=F
                 raise ValueError(f"SHA-256 mismatch for {url}")
         part.replace(destination)
 
-
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("url")
-    parser.add_argument("destination", type=Path)
-    parser.add_argument("expected", help="SHA-256, or the archive name for a Node checksum list")
-    parser.add_argument("--node-sums", action="store_true")
-    download(**vars(parser.parse_args()))
+    manifest = sys.argv[1] == "--node-sums"
+    url, path, expected = sys.argv[2:] if manifest else sys.argv[1:]
+    download(url, Path(path), expected, node_sums=manifest)
