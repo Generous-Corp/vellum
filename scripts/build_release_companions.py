@@ -12,7 +12,8 @@ from build_gpu_runtime_artifact import vellum_version
 from sdk_release_matrix import GPU_RUNTIME_TARGETS, checksum_line, companion_kinds, gpu_runtime_available
 
 
-def build(repo: Path, output: Path, renderer: Path, target: str, commit: str, jobs: int) -> None:
+def build(repo: Path, output: Path, renderer: Path, target: str, commit: str, jobs: int,
+          *, if_available: bool = False) -> None:
     if target not in GPU_RUNTIME_TARGETS:
         raise ValueError(f"no companion build for {target}")
     version = vellum_version(repo)
@@ -20,6 +21,9 @@ def build(repo: Path, output: Path, renderer: Path, target: str, commit: str, jo
     if target.startswith(("linux-", "windows-")):
         packages = ("vellum-gpu-runtime",) if gpu_runtime_available(version, target) else ()
     if not packages:
+        if if_available:
+            print(f"No GPU runtime for {target} at Vellum {version}")
+            return
         raise ValueError(f"no companion build for {target} at Vellum {version}")
     output.mkdir(parents=True, exist_ok=True)
     kinds = [kind.removeprefix("vellum-") for kind in packages]
@@ -51,7 +55,7 @@ def build(repo: Path, output: Path, renderer: Path, target: str, commit: str, jo
                     "--builder-roots-from-env", "--output", str(output / "companion-builder-paths.json")], check=True)
 
 
-if __name__ == "__main__":
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--output-dir", type=Path, required=True)
@@ -59,6 +63,12 @@ if __name__ == "__main__":
     parser.add_argument("--target", choices=sorted(GPU_RUNTIME_TARGETS), required=True)
     parser.add_argument("--source-commit", required=True)
     parser.add_argument("--jobs", type=int, default=2)
-    args = parser.parse_args()
+    parser.add_argument("--if-available", action="store_true",
+                        help="skip targets whose runtime starts in a later release")
+    args = parser.parse_args(argv)
     build(args.repo.resolve(), args.output_dir.resolve(), args.renderer_archive.resolve(),
-          args.target, args.source_commit, args.jobs)
+          args.target, args.source_commit, args.jobs, if_available=args.if_available)
+
+
+if __name__ == "__main__":
+    main()
