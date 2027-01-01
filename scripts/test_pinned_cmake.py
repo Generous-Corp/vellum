@@ -13,6 +13,8 @@ import tarfile
 import tempfile
 import unittest
 import urllib.error
+import zipfile
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,11 +26,12 @@ VERSION = "9.8.7"
 ASSET = f"cmake-{VERSION}-macos-universal.tar.gz"
 
 
-def stand_in_archive(reports: str = VERSION, member: str = "CMake.app/Contents/bin/cmake") -> bytes:
+def stand_in_archive(reports: str = VERSION, member: str = "CMake.app/Contents/bin/cmake",
+                     *, asset: str = ASSET) -> bytes:
     script = f"#!/bin/sh\necho 'cmake version {reports}'\n".encode()
     stream = io.BytesIO()
     with tarfile.open(fileobj=stream, mode="w:gz") as archive:
-        info = tarfile.TarInfo(f"{ASSET.removesuffix('.tar.gz')}/{member}")
+        info = tarfile.TarInfo(f"{asset.removesuffix('.tar.gz')}/{member}")
         info.size, info.mode = len(script), 0o755
         archive.addfile(info, io.BytesIO(script))
     return stream.getvalue()
@@ -116,6 +119,59 @@ class PinnedCMakeTest(unittest.TestCase):
         for fragment, edit in cases.items():
             with self.subTest(fragment=fragment):
                 self.assert_lock_refused(edit, fragment.strip())
+
+    def test_duplicate_keys_at_each_lock_level_are_refused(self) -> None:
+        for raw in (
+                '{"schema":"%s","schema":"other","publisher":"%s","version":"%s","platforms":{}}'
+                % (pinned_cmake.SCHEMA, pinned_cmake.PUBLISHER, VERSION),
+                '{"schema":"%s","publisher":"%s","version":"%s","platforms":{"%s":{"asset":"x","asset":"y","sha256":"%s"}}}'
+                % (pinned_cmake.SCHEMA, pinned_cmake.PUBLISHER, VERSION, pinned_cmake.PLATFORM,
+                   "0" * 64),
+        ):
+            with self.subTest(raw=raw):
+                (self.repo / pinned_cmake.LOCK).write_text(raw, encoding="utf-8")
+                with self.assertRaisesRegex(pinned_cmake.PinnedCMakeError, "duplicate JSON key"):
+                    pinned_cmake.read_lock(self.repo)
+
+    def test_windows_pins_select_and_check_native_zip(self) -> None:
+        for target, arch in (("windows-x64", "x86_64"), ("windows-arm64", "arm64")):
+            with self.subTest(target=target):
+                lock = pinned_cmake.read_lock(ROOT, platform=target)
+                stem = f"cmake-4.3.3-windows-{arch}"
+                self.assertEqual(lock["asset"], stem + ".zip")
+                archive = self.root / lock["asset"]
+                with zipfile.ZipFile(archive, "w") as handle:
+                    handle.writestr(f"{stem}/bin/cmake.exe", b"fixture")
+                with mock.patch.object(pinned_cmake, "reported_version", return_value=lock["version"]):
+                    self.assertEqual(pinned_cmake.unpack(archive, lock, self.root),
+                                     self.root / stem / "bin/cmake.exe")
+                with self.assertRaisesRegex(pinned_cmake.PinnedCMakeError, "locked digest"):
+                    pinned_cmake.fetch(lock, self.cache, Opener(archive.read_bytes()))
+
+    def test_linux_pins_select_kitware_asset_and_unpack_bin_cmake(self) -> None:
+        rows = {}
+        archives = {}
+        for target, machine in (("linux-x64", "x86_64"), ("linux-arm64", "aarch64")):
+            asset = f"cmake-{VERSION}-linux-{machine}.tar.gz"
+            archive = stand_in_archive(member="bin/cmake", asset=asset)
+            archives[target] = archive
+            rows[target] = {"asset": asset, "sha256": hashlib.sha256(archive).hexdigest()}
+            with self.subTest(target=target):
+                self.assertEqual(pinned_cmake.read_lock(ROOT, platform=target)["asset"],
+                                 f"cmake-4.3.3-linux-{machine}.tar.gz")
+        self.write_lock(lambda lock: lock["platforms"].update(rows))
+        for target, row in rows.items():
+            with self.subTest(target=target):
+                opener = Opener(archives[target])
+                cmake, version = pinned_cmake.provide(self.repo, self.root / target, opener, platform=target)
+                self.assertEqual(version, VERSION)
+                self.assertEqual(cmake.relative_to(self.root / target).parts[-2:], ("bin", "cmake"))
+                self.assertEqual(opener.urls, [f"{pinned_cmake.PUBLISHER}/releases/download/v{VERSION}/{row['asset']}"])
+        self.assertEqual(pinned_cmake.read_lock(self.repo)["asset"], ASSET)
+        for target in rows:
+            self.write_lock()
+            with self.subTest(target=target), self.assertRaisesRegex(pinned_cmake.PinnedCMakeError, "no archive"):
+                pinned_cmake.read_lock(self.repo, platform=target)
 
     def test_a_source_without_a_lock_is_refused(self) -> None:
         (self.repo / pinned_cmake.LOCK).unlink()

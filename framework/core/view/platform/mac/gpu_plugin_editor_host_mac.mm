@@ -1773,6 +1773,9 @@ private:
             root_.layout_children_if_needed();
             if (!alive->load(std::memory_order_acquire)) return;
             root_.paint_all(canvas);
+            // Overlays a paint deferred (an open dropdown's menu) go on top.
+            // This root's queue only: another editor draws its own.
+            View::paint_overlays(canvas, &root_);
             return;
         }
 
@@ -1784,6 +1787,7 @@ private:
         canvas.translate(tx, ty);
         canvas.scale(sx, sy);
         root_.paint_all(canvas);
+        View::paint_overlays(canvas, &root_);
         canvas.restore_to_count(saved);
     }
 

@@ -64,6 +64,18 @@ FRAMEWORK_TEST(an_oversized_popup_keeps_its_size_and_is_pinned_to_the_top_left) 
     CHECK(frame.y == 0); // extends past the right and bottom edges
 }
 
+FRAMEWORK_TEST(pixel_placement_preserves_a_second_monitor_origin_at_150_percent) {
+    const PopupRect work{1920, -200, 2560, 1440};
+    // The parent supplies physical anchor pixels; only the popup size is scaled.
+    const auto frame = place_popup({2200, 100, 120, 30}, 200 * 1.5f, 100 * 1.5f,
+                                   work, PopupPlacement::below);
+    CHECK(frame.x == 2200 && frame.y == 130);
+    CHECK(frame.width == 300 && frame.height == 150);
+    const auto edge = place_popup({4400, 1200, 80, 30}, 300, 150, work,
+                                  PopupPlacement::auto_flip);
+    CHECK(edge.x == 4180 && edge.y == 1050);
+}
+
 FRAMEWORK_TEST(resigning_key_decisions) {
     CHECK(popup_resign_action(true, false, 0) == PopupResignAction::stay_open);
     CHECK(popup_resign_action(true, true, 99) == PopupResignAction::stay_open);

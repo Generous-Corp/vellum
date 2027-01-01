@@ -21,6 +21,20 @@ ROOT = Path(__file__).resolve().parents[1]
 UNSUPPORTED = "unsupported run body"
 
 
+def with_push_switch(text: str) -> str:
+    """release-tag.yml with dry-run-gate reading VELLUM_DRY_RUN_ON_PUSH: its next listed variant."""
+    for old, new in (
+        ("          BEFORE: ${{ github.event.before }}\n",
+         "          BEFORE: ${{ github.event.before }}\n          ON_PUSH: ${{ vars.VELLUM_DRY_RUN_ON_PUSH }}\n"),
+        ('            --runs "$RUNNER_TEMP/runs.json" > "$RUNNER_TEMP/gate.txt"',
+         '            --on-push="$ON_PUSH" --runs "$RUNNER_TEMP/runs.json" > "$RUNNER_TEMP/gate.txt"'),
+    ):
+        if text.count(old) != 1:
+            raise AssertionError(f"release-tag.yml has {text.count(old)} copies of {old!r}")
+        text = text.replace(old, new)
+    return text
+
+
 def allowlist_for(workflows: dict[str, str]) -> dict:
     """RUN_ALLOWLIST as it would read if every credential-holding job of these
     workflows were reviewed exactly as written. A fixture the parser refuses
@@ -1344,11 +1358,9 @@ class RunAllowlist(unittest.TestCase):
             self.assertEqual(len(judging), 1)
             self.assertEqual(judging[0].get("env"), {"BASE_SHA": "${{ github.event.pull_request.base.sha }}"})
             self.assertTrue(str(judging[0]["run"]).startswith(run_prefix), str(judging[0]["run"])[:400])
-        # The one time limit the job may set, one change before it does.
-        limited = text.replace("    runs-on: ubuntu-latest\n", "    runs-on: ubuntu-latest\n    timeout-minutes: 20\n")
-        self.assertNotEqual(limited, text)
-        self.assertEqual(policy.run_body_problems(name, limited), [])
-        self.assertTrue(policy.run_body_problems(name, limited.replace("minutes: 20\n", "minutes: 1\n")))
+        # Another time limit is not allowed, one too short to finish above all.
+        self.assertIn("    timeout-minutes: 20\n", text)
+        self.assertTrue(policy.run_body_problems(name, text.replace("minutes: 20\n", "minutes: 1\n")))
         # The event-base step it replaced is no longer allowed.
         old = text.replace(self.QUEUE_BASE_NEW, self.QUEUE_BASE_OLD)
         self.assertNotEqual(old, text)
@@ -1479,11 +1491,11 @@ class RunAllowlist(unittest.TestCase):
     def test_version_at_land_replacement_variants_match_fixed_workflow(self) -> None:
         fixed = (ROOT / "scripts/fixtures/version-at-land.fixed.yml").read_text(encoding="utf-8")
         expected = policy.allowlist_entries(policy.VERSION_WORKFLOW, fixed)
-        for job in ("plan", "push"):
-            with self.subTest(job=job):
-                variants = policy.RUN_ALLOWLIST[(policy.VERSION_WORKFLOW, job)]
-                self.assertEqual(variants[1], expected[job])
-                self.assertNotEqual(variants[0], expected[job])
+        # The plan job still runs its first sequence; the push job runs the fixed one.
+        plan = policy.RUN_ALLOWLIST[(policy.VERSION_WORKFLOW, "plan")]
+        self.assertEqual(plan[1], expected["plan"])
+        self.assertNotEqual(plan[0], expected["plan"])
+        self.assertEqual(policy.RUN_ALLOWLIST[(policy.VERSION_WORKFLOW, "push")], [expected["push"]])
 
     def test_standing_bump_requires_parent_and_tree_equality(self) -> None:
         with tempfile.TemporaryDirectory(prefix="standing-bump-") as directory:
@@ -1585,23 +1597,137 @@ class RunAllowlist(unittest.TestCase):
                     if case in ("other-base", "fork-same-sha"):
                         self.assertIn("number=\n", output.read_text())
 
+    def run_prepared_push(self, *, identity: dict, fail: str = "") -> tuple[int, list[str]]:
+        """Run the prepared push step with stand-ins: its exit status and the writes it attempted."""
+        import shlex
+        push = policy.RUN_ALLOWLIST[(policy.VERSION_WORKFLOW, "push")][-1]
+        body = next(step["run"] for step in push if "chore(release): bump version" in step.get("run", ""))
+        start = body.index('title="chore(release)')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "identity").write_text(json.dumps(identity))
+            clean = (
+                "clean() {\n"
+                '  case " $* " in\n'
+                '    *" pr view "*) cat identity; return 0 ;;\n'
+                '    *" PATCH "*) write=edit ;;\n'
+                '    *" push "*) write=push ;;\n'
+                '    *" pr create "*) write=create ;;\n'
+                "    *) return 90 ;;\n"
+                "  esac\n"
+                '  echo "$write" >> writes\n'
+                f'  [ "$write" != {shlex.quote(fail or "none")} ]\n'
+                "}\n")
+            script = ("set -euo pipefail\nNUMBER=17; VERSION=1.2.3; BUMP_BRANCH=bump; lease=abc; auth=x; remote=x\n"
+                      "GITHUB_REPOSITORY=Generous-Corp/vellum; RUNNER_TEMP=.; GITHUB_STEP_SUMMARY=summary\n"
+                      + clean + body[start:])
+            result = subprocess.run(["bash", "-c", script], cwd=root, capture_output=True)
+            writes = root / "writes"
+            return result.returncode, writes.read_text().split() if writes.exists() else []
+
+    STANDING = {"number": 17, "state": "OPEN", "baseRefName": "main", "headRefName": "bump", "headRefOid": "abc",
+                "headRepository": {"nameWithOwner": "Generous-Corp/vellum"}}
+
     def test_metadata_update_revalidates_identity(self) -> None:
-        for variant in policy.RUN_ALLOWLIST[(policy.VERSION_WORKFLOW, "push")][1:]:
-            body = next(step["run"] for step in variant if 'chore(release): bump version' in step.get("run", ""))
-            check = body[body.index('  identity='):body.index('  clean /usr/bin/gh api --method PATCH')]
-            for field, value in (("number", 18), ("state", "CLOSED"), ("baseRefName", "other"),
-                                 ("headRefName", "other"), ("headRefOid", "wrong"),
-                                 ("headRepository", {"nameWithOwner": "Generous-Corp/vellum-fork"}), (None, None)):
-                identity = dict(number=17, state="OPEN", baseRefName="main", headRefName="bump", headRefOid="abc",
-                                headRepository={"nameWithOwner": "Generous-Corp/vellum"})
-                if field:
-                    identity[field] = value
-                script = "set -euo pipefail\nNUMBER=17; BUMP_BRANCH=bump; GITHUB_REPOSITORY=Generous-Corp/vellum\n"
-                import shlex
-                script += "clean() { printf '%s' " + shlex.quote(json.dumps(identity)) + "; }\n"
-                script += "git() { echo abc; }\n" + check
-                result = subprocess.run(["bash", "-c", script], capture_output=True)
-                self.assertEqual(result.returncode == 0, field is None)
+        for field, value in (("number", 18), ("state", "CLOSED"), ("baseRefName", "other"),
+                             ("headRefName", "other"), ("headRefOid", "wrong"),
+                             ("headRepository", {"nameWithOwner": "Generous-Corp/vellum-fork"})):
+            with self.subTest(field=field):
+                status, writes = self.run_prepared_push(identity={**self.STANDING, field: value})
+                self.assertNotEqual(status, 0)
+                self.assertEqual(writes, [])
+
+    def test_the_standing_pull_request_is_edited_before_the_push(self) -> None:
+        self.assertEqual(self.run_prepared_push(identity=self.STANDING), (0, ["edit", "push"]))
+        status, writes = self.run_prepared_push(identity=self.STANDING, fail="edit")
+        self.assertNotEqual(status, 0)
+        self.assertEqual(writes, ["edit"])
+        status, writes = self.run_prepared_push(identity=self.STANDING, fail="push")
+        self.assertNotEqual(status, 0)
+        self.assertEqual(writes, ["edit", "push"])
+
+    def check_planned_bump(self, change) -> subprocess.CompletedProcess:
+        """Plan a bump that `change` makes in a real repository, then run the prepared check of it."""
+        import os
+        push = policy.RUN_ALLOWLIST[(policy.VERSION_WORKFLOW, "push")][-1]
+        body = next(step["run"] for step in push if "changed_mode" in step.get("run", ""))
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory) / "repo"
+            (repo / "scripts").mkdir(parents=True)
+            bump = Path(directory) / "bump"
+            bump.mkdir()
+            env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+                   "RUNNER_TEMP": directory}
+
+            def git(*args: str) -> str:
+                return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                                      cwd=repo, env=env, text=True, capture_output=True, check=True).stdout
+
+            git("init", "-q")
+            for name, mode in (("README.md", 0o644), ("CMakeLists.txt", 0o644), ("scripts/install.sh", 0o755)):
+                (repo / name).write_text("0.1.0\n")
+                (repo / name).chmod(mode)
+            git("add", ".")
+            git("commit", "-qm", "main")
+            env["MAIN"] = git("rev-parse", "HEAD").strip()
+            change(repo, git)
+            git("commit", "--allow-empty", "-qm", "planned")
+            (bump / "bump.patch").write_text(git("format-patch", "-1", "--stdout"))
+            git("reset", "-q", "--hard", env["MAIN"])
+            return subprocess.run(["bash", "-c", body], cwd=repo, env=env, text=True, capture_output=True)
+
+    def test_the_planned_bump_keeps_regular_files_and_their_modes(self) -> None:
+        def edit(repo, git):
+            for name in ("README.md", "scripts/install.sh"):
+                (repo / name).write_text("0.2.0\n")
+            git("add", ".")
+
+        def executable(repo, git):
+            git("update-index", "--chmod=+x", "README.md")
+
+        def plain(repo, git):
+            git("update-index", "--chmod=-x", "scripts/install.sh")
+
+        def link(repo, git):
+            (repo / "README.md").unlink()
+            (repo / "README.md").symlink_to("CMakeLists.txt")
+            git("add", ".")
+
+        def submodule(repo, git):
+            git("update-index", "--cacheinfo", f"160000,{'1' * 40},README.md")
+
+        def added(repo, git):
+            (repo / "scripts/install.ps1").write_text("0.2.0\n")
+            git("add", ".")
+
+        def deleted(repo, git):
+            git("rm", "-q", "README.md")
+
+        def mode_then_edit(repo, git):
+            git("update-index", "--chmod=+x", "CMakeLists.txt")
+            (repo / "README.md").write_text("0.2.0\n")
+            git("add", "README.md")
+
+        def elsewhere(repo, git):
+            (repo / "other").write_text("0.2.0\n")
+            git("add", ".")
+
+        result = self.check_planned_bump(edit)
+        self.assertEqual((result.returncode, result.stdout), (0, ""), result.stderr)
+        for change, path in ((executable, "README.md"), (plain, "scripts/install.sh"), (link, "README.md"),
+                             (submodule, "README.md"), (added, "scripts/install.ps1"), (deleted, "README.md"),
+                             (mode_then_edit, "CMakeLists.txt")):
+            with self.subTest(change=change.__name__):
+                result = self.check_planned_bump(change)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(f"must keep {path} a regular file with its mode", result.stdout)
+        result = self.check_planned_bump(elsewhere)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("touches other, which is not a version surface", result.stdout)
+        # git am takes no patch without a change, so an empty bump stops before the check.
+        result = self.check_planned_bump(lambda repo, git: None)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("::error::", result.stdout)
 
     def test_a_job_runs_one_of_its_listed_variants(self) -> None:
         # A step changes in two pull requests: the first lists the new sequence
@@ -1634,15 +1760,26 @@ class RunAllowlist(unittest.TestCase):
         self.assertEqual(policy.run_body_problems(name, text), [])
         expected = policy.allowlist_entries(name, text)
         self.assertEqual(len(expected), 6)
+        # The gate step that also reads VELLUM_DRY_RUN_ON_PUSH, listed before the workflow uses it.
+        listed_next = {"dry-run-gate": [policy.allowlist_entries(name, with_push_switch(text))["dry-run-gate"]]}
         for job, entry in expected.items():
             with self.subTest(job=job):
                 variants = policy.RUN_ALLOWLIST[(name, job)]
-                self.assertEqual([v for v in variants if v[0]["job"]["runs-on"] == "ubuntu-24.04"],
-                                 [entry])
+                pinned = [v for v in variants if v[0]["job"]["runs-on"] == "ubuntu-24.04"]
+                self.assertEqual(pinned, [entry, *listed_next.get(job, [])])
         for index in range(1, len(parts)):
             changed = line.join(parts[:index]) + "    runs-on: ubuntu-26.04\n" + line.join(parts[index:])
             with self.subTest(job=index):
                 self.assert_unsupported(policy.run_body_problems(name, changed))
+
+    def test_the_dry_run_gate_may_read_the_push_switch_next(self) -> None:
+        name = policy.SIGNING_WORKFLOW
+        text = with_push_switch(self.workflows[name])
+        self.assertEqual(policy.run_body_problems(name, text), [])
+        # Skipping the job on a push would also skip the dry run a release waits for.
+        skipped = text.replace("    name: dry-run-gate\n", "    name: dry-run-gate\n    if: github.event_name != 'push'\n")
+        self.assertNotEqual(skipped, text)
+        self.assertTrue(policy.run_body_problems(name, skipped))
 
     def test_only_the_two_api_steps_of_the_dry_run_gate_hold_the_read_only_token(self) -> None:
         name, job = policy.SIGNING_WORKFLOW, "dry-run-gate"
