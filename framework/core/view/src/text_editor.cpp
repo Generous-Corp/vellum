@@ -1,3 +1,4 @@
+#include "view_transform.hpp"
 #include <vellum/view/text_editor.hpp>
 #include <vellum/view/widget_metrics.hpp>
 #include <vellum/view/context_menu.hpp>
@@ -23,15 +24,6 @@ View* root_view(View* view) {
     if (!view) return nullptr;
     while (view->parent()) view = view->parent();
     return view;
-}
-
-Point local_to_root(View* view, Point p) {
-    for (auto* current = view; current; current = current->parent()) {
-        const auto b = current->bounds();
-        p.x += b.x;
-        p.y += b.y;
-    }
-    return p;
 }
 
 bool row_owns_caret(int caret, int start, int end, bool has_next, int next_start) {
@@ -521,7 +513,7 @@ void TextEditor::show_default_context_menu(Point local_pos) {
     };
 
     auto alive = import_binding_lifetime_token();
-    ContextMenu::show(root, local_to_root(this, local_pos), std::move(items),
+    ContextMenu::show(root, detail::map_point(*this, local_pos, root), std::move(items),
         [alive, this](std::optional<int> command) {
             if (alive.expired()) return;
             if (command) {

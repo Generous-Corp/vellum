@@ -1,3 +1,4 @@
+#include "view_transform.hpp"
 #include <vellum/view/midi_learn_menu.hpp>
 
 #include <algorithm>
@@ -118,26 +119,11 @@ ContextMenu* show_midi_learn_menu(View* root, Point root_pos, const MidiLearnTar
                              });
 }
 
-namespace {
-// Root-space point for a point local to `widget`: the widget's absolute origin
-// (its bounds summed up the parent chain, the arithmetic View::overlay_contains
-// uses) plus the local point. Ancestor scale and scroll are not applied.
-Point to_root(const View& widget, Point local) {
-    float x = local.x;
-    float y = local.y;
-    for (const View* v = &widget; v != nullptr; v = v->parent()) {
-        x += v->bounds().x;
-        y += v->bounds().y;
-    }
-    return {x, y};
-}
-} // namespace
-
 void attach_midi_learn_menu(View& widget, View* root, state::ParamID param,
                             MidiLearnTarget target) {
     View* const widget_ptr = &widget;
     widget.on_context_menu = [widget_ptr, root, param, target = std::move(target)](Point local) {
-        show_midi_learn_menu(root, to_root(*widget_ptr, local), target, param);
+        show_midi_learn_menu(root, detail::map_point(*widget_ptr, local, root), target, param);
     };
 }
 

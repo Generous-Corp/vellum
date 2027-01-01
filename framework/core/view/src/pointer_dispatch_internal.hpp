@@ -3,7 +3,11 @@
 #include <cstdint>
 #include <string>
 
+#include <vellum/view/pointer_dispatch.hpp>
+
 namespace vellum::view::detail {
+
+ComboBox* open_popup_at(View& root, Point pt);
 
 // One token spans the target-to-root callbacks produced by a single native
 // pointer delivery. The JS bridge uses it to carry stopPropagation across

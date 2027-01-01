@@ -95,8 +95,8 @@ void NativeViewHost::compute_geometry(Rect& frame, Rect& visible,
 
     // Walk top-down accumulating each view's absolute top-left origin. Mirrors
     // paint's transform: a child is positioned at parent_origin + child.bounds,
-    // and a ScrollView shifts its children by -scroll (ComboBox::overlay_anchor_
-    // uses the same peel). Intersect every clipping ancestor's viewport.
+    // and a ScrollView shifts its children by -scroll.
+    // Intersect every clipping ancestor's viewport.
     float px = 0.0f, py = 0.0f;  // running parent absolute origin
     float cx0 = -1e30f, cy0 = -1e30f, cx1 = 1e30f, cy1 = 1e30f;  // clip accumulator
     float self_x = 0.0f, self_y = 0.0f;

@@ -8,7 +8,14 @@
 #include "framework_test.hpp"
 
 #include <vellum/view/accessibility_provider.hpp>
+#include <vellum/canvas/recording_canvas.hpp>
+#include <vellum/view/callout_box.hpp>
+#include <vellum/view/design_fit_view.hpp>
 #include <vellum/view/gesture.hpp>
+#include <vellum/view/midi_learn_menu.hpp>
+#include <vellum/view/text_editor.hpp>
+#include <vellum/view/ui_components.hpp>
+#include <cmath>
 #include <vellum/view/pointer_dispatch.hpp>
 #include <vellum/view/view.hpp>
 
@@ -70,6 +77,160 @@ T* add(View& parent, Rect bounds) {
     raw->set_bounds(bounds);
     parent.add_child(std::move(owned));
     return raw;
+}
+
+// Observe the deferred menu on the same root canvas the host uses.
+struct PopupCanvas : vellum::canvas::RecordingCanvas {
+    Rect menu{};
+    void fill_rounded_rect(float x, float y, float w, float h, float) override {
+        const auto t = current_transform();
+        menu = {t.a * x + t.c * y + t.e, t.b * x + t.d * y + t.f, t.a * w, t.d * h};
+    }
+};
+
+void check_combo(View& root, ComboBox& combo, Point origin, float scale,
+                 bool above, bool host) {
+    combo.set_items({"one", "two", "three"});
+    root.simulate_click({origin.x + 80 * scale, origin.y + 16 * scale});
+    CHECK(combo.is_open());
+    if (!combo.is_open()) return;
+    float x = 0, y = 0, w = 0, h = 0;
+    CHECK(combo.dropdown_window_rect(x, y, w, h));
+    CHECK(combo.flips_up() == above);
+    CHECK(std::abs(x - origin.x) < 0.01f);
+    CHECK(std::abs(y - (origin.y + (above ? -74 : 30) * scale)) < 0.01f);
+    CHECK(std::abs(w - 160 * scale) < 0.01f);
+    CHECK(std::abs(h - 72 * scale) < 0.01f);
+
+    PopupCanvas canvas;
+    combo.paint(canvas);
+    canvas.menu = {};
+    View::paint_overlays(canvas, &root);
+    CHECK(std::abs(canvas.menu.x - x) < 0.01f);
+    CHECK(std::abs(canvas.menu.y - y) < 0.01f);
+    CHECK(std::abs(canvas.menu.width - w) < 0.01f);
+    CHECK(std::abs(canvas.menu.height - h) < 0.01f);
+
+    const Point second{x + w / 2, y + h / 2};
+    deliver_hover_move(root, second);
+    CHECK(combo.hovered_index() == 1);
+    if (host) {
+        HostPointerSession session(root);
+        CHECK(session.press(second, MouseButton::left, 0, 1));
+        session.release(second, MouseButton::left, 0);
+    } else {
+        root.simulate_click(second);
+    }
+    CHECK(combo.selected() == 1);
+    CHECK(!combo.is_open());
+}
+
+FRAMEWORK_TEST(fitted_dropdown_picks_the_second_painted_row_at_both_scales) {
+    for (float scale : {0.71f, 1.5f}) {
+        View root;
+        root.set_bounds({0, 0, 1500, 1200});
+        auto* fit = add<DesignFitView>(root, {20, 30, 800 * scale + 40, 600 * scale});
+        fit->set_design_size(800, 600);
+        fit->set_allow_upscale(true);
+        fit->set_content(std::make_unique<View>());
+        fit->layout_children();
+        auto* box = add<ComboBox>(*fit->child_at(0), {100, 370, 160, 32});
+        check_combo(root, *box, {40 + 100 * scale, 30 + 370 * scale}, scale, false, false);
+    }
+}
+
+FRAMEWORK_TEST(nested_scales_flip_the_dropdown_inside_the_scrolled_viewport) {
+    View root;
+    root.set_bounds({0, 0, 1500, 1200});
+    auto* scroll = add<ScrollView>(root, {200, 240, 500, 300});
+    scroll->set_scale(1.5f);
+    scroll->set_transform_origin(0, 0);
+    scroll->set_direction(ScrollView::Direction::both);
+    scroll->set_content_size({900, 900});
+    scroll->scroll_by(40, 100, false);
+    auto* panel = add<View>(*scroll, {60, 100, 400, 400});
+    panel->set_scale(0.71f);  // about its center
+    auto* box = add<ComboBox>(*panel, {100, 280, 160, 32});
+    check_combo(root, *box, {200 + 1.5f * (20 + 200 - 71),
+                             240 + 1.5f * (200 + 80 * 0.71f)}, 1.5f * 0.71f, true, true);
+}
+
+FRAMEWORK_TEST(transformed_popup_outside_its_panel_wins_over_a_sibling) {
+    View root;
+    root.set_bounds({12, 13, 900, 700});
+    auto* panel = add<View>(root, {40, 60, 400, 60});
+    panel->set_transform_origin(0, 0);
+    panel->set_transform_matrix(1.5f, 0, 0, 1.5f, 8, 10);
+    panel->set_translate(10, 20);
+    auto* box = add<ComboBox>(*panel, {40, 10, 160, 32});
+    add<Cell>(root, {0, 170, 600, 100});
+    check_combo(root, *box, {118, 105}, 1.5f, false, false);
+}
+
+FRAMEWORK_TEST(context_menus_follow_the_source_through_scroll_and_scale) {
+    for (bool midi : {false, true}) {
+        View root;
+        root.set_bounds({0, 0, 1000, 800});
+        auto* pane = add<View>(root, {30, 50, 400, 300});
+        pane->set_overflow(View::Overflow::scroll);
+        pane->set_scale(1.5f);
+        pane->set_transform_origin(0, 0);
+        auto* field = add<TextEditor>(*pane, {80, 150, 160, 32});
+        field->read_only = true;
+        add<View>(*pane, {0, 400, 100, 100});
+        CHECK(pane->set_scroll_offset(0, 100));
+        if (midi) {
+            MidiLearnTarget target;
+            target.available = [] { return true; };
+            attach_midi_learn_menu(*field, &root, 1, target);
+        }
+        const Point press{30 + 1.5f * (80 + 20), 50 + 1.5f * (150 - 100 + 10)};
+        CHECK(dispatch_context_menu(root, press));
+        auto* menu = dynamic_cast<ContextMenu*>(root.child_at(root.child_count() - 1));
+        CHECK(menu != nullptr);
+        if (!menu) continue;
+        const auto box = menu->layout().box;
+        CHECK(std::abs(box.x - press.x) < 0.01f);
+        CHECK(std::abs(box.y - press.y) < 0.01f);
+    }
+}
+
+FRAMEWORK_TEST(a_scrolling_root_does_not_scroll_the_popup_anchor_twice) {
+    ScrollView root;
+    root.set_bounds({0, 0, 600, 500});
+    root.set_content_size({900, 900});
+    root.set_direction(ScrollView::Direction::both);
+    root.scroll_by(50, 80, false);
+    auto* field = add<TextEditor>(root, {100, 180, 160, 32});
+    field->read_only = true;
+    CHECK(dispatch_context_menu(root, {60, 110}));
+    auto* menu = dynamic_cast<ContextMenu*>(root.child_at(root.child_count() - 1));
+    CHECK(menu != nullptr);
+    if (!menu) return;
+    const auto box = menu->layout().box;
+    const auto painted = menu->painted_bounds_in_root();
+    CHECK(painted.x + box.x == 60);
+    CHECK(painted.y + box.y == 110);
+    auto* callout = AnchoredCallout::show(&root, {50, 100, 160, 32}, std::make_unique<View>());
+    const auto frame = callout->painted_bounds_in_root();
+    CHECK(frame.x == 0 && frame.y == 0);
+}
+
+FRAMEWORK_TEST(a_scaled_popover_accepts_its_visible_overflow_above_a_sibling) {
+    View root;
+    root.set_bounds({0, 0, 600, 500});
+    auto* panel = add<View>(root, {50, 20, 100, 50});
+    panel->set_transform_origin(0, 0);
+    panel->set_scale(1.5f);
+    panel->set_overflow(View::Overflow::visible);
+    auto* row = add<Cell>(*panel, {10, 60, 80, 20});
+    row->set_transform_origin(0, 0);
+    row->set_scale(2);
+    auto* sibling = add<Cell>(root, {0, 100, 400, 100});
+    panel->claim_overlay();
+    root.simulate_click({275, 155});
+    CHECK(row->presses == 1);
+    CHECK(sibling->presses == 0);
 }
 
 FRAMEWORK_TEST(a_press_an_overlay_consumes_holds_hover_until_release) {

@@ -214,12 +214,6 @@ bool mac_should_yield_to_gesture(vellum::view::View* root,
                                  vellum::view::MousePhase phase,
                                  bool is_down);
 
-// Convert window-space `pos` into `target`'s local-pre-scale coordinates,
-// peeling off each ancestor's set_scale transform. `root` bounds the walk.
-vellum::view::Point to_local(vellum::view::Point pos,
-                           vellum::view::View* target,
-                           vellum::view::View* root);
-
 // Confirm a cached View* is still attached to the live tree rooted at
 // `root` before any dereference. Pointer-compare only — safe to call
 // with `needle` pointing into freed memory.

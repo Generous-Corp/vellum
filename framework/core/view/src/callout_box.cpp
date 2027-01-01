@@ -1,3 +1,4 @@
+#include "view_transform.hpp"
 #include <vellum/view/callout_box.hpp>
 
 #include <vellum/view/input_events.hpp>
@@ -185,7 +186,7 @@ AnchoredCallout* AnchoredCallout::show(View* root, Rect anchor, std::unique_ptr<
     if (!root) return nullptr;
     auto box = std::make_unique<AnchoredCallout>();
     AnchoredCallout* raw = box.get();
-    raw->set_bounds(root->local_bounds());
+    raw->set_bounds(detail::overlay_bounds(*root, *raw));
     raw->set_anchor(anchor);
     raw->set_preferred_side(preferred);
     raw->set_style(style);

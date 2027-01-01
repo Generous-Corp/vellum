@@ -148,6 +148,29 @@ FRAMEWORK_TEST(candidate_attachment_failure_keeps_the_old_bridge_usable) {
     throwing->fail = false;
 }
 
+FRAMEWORK_TEST(a_retained_canvas_relays_the_drawn_menu_point_to_its_owner) {
+    Harness h;
+    h.bridge.load_script(R"(
+        createCanvas('target', ''); setAnchor('target', 'surface');
+        createCanvas('source', '');
+        if (!bindCanvasBehaviorAt('surface', 'source', 0, 'source'))
+            throw Error('relay did not bind');
+    )");
+    auto* source = h.bridge.widget("source");
+    auto* target = h.bridge.widget("target");
+    source->set_bounds({10, 20, 100, 100});
+    source->set_transform_origin(0, 0);
+    source->set_scale(0.5f);
+    target->set_bounds({20, 30, 100, 100});
+    target->set_transform_origin(0, 0);
+    target->set_scale(1.5f);
+    view::Point received{};
+    source->on_context_menu = [&](view::Point p) { received = p; };
+    target->on_context_menu({12, 20});
+    CHECK(std::abs(received.x - 56) < 0.01f);
+    CHECK(std::abs(received.y - 80) < 0.01f);
+}
+
 FRAMEWORK_TEST(published_named_root_keeps_frame_callbacks_and_canvas_input_routes) {
     Harness live;
     live.root.set_id("editor");

@@ -1,3 +1,4 @@
+#include "pointer_dispatch_internal.hpp"
 #include <vellum/view/overlay_dismissal.hpp>
 
 #include <vellum/view/modal.hpp>
@@ -257,6 +258,9 @@ OverlayPressTarget route_press_through_overlays(View& root, Point root_pt) {
 }  // namespace
 
 View* hover_target_at(View& root, Point root_pt) {
+    if (!root.parent()) {
+        if (auto* combo = detail::open_popup_at(root, root_pt)) return combo;
+    }
     if (auto* state = root.existing_interaction()) {
         const auto& stack = state->overlay_stack;
         for (std::size_t i = stack.size(); i > 0; --i) {

@@ -1,6 +1,7 @@
 // widget_bridge/metadata_api.cpp - metadata registrations for WidgetBridge.
 
 #include "api_registry.hpp"
+#include "../view_transform.hpp"
 #include <vellum/view/canvas_widget.hpp>
 #include <vellum/view/pointer_dispatch.hpp>
 #include <vellum/view/ui_components.hpp>
@@ -49,23 +50,6 @@ bool is_ancestor_or_self(const View* ancestor, const View* view) noexcept {
         if (current == ancestor) return true;
     }
     return false;
-}
-
-// `dispatch_context_menu` gives a handler the hit view's local point. A
-// retained canvas and its authored owner can be siblings, so recover root
-// coordinates before localizing for the owner. Materialized behavior surfaces
-// use translation and scrolling here; transformed surfaces still pass through
-// the normal point_to_local path on the owner.
-Point point_to_root_translation(Point point, View* target, View* root) {
-    for (auto* current = target; current && current != root; current = current->parent()) {
-        if (auto* scroll = dynamic_cast<ScrollView*>(current)) {
-            point.x -= scroll->scroll_x();
-            point.y -= scroll->scroll_y();
-        }
-        point.x += current->bounds().x;
-        point.y += current->bounds().y;
-    }
-    return point;
 }
 
 // Relays call the owner's native callback directly. That is normally a
@@ -258,7 +242,9 @@ struct ContextMenuRelay {
         if (!live_owner || is_ancestor_or_self(live_owner, live_target))
             return;
         if (live_owner->on_context_menu) {
-            const auto root_point = point_to_root_translation(point, live_target, root);
+            // A retained canvas and its owner can be scaled siblings.
+            auto root_point = detail::map_point(*live_target, point, root);
+            detail::paint_transform(*root).transform_point(root_point.x, root_point.y);
             live_owner->on_context_menu(point_to_local(root_point, live_owner, root));
         }
     }
