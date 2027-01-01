@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -69,7 +70,51 @@ class ReleaseTable(unittest.TestCase):
                 release.web_release_table(f'WEB_RELEASE_LEGS = {{"web-wasm32": {row}}}')
 
 
+# Execute only this fixed example. A guide edit must fail the comparison first.
+DOWNLOAD_COMMAND = r"""archive=vellum-sdk-0.2.17-web-wasm32.tar.gz
+entry=$(awk -v file="$archive" '
+    NF == 2 && $2 == file { row = $0; matches++ }
+    END { if (matches != 1) exit 1; print row }
+' SHA256SUMS) && printf '%s\n' "$entry" | sha256sum -c -
+"""
+
+
 class Notes(unittest.TestCase):
+    def test_an_altered_download_command_is_rejected_before_execution(self) -> None:
+        guide = (web.ROOT / "docs/web/web-release-design.md").read_text(encoding="utf-8")
+        changed = guide.replace("sha256sum -c -", "sha256sum -c SHA256SUMS", 1)
+        self.assertNotEqual(guide, changed)
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(subprocess, "run") as run:
+            with self.assertRaises(AssertionError):
+                self.check_download(changed, Path(temp))
+            run.assert_not_called()
+
+    def check_download(self, guide: str, root: Path) -> subprocess.CompletedProcess[str]:
+        command = guide.split("## Build an editor", 1)[1].split("```sh\n", 1)[1].split("```", 1)[0]
+        self.assertEqual(command, DOWNLOAD_COMMAND)
+        return subprocess.run(["sh", "-c", DOWNLOAD_COMMAND], cwd=root, capture_output=True,
+                              text=True, timeout=30, check=False)
+
+    def test_the_download_instructions_check_only_the_named_archive(self) -> None:
+        guide = (web.ROOT / "docs/web/web-release-design.md").read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            archive = root / "vellum-sdk-0.2.17-web-wasm32.tar.gz"
+            archive.write_bytes(b"browser SDK")
+            entry = release.checksum_line(archive)
+            other = entry.replace(archive.name, "install_core.py") + entry.replace("0.2.17", "0.2.170")
+            for label, rows, valid in (
+                ("only the browser archive downloaded", other + entry, True),
+                ("missing", other, False),
+                ("duplicate", entry + other + entry, False),
+                ("mismatch", other + "0" * 64 + entry[64:], False),
+            ):
+                with self.subTest(label=label):
+                    (root / "SHA256SUMS").write_text(rows, encoding="ascii")
+                    result = self.check_download(guide, root)
+                    self.assertEqual(result.returncode == 0, valid, result.stdout + result.stderr)
+                    self.assertEqual(f"{archive.name}: OK" in result.stdout, valid)
+
     def test_the_notes_link_the_web_archive_and_name_the_tested_browser(self) -> None:
         name = "vellum-sdk-0.2.99-web-wasm32.tar.gz"
         members = {name: ["web/manifest.json"],
@@ -80,11 +125,8 @@ class Notes(unittest.TestCase):
                 with tarfile.open(path, "w:gz") as package:
                     for member in members[archive]:
                         package.addfile(tarfile.TarInfo(member))
-            # The change that turns the web row on adds the real line; until then the page refuses the web SDK.
-            limits = {(0, 2, 99): (("macOS", "A limit."), ("Web/Wasm", "A browser limit."))}
-            with mock.patch.dict(notes.SHORT_LIMITS, limits):
-                text = notes.render("o/r", "v0.2.99", set(members), package_paths=archives)
-        self.assertIn("- **Web/Wasm**: A browser limit.\n", text)
+            text = notes.render("o/r", "v0.2.99", set(members), package_paths=archives)
+        self.assertIn("- **Web/Wasm**: Screen readers cannot read an editor, ", text)
         row = next(line for line in text.splitlines() if "| Web/Wasm |" in line)
         self.assertIn(f"/v0.2.99/{name})", row)
         self.assertIn("| Tested with Chrome on macOS |", row)

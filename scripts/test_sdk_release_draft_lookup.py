@@ -614,7 +614,7 @@ This release does not claim to match Pulp's own UI.
         self.assertNotIn("Fixed on macOS", later)
 
     def test_a_short_page_refuses_an_sdk_without_a_main_limit(self) -> None:
-        for family, target in (("Android", "android-arm64-v8a"), ("Android", "android-x86_64"), ("Web/Wasm", "wasm32")):
+        for family, target in (("Android", "android-arm64-v8a"), ("Android", "android-x86_64")):
             for version in ("0.2.16", "0.3.0"):
                 sdk = f"vellum-sdk-{version}-{target}.tar.gz"
                 with self.subTest(target=target, version=version):
@@ -654,7 +654,7 @@ This release does not claim to match Pulp's own UI.
     def test_the_known_limits_page_has_what_left_the_release_page(self) -> None:
         text = (ROOT / release_notes.KNOWN_LIMITS_PAGE).read_text(encoding="utf-8")
         sections = {part.split("\n")[0]: part for part in text.split("\n## ")[1:]}
-        self.assertEqual(list(sections), ["macOS", "Linux and Windows", "Linux", "Windows", "iOS"])
+        self.assertEqual(list(sections), ["macOS", "Linux and Windows", "Linux", "Windows", "iOS", "Web/Wasm"])
         for section, said in {
             "macOS": ("Pulp v1.312.0 and older", "rebuilt with v0.2.13 or later", "not with VST3 or CLAP", "issues/1585",
                       "use `PluginViewHost::close()`", "Call `set_size()`", "`PluginViewHost::set_idle_callback()` does nothing",
@@ -672,6 +672,8 @@ This release does not claim to match Pulp's own UI.
                         "`SdlWindowHost` opens windows. `WindowHost::create()` returns null", "(`/MD`)", "Apple's Bonjour for Windows",
                         "software graphics adapter", "Windows Server 2022", "did not run on ARM64", "exception can pass through", "`exceptions()`"),
             "iOS": ("cannot be typed into yet", "VoiceOver does not work yet"),
+            "Web/Wasm": ("Tested with Chrome on macOS", "Android keyboard", "cannot be dropped", "only during a paste", "screen readers",
+                         "shadow root", "no border or padding", "single-threaded", "scalar build"),
         }.items():
             for limit in said:
                 with self.subTest(section=section, limit=limit):

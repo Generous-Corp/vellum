@@ -86,7 +86,7 @@ DESKTOP_RELEASE_LEGS = {
 # waits for and binds that run the same way. It holds no native library, mirror,
 # installer or view-audio archive, so verify_web_sdk checks it instead of verify_sdk.
 WEB_RELEASE_LEGS = {
-    "web-wasm32": {"enabled": False, "runner": "ubuntu-24.04"},
+    "web-wasm32": {"enabled": True, "runner": "ubuntu-24.04"},
 }
 # Every leg whose SDK comes from the desktop producer's run.
 PRODUCER_LEGS = {**DESKTOP_RELEASE_LEGS, **WEB_RELEASE_LEGS}
@@ -99,6 +99,9 @@ DESKTOP_WORKFLOW = ".github/workflows/sdk-desktop-release.yml"
 DESKTOP_WORKFLOW_NAME = "Desktop SDK producer"
 # The last commit on main before the workflow and the table landed.
 DESKTOP_HISTORICAL_TIP = "fe2eb00c0ee0e64fcf183f439367d7d3de47682c"
+# A commit on main from before the web table landed: v0.2.16, the last release
+# without a browser SDK. A retry of a release up to it has no web leg.
+WEB_HISTORICAL_TIP = "7e34218e2b8d48c04fedac31e7374fee9d87382c"
 # How long the release waits for the producer run its tag started, and how long
 # that run may take to appear in the runs list.
 DESKTOP_RUN_TIMEOUT = 3 * 60 * 60
@@ -185,13 +188,16 @@ def desktop_job(platform: str) -> str:
     return f"sdk-{platform}-release"
 
 
-def desktop_legs_from_table(text: str) -> list[tuple[str, str]]:
-    """The enabled desktop and web legs a tagged sdk_target_profile.py declares, read without running it."""
+def desktop_legs_from_table(text: str, *, before_web: bool = False) -> list[tuple[str, str]]:
+    """The enabled desktop and web legs a tagged sdk_target_profile.py declares, read without running it.
+
+    Only a source proven to be from `before_web` may lack the web row this release enables.
+    """
     found = []
     for label, legs_here, table in (("desktop", DESKTOP_RELEASE_LEGS, desktop_release_table(text)),
                                     ("web", WEB_RELEASE_LEGS, web_release_table(text))):
         missing = [platform for platform, row in legs_here.items() if row["enabled"] and platform not in table]
-        if missing:
+        if missing and not (label == "web" and before_web and not table):
             # Leaving a leg out takes an explicit disabled row in the tagged source.
             raise ValueError(f"the tagged {label} release table does not mention {', '.join(missing)}, "
                              "which this release workflow enables")
@@ -247,12 +253,14 @@ def desktop_legs(source: str, root: Path | None = None) -> list[tuple[str, str]]
 
     A source in the pinned history from before the producer workflow existed has
     none. Any other source, or one Git cannot place, must carry both the workflow
-    and a readable table.
+    and a readable table. One from before the web table has no web leg.
     """
     if not re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", source):
         raise ValueError("the release source is not a full commit")
-    if subprocess.run(["git", "merge-base", "--is-ancestor", source, DESKTOP_HISTORICAL_TIP],
-                      cwd=root).returncode == 0:
+    def is_before(tip: str) -> bool:
+        return subprocess.run(["git", "merge-base", "--is-ancestor", source, tip], cwd=root).returncode == 0
+
+    if is_before(DESKTOP_HISTORICAL_TIP):
         return []
     present = subprocess.check_output(
         ["git", "ls-tree", "--full-tree", "--name-only", source, "--", DESKTOP_WORKFLOW, DESKTOP_TABLE_SOURCE],
@@ -260,7 +268,7 @@ def desktop_legs(source: str, root: Path | None = None) -> list[tuple[str, str]]
     for name in (DESKTOP_WORKFLOW, DESKTOP_TABLE_SOURCE):
         if name not in present:
             raise ValueError(f"the release source has no {name}")
-    return desktop_legs_from_table(desktop_table_text(source, root))
+    return desktop_legs_from_table(desktop_table_text(source, root), before_web=is_before(WEB_HISTORICAL_TIP))
 
 
 def desktop_table_text(source: str, root: Path | None = None) -> str:

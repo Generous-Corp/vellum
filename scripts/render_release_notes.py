@@ -174,6 +174,8 @@ SHORT_LIMITS = {
                     "A C++ stream set to throw can end the process."),
         ("Linux", "The x64 SDK needs glibc 2.35, and GCC 13 to build on Ubuntu 22.04."),
         ("iOS", "You cannot type into text fields in editors yet, and VoiceOver does not work yet."),
+        ("Web/Wasm", "Screen readers cannot read an editor, files and text cannot be dropped on it, and Android keyboards "
+                     "cannot delete text in it."),
     ),
 }
 PACKAGES = (
