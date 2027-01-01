@@ -382,13 +382,13 @@ Android SDK builds require `--android-ndk` and a target of
 `android-arm64-v8a` or `android-x86_64`. The builder selects that NDK's CMake
 toolchain, the matching ABI and API 26. It refuses a missing toolchain or an
 unsupported ABI before configuring. The `sdk-android-release` job
-of `sdk-mobile-qualification.yml` builds both targets twice on Ubuntu each night
+of `gpu-macos.yml` builds both targets twice on Ubuntu for a release, each night
 and on dispatch, compares the archives and retains separate per-ABI evidence.
-Releases carry no Android SDK yet. These archives do not prove
-installed consumption, lifecycle, input or Vulkan readback on a device.
+Releases from v0.2.17 on carry both SDKs. The release checks link an app against each
+one and run none of it. No device was tested.
 
 An Android SDK contains no emoji font. Color emoji therefore need a font from the
-device; no device run has checked which one is used.
+device. One was found in the emulator; this was not checked on a phone or tablet.
 
 SDL is not a supported Android host. The SDK's libraries export no
 `JNI_OnLoad`, so an app's own hook is the only one that runs, and SDL cannot
