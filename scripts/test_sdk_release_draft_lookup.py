@@ -691,6 +691,19 @@ This release does not claim to match Pulp's own UI.
         self.assertNotIn("Call `set_size()`", limits)
         self.assertNotIn("`PluginViewHost::set_idle_callback()` does nothing", limits)
 
+    def test_window_memory_limit_stays_on_historical_pages(self) -> None:
+        old = self.render_fixture("v0.2.15", self.release_assets("0.2.15"))
+        self.assertIn("A hidden editor keeps GPU memory", old)
+        self.assertIn("until the process ends", old)
+        page = self.render_fixture("v0.2.18", self.release_assets("0.2.18"))
+        self.assertIn(f"/blob/v0.2.18/{release_notes.KNOWN_LIMITS_PAGE})", page)
+        limits = (ROOT / release_notes.KNOWN_LIMITS_PAGE).read_text(encoding="utf-8")
+        mac = limits.split("## macOS")[1].split("## ")[0]
+        self.assertNotIn("A hidden editor keeps GPU memory", mac)
+        self.assertNotIn("until the process ends", mac)
+        self.assertIn("directly through AppKit", mac)
+        self.assertIn("`WindowHost::hide()`", mac)
+
     def test_the_known_limits_page_has_what_left_the_release_page(self) -> None:
         text = (ROOT / release_notes.KNOWN_LIMITS_PAGE).read_text(encoding="utf-8")
         sections = {part.split("\n")[0]: part for part in text.split("\n## ")[1:]}
@@ -698,7 +711,7 @@ This release does not claim to match Pulp's own UI.
         for section, said in {
             "macOS": ("Pulp v1.312.0 and older", "rebuilt with v0.2.13 or later", "not with VST3 or CLAP", "issues/1585",
                       "use `PluginViewHost::close()`", "`WindowHost::close()`",
-                      "`acceptsMouseMovedEvents`", "until the process ends"),
+                      "`acceptsMouseMovedEvents`"),
             "Linux and Windows": ("no app host, JavaScript app runtime", "import HTML or Claude Design files", "C interface to the app host",
                                   "packaged Node runtime", "design debug runner", "timeline editor library",
                                   "no design import tools"),

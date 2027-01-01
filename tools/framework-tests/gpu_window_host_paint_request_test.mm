@@ -386,6 +386,101 @@ FRAMEWORK_TEST(a_frame_without_a_canvas_is_retried_after_the_delay) {
     host.reset();
 }
 
+FRAMEWORK_TEST(a_retained_metal_view_disconnects_from_the_closed_host) {
+    [NSApplication sharedApplication];
+    Animator root;
+    auto host = make_hidden_host(root);
+    CHECK(host && host->is_gpu_backed());
+    if (!host || !host->is_gpu_backed()) return;
+    NSWindow* window = (__bridge NSWindow*)host->native_window_handle();
+    NSView* view = window.contentView;
+    CHECK([view valueForKey:@"backingChangedBlock"] != nil);
+    host.reset();
+    CHECK(window.delegate == nil);
+    CHECK([view valueForKey:@"backingChangedBlock"] == nil);
+    CHECK([view valueForKey:@"repaintBlock"] == nil);
+    // Never call into a dangling block on a failing build.
+    if (![view valueForKey:@"backingChangedBlock"])
+        [view viewDidChangeBackingProperties];
+}
+
+void check_hidden_cache(bool hide_in_paint) {
+    [NSApplication sharedApplication];
+    // A blurred layer leaves scratch textures in the cache. Back-buffer
+    // readback waits for their use to finish without showing the window.
+    struct Glow : View {
+        WindowHost* hide_on_paint = nullptr;
+        int paints = 0;
+        void paint(vellum::canvas::Canvas& canvas) override {
+            ++paints;
+            canvas.save_layer(0, 0, bounds().width, bounds().height, 1.0f, 8.0f);
+            canvas.set_fill_color(vellum::canvas::Color::hex(0xF0D020));
+            canvas.fill_rect(20, 20, 160, 60);
+            canvas.restore();
+            if (hide_on_paint) {
+                hide_on_paint->hide();
+                hide_on_paint = nullptr;
+            }
+        }
+    } root;
+    auto host = make_hidden_host(root);
+    CHECK(host != nullptr && host->is_gpu_backed());
+    if (!host || !host->is_gpu_backed()) return;
+    root.set_bounds({0, 0, 200, 100});
+    host->repaint();
+    CHECK(!host->capture_back_buffer_png().empty());
+    CHECK(root.paints > 0);
+    const auto before = vellum::view::detail::mac_window_cache_bytes_for_testing(*host);
+    CHECK(before.purgeable > 0);
+    if (hide_in_paint) {
+        root.hide_on_paint = host.get();
+        host->repaint();
+        CHECK(!host->capture_back_buffer_png().empty());
+        CHECK(root.hide_on_paint == nullptr);
+    } else {
+        host->hide();
+    }
+    const auto after = vellum::view::detail::mac_window_cache_bytes_for_testing(*host);
+    CHECK(after.budgeted < before.budgeted);
+    CHECK(after.purgeable == 0);
+    const int paints = root.paints;
+    host->repaint();
+    CHECK(!host->capture_back_buffer_png().empty());
+    CHECK(root.paints > paints);
+    CHECK(host->last_frame_gpu_submission_observed());
+    host.reset();
+}
+
+FRAMEWORK_TEST(a_hidden_editor_releases_purgeable_gpu_memory) {
+    check_hidden_cache(false);
+}
+
+FRAMEWORK_TEST(hiding_during_paint_trims_after_the_frame) {
+    check_hidden_cache(true);
+}
+
+FRAMEWORK_TEST(a_closed_window_is_released_with_its_host) {
+    [NSApplication sharedApplication];
+    Animator root;
+    for (bool gpu : {false, true}) {
+        __weak NSWindow* window = nil;
+        @autoreleasepool {
+            WindowOptions options;
+            options.use_gpu = gpu;
+            options.initially_hidden = true;
+            auto host = WindowHost::create(root, options);
+            CHECK(host != nullptr);
+            if (!host) return;
+            CHECK(host->is_gpu_backed() == gpu);
+            window = (__bridge NSWindow*)host->native_window_handle();
+            CHECK(window != nil);
+            CHECK(!window.visible);
+            host.reset();
+        }
+        CHECK(window == nil);
+    }
+}
+
 // Every submission runs out of GPU memory while `outages_left` lasts, so each of
 // those frames ends in `recreate`, as it does while a lost device is not back.
 WindowHost* outage_host = nullptr;
@@ -590,13 +685,13 @@ FRAMEWORK_TEST(a_closed_window_does_not_start_its_gpu_until_its_loop_runs_again)
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     std::string bootstrap_error;
     if (framework_test::gpu_forced_unavailable())
         return framework_test::gpu_unavailable("forced by the required-GPU negative control");
     if (!gpu_runtime::register_native_dawn_bootstrap("framework-test", &bootstrap_error))
         return framework_test::gpu_unavailable("Dawn bootstrap unavailable", bootstrap_error.c_str());
     @autoreleasepool {
-        return framework_test::run_all();
+        return framework_test::run_all(argc, argv);
     }
 }

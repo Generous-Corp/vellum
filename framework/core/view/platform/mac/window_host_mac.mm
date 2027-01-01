@@ -1676,11 +1676,21 @@ public:
         // closing it invoked a dangling callback (UAF / pointer-auth crash).
         // Clear the callback + delegate FIRST so close can't re-enter
         // windowShouldClose:/onClose during teardown; releasedWhenClosed=NO so
-        // our ARC strong ref controls the final dealloc.
+        // the host owns the final release.
         delegate_.onClose = nil;
+        delegate_.onResize = nil;
+        view_.rootView = nullptr;
         detach_and_close_window(window_);
         root_.set_window_host(nullptr);
         root_.set_frame_clock(nullptr);
+#if !__has_feature(objc_arc)
+        [delegate_ release];
+        delegate_ = nil;
+        [view_ release];
+        view_ = nil;
+        [window_ release];
+        window_ = nil;
+#endif
     }
 
     void show() override { [window_ makeKeyAndOrderFront:nil]; }
@@ -1954,6 +1964,10 @@ public:
         return gpu_surface_ && skia_surface_ && skia_surface_->is_available();
     }
 
+    render::GpuCacheBytes cache_bytes_for_testing() const {
+        return skia_surface_ ? skia_surface_->gpu_cache_bytes() : render::GpuCacheBytes{};
+    }
+
     ~MacGpuWindowHost() override {
         stop_owned_loop(primary_loop_);
         if (key_monitor_) { [NSEvent removeMonitor:key_monitor_]; key_monitor_ = nil; }
@@ -1974,19 +1988,27 @@ public:
         // strong ref controls the final dealloc.
         delegate_.onClose = nil;
         delegate_.onResize = nil;
+        // A retained content view can still receive backing changes after close.
+        // Disconnect callbacks and pending clicks before AppKit tears it down.
+        metal_view_.backingChangedBlock = nil;
+        metal_view_.repaintBlock = nil;
+        metal_view_.pointTransform = nil;
+        [metal_view_ prepareForTeardown];
+        metal_view_.rootView = nullptr;
         detach_and_close_window(window_);
 
         skia_surface_.reset();
         gpu_surface_.reset();
-        // Cancel any queued deferred-click blocks before the
-        // captured View tree / WidgetBridge / ScriptEngine can be freed.
-        // VellumMirrorMetalView inherits -prepareForTeardown from VellumMirrorView.
-        [metal_view_ prepareForTeardown];
-        metal_view_.repaintBlock = nil;
-        metal_view_.pointTransform = nil;
-        metal_view_.rootView = nullptr;
         root_.set_window_host(nullptr);
         root_.set_frame_clock(nullptr);
+#if !__has_feature(objc_arc)
+        [delegate_ release];
+        delegate_ = nil;
+        [metal_view_ release];
+        metal_view_ = nil;
+        [window_ release];
+        window_ = nil;
+#endif
     }
 
     // Promote the process to a regular foreground app exactly once. Ordering a
@@ -2054,7 +2076,14 @@ public:
         // makeFirstResponder is idempotent, so re-showing is harmless.
         [window_ makeFirstResponder:metal_view_];
     }
-    void hide() override { [window_ orderOut:nil]; }
+    void hide() override {
+        // Trimming cannot release resources while the frame owns its canvas.
+        if (frame_active_)
+            trim_after_frame_ = true;
+        else if (skia_surface_)
+            skia_surface_->trim_gpu_resources(render::SkiaSurface::TrimLevel::everything());
+        [window_ orderOut:nil];
+    }
     bool is_visible() const override { return [window_ isVisible]; }
 
     void position_beside(WindowHost* other) override {
@@ -2488,6 +2517,8 @@ private:
 
     std::unique_ptr<render::GpuSurface> gpu_surface_;
     std::unique_ptr<render::SkiaSurface> skia_surface_;
+    bool frame_active_ = false;
+    bool trim_after_frame_ = false;
     vellum::view::mac_frame_timing::MacDisplayLinkDriver display_link_;
     NSTimer* hidden_frame_timer_ = nil;
     std::atomic<bool> needs_repaint_{true};
@@ -2988,6 +3019,7 @@ private:
             return false;
         }
 
+        frame_active_ = true;
         if (frame_ok_count_++ == 0) {
             CGFloat scale = metal_view_.metalLayer.contentsScale;
             fprintf(stderr, "[gpu-host] first frame: logical=%.0fx%.0f gpu=%ux%u scale=%.1f\n",
@@ -3064,6 +3096,11 @@ private:
         }
 
         outcome = skia_surface_->present_frame(*gpu_surface_, outcome);
+        frame_active_ = false;
+        if (trim_after_frame_) {
+            trim_after_frame_ = false;
+            skia_surface_->trim_gpu_resources(render::SkiaSurface::TrimLevel::everything());
+        }
         if (!startup_logged_) {
             startup_logged_ = true;
             startup_report_.surface = gpu_surface_->startup_timings();
@@ -3403,6 +3440,12 @@ private:
         frame_pump_.suspend();
     }
 };
+
+// Keep cache instrumentation out of the public WindowHost interface.
+render::GpuCacheBytes detail::mac_window_cache_bytes_for_testing(WindowHost& host) {
+    const auto* gpu = dynamic_cast<const MacGpuWindowHost*>(&host);
+    return gpu ? gpu->cache_bytes_for_testing() : render::GpuCacheBytes{};
+}
 
 #endif // PULP_VIEW_MAC_GPU_HOST
 
