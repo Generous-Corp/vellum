@@ -13,6 +13,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -501,13 +502,14 @@ void BridgeRegistrars::register_canvas2d_api(WidgetBridge& self) {
                 return canvas_sdf_result(false, "path-shader-too-many-uniforms");
             for (uint32_t i = 0; i < uniforms.size(); ++i) {
                 const auto member = uniforms.getObjectMemberAt(i);
-                if (member.name.size() > Canvas::kMaxPathShaderNameBytes)
+                const std::string_view name(member.name);
+                if (name.size() > Canvas::kMaxPathShaderNameBytes)
                     return canvas_sdf_result(false, "path-shader-uniform-name-too-long");
-                if (member.name == "resolution")
+                if (name == "resolution")
                     return canvas_sdf_result(false, "path-shader-resolution-reserved");
                 const auto& value = member.value;
                 Canvas::NamedUniform uniform{};
-                uniform.name = std::string(member.name);
+                uniform.name = std::string(name);
                 if (uniform.name.empty() || uniform.name.find('\0') != std::string::npos)
                     return canvas_sdf_result(false, "Invalid path shader uniform name");
                 if (!canvas::Canvas::sksl_declares_uniform(cmd.shader_sksl, uniform.name))
