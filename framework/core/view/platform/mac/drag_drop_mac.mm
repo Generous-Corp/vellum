@@ -1,3 +1,4 @@
+#include <vellum/platform/file_drag.hpp>
 #include <vellum/view/drag_drop.hpp>
 #include <vellum/view/view_lifecycle.hpp>
 
@@ -146,9 +147,16 @@ static std::unordered_map<void*, vellum::view::DropTarget*> g_drop_targets;
 // with no leak and without having to make every host NSView a dragging source.
 @interface VellumMirrorFileDragSource : NSObject <NSDraggingSource>
 @property (nonatomic, strong) VellumMirrorFileDragSource* keepAlive;
+@property (nonatomic) unsigned long long claim;
+- (void)holdDrag:(std::shared_ptr<vellum::platform::detail::DragHold>)hold;
 @end
 
-@implementation VellumMirrorFileDragSource
+@implementation VellumMirrorFileDragSource {
+    std::shared_ptr<vellum::platform::detail::DragHold> _hold;
+}
+- (void)holdDrag:(std::shared_ptr<vellum::platform::detail::DragHold>)hold {
+    _hold = std::move(hold);
+}
 - (NSDragOperation)draggingSession:(NSDraggingSession*)session
     sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
     (void)session;
@@ -157,27 +165,40 @@ static std::unordered_map<void*, vellum::view::DropTarget*> g_drop_targets;
     // the source file (a temp export) stays put.
     return NSDragOperationCopy;
 }
+- (void)draggingSession:(NSDraggingSession*)session movedToPoint:(NSPoint)screenPoint {
+    (void)session;
+    (void)screenPoint;
+    vellum::platform::detail::refresh_system_drag(self.claim, std::chrono::steady_clock::now());
+}
 - (void)draggingSession:(NSDraggingSession*)session
            endedAtPoint:(NSPoint)screenPoint
               operation:(NSDragOperation)operation {
     (void)session;
     (void)screenPoint;
     (void)operation;
-    self.keepAlive = nil;  // release the session-scoped self-reference
+    vellum::platform::detail::release_system_drag(self.claim);
+    // AppKit is not done with the session when it reports the end, so the
+    // source outlives the report before dropping its self-reference.
+    namespace drag = vellum::platform::detail;
+    VellumMirrorFileDragSource* source = self;
+    const std::shared_ptr<drag::DragHold> hold = _hold;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 std::chrono::nanoseconds(drag::drag_hold_times().linger).count()),
+                   dispatch_get_main_queue(), ^{
+                     drag::drop_drag_objects(hold.get());
+                     source.keepAlive = nil;
+                   });
 }
 @end
 
 namespace vellum::view {
 
-bool begin_file_drag(void* native_view, const FileDragRequest& request) {
+static bool begin_file_drag_with(void* native_view, const FileDragRequest& request,
+                                 NSEvent* event) {
     @autoreleasepool {
         NSView* view = (__bridge NSView*)native_view;
         if (!view || request.file_paths.empty()) return false;
 
-        // NSDraggingSession can only be anchored to the mouse event that
-        // initiated it. start_file_drag() is documented as call-from-a-pointer-
-        // handler, so the initiating event is NSApp.currentEvent.
-        NSEvent* event = [NSApp currentEvent];
         if (!event) return false;
         switch (event.type) {
             case NSEventTypeLeftMouseDown:
@@ -190,6 +211,10 @@ bool begin_file_drag(void* native_view, const FileDragRequest& request) {
             default:
                 return false;  // no mouse context → can't start a drag
         }
+
+        // As vellum::platform::begin_file_drag: nothing after the release.
+        namespace drag = vellum::platform::detail;
+        if (!drag::drag_button_down((__bridge void*)event)) return true;
 
         // Anchor the drag image at the current mouse location in the view.
         NSPoint where = [view convertPoint:event.locationInWindow fromView:nil];
@@ -212,14 +237,46 @@ bool begin_file_drag(void* native_view, const FileDragRequest& request) {
                                       sz.width, sz.height);
             [item setDraggingFrame:frame contents:icon];
             [items addObject:item];
+#if !__has_feature(objc_arc)
+            [item release];
+#endif
         }
         if (items.count == 0) return false;  // nothing existed on disk
 
+        // As vellum::platform::begin_file_drag: while an earlier drag is open,
+        // nothing starts and the caller has nothing to show.
+        const auto claim =
+            vellum::platform::detail::claim_system_drag(std::chrono::steady_clock::now(),
+                                                       event.eventNumber);
+        if (claim == 0) {
+            return true;
+        }
+
         VellumMirrorFileDragSource* source = [VellumMirrorFileDragSource new];
+        source.claim = claim;
         source.keepAlive = source;  // retained until the session ends
-        [view beginDraggingSessionWithItems:items event:event source:source];
+#if !__has_feature(objc_arc)
+        [source release];  // keepAlive now holds the only reference
+#endif
+        NSDraggingSession* session =
+            [view beginDraggingSessionWithItems:items event:event source:source];
+        if (session == nil) {
+            vellum::platform::detail::release_system_drag(claim);
+            source.keepAlive = nil;
+            return false;
+        }
+        [source holdDrag:vellum::platform::detail::hold_drag_objects(
+                             (__bridge void*)session, (__bridge void*)items,
+                             (__bridge void*)view)];
         return true;
     }
+}
+
+bool begin_file_drag(void* native_view, const FileDragRequest& request) {
+    // NSDraggingSession can only be anchored to the mouse event that initiated
+    // it. start_file_drag() is documented as call-from-a-pointer-handler, so the
+    // initiating event is NSApp.currentEvent.
+    return begin_file_drag_with(native_view, request, [NSApp currentEvent]);
 }
 
 bool register_drop_target(void* native_view, DropTarget& target) {
