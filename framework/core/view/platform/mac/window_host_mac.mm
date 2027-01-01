@@ -1693,7 +1693,10 @@ public:
 #endif
     }
 
-    void show() override { [window_ makeKeyAndOrderFront:nil]; }
+    void show() override {
+        const EditorCallScope call;
+        [window_ makeKeyAndOrderFront:nil];
+    }
     void hide() override { [window_ orderOut:nil]; }
     bool is_visible() const override { return [window_ isVisible]; }
     void repaint() override { [view_ setNeedsDisplay:YES]; }
@@ -1751,6 +1754,7 @@ public:
                                        height);
     }
     std::vector<uint8_t> capture_png() override {
+        const EditorCallScope call;
         auto live = vellum::view::mac_capture::capture_window_screencapture_png(window_);
         return !live.empty() ? live : vellum::view::mac_capture::capture_window_content_png(window_, view_);
     }
@@ -1760,6 +1764,7 @@ public:
     // back-buffer, so the deterministic surface is the rasterized content
     // view. Skips screencapture so hidden windows still produce bytes.
     std::vector<uint8_t> capture_back_buffer_png() override {
+        const EditorCallScope call;
         return vellum::view::mac_capture::capture_window_content_png(window_, view_);
     }
     bool supports_back_buffer_capture() const override { return true; }
@@ -2025,7 +2030,10 @@ public:
             menu_commands_, [] { vellum::view::mac_lifecycle::request_cocoa_app_stop(); });
     }
 
+    // Paint may close the owner. Scope each synchronous entry through its
+    // last host access, including the work after render_frame returns.
     void show() override {
+        const EditorCallScope call;
         if (close_state_.reopen()) render_dispatch_queued_.store(false, std::memory_order_release);
         allow_gpu_start();
         // A standalone shows its window before entering the event loop, so the
@@ -2166,6 +2174,7 @@ public:
     }
 
     std::vector<uint8_t> capture_png() override {
+        const EditorCallScope call;
         if (gpu_surface_ && skia_surface_) {
             needs_repaint_.store(true, std::memory_order_relaxed);
             render_frame();
@@ -2201,6 +2210,7 @@ public:
     // existing render_frame(...) path that already powers the
     // capture_png() fallback. Returns {} on failure (no exceptions).
     std::vector<uint8_t> capture_back_buffer_png() override {
+        const EditorCallScope call;
         if (!gpu_surface_ || !skia_surface_) return {};
 
         needs_repaint_.store(true, std::memory_order_relaxed);
@@ -2787,6 +2797,7 @@ private:
     }
 
     void handle_resize(float width, float height) {
+        const EditorCallScope call;
         PULP_TRACE_SCOPE_NAMED("render", "window_resize");
         width_ = width;
         height_ = height;

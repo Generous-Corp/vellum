@@ -459,6 +459,37 @@ FRAMEWORK_TEST(hiding_during_paint_trims_after_the_frame) {
     check_hidden_cache(true);
 }
 
+FRAMEWORK_TEST(closing_during_capture_defers_teardown) {
+    [NSApplication sharedApplication];
+    struct ClosingView final : View {
+        std::unique_ptr<WindowHost> owner;
+        bool painted = false;
+        void paint(vellum::canvas::Canvas& canvas) override {
+            if (!owner) return;
+            painted = true;
+            // An unguarded close would destroy the canvas still in use.
+            CHECK(EditorCallScope::active());
+            if (!EditorCallScope::active()) return;
+            auto* original = owner.get();
+            owner->hide();
+            WindowHost::close(std::move(owner));
+            CHECK(window_host() == original);
+            canvas.fill_rect(0, 0, 10, 10);
+        }
+    } root;
+    root.owner = make_hidden_host(root);
+    CHECK(root.owner && root.owner->is_gpu_backed());
+    if (!root.owner || !root.owner->is_gpu_backed()) return;
+    root.set_bounds({0, 0, 200, 100});
+    root.owner->repaint();
+    const auto png = root.owner->capture_back_buffer_png();
+    CHECK(root.painted);
+    CHECK(!png.empty());
+    CHECK(!root.owner);
+    CHECK(!root.window_host());
+    root.owner.reset();
+}
+
 FRAMEWORK_TEST(a_closed_window_is_released_with_its_host) {
     [NSApplication sharedApplication];
     Animator root;

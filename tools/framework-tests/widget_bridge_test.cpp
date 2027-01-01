@@ -20,6 +20,7 @@
 #include <vellum/view/pointer_dispatch.hpp>
 #include <vellum/view/ui_components.hpp>
 #include <vellum/view/widget_bridge.hpp>
+#include <vellum/view/window_host.hpp>
 #include <vellum/view/canvas_widget.hpp>
 #include <vellum/canvas/recording_canvas.hpp>
 #include <vellum/view/widgets.hpp>
@@ -1741,6 +1742,43 @@ FRAMEWORK_TEST(timer_repaints_once_and_idle_frames_stay_quiet) {
     CHECK(repaints == 1);
     h.bridge.service_frame_callbacks();
     CHECK(repaints == 1);
+}
+
+FRAMEWORK_TEST(a_frame_request_does_not_cover_an_unmarked_change_on_another_widget) {
+    struct Host final : view::WindowHost {
+        void show() override {}
+        void hide() override {}
+        bool is_visible() const override { return false; }
+        void repaint() override {}
+        void set_close_callback(std::function<void()>) override {}
+        void run_event_loop() override {}
+    } host;
+    Harness h;
+    h.root.set_window_host(&host);
+    h.bridge.load_script(R"(
+        createLabel('second', 120, 30, 50, 20);
+        globalThis.ran = false;
+        setTimeout(function() {
+            setOpacity('second', 0.5);
+            requestAnimationFrame(function() { ran = true; });
+        }, 0);
+    )");
+    host.clear_pending_dirty();
+    host.mark_dirty({0, 0, 20, 20});
+    CHECK(!host.pending_repaint_is_full());
+    h.bridge.service_frame_callbacks();
+    CHECK(h.js_string("ran") == "true");
+    CHECK(h.bridge.widget("second")->opacity() == 0.5f);
+    CHECK(host.pending_repaint_is_full());
+
+    // A frame alone must still preserve bounded damage.
+    host.clear_pending_dirty();
+    host.mark_dirty({0, 0, 20, 20});
+    h.engine.evaluate("requestAnimationFrame(function() {});");
+    h.bridge.service_frame_callbacks();
+    CHECK(!host.pending_repaint_is_full());
+    CHECK(host.has_pending_dirty_bounds());
+    h.root.set_window_host(nullptr);
 }
 
 FRAMEWORK_TEST(timer_closing_the_editor_does_not_request_a_repaint) {

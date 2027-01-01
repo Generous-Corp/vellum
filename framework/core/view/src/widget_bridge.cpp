@@ -1169,12 +1169,12 @@ void WidgetBridge::request_frame() {
     // With the constructor's callback the root's host can schedule a frame
     // without damage; a custom callback (a standalone window's own
     // invalidator) is the only thing that knows how to wake its host.
-    ++repaint_request_generation_;
     if (!default_repaint_callback_) {
-        if (repaint_callback_ && !engine_.closed())
-            repaint_callback_();
+        request_repaint();
         return;
     }
+    // Scheduling alone leaves bounded damage intact. Only a full repaint
+    // advances the generation that covers an unmarked change in this tick.
     PULP_TRACE_SCOPE_NAMED("render", "repaint_frame_only");
     root_view().request_frame();
 }
