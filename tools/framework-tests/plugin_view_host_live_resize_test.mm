@@ -26,10 +26,6 @@
 #include <memory>
 #include <string>
 
-namespace vellum::view::detail {
-void disable_plugin_editor_frame_link_for_testing(PluginViewHost& host);
-}
-
 namespace {
 
 using namespace vellum::view;
