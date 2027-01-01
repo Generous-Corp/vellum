@@ -165,7 +165,7 @@ jobs:
             | tee "$RUNNER_TEMP/sdk/browser-result.txt"
 
       - name: Retain the web SDK and its release evidence
-        uses: ./.github/actions/upload-release
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-gpu-web-wasm32-evidence-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/sdk/*
@@ -311,7 +311,7 @@ jobs:
             "$RUNNER_TEMP/sterile/vellum-sterile-acceptance" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/linux-x64-sdk-check.json"
 
       - name: Retain the SDK and its release evidence
-        uses: ./.github/actions/upload-release
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           # sdk-release.yml takes the artifact of the newest attempt that ran this job.
           name: vellum-gpu-${{ matrix.platform }}-evidence-attempt-${{ github.run_attempt }}

@@ -839,15 +839,7 @@ jobs:
           [[ "$url" =~ ^https://github\.com/danielraffel/skia-builder/releases/download/chrome/m[0-9]+(-attested\.[0-9]+)?/[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || { echo "::error::url has an unexpected form"; exit 1; }
           [[ "$sha256" =~ ^[0-9a-f]{64}$ && "$asset" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || { echo "::error::sha256 or asset have an unexpected form"; exit 1; }
           archive="$RUNNER_TEMP/$asset"
-          # Resumable, with curl's own exponential backoff (a fixed retry
-          # delay would turn it off) inside the same three-minute budget as
-          # tools/mirror/retrying_download.py: release-CDN 504s last minutes.
-          curl --fail --location --silent --show-error \
-            --retry 12 --retry-max-time 180 --retry-all-errors --connect-timeout 20 \
-            --continue-at - \
-            "$url" \
-            --output "$archive"
-          printf '%s  %s\n' "$sha256" "$archive" | shasum -a 256 -c -
+          python3 -I scripts/release_download.py "$url" "$archive" "$sha256"
           printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$archive" >> "$GITHUB_ENV"
           # One digest-checked fetch of the mirror's pinned dependencies serves
           # the GPU build and both reproducible SDK builds.
@@ -880,12 +872,7 @@ jobs:
           [[ "$url" =~ ^https://github\.com/danielraffel/v8-builder/releases/download/v8-m[0-9]+-[0-9.]+-[0-9a-f]+/v8-mac-arm64-[A-Za-z0-9._-]+\.zip$ ]] || { echo "::error::url has an unexpected form"; exit 1; }
           [[ "$sha256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::sha256 has an unexpected form"; exit 1; }
           archive="$RUNNER_TEMP/$asset"
-          curl --fail --location --silent --show-error \
-            --retry 12 --retry-max-time 180 --retry-all-errors --connect-timeout 20 \
-            --continue-at - \
-            "$url" \
-            --output "$archive"
-          printf '%s  %s\n' "$sha256" "$archive" | shasum -a 256 -c -
+          python3 -I scripts/release_download.py "$url" "$archive" "$sha256"
           printf 'VELLUM_V8_ARCHIVE=%s\n' "$archive" >> "$GITHUB_ENV"
 
       - name: Set up the authoring toolchain
@@ -914,18 +901,17 @@ jobs:
           esac
           dist="node-v$version-darwin-$arch"
           url="https://nodejs.org/dist/v$version/$dist.tar.gz"
-          curl -fsSL --retry 8 --retry-delay 15 --retry-all-errors --connect-timeout 20 "$url" -o "$RUNNER_TEMP/$dist.tar.gz"
           versions=("$version")
           if [ "$arch" = arm64 ]; then
             sdk_version="$(node -p 'process.versions.node')"
             if [ "$sdk_version" != "$version" ]; then versions+=("$sdk_version"); fi
           fi
           for v in "${versions[@]}"; do
-            curl -fsSL --retry 8 --retry-delay 15 --retry-all-errors --connect-timeout 20 \
-              "https://nodejs.org/dist/v$v/SHASUMS256.txt" -o "$RUNNER_TEMP/node-$v.sums"
+            python3 -I scripts/release_download.py --node-sums "https://nodejs.org/dist/v$v/SHASUMS256.txt" \
+              "$RUNNER_TEMP/node-$v.sums" "node-v$v-darwin-$arch.tar.gz"
           done
           expected="$(awk -v name="$dist.tar.gz" '$2 == name { print $1 }' "$RUNNER_TEMP/node-$version.sums")"
-          test "$(shasum -a 256 "$RUNNER_TEMP/$dist.tar.gz" | awk '{print $1}')" = "$expected"
+          python3 -I scripts/release_download.py "$url" "$RUNNER_TEMP/$dist.tar.gz" "$expected"
           echo "$dist $arch $url $expected" > "$RUNNER_TEMP/universal-node.txt"
 
       - name: Start the exact release source contract
@@ -1451,7 +1437,7 @@ jobs:
       # (the Skia/Dawn provider dylib) could not be examined afterwards.
       - name: Keep both SDK builds when they differ
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && failure() && steps.sdk-reproducible.outcome == 'failure'
-        uses: ./.github/actions/upload-release
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-sdk-reproducibility-mismatch-attempt-${{ github.run_attempt }}
           path: |
@@ -2536,7 +2522,7 @@ jobs:
 
       - name: Keep both universal payload builds when they differ
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && failure() && steps.universal-payload.outcome == 'failure'
-        uses: ./.github/actions/upload-release
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-universal-payload-mismatch-attempt-${{ github.run_attempt }}
           path: |
@@ -2553,7 +2539,7 @@ jobs:
 
       - name: Upload retained GPU evidence
         if: always() && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.destroyed-group.outcome != 'failure'
-        uses: ./.github/actions/upload-release
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-gpu-macos-arm64-evidence-attempt-${{ github.run_attempt }}
           path: |
@@ -2930,7 +2916,7 @@ jobs:
 
       - name: Keep both Intel provider dSYMs when they differ
         if: failure()
-        uses: ./.github/actions/upload-release
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-sdk-intel-dsym-mismatch-attempt-${{ github.run_attempt }}
           path: |
@@ -2964,7 +2950,7 @@ jobs:
           done
 
       - name: Retain the Intel SDK and sterile controls
-        uses: ./.github/actions/upload-release
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-gpu-macos-intel-evidence-attempt-${{ github.run_attempt }}
           path: |
@@ -3083,7 +3069,7 @@ jobs:
           output.write_text(json.dumps(value, sort_keys=True) + "\n")
           PY
       - name: Retain the device SDK release evidence
-        uses: ./.github/actions/upload-release
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-gpu-ios-device-arm64-evidence-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/sdk-ios-device/*
@@ -3185,7 +3171,7 @@ jobs:
           output.write_text(json.dumps(value, sort_keys=True) + "\n")
           PY
       - name: Retain the simulator SDK release evidence
-        uses: ./.github/actions/upload-release
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-gpu-ios-simulator-arm64-evidence-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/sdk-ios-simulator/*
@@ -3313,7 +3299,7 @@ jobs:
           done
 
       - name: Retain the installed Android check receipts
-        uses: ./.github/actions/upload-release
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-android-installed-check-attempt-${{ github.run_attempt }}
           path: |
@@ -3351,7 +3337,7 @@ jobs:
           PY
 
       - name: Retain the Android arm64-v8a SDK
-        uses: ./.github/actions/upload-release
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-gpu-android-arm64-v8a-evidence-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/sdk-android-arm64-v8a/*
@@ -3359,7 +3345,7 @@ jobs:
           retention-days: 90
 
       - name: Retain the Android x86_64 SDK
-        uses: ./.github/actions/upload-release
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-gpu-android-x86_64-evidence-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/sdk-android-x86_64/*

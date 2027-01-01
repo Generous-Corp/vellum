@@ -27,8 +27,7 @@ node_url="https://nodejs.org/dist/v${node_version}/${node_dist}"
 sums="$RUNNER_TEMP/node-$node_version.sums"
 case "${GITHUB_EVENT_NAME:-}/${GITHUB_REF:-}" in
   push/refs/tags/v*|push/refs/tags/dry-run/v*) test -s "$sums" ;;
-  *) curl -o "$sums" -fsSL --retry 8 --retry-delay 15 --retry-all-errors --connect-timeout 20 \
-       "https://nodejs.org/dist/v${node_version}/SHASUMS256.txt" ;;
+  *) python3 -I scripts/release_download.py --node-sums "https://nodejs.org/dist/v$node_version/SHASUMS256.txt" "$sums" "$node_dist" ;;
 esac
 node_dist_sha="$(awk -v name="$node_dist" '$2 == name { print $1 }' "$sums")"
 test -n "$node_dist_sha"
