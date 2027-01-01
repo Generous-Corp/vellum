@@ -487,8 +487,8 @@ class Tests(unittest.TestCase):
             '--cursor-output "$RUNNER_TEMP/open-pr-cursor.json"',
             '--open-pr-snapshot-json "$RUNNER_TEMP/open-pr-snapshot.json"',
             f"{collect} live-cursor",
-            'cmp "$RUNNER_TEMP/open-pr-cursor.json" "$RUNNER_TEMP/open-pr-cursor-before.json"',
-            'cmp "$RUNNER_TEMP/open-pr-cursor.json" "$RUNNER_TEMP/open-pr-cursor-after.json"',
+            f"{collect} moved-open-prs",
+            f"{collect} open-pr-moves",
         ):
             self.assertIn(invocation, step)
         clean_workflow = (ROOT / ".github/workflows/readme-quick-start.yml").read_text()
@@ -1322,17 +1322,17 @@ class Tests(unittest.TestCase):
     def test_mirror_promotion_is_only_for_the_listed_tags(self) -> None:
         # v0.1.10 is the Phase 4 promotion and v0.1.11 rides the same parity
         # waiver; v0.1.9 is retired, and anything later must prove parity.
-        # v0.2.0 to v0.2.9 and v0.2.11 to v0.2.16 are waived too. The names near them
+        # v0.2.0 to v0.2.9 and v0.2.11 to v0.2.17 are waived too. The names near them
         # are refused, so the set cannot have become a prefix or a pattern.
         self.assertEqual(verifier.MIRROR_PROMOTION_RELEASE_TAGS, {"v0.1.10", "v0.1.11", "v0.2.0", "v0.2.1",
                                                                   "v0.2.2", "v0.2.3", "v0.2.4", "v0.2.5", "v0.2.6",
                                                                   "v0.2.7", "v0.2.8", "v0.2.9", "v0.2.11",
-                                                                  "v0.2.12", "v0.2.13", "v0.2.14", "v0.2.15", "v0.2.16"})
+                                                                  "v0.2.12", "v0.2.13", "v0.2.14", "v0.2.15", "v0.2.16", "v0.2.17"})
         fixture = self.mirror_promotion_fixture()
         for tag in ("v0.1.10", "v0.1.11", "v0.2.0", "v0.2.1", "v0.2.2", "v0.2.3", "v0.2.4", "v0.2.5", "v0.2.6",
-                    "v0.2.7", "v0.2.8", "v0.2.9", "v0.2.11", "v0.2.12", "v0.2.13", "v0.2.14", "v0.2.15", "v0.2.16"):
+                    "v0.2.7", "v0.2.8", "v0.2.9", "v0.2.11", "v0.2.12", "v0.2.13", "v0.2.14", "v0.2.15", "v0.2.16", "v0.2.17"):
             self.assertEqual(self.mirror_release_errors(fixture, fixture["data"], release_tag=tag), [], tag)
-        for tag in ("v0.1.9", "v0.1.12", "v0.2.10", "v0.2.17", "v0.2.160", "v0.2.150", "v0.2.90", "v0.2.00", "v0.2.0.1", "v0.2.15.1", "v0.2.16.1", "v0.3.0.0", "v0.2",
+        for tag in ("v0.1.9", "v0.1.12", "v0.2.10", "v0.2.18", "v0.2.170", "v0.2.160", "v0.2.150", "v0.2.90", "v0.2.00", "v0.2.0.1", "v0.2.15.1", "v0.2.16.1", "v0.2.17.1", "v0.3.0.0", "v0.2",
                     "0.2.0", "v0.3.0", "v1.0.0", None):
             errors = self.mirror_release_errors(fixture, fixture["data"], release_tag=tag)
             self.assertTrue(any("is not a mirror-promotion release" in e for e in errors),
@@ -2604,6 +2604,21 @@ def route(authority, *, source_repo, paths, intent, **kwargs):
             self.assertTrue(any("live overlap Generous-Corp/pulp#42 is absent" in error
                                 for error in errors), errors)
 
+    def test_signed_snapshot_may_state_which_rows_were_not_compared_again(self) -> None:
+        run, overlap, bind = self.tag_run_case()
+        note = {"unrouted_rows": verifier.UNROUTED_ROWS_NOTE}
+        # Tags signed before the note stay valid; the test above has none.
+        errors = run("refs/tags/v0.1.10", signed=bind(self.open_pr_snapshot(retired=True) | note))
+        self.assertEqual(self.open_pr_errors(errors), [], errors)
+        # The note excuses no overlap, and no other text passes for it.
+        errors = run("refs/tags/v0.1.10", signed=bind(self.open_pr_snapshot(overlap, retired=True) | note))
+        self.assertTrue(any("live overlap Generous-Corp/pulp#42 is absent" in error for error in errors), errors)
+        for other in ("", None, True, "Every pull request was compared again."):
+            with self.subTest(other=other):
+                errors = run("refs/tags/v0.1.10",
+                             signed=bind(self.open_pr_snapshot(retired=True) | {"unrouted_rows": other}))
+                self.assertTrue(any("snapshot.unrouted_rows: differs" in error for error in errors), errors)
+
     def test_release_tag_run_refuses_a_digest_valid_but_expired_snapshot(self) -> None:
         run, _, bind = self.tag_run_case()
         snapshot = self.open_pr_snapshot(retired=True)
@@ -2794,7 +2809,7 @@ def route(authority, *, source_repo, paths, intent, **kwargs):
             workflow.count('for repository in "${open_pr_repositories[@]}"; do'), 2
         )
         self.assertEqual(
-            collector_source.count("for repository in OPEN_PR_REPOSITORIES:"), 4
+            collector_source.count("for repository in OPEN_PR_REPOSITORIES:"), 5
         )
         self.assertIn(
             "OPEN_PR_REPOSITORIES = tuple(sorted(RETIRED_OPEN_PR_REPOSITORIES))",
@@ -2828,8 +2843,10 @@ def route(authority, *, source_repo, paths, intent, **kwargs):
         )
         for part in (
             'collect_open_pr_snapshot "$RUNNER_TEMP/open-pr-snapshot-input-$live_attempt"',
-            'write_live_open_pr_cursor "$RUNNER_TEMP/open-pr-cursor-before.json"',
-            'write_live_open_pr_cursor "$RUNNER_TEMP/open-pr-cursor-after.json"',
+            "              compare_live_open_prs before\n"
+            '              if [[ -n "$open_pr_moves" ]]; then\n',
+            "                  compare_live_open_prs after\n"
+            '                  if [[ -n "$open_pr_moves" ]]; then\n',
             'if [[ "$after_pulp_main" != "$live_pulp_main" ]]; then',
         ):
             self.assertIn(part, live)
@@ -2863,11 +2880,8 @@ def route(authority, *, source_repo, paths, intent, **kwargs):
         self.assertIn("--pulp-checkout .exact-boundary-pulp", workflow)
         self.assertIn('--open-pr-snapshot-json "$RUNNER_TEMP/open-pr-snapshot.json"', workflow)
         self.assertIn('${{ runner.temp }}/open-pr-snapshot.json', workflow)
-        self.assertIn('write_live_open_pr_cursor "$RUNNER_TEMP/open-pr-cursor-before.json"', workflow)
-        self.assertIn('write_live_open_pr_cursor "$RUNNER_TEMP/open-pr-cursor-after.json"', workflow)
-        self.assertEqual(
-            workflow.count('cmp "$RUNNER_TEMP/open-pr-cursor.json"'), 2
-        )
+        # Both re-checks list the live pull requests themselves.
+        self.assertEqual(workflow.count('write_live_open_pr_cursor "$cursor"'), 1)
 
     def test_pulp_router_contract_requires_exact_authority_ci(self) -> None:
         commit = "a" * 40

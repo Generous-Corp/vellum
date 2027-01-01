@@ -7,10 +7,13 @@ proves the verifier refuses it.
 """
 from __future__ import annotations
 
+import argparse
 import io
 import json
 import os
+import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tarfile
@@ -55,6 +58,43 @@ def fat_library(*slices: tuple[int, bytes]) -> bytes:
 
 
 ARM64, X86_64, AR = 0x0100000C, 0x01000007, b"!<arch>\n"
+
+
+LINUX_TARGETS = (("linux-x64", "x86_64", 62), ("linux-arm64", "aarch64", 183))
+LINUX_VERSION = "0.2.17"
+
+
+def elf_archive(*machines: int) -> bytes:
+    def member(name: bytes, data: bytes) -> bytes:
+        header = name.ljust(16) + b"0".ljust(12) + b"0".ljust(6) * 2
+        header += b"100644".ljust(8) + str(len(data)).encode().ljust(10) + b"`\n"
+        return header + data + b"\n" * (len(data) % 2)
+
+    data = AR + member(b"/", b"symbols") + member(b"//", b"long_name.o/\n")
+    for machine in machines:
+        elf = bytearray(128)
+        struct.pack_into("<7s9xHHI", elf, 0, b"\x7fELF\x02\x01\x01", 1, machine, 1)
+        struct.pack_into("<H", elf, 0x34, 64)
+        struct.pack_into("<Q", elf, 0x28, 64)
+        struct.pack_into("<HHH", elf, 0x3A, 64, 1, 0)
+        data += member(b"/0", elf)
+    return data
+
+
+def coff_object(machine: int, runtime: bytes = b"LIBCMT") -> bytes:
+    directives = b" /DEFAULTLIB:" + runtime
+    header = bytearray(60)
+    struct.pack_into("<HH", header, 0, machine, 1)
+    struct.pack_into("<8s8xII", header, 20, b".drectve", len(directives), 60)
+    return bytes(header) + directives
+
+
+def coff_library(*objects: bytes) -> bytes:
+    data = AR
+    for obj in objects:
+        data += b"file.obj/".ljust(48) + str(len(obj)).encode().ljust(10) + b"`\n"
+        data += obj + b"\n" * (len(obj) % 2)
+    return data
 
 
 class GpuRuntimeArtifactTest(unittest.TestCase):
@@ -171,19 +211,278 @@ class GpuRuntimeArtifactTest(unittest.TestCase):
                             "artifact record target differs from the name")
 
     def test_a_name_for_a_target_without_a_package_is_refused(self) -> None:
-        for target in ("darwin-x86_64", "linux-x64", "darwin-arm64-x64"):
+        for target in ("darwin-x86_64", "linux-riscv64", "darwin-arm64-x64"):
             with self.subTest(target=target):
                 self.assert_refused(self.archive(builder.archive_name(VERSION, target)), "archive name is not")
 
     def test_builder_and_verifier_know_the_same_macs(self) -> None:
-        self.assertEqual(builder.MACOS_ARCHITECTURES, verifier.ARCHITECTURES)
+        self.assertEqual(builder.MACOS_ARCHITECTURES, {
+            target: arch for target, arch in verifier.ARCHITECTURES.items() if target.startswith("darwin-")})
         self.assertEqual(builder.MACOS_LOCK_PLATFORM, verifier.LOCK_PLATFORM)
-        for target, architecture in verifier.ARCHITECTURES.items():
+        for target, architecture in builder.MACOS_ARCHITECTURES.items():
             self.assertEqual(builder.macos_architecture(target, "gpu-runtime"), architecture)
             command = builder.configure_command(ROOT, Path("r.zip"), Path("b"), Path("p"), architecture=architecture)
             self.assertIn(f"-DCMAKE_OSX_ARCHITECTURES={architecture}", command)
         with self.assertRaisesRegex(builder.ArtifactError, "not linux-x64"):
             builder.macos_architecture("linux-x64", "gpu-runtime")
+
+    def windows_payload(self, target: str, machine: int) -> None:
+        for library in (*builder.LIBRARIES, builder.DAWN_LIBRARY):
+            (self.payload / library).unlink(missing_ok=True)
+        for library in (*builder.WINDOWS_LIBRARIES, builder.WINDOWS_DAWN):
+            (self.payload / library).write_bytes(coff_library(coff_object(machine)))
+        (self.payload / builder.WINDOWS_OBJECT).write_bytes(coff_object(machine))
+        lock = json.loads((ROOT / builder.LOCK).read_text())
+        lock["platforms"][target]["archives"]["dawn_combined.lib"] = sha256(self.payload / builder.WINDOWS_DAWN)
+        self.lock_path.write_text(json.dumps(lock))
+        self.metadata.update(target=target, version="0.2.18", renderer_lock_sha256=sha256(self.lock_path))
+        (self.payload / verifier.NOTICE_MEMBER).write_text(builder.artifact_notice(ROOT, target))
+        for name in ("VellumGpuRuntimeTargets.cmake", "VellumGpuRuntimeTargets-release.cmake"):
+            text = (EXPORTS / name).read_text().replace("CXX;OBJCXX", "CXX")
+            text = text.replace(";-framework Cocoa;-framework Metal;-framework QuartzCore", "")
+            for original, replacement in zip(builder.LIBRARIES, builder.WINDOWS_LIBRARIES):
+                text = text.replace(original, replacement)
+            (self.payload / builder.PACKAGE_DIR / name).write_text(text)
+
+    def test_windows_rejects_wrong_objects_runtime_dawn_and_imports(self) -> None:
+        for target, machine, other in (("windows-x64", 0x8664, 0xaa64), ("windows-arm64", 0xaa64, 0x8664)):
+            with self.subTest(target=target):
+                self.windows_payload(target, machine)
+                name = builder.archive_name("0.2.18", target)
+                self.assertEqual(verifier.verify(self.archive(name), None)["target"], target)
+                library = builder.WINDOWS_LIBRARIES[0]
+                for member, data, error in (
+                    (builder.WINDOWS_OBJECT, coff_object(other), "COFF object"),
+                    (builder.WINDOWS_OBJECT, coff_object(machine)[:25], "section table"),
+                    (library, coff_library(), "no COFF objects"),
+                    (library, coff_library(coff_object(machine), coff_object(other)), "COFF object"),
+                    (library, coff_library(coff_object(machine, b"MSVCRT")), "/MT"),
+                    (builder.WINDOWS_DAWN, b"different", "renderer lock names"),
+                    (verifier.GENERATED[2], (EXPORTS / "VellumGpuRuntimeTargets-release.cmake").read_bytes(),
+                     "imports something other"),
+                ):
+                    path = self.payload / member
+                    saved = path.read_bytes()
+                    path.write_bytes(data)
+                    self.assert_refused(self.archive(name), error)
+                    path.write_bytes(saved)
+                (self.payload / builder.WINDOWS_OBJECT).unlink()
+                self.assert_refused(self.archive(name), "windows_std_exceptions.obj")
+
+    def test_windows_builder_repeats_and_verifies_installed_files(self) -> None:
+        renderer = self.root / "renderer.zip"
+        renderer.touch()
+        for target, arch, machine in (("windows-x64", "AMD64", 0x8664), ("windows-arm64", "ARM64", 0xaa64)):
+            self.windows_payload(target, machine)
+            args = argparse.Namespace(repo=ROOT, renderer_archive=renderer, source_commit=None, allow_dirty=False,
+                                      target=target, output_dir=self.root / target, jobs=2)
+            generated = {name: (self.payload / name).read_bytes() for name in verifier.GENERATED}
+            config = []
+
+            def run(command, *, env):
+                if "-S" in command:
+                    config[:] = command
+                if "--install" in command:
+                    prefix = next(arg.split("=", 1)[1] for arg in config if arg.startswith("-DCMAKE_INSTALL_PREFIX="))
+                    shutil.copytree(self.payload, prefix)
+
+            with mock.patch.object(builder, "LOCK", self.lock_path), \
+                    mock.patch.object(builder, "source_identity", return_value=("a" * 40, True)), \
+                    mock.patch.object(builder, "vellum_version", return_value="0.2.18"), \
+                    mock.patch("platform.system", return_value="Windows"), mock.patch("platform.machine", return_value=arch), \
+                    mock.patch.object(builder.pinned_cmake, "provide", return_value=(Path("/cmake"), PIN)) as pin, \
+                    mock.patch.object(builder, "run", side_effect=run), \
+                    mock.patch.object(builder, "toolchain_identity", return_value={"cmake": PIN}), \
+                    mock.patch.object(builder, "generated_package_files", return_value=generated), \
+                    mock.patch.object(builder, "build_root") as scratch:
+                scratch.side_effect = lambda _: tempfile.TemporaryDirectory(dir=self.root)
+                archive = Path(builder.build(args)["archive"])
+                first = archive.read_bytes()
+                self.assertEqual(verifier.verify(archive, None)["target"], target)
+                self.assertEqual(first, Path(builder.build(args)["archive"]).read_bytes())
+                self.assertEqual(pin.call_args.kwargs, {"platform": target})
+
+    def test_windows_consumer_must_prove_software_dispatch(self) -> None:
+        receipt = "gpu-runtime artifact consumer: ok (Dawn abc, compute up, D3D12 cpu, magnitude 5)"
+        for target in ("windows-x64", "windows-arm64"):
+            with mock.patch.object(verifier.sdk_native_binaries, "require_native_windows"), \
+                    mock.patch.object(verifier.subprocess, "run") as run:
+                run.return_value = subprocess.CompletedProcess([], 0, receipt, "")
+                self.assertEqual(verifier.run_consumer(self.archive(), "0.2.18", target, ROOT, True), receipt)
+                self.assertIn("-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded", run.call_args_list[0].args[0])
+                self.assertTrue(run.call_args.args[0][0].endswith(".exe"))
+                for key in ("GPU_RUNTIME_REQUIRE_ADAPTER", "GPU_RUNTIME_SOFTWARE_ADAPTER"):
+                    self.assertEqual(run.call_args.kwargs["env"][key], "1")
+                for bad in (receipt.replace("5", "0"), receipt.replace("cpu", "gpu"), "compute up"):
+                    run.return_value = subprocess.CompletedProcess([], 0, bad, "")
+                    with self.assertRaisesRegex(verifier.VerificationError, "software compute"):
+                        verifier.run_consumer(self.archive(), "0.2.18", target, ROOT, True)
+
+    def test_windows_targets_and_native_toolchain(self) -> None:
+        for target, arch in (("windows-x64", "AMD64"), ("windows-arm64", "ARM64")):
+            with self.subTest(target=target):
+                self.assertIn(target, builder.parser()._option_string_actions["--target"].choices)
+                self.assertEqual(verifier.archive_identity(self.root / builder.archive_name("0.2.18", target)),
+                                 ("0.2.18", target))
+                with self.assertRaisesRegex(verifier.VerificationError, "unavailable"):
+                    verifier.archive_identity(self.root / builder.archive_name("0.2.17", target))
+                with mock.patch("platform.system", return_value="Windows"), mock.patch("platform.machine", return_value=arch):
+                    verifier.sdk_native_binaries.require_native_windows(target)
+                    with self.assertRaisesRegex(ValueError, "native Windows"):
+                        verifier.sdk_native_binaries.require_native_windows(
+                            "windows-arm64" if arch == "AMD64" else "windows-x64")
+                cmd = builder.configure_command(ROOT, Path("r.zip"), Path("b"), Path("p"),
+                                                architecture=arch, windows=True)
+                self.assertIn("Ninja", cmd)
+                self.assertIn("-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded", cmd)
+                self.assertIn("-DCMAKE_STATIC_LINKER_FLAGS_INIT=/Brepro", cmd)
+                self.assertFalse(any("OSX" in arg or "OBJCXX" in arg or "-prefix-map" in arg for arg in cmd))
+
+    def test_linux_archive_verifies_only_for_its_elf_objects_and_export(self) -> None:
+        package = self.payload / verifier.PACKAGE_DIR
+        exports = package / "VellumGpuRuntimeTargets.cmake"
+        mac_export = exports.read_text()
+        linux_export = mac_export.replace(";-framework Cocoa;-framework Metal;-framework QuartzCore", "")
+        release = package / "VellumGpuRuntimeTargets-release.cmake"
+        release.write_text(release.read_text().replace("CXX;OBJCXX", "CXX"))
+        initial_lock = self.lock_path.read_text()
+        dawn = self.payload / verifier.DAWN_MEMBER
+        library = self.payload / verifier.LIBRARIES[0]
+        for target, _, machine in LINUX_TARGETS:
+            with self.subTest(target=target):
+                exports.write_text(linux_export)
+                lock = json.loads(initial_lock)
+                lock["platforms"][target]["archives"]["libdawn_combined.a"] = sha256(dawn)
+                self.lock_path.write_text(json.dumps(lock))
+                notice = builder.dawn_notice(ROOT) + "\nLinux release qualification target: software graphics.\n"
+                (self.payload / verifier.NOTICE_MEMBER).write_text(notice)
+                for name in verifier.LIBRARIES:
+                    (self.payload / name).write_bytes(elf_archive(machine))
+                name = builder.archive_name(LINUX_VERSION, target)
+
+                def metadata(record):
+                    record.update(version=LINUX_VERSION, target=target, renderer_lock_sha256=sha256(self.lock_path))
+
+                self.assertEqual(verifier.verify(self.archive(name, metadata), None)["target"], target)
+                (self.payload / verifier.NOTICE_MEMBER).write_text(builder.dawn_notice(ROOT))
+                self.assert_refused(self.archive(name, metadata), "archive notice lacks Linux qualification target")
+                (self.payload / verifier.NOTICE_MEMBER).write_text(notice)
+                malformed = bytearray(elf_archive(machine))
+                elf_start = malformed.index(b"\x7fELF")
+                malformed[elf_start + 0x3A:elf_start + 0x3C] = b"\x00\x00"
+                for invalid, error in (
+                    (elf_archive(), "no ELF objects"),
+                    (elf_archive(machine, 183 if machine == 62 else 62), f"not an ELF object for {target}"),
+                    (elf_archive(machine)[:-1], "truncated ar member"),
+                    (bytes(malformed), "malformed ELF object"),
+                    (b"!<thin>\n", "not a static ar archive"),
+                ):
+                    library.write_bytes(invalid)
+                    self.assert_refused(self.archive(name, metadata), error)
+                library.write_bytes(elf_archive(machine))
+                exports.write_text(mac_export)
+                self.assert_refused(self.archive(name, metadata), "other interfaces")
+                self.assert_refused(self.archive(builder.archive_name("0.2.16", target)), "unavailable")
+
+    def test_linux_archive_rejects_invalid_elf_headers(self) -> None:
+        from sdk_native_binaries import require_linux_archive
+
+        for target, _, machine in LINUX_TARGETS:
+            require_linux_archive(elf_archive(machine), "test.a", target)
+            for offset, fmt, value in ((0x06, "<B", 0), (0x06, "<B", 2),
+                                       (0x14, "<I", 0), (0x14, "<I", 2),
+                                       (0x34, "<H", 0), (0x34, "<H", 63), (0x34, "<H", 65),
+                                       (0x28, "<Q", 0), (0x28, "<Q", 32), (0x28, "<Q", 63),
+                                       (0x28, "<Q", 65), (0x3c, "<H", 0),
+                                       (0x3e, "<H", 1), (0x3e, "<H", 65535)):
+                with self.subTest(target=target, offset=offset, value=value):
+                    archive = bytearray(elf_archive(machine))
+                    start = archive.index(b"\x7fELF")
+                    struct.pack_into(fmt, archive, start + offset, value)
+                    with self.assertRaises(ValueError):
+                        require_linux_archive(bytes(archive), "test.a", target)
+
+    def test_linux_builder_installs_and_verifies_the_package(self) -> None:
+        renderer = self.root / "renderer.zip"
+        renderer.touch()
+        for target, arch, machine in LINUX_TARGETS:
+            with self.subTest(target=target):
+                lock = json.loads((ROOT / builder.LOCK).read_text())
+                lock["platforms"][target]["archives"]["libdawn_combined.a"] = sha256(
+                    self.payload / verifier.DAWN_MEMBER)
+                self.lock_path.write_text(json.dumps(lock))
+                package = self.payload / verifier.PACKAGE_DIR
+                exports = package / "VellumGpuRuntimeTargets.cmake"
+                mac_export = (EXPORTS / exports.name).read_text()
+                exports.write_text(mac_export.replace(";-framework Cocoa;-framework Metal;-framework QuartzCore", ""))
+                release = package / "VellumGpuRuntimeTargets-release.cmake"
+                release.write_text((EXPORTS / release.name).read_text().replace("CXX;OBJCXX", "CXX"))
+                for library in builder.LIBRARIES:
+                    (self.payload / library).write_bytes(elf_archive(machine))
+
+                args = argparse.Namespace(repo=ROOT, renderer_archive=renderer, source_commit=None, allow_dirty=False,
+                                          target=target, output_dir=self.root / target, jobs=2)
+                configure = []
+
+                def run(command, *, env):
+                    if "-S" in command:
+                        configure.extend(command)
+                    if "--install" in command:
+                        prefix = next(arg.split("=", 1)[1] for arg in configure
+                                      if arg.startswith("-DCMAKE_INSTALL_PREFIX="))
+                        shutil.copytree(self.payload, prefix)
+
+                package_files = {name: (self.payload / name).read_bytes() for name in verifier.GENERATED}
+                with mock.patch.object(builder, "LOCK", self.lock_path), \
+                        mock.patch.object(builder, "source_identity", return_value=("a" * 40, True)), \
+                        mock.patch.object(builder, "vellum_version", return_value=LINUX_VERSION), \
+                        mock.patch("platform.system", return_value="Linux"), \
+                        mock.patch("platform.machine", return_value=arch), \
+                        mock.patch.object(builder.pinned_cmake, "provide", return_value=(Path("/cmake"), PIN)) as pin, \
+                        mock.patch.object(builder, "run", side_effect=run), \
+                        mock.patch.object(builder, "toolchain_identity", return_value={"cmake": PIN}), \
+                        mock.patch.object(builder, "require_architecture", side_effect=AssertionError("called lipo")), \
+                        mock.patch.object(builder, "generated_package_files", return_value=package_files):
+                    result = builder.build(args)
+                self.assertEqual(pin.call_args.kwargs, {"platform": target})
+                self.assertEqual(configure[0], "/cmake")
+                self.assertIn("-DCMAKE_INSTALL_LIBDIR=lib", configure)
+                self.assertFalse(any("OSX" in arg or "OBJCXX" in arg for arg in configure))
+                self.assertEqual(verifier.verify(Path(result["archive"]), None)["target"], target)
+
+    def test_linux_configure_regeneration_and_consumer_omit_apple_options(self) -> None:
+        pinned = self.fake_cmake(self.root / "pinned", "pinned")
+        for target, architecture, _ in LINUX_TARGETS:
+            with self.subTest(target=target):
+                command = builder.configure_command(ROOT, Path("r.zip"), Path("b"), Path("p"),
+                                                    "-fdebug-prefix-map=/a=/b", architecture=architecture, linux=True)
+                self.assertIn("-DCMAKE_INSTALL_LIBDIR=lib", command)
+                self.assertIn("-DCMAKE_CXX_FLAGS=-fdebug-prefix-map=/a=/b", command)
+                self.assertFalse(any("OSX" in arg or "OBJCXX" in arg for arg in command))
+
+                with mock.patch.object(verifier.sdk_native_binaries.platform, "system", return_value="Darwin"):
+                    with self.assertRaisesRegex(ValueError, "needs a native Linux"):
+                        verifier.regenerate_package_files(ROOT, Path("r.zip"), target)
+
+                with mock.patch.object(verifier.sdk_native_binaries, "require_native_linux"), \
+                        mock.patch.object(verifier.subprocess, "run", wraps=subprocess.run) as run:
+                    provide = mock.Mock(return_value=(pinned, PIN))
+                    generated, _ = verifier.regenerate_package_files(ROOT, Path("r.zip"), target, provide)
+                    self.assertEqual(provide.call_args.kwargs, {"platform": target})
+                    self.assertEqual(set(generated.values()), {b"# pinned\n"})
+                    args = run.call_args.args[0]
+                    self.assertEqual(args[0], str(pinned))
+                    self.assertIn("-DCMAKE_INSTALL_LIBDIR=lib", args)
+                    self.assertFalse(any("OSX" in arg or "OBJCXX" in arg for arg in args))
+
+                result = subprocess.CompletedProcess([], 0, "consumer", "")
+                with mock.patch.object(verifier.sdk_native_binaries, "require_native_linux"), \
+                        mock.patch.object(verifier.subprocess, "run", return_value=result) as run:
+                    self.assertEqual(verifier.run_consumer(self.archive(), LINUX_VERSION, target, ROOT, True),
+                                     "consumer")
+                    self.assertTrue(all(call.kwargs["env"]["GPU_RUNTIME_REQUIRE_ADAPTER"] == "1"
+                                        for call in run.call_args_list))
+                    self.assertFalse(any("OSX" in arg for arg in run.call_args_list[0].args[0]))
 
     def test_a_one_architecture_package_refuses_a_fat_library(self) -> None:
         (self.payload / "lib/libgpu-runtime-device.a").write_bytes(
@@ -249,8 +548,33 @@ class GpuRuntimeArtifactTest(unittest.TestCase):
                     companions.build(ROOT, output, Path("renderer"), "darwin-x64", "a" * 40, 2)
                     self.assertEqual(len(builds), 4)
                     self.assertTrue((output / "vellum-rmlui-sdk.sha256").is_file())
-        with self.assertRaisesRegex(ValueError, "no companion build"):
+        with mock.patch.object(companions, "vellum_version", return_value="0.2.16"), \
+                self.assertRaisesRegex(ValueError, "no companion build"):
             companions.build(ROOT, self.root / "unknown", Path("renderer"), "linux-x64", "a" * 40, 2)
+
+    def test_linux_017_builds_both_runtime_companions_without_rmlui(self) -> None:
+        import build_release_companions as companions
+        for target in ("linux-x64", "linux-arm64"):
+            output = self.root / target
+            commands = []
+
+            def run(command, **kwargs):
+                commands.append(command)
+                if "--output-dir" in command:
+                    directory = Path(command[command.index("--output-dir") + 1])
+                    directory.mkdir(parents=True, exist_ok=True)
+                    kind = "gpu-runtime" if "build_gpu_runtime" in command[1] else "rmlui-sdk"
+                    name = f"vellum-{kind}-0.2.17-{target}.tar.gz"
+                    (directory / name).write_bytes(kind.encode())
+                return subprocess.CompletedProcess(command, 0)
+
+            with mock.patch.object(companions, "vellum_version", return_value="0.2.17"), \
+                    mock.patch.object(companions.subprocess, "run", side_effect=run):
+                companions.build(ROOT, output, Path("renderer"), target, "a" * 40, 2)
+            scripts = [Path(command[1]).name for command in commands]
+            self.assertEqual(scripts.count("build_gpu_runtime_artifact.py"), 2)
+            self.assertEqual(scripts.count("verify_gpu_runtime_artifact.py"), 1)
+            self.assertNotIn("build_rmlui_sdk_artifact.py", scripts)
 
     def test_a_tampered_file_is_refused(self) -> None:
         archive = self.archive(metadata_edit=lambda m: m["files"][0].update(sha256="0" * 64))
@@ -365,7 +689,8 @@ class GpuRuntimeArtifactTest(unittest.TestCase):
 
     def source_record(self) -> dict:
         head = verifier.git_head(ROOT)
-        return {"source_commit": head, "version": VERSION, "toolchain": {"cmake": PIN}}
+        return {"source_commit": head, "version": VERSION, "target": "darwin-arm64",
+                "toolchain": {"cmake": PIN}}
 
     def test_source_comparison_accepts_the_source(self) -> None:
         verifier.verify_against_source(self.source_files(), self.source_record(), ROOT,

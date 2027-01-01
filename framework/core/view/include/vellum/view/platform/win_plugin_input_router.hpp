@@ -31,15 +31,20 @@
 // host or behind an `InputRouterHost` method — not in this file.
 
 #include <vellum/view/overlay_dismissal.hpp>
+#include <vellum/view/plugin_key_routing.hpp>
 #include <vellum/view/pointer_dispatch.hpp>
 #include <vellum/view/script_event_dispatch.hpp>
 #include <vellum/view/platform/win_pointer_input.hpp>
+#include <vellum/view/text_editor.hpp>
 #include <vellum/view/ui_components.hpp>  // ComboBox::notify_global_click
 #include <vellum/view/view.hpp>
 #include <vellum/runtime/log.hpp>
 
+#include <chrono>
 #include <cstdint>
 #include <exception>
+#include <functional>
+#include <optional>
 #include <string>
 
 namespace vellum::view::win_input {
@@ -606,6 +611,135 @@ private:
     Point last_point_{};
     bool tracking_leave_ = false;
     char16_t pending_high_surrogate_ = 0;
+};
+
+// ── Input-method composition ────────────────────────────────────────────────
+
+/// What one WM_IME_COMPOSITION message says.
+struct CompositionUpdate {
+    /// Text the input method has finished.
+    std::optional<std::string> committed;
+    /// Text still being composed. Empty removes it.
+    std::optional<std::string> composing;
+    /// The cursor inside `composing`, in UTF-16 units.
+    int cursor = 0;
+};
+
+// Bits of WM_IME_COMPOSITION's lParam, repeated so that this builds everywhere.
+inline constexpr std::uint32_t kGcsCompStr = 0x0008;
+inline constexpr std::uint32_t kGcsCompAttr = 0x0010;
+inline constexpr std::uint32_t kGcsCompClause = 0x0020;
+inline constexpr std::uint32_t kGcsCursorPos = 0x0080;
+inline constexpr std::uint32_t kGcsResultStr = 0x0800;
+
+/// Which strings one WM_IME_COMPOSITION message makes worth reading.
+struct CompositionStrings {
+    bool committed = false;
+    bool composing = false;
+    bool cancelled = false;
+};
+constexpr CompositionStrings composition_strings(std::uint32_t flags) noexcept {
+    // Moving the cursor or choosing another clause leaves out the text itself.
+    constexpr std::uint32_t about_composing =
+        kGcsCompStr | kGcsCompAttr | kGcsCompClause | kGcsCursorPos;
+    return {(flags & kGcsResultStr) != 0, (flags & about_composing) != 0, flags == 0};
+}
+
+/// The text field an input method composes in: the focused one, unless a
+/// dialog in front of it has the keys.
+inline TextEditor* composition_field(View& root) {
+    if (!text_field_owns_keys(root)) return nullptr;
+    auto* field = dynamic_cast<TextEditor*>(focused_input_under_root(root));
+    return field && field->effectively_enabled() ? field : nullptr;
+}
+
+/// A composition belongs to the field it started in. Shows what the input
+/// method composes there and inserts what it commits.
+class Composition {
+public:
+    /// Returns whether a text field takes the composition.
+    bool start(View& root) {
+        TextEditor* field = composition_field(root);
+        field_.set(field);
+        return field != nullptr;
+    }
+
+    bool active() const noexcept { return field_.has_value(); }
+
+    /// Whether another view has the focus now, or the field is gone.
+    bool lost_field(View& root) const {
+        return active() && field_.live_in(root) != composition_field(root);
+    }
+
+    /// Inserting text runs the field's own callbacks, so `editor_open` is asked
+    /// after each. Returns whether the editor is still open.
+    bool update(View& root, const CompositionUpdate& update,
+                const std::function<bool()>& editor_open) {
+        // A copy, since a callback may close the editor and this with it.
+        const ViewCapture captured = field_;
+        const auto field = [&]() -> TextEditor* {
+            return dynamic_cast<TextEditor*>(captured.live_in(root));
+        };
+        if (update.committed) {
+            if (TextEditor* target = field()) deliver_text_input(*target, {*update.committed});
+            if (!editor_open()) return false;
+            // The field may have refused the text; what it showed goes too.
+            if (TextEditor* target = field(); target && target->has_marked_text())
+                target->set_marked_text_utf16("", 0, 0);
+            if (!editor_open()) return false;
+        }
+        if (update.composing && active()) {
+            if (TextEditor* target = field())
+                target->set_marked_text_utf16(*update.composing, update.cursor, 0);
+        }
+        return editor_open();
+    }
+
+    /// The input method has ended the composition: text it did not commit was
+    /// cancelled. Returns whether the editor is still open.
+    bool end(View& root, const std::function<bool()>& editor_open) {
+        auto* field = dynamic_cast<TextEditor*>(field_.live_in(root));
+        field_.reset();
+        if (field && field->has_marked_text()) field->set_marked_text_utf16("", 0, 0);
+        return editor_open();
+    }
+
+    /// The field or the editor loses the keyboard. What was typed stays as
+    /// ordinary text, as in a Windows text box. Runs no callback.
+    void keep_text(View& root) {
+        auto* field = dynamic_cast<TextEditor*>(field_.live_in(root));
+        field_.reset();
+        if (field) field->unmark_text();
+    }
+
+private:
+    ViewCapture field_;
+};
+
+/// When an editor's frame, which a posted message starts, lets other messages
+/// go first. Windows hands out posted messages before input and painting, so
+/// editors that together need longer than one refresh always have the next one
+/// waiting, and the application would never hear its user.
+class FrameYield {
+public:
+    using Clock = std::chrono::steady_clock;
+    static constexpr std::chrono::milliseconds longest_wait{10};
+    static constexpr std::chrono::milliseconds longest_block{30};
+
+    /// Asked at every frame message. `waited` is how long it stood in the
+    /// queue; `others_wait` says that input or painting stands there now. Seen
+    /// once that is ordinary: a mouse moves during any frame.
+    bool yields(Clock::time_point now, Clock::duration waited, bool others_wait) {
+        if (!others_wait) blocked_since_.reset();
+        else if (!blocked_since_) blocked_since_ = now;
+        const bool yield = waited > longest_wait ||
+                           (blocked_since_ && now - *blocked_since_ >= longest_block);
+        if (yield) blocked_since_.reset();
+        return yield;
+    }
+
+private:
+    std::optional<Clock::time_point> blocked_since_;
 };
 
 }  // namespace vellum::view::win_input

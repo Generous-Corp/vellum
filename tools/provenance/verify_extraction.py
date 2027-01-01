@@ -2919,6 +2919,62 @@ def verify_framework(root: Path, pulp_root: Path | None, pulp_main_ref: str,
     return errors, checks
 
 
+def names_nominmax_plainly(text: str) -> bool:
+    """Whether each line of a header that names NOMINMAX is one of the allowed lines.
+
+    They are the block `#ifndef NOMINMAX`, `#define NOMINMAX`, `#endif` on three
+    lines in a row, where the last may be `#endif // NOMINMAX`, and a line that
+    starts with `//` and holds no `*/`. Nothing else may stand in the block: a
+    header with its code there uses NOMINMAX as its include guard.
+    Lines are compared whole, as written. Comments and literals are not
+    stripped first: a stripper that misreads one could hide a definition. A
+    line after a line continuation is refused, and so is a name that a
+    continuation splits or extends.
+    """
+    # Some compilers also continue a line at a backslash with trailing
+    # whitespace, or at the trigraph for a backslash.
+    continuation = r"(?:\\|\?\?/)[ \t\v\f]*"
+    name = r"\bNOMINMAX\b"
+    if len(re.findall(name, text)) != len(re.findall(name, re.sub(continuation + "\n", "", text))):
+        return False
+    blocks = [["#ifndef NOMINMAX", "#define NOMINMAX", end] for end in ("#endif", "#endif // NOMINMAX")]
+    lines = ["", *text.split("\n")]
+    in_block = {index + offset for index in range(len(lines)) if lines[index:index + 3] in blocks
+                for offset in range(3)}
+    for index, line in enumerate(lines):
+        if not re.search(name, line):
+            continue
+        if re.search(continuation + r"\Z", lines[index - 1]):
+            return False
+        if index not in in_block and (not line.startswith("//") or "*/" in line):
+            return False
+    return True
+
+
+def only_plain_nominmax(collisions, units: Iterable[Path], vendored: Iterable[Path],
+                        other_natives: Iterable[Path]) -> bool:
+    """Whether a shared NOMINMAX is only the plain Windows switch.
+
+    NOMINMAX keeps <windows.h> from defining min and max. It belongs to the
+    Windows SDK, and each header that includes <windows.h> may set it. The
+    census reads two headers that do so behind #ifndef as a shared include
+    guard, which would refuse every update of a vendored file that has it.
+
+    True only if every framework/ header and every updated vendored header
+    passes names_nominmax_plainly, and no other native header names NOMINMAX
+    at all. False if any of these headers cannot be read as UTF-8.
+    """
+    def headers(paths: Iterable[Path]) -> list[str]:
+        return [path.read_text(encoding="utf-8") for path in paths
+                if path.suffix.lower() in collisions.HEADER_SUFFIXES]
+
+    try:
+        return (all(names_nominmax_plainly(text) for text in headers(units) + headers(vendored))
+                and not any("NOMINMAX" in re.sub(r"\\[ \t\v\f]*\n", "", text) for text in headers(other_natives)))
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
 def tracked_collision_census(rename_tool, root: Path, framework: Path,
                              updated_external: Iterable[str] = ()) -> dict:
     """The collision census of framework/ against native Vellum, over tracked files.
@@ -2955,6 +3011,13 @@ def tracked_collision_census(rename_tool, root: Path, framework: Path,
                                     ("pulp", "vellum"), ("pulp", "vellum"))
     native = collisions.census_tree(top, [top / n for n in natives if source(n)], None, None)
     result = collisions.compare(mirror, native, "vellum")
+    if any(entry["name"] == "NOMINMAX" for entry in result["include_guard_collisions"]):
+        sources = [name for name in natives if source(name)]
+        if only_plain_nominmax(collisions, [top / n for n in units if source(n)],
+                               [top / n for n in sources if n in updated],
+                               [top / n for n in sources if n not in updated]):
+            result["include_guard_collisions"] = [entry for entry in result["include_guard_collisions"]
+                                                  if entry["name"] != "NOMINMAX"]
 
     # Byte copies: a native file holding a framework/ file's exact blob. No file
     # is exempt: those that may use the units' names still may not copy a file
