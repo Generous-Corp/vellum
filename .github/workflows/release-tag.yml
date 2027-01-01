@@ -15,11 +15,12 @@ name: Sign the release tag
 # dry-run/v<version>/<run>-<attempt> tag on the newest reconciled commit, never
 # freezes it, and pushes it. The same pipeline runs on it; sdk-release builds
 # the draft, stops before publication, and deletes the draft and the tag. It
-# starts by itself when an observatory reconcile on main covers a change to a
-# release-path file (so the tagged commit contains it), weekly as a canary, and
-# by hand (dry-run-gate decides; scripts/release_dry_run.py). Scheduled and
-# manual dry runs queue apart from push runs, so they never displace a pending
-# release run; dry-run-gate refuses while a release is in flight.
+# starts by itself when an observatory reconcile on main moves the newest
+# reconciled commit and a release-path file changed since the one before, weekly
+# as a canary, and by hand (dry-run-gate decides; scripts/release_dry_run.py).
+# Scheduled and manual dry runs queue apart from push runs, so they never
+# displace a pending release run. dry-run-gate refuses while a release is in
+# flight, except for the dry run a waiting release tag needs itself.
 # A dry run tags the newest observatory-reconciled commit, which can lag main:
 # a scheduled or manual run may test code from before the newest landings.
 # Whoever relies on a green dry run for a change checks that the tagged

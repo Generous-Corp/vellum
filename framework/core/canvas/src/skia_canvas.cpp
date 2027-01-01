@@ -365,6 +365,14 @@ void SkiaCanvas::restore() {
     }
     canvas_->restore();
     unwind_font_smoothing();
+    unwind_blend_mode();
+}
+
+void SkiaCanvas::unwind_blend_mode() {
+    while (!blend_scopes_.empty() && blend_scopes_.back().save_count > canvas_->getSaveCount()) {
+        blend_mode_ = blend_scopes_.back().previous;
+        blend_scopes_.pop_back();
+    }
 }
 
 // Expose Skia's save-stack depth so CanvasWidget::paint() can snapshot it at
@@ -945,6 +953,14 @@ sk_sp<SkImage> SkiaCanvas::image_from_file_cached(const std::string& path) const
         });
 }
 
+// Images take the active blend mode like fills do. Colour and shader state do
+// not apply to them, so the paint carries nothing else.
+SkPaint SkiaCanvas::current_image_paint() const {
+    SkPaint paint;
+    paint.setBlendMode(blend_mode_);
+    return paint;
+}
+
 bool SkiaCanvas::draw_image_from_data(const uint8_t* data, size_t size,
                                        float x, float y, float w, float h) {
     if (!canvas_ || !data || size == 0) return false;
@@ -955,8 +971,9 @@ bool SkiaCanvas::draw_image_from_data(const uint8_t* data, size_t size,
     image = ensure_gpu_image(std::move(image));
 
     // Honor the sticky imageSmoothingEnabled / Quality state.
+    const SkPaint paint = current_image_paint();
     canvas_->drawImageRect(image, SkRect::MakeXYWH(x, y, w, h),
-                           sampling_options_for_image_smoothing());
+                           sampling_options_for_image_smoothing(), &paint);
     return true;
 }
 
@@ -970,8 +987,9 @@ bool SkiaCanvas::draw_image_from_file(const std::string& path,
     if (!image) return false;
 
     // Honor the sticky imageSmoothingEnabled / Quality state.
+    const SkPaint paint = current_image_paint();
     canvas_->drawImageRect(image, SkRect::MakeXYWH(x, y, w, h),
-                           sampling_options_for_image_smoothing());
+                           sampling_options_for_image_smoothing(), &paint);
     return true;
 }
 
@@ -986,12 +1004,21 @@ bool SkiaCanvas::draw_svg(const std::string& svg_document,
     // still lays out. setContainerSize maps the viewBox into the box.
     SkSize intrinsic = dom->containerSize();
     canvas_->save();
+    // The document paints itself, so it blends as one picture through a layer.
+    // Its box is clipped because some modes also change what lies outside it.
+    if (blend_mode_ != SkBlendMode::kSrcOver) {
+        const SkRect box = SkRect::MakeXYWH(x, y, w, h);
+        const SkPaint paint = current_image_paint();
+        canvas_->clipRect(box, /*doAntiAlias=*/true);
+        canvas_->saveLayer(&box, &paint);
+    }
     canvas_->translate(x, y);
     if (intrinsic.width() > 0.0f && intrinsic.height() > 0.0f)
         canvas_->scale(w / intrinsic.width(), h / intrinsic.height());
     else
         dom->setContainerSize(SkSize::Make(w, h));
     dom->render(canvas_);
+    if (blend_mode_ != SkBlendMode::kSrcOver) canvas_->restore();
     canvas_->restore();
     return true;
 }
@@ -999,8 +1026,9 @@ bool SkiaCanvas::draw_svg(const std::string& svg_document,
 bool SkiaCanvas::draw_skia_image(const sk_sp<SkImage>& image,
                                   float x, float y, float w, float h) {
     if (!canvas_ || !image) return false;
+    const SkPaint paint = current_image_paint();
     canvas_->drawImageRect(image, SkRect::MakeXYWH(x, y, w, h),
-                           sampling_options_for_image_smoothing());
+                           sampling_options_for_image_smoothing(), &paint);
     return true;
 }
 
@@ -1015,11 +1043,12 @@ bool SkiaCanvas::draw_image_from_data_rect(const uint8_t* data, size_t size,
     auto image = decode_encoded_image(sk_data);
     if (!image) return false;
     image = ensure_gpu_image(std::move(image));
+    const SkPaint paint = current_image_paint();
     canvas_->drawImageRect(image,
                            SkRect::MakeXYWH(sx, sy, sw, sh),
                            SkRect::MakeXYWH(dx, dy, dw, dh),
                            sampling_options_for_image_smoothing(),
-                           nullptr,
+                           &paint,
                            SkCanvas::kStrict_SrcRectConstraint);
     return true;
 }
@@ -1045,9 +1074,10 @@ bool SkiaCanvas::draw_image_from_static_data_rect(const uint8_t* data, size_t si
         });
     if (!image)
         return false;
+    const SkPaint paint = current_image_paint();
     canvas_->drawImageRect(image, SkRect::MakeXYWH(sx, sy, sw, sh),
                            SkRect::MakeXYWH(dx, dy, dw, dh), sampling_options_for_image_smoothing(),
-                           nullptr, SkCanvas::kStrict_SrcRectConstraint);
+                           &paint, SkCanvas::kStrict_SrcRectConstraint);
     return true;
 }
 
@@ -1076,8 +1106,9 @@ bool SkiaCanvas::draw_image_from_keyed_data(const std::string& content_key, cons
     auto image = image_from_keyed_data_cached(content_key, data, size);
     if (!image)
         return false;
+    const SkPaint paint = current_image_paint();
     canvas_->drawImageRect(image, SkRect::MakeXYWH(x, y, w, h),
-                           sampling_options_for_image_smoothing());
+                           sampling_options_for_image_smoothing(), &paint);
     return true;
 }
 
@@ -1092,9 +1123,10 @@ bool SkiaCanvas::draw_image_from_keyed_data_rect(const std::string& content_key,
     auto image = image_from_keyed_data_cached(content_key, data, size);
     if (!image)
         return false;
+    const SkPaint paint = current_image_paint();
     canvas_->drawImageRect(image, SkRect::MakeXYWH(sx, sy, sw, sh),
                            SkRect::MakeXYWH(dx, dy, dw, dh), sampling_options_for_image_smoothing(),
-                           nullptr, SkCanvas::kStrict_SrcRectConstraint);
+                           &paint, SkCanvas::kStrict_SrcRectConstraint);
     return true;
 }
 
@@ -1111,11 +1143,12 @@ bool SkiaCanvas::draw_image_from_file_rect(const std::string& path,
     // draw time; the full decoded image is what's shared across frames.
     auto image = image_from_file_cached(path);
     if (!image) return false;
+    const SkPaint paint = current_image_paint();
     canvas_->drawImageRect(image,
                            SkRect::MakeXYWH(sx, sy, sw, sh),
                            SkRect::MakeXYWH(dx, dy, dw, dh),
                            sampling_options_for_image_smoothing(),
-                           nullptr,
+                           &paint,
                            SkCanvas::kStrict_SrcRectConstraint);
     return true;
 }
@@ -1194,7 +1227,14 @@ void SkiaCanvas::set_blend_mode(BlendMode mode) {
     // Indices 0..15 — advanced/W3C blend modes (must stay in sync with
     // canvas.hpp BlendMode enum).
     // Indices 16..26 — Porter-Duff compositing modes.
-    blend_mode_ = skia_blend_mode_for(mode);
+    const SkBlendMode next = skia_blend_mode_for(mode);
+    if (next == blend_mode_)
+        return;
+    const int depth = canvas_ ? canvas_->getSaveCount() : 0;
+    // One entry per scope: the mode to return to is the one it began with.
+    if (blend_scopes_.empty() || blend_scopes_.back().save_count != depth)
+        blend_scopes_.push_back({depth, blend_mode_});
+    blend_mode_ = next;
 }
 
 // ── Path building ───────────────────────────────────────────────────────────

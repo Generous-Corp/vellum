@@ -151,13 +151,16 @@ this job's identity check both moved to that App. That is an owner-run change to
 ## Release dry run
 
 A release cannot be undone, so the whole path is rehearsed on GitHub first. A dry run starts by itself when an observatory
-reconcile on `main` covers a change to a release-path file (`release_dry_run.RELEASE_PATHS`: the release workflows and
-scripts, the renderer lock and the SDK packaging), so the commit it
-tags contains the change; every Monday as a canary; and optionally by hand (Actions > Sign the release tag > Run
+reconcile on `main` gives it a new commit to tag, and a release-path file (`release_dry_run.RELEASE_PATHS`: the release
+workflows and scripts, the renderer lock and the SDK packaging) differs from the commit before; every Monday as a canary; and optionally by hand (Actions > Sign the release tag > Run
 workflow). `dry-run-gate` decides, and refuses while a release tag's GPU proof or provenance run, or any finalizer
 run, is not finished. Push runs keep one concurrency group, so a release's select and sign stay together;
-scheduled and manual dry runs queue in their own group and never displace a pending release run. The reconciled range
-is compared tree to tree, so a release file changed and changed back within it does not start a dry run.
+scheduled and manual dry runs queue in their own group and never displace a pending release run. The two commits
+are compared tree to tree, so a release file changed and changed back between them does not start a dry run.
+
+A reconcile that lands behind other merges gives no new commit, so it starts nothing; the next one that does covers the
+same changes. A dry run refused because a release is running is not made up for later. The run's summary says so and
+names the commit; start one by hand when the release is done.
 
 ### A release tag needs a green dry run
 
@@ -262,9 +265,11 @@ accepts exactly one of two closed shapes:
   `v0.2.14` by the same delegation (2026-12-25; owner `@vellum-lead`; the terms of `v0.2.13`, for this version
   only, because it carries the first Linux SDK and the parity record is not finished), `v0.2.15` by the same
   delegation (2026-12-27; owner `@vellum-lead`; the terms of `v0.2.14`, for this version only, because it carries
-  the first Windows SDKs and the parity record is not finished), and `v0.2.16` by the same delegation
+  the first Windows SDKs and the parity record is not finished), `v0.2.16` by the same delegation
   (2026-12-29; owner `@vellum-lead`; the terms of `v0.2.15`, for this version only, because the parity record is
-  not finished). The list is exact tag names; every later release needs `parity-completion-1.json`.
+  not finished), and `v0.2.17` by the same delegation (2026-12-31; owner `@vellum-lead`; the terms of `v0.2.16`,
+  for this version only, because it carries the first Android and Web SDKs and the parity record is not finished).
+  The list is exact tag names; every later release needs `parity-completion-1.json`.
   It binds:
   - the promoted commit and tree;
   - the exact-boundary acknowledgement;
@@ -303,9 +308,17 @@ blocks the tag. A HOLD or any other comment is never consulted, so no author can
 the audit by commenting on it. A pull request the acceptance lists is still checked against its live head, merge base
 and paths whether or not it is landable.
 
+Reading every pull request takes minutes, so `provenance.yml` lists them again before and after the verifier runs. The
+read starts over, at most three times in all, when a pull request that changes an exact route was opened, pushed to
+or closed in between. A pull request that is new or has another head or base has its paths read again for this; if
+they cannot be read, it counts as such a change. Movement of any other pull request does not restart the read. The
+signed snapshot says so in `unrouted_rows`: the row of a pull request without an exact route can be out of date, and
+one can be missing or already closed. An approval or a merge-queue entry that arrives after a pull request was read,
+without a push, is not noticed.
+
 The parity re-freeze to the mirror is the next milestone. Every release after `v0.2.0` must carry the authority
 promotion attestation and prove full-matrix parity, except the exact tags in `MIRROR_PROMOTION_RELEASE_TAGS`, the
-last of which is `v0.2.16`. Those carry the mirror-promotion attestation instead and claim no parity.
+last of which is `v0.2.17`. Those carry the mirror-promotion attestation instead and claim no parity.
 
 ## Who can do what
 

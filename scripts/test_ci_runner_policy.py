@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 
 EXPECTED_RUNNERS = {
+    "android-emulator.yml": ("__hosted__", "ubuntu-24.04"),
     "android.yml": ("__hosted__", "ubuntu-24.04"),
     "authority-activation.yml": ("__hosted__", "ubuntu-latest"),
     "authority-release.yml": ("__hosted__", "ubuntu-latest"),
@@ -616,12 +617,12 @@ PULP_API_READER_GIT_CALLS = {
 # backslash continuation inside a word, a glued `os.system` argument, a
 # value written to a file for a later step), so any change to the reader is
 # a reviewed change to this digest. The checks below only explain a failure.
-PULP_API_READER_SHA256 = "4fa0f3eef272b3ee62cbfea7b4d024ebbe49fae02f2cf9b06ed0440aa250602c"
+PULP_API_READER_SHA256 = "ed28eabdbb950025f0aacb7575c818a828435527c9274fb905b47bb7a1079447"
 # The reader reshapes the GitHub responses it fetched through this script, so
 # the script is part of the reader: it is pinned byte for byte like the step
 # and must carry no transport of its own (every read stays a gh call above).
 PULP_API_READER_COLLECTOR = ROOT / "tools" / "provenance" / "collect_release_evidence.py"
-PULP_API_READER_COLLECTOR_SHA256 = "54849e263c144040666a4aed27ac662a7e8c929f347667d55886372ea158fdad"
+PULP_API_READER_COLLECTOR_SHA256 = "2a6c62635b00d636d5e19b019c28557549050361ad0e147dc0a2bbecd52e9b6c"
 # The collector judges approvals with the counted-verdict parser, so that
 # module is part of the reader too: pinned and transport-free like it.
 PULP_API_READER_VERDICTS = ROOT / "scripts" / "counted_verdicts.py"
@@ -1484,6 +1485,7 @@ REVIEWED_JOB_NAME_TEMPLATES = {
     ("sdk-desktop-release.yml", "build"): "sdk-${{ matrix.platform }}-release",
     ("windows.yml", "windows"): "Windows MSVC (${{ matrix.arch }})",
     ("rmlui.yml", "rmlui-cpu"): "rmlui CPU renderer (${{ matrix.name }})",
+    ("rmlui.yml", "rmlui-dawn"): "rmlui Dawn renderer (${{ matrix.platform }})",
 }
 PR_CONTROLLED_EVENTS = {"pull_request", "merge_group"}
 TOKEN_SCOPES = {
@@ -2696,6 +2698,7 @@ class RunnerPolicyTests(unittest.TestCase):
         workflow = (WORKFLOWS / "windows.yml").read_text(encoding="utf-8")
         names = ["vellum.foundation", "vellum.runtime", "vellum.value.feed",
                  "vellum.install-consumer", "gpu-runtime.bootstrap",
+                 "vellum.framework.windows-popup-window",
                  "vellum.skia-dawn-platform-selection",
                  "vellum.framework.windows-accessibility"] + [f"fixture.{n}" for n in range(14)]
         tests = [{"name": name, "command": ["cmake", "-P", "fixture.cmake"]} for name in names]
@@ -3251,11 +3254,19 @@ class RunnerPolicyTests(unittest.TestCase):
                 })
                 continue
             if path.name == "rmlui.yml":
-                cpu = load_workflow_strict(text)["jobs"]["rmlui-cpu"]
+                jobs = load_workflow_strict(text)["jobs"]
+                cpu = jobs["rmlui-cpu"]
                 self.assertEqual(cpu["runs-on"], "${{ fromJSON(matrix.runs_on) }}")
                 self.assertCountEqual(cpu["strategy"]["matrix"]["include"], [
                     {"name": "Linux", "runs_on": '["ubuntu-24.04"]'},
                     {"name": "Windows", "runs_on": '["windows-2022"]'},
+                ])
+                dawn = jobs["rmlui-dawn"]
+                self.assertEqual(dawn["runs-on"], "${{ fromJSON(matrix.runs_on) }}")
+                self.assertCountEqual(dawn["strategy"]["matrix"]["include"], [
+                    {"platform": "linux-x64", "runs_on": '["ubuntu-24.04"]'},
+                    {"platform": "linux-arm64", "runs_on": '["ubuntu-24.04-arm"]'},
+                    {"platform": "windows-x64", "runs_on": '["windows-2022"]'},
                 ])
             runs_on_lines = [
                 line.strip()
@@ -4635,8 +4646,6 @@ class RunnerPolicyTests(unittest.TestCase):
     # Jobs of the queue's workflows without a time limit, and why.
     NO_TIME_LIMIT = {
         ("gpu-macos.yml", "sterile-consumer"): "a Mac job; how long it takes varies too much for a limit",
-        ("release-policy.yml", "release-policy"): "the base's RUN_ALLOWLIST judges its settings, so the policy "
-                                                  "lists the limit before the workflow can set it",
     }
 
     def jobs_without_a_time_limit(self, workflows: dict[str, str]) -> set[tuple[str, str]]:
@@ -5480,7 +5489,8 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
 
     def test_ctest_selection_requires_the_uia_test_on_the_mirror_leg(self) -> None:
         base = ["vellum.foundation", "vellum.runtime", "vellum.value.feed",
-                "vellum.install-consumer", "gpu-runtime.bootstrap"]
+                "vellum.install-consumer", "gpu-runtime.bootstrap",
+                "vellum.framework.windows-popup-window"]
         base += [f"vellum.filler-{i}" for i in range(20)]
         uia = "vellum.framework.windows-accessibility"
         missing = self.run_ctest_step("ON", base)
@@ -5529,6 +5539,7 @@ class NonInteractiveGitTests(unittest.TestCase):
         ("rmlui-metal", "Configure Vellum's default build, recording dependency requests"): 10,
         ("rmlui-metal", "Control - Vellum with the RmlUi module must request RmlUi"): 10,
         ("rmlui-cpu", "Configure"): 10,
+        ("rmlui-dawn", "Configure"): 10,
     }
 
     @staticmethod
@@ -7882,6 +7893,26 @@ class ProviderDsymEvidenceWorkflowTests(unittest.TestCase):
         intel = jobs["sdk-intel-release"]
         self.assertLess(intel.index('"$input/$sidecar" "$second/$sidecar"'),
                         intel.index('cmp "$input/SHA256SUMS" "$second/SHA256SUMS"'))
+
+    def test_a_failed_universal_payload_keeps_both_builds(self) -> None:
+        jobs = load_workflow_strict((WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8"))["jobs"]
+        kept = [f"${{{{ runner.temp }}}}/{leg}/{name}" for leg in ("universal-leg", "universal-leg-second")
+                for name in ("*.tar.gz", "*-provider.dSYM.zip", "SHA256SUMS")]
+        kept += ["${{ runner.temp }}/universal-provider-dsym-difference.txt", "${{ runner.temp }}/provider-debug-inputs/"]
+        for job, upload in (("gpu-macos-arm64", "Keep both universal payload builds when they differ"),
+                            ("sdk-intel-release", "Keep both Intel provider dSYMs when they differ")):
+            with self.subTest(job=job):
+                steps = jobs[job]["steps"]
+                names = [step.get("name") for step in steps]
+                step = steps[names.index(upload)]
+                self.assertEqual(names.index(upload), names.index("Build matching universal application payload") + 1)
+                self.assertIn("failure()", step["if"])
+                self.assertEqual([path for path in step["with"]["path"].splitlines()
+                                  if "universal" in path or "provider-debug" in path], kept)
+        arm = {step.get("name"): step for step in jobs["gpu-macos-arm64"]["steps"]}
+        self.assertEqual(arm["Build matching universal application payload"]["id"], "universal-payload")
+        self.assertTrue(arm["Keep both universal payload builds when they differ"]["if"].endswith(
+            "failure() && steps.universal-payload.outcome == 'failure'"))
 
 
 if __name__ == "__main__":

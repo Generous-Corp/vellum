@@ -115,11 +115,14 @@
       "vellum.framework.host-pointer-session",
       "vellum.framework.host-run-loop",
       "vellum.framework.host-window-input",
+      "vellum.framework.http-early-answer",
+      "vellum.framework.http-expect",
       "vellum.framework.http-reset",
       "vellum.framework.interaction-router",
       "vellum.framework.js-bytecode-embed",
       "vellum.framework.jsx-lock",
       "vellum.framework.knob-fine-drag",
+      "vellum.framework.knob-layout",
       "vellum.framework.linux-atspi-tree",
       "vellum.framework.linux-atspi-tree-hang-control",
       "vellum.framework.linux-plugin-view-host-x11",
@@ -185,6 +188,7 @@
       "vellum.framework.stationary-hover",
       "vellum.framework.stitch-transport-bar-parity",
       "vellum.framework.test-visibility",
+      "vellum.framework.text-button-alignment",
       "vellum.framework.text-button-measure",
       "vellum.framework.text-shaper-break-anywhere",
       "vellum.framework.trace-consumer",
@@ -200,9 +204,12 @@
       "vellum.framework.windows-accessibility",
       "vellum.framework.windows-bonjour-backend",
       "vellum.framework.windows-bonjour-dnssd",
+      "vellum.framework.windows-editor-composition-strings",
       "vellum.framework.windows-editor-frames",
       "vellum.framework.windows-editor-keyboard",
       "vellum.framework.windows-editor-pointer",
+      "vellum.framework.windows-popup-window",
+      "vellum.framework.x11-display-scale",
       "vellum.framework.x11-resize-echo",
       "vellum.framework.xml-properties-file-backup",
       "vellum.gpu-runtime-artifact-unit",
@@ -266,6 +273,9 @@
       "vellum.rmlui.cpu-raster-equivalence",
       "vellum.rmlui.cpu-raster-equivalence-control",
       "vellum.rmlui.cpu-render",
+      "vellum.rmlui.dawn",
+      "vellum.rmlui.dawn-device-status",
+      "vellum.rmlui.dawn-validation-control",
       "vellum.rmlui.deployment-target-build-27.0",
       "vellum.rmlui.deployment-target-legacy-10.13",
       "vellum.rmlui.deployment-target-legacy-27.0",
@@ -374,6 +384,8 @@
       "vellum.app-host-state-persistence",
       "vellum.app-host-text-ime-accessibility",
       "vellum.app-host-visual-fixtures",
+      "vellum.framework.canvas-image-blend",
+      "vellum.framework.canvas-image-blend-required-failure",
       "vellum.framework.canvas-path-raster",
       "vellum.framework.canvas-path-raster-required-failure",
       "vellum.framework.dawn-surface-errors",
@@ -409,6 +421,8 @@
       "vellum.framework.plugin-view-host-live-resize-required-failure",
       "vellum.framework.plugin-view-host-offscreen",
       "vellum.framework.plugin-view-host-offscreen-required-failure",
+      "vellum.framework.plugin-view-host-overlay-paint",
+      "vellum.framework.plugin-view-host-overlay-paint-required-failure",
       "vellum.framework.plugin-view-host-pointer-move",
       "vellum.framework.plugin-view-host-pointer-move-required-failure",
       "vellum.framework.plugin-view-host-reentrant-paint",
@@ -499,6 +513,7 @@
       "vellum.release-hooks-in-tree",
       "vellum.rmlui.cpu-blend-control",
       "vellum.rmlui.cpu-vs-metal",
+      "vellum.rmlui.dawn-vs-metal",
       "vellum.rmlui.first-frame-transform",
       "vellum.rmlui.metal-blend-control",
       "vellum.rmlui.metal-effects",
@@ -654,6 +669,16 @@
     ],
     "vellum.app-host-visual-fixtures": [
       "apps/app-host/test_visual_fixtures.py"
+    ],
+    "vellum.framework.canvas-image-blend": [
+      "tools/framework-tests/canvas_image_blend_test.cpp",
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp"
+    ],
+    "vellum.framework.canvas-image-blend-required-failure": [
+      "tools/framework-tests/canvas_image_blend_test.cpp",
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp"
     ],
     "vellum.framework.canvas-path-raster": [
       "tools/framework-tests/canvas_path_raster_test.cpp",
@@ -837,6 +862,16 @@
       "tools/framework-tests/framework_test.hpp",
       "tools/framework-tests/gpu_required.hpp",
       "tools/framework-tests/plugin_view_host_offscreen_test.mm"
+    ],
+    "vellum.framework.plugin-view-host-overlay-paint": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
+      "tools/framework-tests/plugin_view_host_overlay_paint_test.mm"
+    ],
+    "vellum.framework.plugin-view-host-overlay-paint-required-failure": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
+      "tools/framework-tests/plugin_view_host_overlay_paint_test.mm"
     ],
     "vellum.framework.plugin-view-host-pointer-move": [
       "tools/framework-tests/framework_test.hpp",
@@ -1253,6 +1288,11 @@
       "rmlui/tests/metal/cpu_vs_metal_test.mm",
       "rmlui/tests/metal/visual_common.hpp"
     ],
+    "vellum.rmlui.dawn-vs-metal": [
+      "rmlui/tests/metal/dawn_omission_control.hpp",
+      "rmlui/tests/metal/dawn_vs_metal_test.mm",
+      "rmlui/tests/metal/visual_common.hpp"
+    ],
     "vellum.rmlui.first-frame-transform": [
       "rmlui/tests/first_frame_transform_test.cpp",
       "rmlui/tests/test_support.hpp"
@@ -1450,6 +1490,7 @@
     "vellum.framework.threejs-scene": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
     "vellum.gpu-native-watchdog": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
     "vellum.install-consumer-nested-libdir": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
+    "vellum.rmlui.dawn-vs-metal": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
     "vellum.rmlui.install-consumer-native": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
     "vellum.rmlui.install-consumer-native-package": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
     "vellum.rmlui.metal-ios-cocoa-negative": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
