@@ -356,35 +356,58 @@ ComboBox::DropdownMetrics ComboBox::dropdown_metrics() const {
     const int n = static_cast<int>(items_.size());
     const float content = n * row;
     const float below_top = std::min(local_bounds().height, 28.0f) + 2.0f;
-    float below = content, above = content;
-    float width = dropdown_width_hint();
-
-    // Keep row calculations in control coordinates. Project each scroll
-    // viewport back into that space before comparing available room. The
-    // window also limits a viewport that is itself partly off screen.
-    auto constrain = [&](const AffineTransform& to_viewport, Rect viewport) {
-        const auto inverse = to_viewport.inverted();
-        if (!inverse) return;
-        const auto room = detail::map_rect(*inverse, viewport);
-        if (viewport.height > 0) {
-            below = std::min(below, room.bottom() - below_top - 4);
-            above = std::min(above, -room.y - 2 - 4);
-        }
-        if (viewport.width > 0)
-            width = std::max(bounds().width, std::min(width, room.right() - 14));
+    // Measure from each corner along a menu edge, in local units. A
+    // transformed rectangle fits a viewport if all four corners fit it.
+    // An enclosing axis-aligned box of the inverse viewport can instead
+    // count space outside the window under rotation or shear.
+    auto room = [](Point start, Point step, Rect viewport, float limit) {
+        auto clip = [&](float pos, float delta, float size) {
+            // A parallel edge cannot limit travel along this axis.
+            if (size <= 0 || delta == 0) return;
+            if (pos < 0 || pos > size) limit = 0;
+            else if (delta > 0) limit = std::min(limit, (size - pos) / delta);
+            else if (delta < 0) limit = std::min(limit, -pos / delta);
+        };
+        clip(start.x, step.x, viewport.width);
+        clip(start.y, step.y, viewport.height);
+        return limit;
     };
-    auto window = detail::to_parent(*this);
-    for (auto* v = parent(); v; v = v->parent()) {
-        if (v->is_scroll_container()) constrain(window, v->local_bounds());
-        window = window.followed_by(detail::to_parent(*v));
-        if (!v->parent()) constrain(window, v->local_bounds());
-    }
+    auto viewports = [&](auto constrain) {
+        auto transform = detail::to_parent(*this);
+        for (auto* v = parent(); v; v = v->parent()) {
+            if (v->is_scroll_container()) constrain(transform, v->local_bounds());
+            transform = transform.followed_by(detail::to_parent(*v));
+            if (!v->parent()) constrain(transform, v->local_bounds());
+        }
+        return transform;
+    };
+
+    float below = content, above = content;
+    const auto window = viewports([&](const AffineTransform& t, Rect viewport) {
+        for (float x : {0.0f, bounds().width}) {
+            const auto down = t.transform_point({x, below_top});
+            const auto up = t.transform_point({x, -2});
+            below = std::min(below, room({down.x, down.y}, {t.c, t.d}, viewport, content + 4) - 4);
+            above = std::min(above, room({up.x, up.y}, {-t.c, -t.d}, viewport, content + 4) - 4);
+        }
+    });
     const bool flip = above > below;
     const float available = std::max(0.0f, std::max(above, below));
     const int visible = std::min(n, std::max(1, static_cast<int>(available / row)));
     const int first = std::clamp(dropdown_scroll_, 0, n - visible);
     const float height = visible * row;
-    return {window, {0, flip ? -height - 2 : below_top, width, height}, first, visible};
+    const float top = flip ? -height - 2 : below_top;
+    float width = dropdown_width_hint();
+    if (width > bounds().width) {
+        viewports([&](const AffineTransform& t, Rect viewport) {
+            for (float y : {top, top + height}) {
+                const auto left = t.transform_point({0, y});
+                const float space = room({left.x, left.y}, {t.a, t.b}, viewport, width + 14);
+                width = std::max(bounds().width, std::min(width, space - 14));
+            }
+        });
+    }
+    return {window, {0, top, width, height}, first, visible};
 }
 
 float ComboBox::dropdown_local_top() const {
@@ -401,6 +424,15 @@ bool ComboBox::dropdown_window_rect(float& x, float& y, float& w, float& h) cons
     w = rect.width;
     h = rect.height;
     return true;
+}
+
+bool ComboBox::dropdown_contains(Point window_point) const {
+    if (!open_ || items_.empty()) return false;
+    const auto metrics = dropdown_metrics();
+    const auto inverse = metrics.to_window.inverted();
+    if (!inverse) return false;
+    inverse->transform_point(window_point.x, window_point.y);
+    return metrics.menu.contains(window_point);
 }
 
 View* ComboBox::hit_test(Point local_point) {
@@ -1192,13 +1224,7 @@ void ScrollView::paint_all(canvas::Canvas& canvas) {
     auto b = bounds();
     canvas.save();
     canvas.translate(b.x, b.y);
-    if (scale() != 1.0f) {
-        const float ox = b.width * transform_origin_x();
-        const float oy = b.height * transform_origin_y();
-        canvas.translate(ox, oy);
-        canvas.scale(scale(), scale());
-        canvas.translate(-ox, -oy);
-    }
+    apply_canvas_transforms(canvas);
 
     // Clip to viewport
     canvas.clip_rect(0, 0, b.width, b.height);

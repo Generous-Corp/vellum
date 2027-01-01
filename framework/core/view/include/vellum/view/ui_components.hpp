@@ -120,6 +120,10 @@ public:
     /// when the menu is closed.
     bool dropdown_window_rect(float& x, float& y, float& w, float& h) const;
 
+    /// Exact hit inside the painted menu. A rotated or sheared menu leaves
+    /// empty corners in dropdown_window_rect().
+    bool dropdown_contains(Point window_point) const;
+
     /// Close the process-global active ComboBox shim.
     static void close_active_popup();
     /// Close only the active ComboBox owned by `root`.

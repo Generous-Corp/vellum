@@ -565,11 +565,7 @@ private:
                                           std::uint16_t modifiers) {
         auto* combo = enabled_open_popup_in(root);
         if (!combo) return false;
-        float x = 0, y = 0, width = 0, height = 0;
-        if (!combo->dropdown_window_rect(x, y, width, height) ||
-            pt.x < x || pt.x > x + width ||
-            pt.y < y || pt.y > y + height)
-            return false;
+        if (!combo->dropdown_contains(pt)) return false;
         MouseEvent event;
         event.position = point_to_local(pt, combo, &root);
         event.window_position = pt;

@@ -54,9 +54,7 @@ public:
         note_pointer_press(root, point.position, modifiers, MouseButton::left, attributes(point));
 
         if (auto* combo = enabled_open_popup_in(root)) {
-            float x = 0, y = 0, w = 0, h = 0;
-            if (combo->dropdown_window_rect(x, y, w, h) &&
-                Rect{x, y, w, h}.contains(point.position)) {
+            if (combo->dropdown_contains(point.position)) {
                 find(point.id)->target.set(combo);
                 return deliver_down(point, modifiers);
             }

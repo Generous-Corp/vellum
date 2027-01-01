@@ -233,6 +233,67 @@ FRAMEWORK_TEST(a_scaled_popover_accepts_its_visible_overflow_above_a_sibling) {
     CHECK(sibling->presses == 0);
 }
 
+FRAMEWORK_TEST(translated_scroll_pane_paints_at_its_hit_position) {
+    struct Probe final : Cell {
+        Point origin{};
+        void paint(vellum::canvas::Canvas& c) override {
+            auto t = c.current_transform();
+            origin = {t.e, t.f};
+        }
+    };
+    View root;
+    root.set_bounds({0, 0, 500, 400});
+    auto* scroll = add<ScrollView>(root, {20, 10, 300, 300});
+    scroll->set_translate(60, 0);
+    scroll->set_transform_matrix(1, 0, 0, 1, 0, 25);
+    auto* cell = add<Probe>(*scroll, {10, 10, 40, 30});
+    vellum::canvas::RecordingCanvas canvas;
+    scroll->paint_all(canvas);
+    CHECK(cell->origin.x == 90);
+    CHECK(cell->origin.y == 45);
+    root.simulate_click({cell->origin.x + 20, cell->origin.y + 15});
+    CHECK(cell->presses == 1);
+}
+
+ComboBox* rotated_combo(View& root, Point position) {
+    root.set_bounds({0, 0, 500, 400});
+    auto* combo = add<ComboBox>(root, {position.x, position.y, 160, 28});
+    combo->set_transform_origin(0, 0);
+    combo->set_rotation(45);
+    combo->set_items({"one", "two", "three"});
+    combo->restore_open_state();
+    return combo;
+}
+
+FRAMEWORK_TEST(empty_corner_of_a_rotated_menu_passes_through_to_the_sibling) {
+    View root;
+    auto* combo = rotated_combo(root, {100, 100});
+    auto* sibling = add<Cell>(root, {175, 115, 20, 20});
+    const Point corner{185, 125};
+    float x, y, w, h;
+    CHECK(combo->dropdown_window_rect(x, y, w, h));
+    CHECK((Rect{x, y, w, h}.contains(corner)));
+    deliver_hover_move(root, corner);
+    CHECK(sibling->is_hovered());
+    HostPointerSession session(root);
+    CHECK(session.press(corner, MouseButton::left, 0, 1));
+    session.release(corner, MouseButton::left, 0);
+    CHECK(sibling->presses == 1);
+}
+
+FRAMEWORK_TEST(rotated_dropdown_flips_to_keep_the_far_edge_on_screen) {
+    View root;
+    auto* combo = rotated_combo(root, {240, 280});
+    CHECK(combo->flips_up());
+    float x, y, w, h;
+    CHECK(combo->dropdown_window_rect(x, y, w, h));
+    CHECK(x >= 0 && y >= 0 && x + w <= 500 && y + h <= 400);
+    // Row two of the flipped menu is at (120, -38) in control space.
+    const float unit = std::sqrt(0.5f);
+    root.simulate_click({240 + 158 * unit, 280 + 82 * unit});
+    CHECK(combo->selected() == 1);
+}
+
 FRAMEWORK_TEST(a_press_an_overlay_consumes_holds_hover_until_release) {
     View root;
     root.set_bounds({0, 0, 200, 100});

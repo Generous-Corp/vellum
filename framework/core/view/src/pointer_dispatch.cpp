@@ -1127,10 +1127,7 @@ ComboBox* enabled_open_popup_in(View& root) {
 
 ComboBox* detail::open_popup_at(View& root, Point pt) {
     auto* combo = enabled_open_popup_in(root);
-    float x, y, w, h;
-    if (combo && combo->dropdown_window_rect(x, y, w, h) && Rect{x, y, w, h}.contains(pt))
-        return combo;
-    return nullptr;
+    return combo && combo->dropdown_contains(pt) ? combo : nullptr;
 }
 
 void deliver_mouse_wheel(View& root, Point root_pt,

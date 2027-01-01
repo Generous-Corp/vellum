@@ -290,9 +290,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
     if (!self.rootView) return NO;
     auto* combo = vellum::view::enabled_open_popup_in(*self.rootView);
     if (!combo) return NO;
-    float ddx = 0, ddy = 0, ddw = 0, ddh = 0;
-    if (!combo->dropdown_window_rect(ddx, ddy, ddw, ddh)) return NO;
-    if (pt.x < ddx || pt.x > ddx + ddw || pt.y < ddy || pt.y > ddy + ddh) return NO;
+    if (!combo->dropdown_contains(pt)) return NO;
     vellum::view::MouseEvent me;
     me.position = vellum::view::point_to_local(pt, combo, self.rootView);
     me.window_position = pt;
