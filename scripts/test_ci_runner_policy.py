@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 
 EXPECTED_RUNNERS = {
+    "android-emulator.yml": ("__hosted__", "ubuntu-24.04"),
     "android.yml": ("__hosted__", "ubuntu-24.04"),
     "authority-activation.yml": ("__hosted__", "ubuntu-latest"),
     "authority-release.yml": ("__hosted__", "ubuntu-latest"),
@@ -616,12 +617,12 @@ PULP_API_READER_GIT_CALLS = {
 # backslash continuation inside a word, a glued `os.system` argument, a
 # value written to a file for a later step), so any change to the reader is
 # a reviewed change to this digest. The checks below only explain a failure.
-PULP_API_READER_SHA256 = "4fa0f3eef272b3ee62cbfea7b4d024ebbe49fae02f2cf9b06ed0440aa250602c"
+PULP_API_READER_SHA256 = "ed28eabdbb950025f0aacb7575c818a828435527c9274fb905b47bb7a1079447"
 # The reader reshapes the GitHub responses it fetched through this script, so
 # the script is part of the reader: it is pinned byte for byte like the step
 # and must carry no transport of its own (every read stays a gh call above).
 PULP_API_READER_COLLECTOR = ROOT / "tools" / "provenance" / "collect_release_evidence.py"
-PULP_API_READER_COLLECTOR_SHA256 = "54849e263c144040666a4aed27ac662a7e8c929f347667d55886372ea158fdad"
+PULP_API_READER_COLLECTOR_SHA256 = "2a6c62635b00d636d5e19b019c28557549050361ad0e147dc0a2bbecd52e9b6c"
 # The collector judges approvals with the counted-verdict parser, so that
 # module is part of the reader too: pinned and transport-free like it.
 PULP_API_READER_VERDICTS = ROOT / "scripts" / "counted_verdicts.py"
@@ -1484,6 +1485,7 @@ REVIEWED_JOB_NAME_TEMPLATES = {
     ("sdk-desktop-release.yml", "build"): "sdk-${{ matrix.platform }}-release",
     ("windows.yml", "windows"): "Windows MSVC (${{ matrix.arch }})",
     ("rmlui.yml", "rmlui-cpu"): "rmlui CPU renderer (${{ matrix.name }})",
+    ("rmlui.yml", "rmlui-dawn"): "rmlui Dawn renderer (${{ matrix.platform }})",
 }
 PR_CONTROLLED_EVENTS = {"pull_request", "merge_group"}
 TOKEN_SCOPES = {
@@ -3252,11 +3254,19 @@ class RunnerPolicyTests(unittest.TestCase):
                 })
                 continue
             if path.name == "rmlui.yml":
-                cpu = load_workflow_strict(text)["jobs"]["rmlui-cpu"]
+                jobs = load_workflow_strict(text)["jobs"]
+                cpu = jobs["rmlui-cpu"]
                 self.assertEqual(cpu["runs-on"], "${{ fromJSON(matrix.runs_on) }}")
                 self.assertCountEqual(cpu["strategy"]["matrix"]["include"], [
                     {"name": "Linux", "runs_on": '["ubuntu-24.04"]'},
                     {"name": "Windows", "runs_on": '["windows-2022"]'},
+                ])
+                dawn = jobs["rmlui-dawn"]
+                self.assertEqual(dawn["runs-on"], "${{ fromJSON(matrix.runs_on) }}")
+                self.assertCountEqual(dawn["strategy"]["matrix"]["include"], [
+                    {"platform": "linux-x64", "runs_on": '["ubuntu-24.04"]'},
+                    {"platform": "linux-arm64", "runs_on": '["ubuntu-24.04-arm"]'},
+                    {"platform": "windows-x64", "runs_on": '["windows-2022"]'},
                 ])
             runs_on_lines = [
                 line.strip()
@@ -4636,8 +4646,6 @@ class RunnerPolicyTests(unittest.TestCase):
     # Jobs of the queue's workflows without a time limit, and why.
     NO_TIME_LIMIT = {
         ("gpu-macos.yml", "sterile-consumer"): "a Mac job; how long it takes varies too much for a limit",
-        ("release-policy.yml", "release-policy"): "the base's RUN_ALLOWLIST judges its settings, so the policy "
-                                                  "lists the limit before the workflow can set it",
     }
 
     def jobs_without_a_time_limit(self, workflows: dict[str, str]) -> set[tuple[str, str]]:
@@ -5531,6 +5539,7 @@ class NonInteractiveGitTests(unittest.TestCase):
         ("rmlui-metal", "Configure Vellum's default build, recording dependency requests"): 10,
         ("rmlui-metal", "Control - Vellum with the RmlUi module must request RmlUi"): 10,
         ("rmlui-cpu", "Configure"): 10,
+        ("rmlui-dawn", "Configure"): 10,
     }
 
     @staticmethod

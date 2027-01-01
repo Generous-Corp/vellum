@@ -14,6 +14,7 @@ jobs:
   release-policy:
     name: release-policy
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       # Full history: test_release_request.py replays the tag's observatory
       # check on Vellum's own release commits; test_release_cadence.py reads tags.

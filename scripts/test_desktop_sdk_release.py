@@ -138,6 +138,7 @@ class Selection(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.git("init", "-q")
+        self.commits = 0
         self.profile = (ROOT / self.TABLE).read_text()
         self.files = {name: (ROOT / name).read_text()
                       for name in (".github/workflows/gpu-macos.yml", self.WORKFLOW, self.TABLE)}
@@ -166,7 +167,9 @@ class Selection(unittest.TestCase):
             else:
                 path.write_text(text)
         self.git("add", "-A")
-        self.git("commit", "-q", "--allow-empty", "-m", "fixture")
+        # The number keeps two commits of one second apart: the same parent, files and message give the same SHA.
+        self.commits += 1
+        self.git("commit", "-q", "--allow-empty", "-m", f"fixture {self.commits}")
         output = self.root / ".git/output"
         output.write_text("")
         done = subprocess.run(["bash", "-e", "-c", step_script(FINALIZER, "Select release platforms")],
