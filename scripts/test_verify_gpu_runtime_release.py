@@ -80,7 +80,7 @@ class Validate(Fixture):
     def test_each_companion_target_validates_and_binds_its_own_record(self):
         for target in release.COMPANION_TARGETS:
             with self.subTest(target=target):
-                version = "0.2.17" if target.startswith("linux-") else VERSION
+                version = "0.2.18" if target.startswith("linux-") else VERSION
                 name = release.archive_name(version, target)
                 (self.gpu / name).write_bytes(BYTES)
                 (self.gpu / release.CHECKSUM_NAME).write_text(f"{DIGEST}  {name}\n")
@@ -101,9 +101,9 @@ class Validate(Fixture):
         for target in ("linux-x64", "linux-arm64"):
             with self.subTest(target=target):
                 with self.assertRaisesRegex(release.ReleaseError, "unqualified"):
-                    self.run_validate(version="0.2.16", platform=target)
+                    self.run_validate(version="0.2.17", platform=target)
                 with self.assertRaisesRegex(release.ReleaseError, "unqualified"):
-                    self.finalize(self.gpu, self.root / "absent.json", "0.2.16", COMMIT,
+                    self.finalize(self.gpu, self.root / "absent.json", "0.2.17", COMMIT,
                                   self.root / "absent.sha256", platform=target)
         self.assertEqual(self.calls, [])
 
@@ -361,8 +361,8 @@ class Finalize(Fixture):
                     continue
                 with self.subTest(target=target, platforms=platforms):
                     lock_path.write_text(json.dumps({**lock, "platforms": platforms}))
-                    record = source_record(archive=release.archive_name("0.2.17", target),
-                                           version="0.2.17", target=target, ok=True,
+                    record = source_record(archive=release.archive_name("0.2.18", target),
+                                           version="0.2.18", target=target, ok=True,
                                            gpu_adapter_required=True, device_api_closure="ok",
                                            schema=release.SCHEMA)
                     record_path = self.root / "record.json"
@@ -372,7 +372,7 @@ class Finalize(Fixture):
                     output = self.root / "out"
                     error = f"no archive for {target}" if platforms else "must pin exactly"
                     with self.assertRaisesRegex(release.ReleaseError, error):
-                        self.finalize(self.gpu, record_path, "0.2.17", COMMIT, output, platform=target)
+                        self.finalize(self.gpu, record_path, "0.2.18", COMMIT, output, platform=target)
                     self.assertFalse(output.exists())
 
     def test_unqualified_platform_cannot_validate_or_finalize(self):
