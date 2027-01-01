@@ -842,6 +842,22 @@ class GpuRuntimeArtifactTest(unittest.TestCase):
             verifier.regenerate_package_files(
                 self.root, self.root / "renderer.zip", "darwin-x64", provide)
 
+    def test_regeneration_loads_the_v0217_builder_with_the_current_matrix(self) -> None:
+        # The verifier has already imported its own matrix when the tagged builder runs.
+        tagged_scripts = self.root / "scripts"
+        tagged_scripts.mkdir()
+        (tagged_scripts / "build_gpu_runtime_artifact.py").write_text(
+            "from sdk_release_matrix import COMPANION_TARGETS, GPU_RUNTIME_TARGETS, gpu_runtime_available\n"
+            "from build_gpu_runtime_artifact import configure_command, generated_package_files\n",
+            encoding="utf-8")
+        pinned = self.fake_cmake(self.root / "pinned", "pinned")
+        with mock.patch.object(sys, "path", sys.path.copy()):
+            generated, version = verifier.regenerate_package_files(
+                self.root, self.root / "renderer.zip", "darwin-arm64", lambda *_: (pinned, PIN))
+        self.assertEqual(set(generated), set(verifier.GENERATED))
+        self.assertEqual(set(generated.values()), {b"# pinned\n"})
+        self.assertEqual(version, PIN)
+
     def test_regeneration_without_a_pinned_cmake_is_refused(self) -> None:
         def provide(repo: Path, directory: Path) -> tuple[Path, str]:
             raise verifier.pinned_cmake.PinnedCMakeError("the lock is missing")

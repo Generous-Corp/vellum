@@ -49,6 +49,8 @@ COMPANION_TARGETS = {
     "windows-x64": ("AMD64", "windows-x64", None),
     "windows-arm64": ("ARM64", "windows-arm64", None),
 }
+# The 0.2.17 builder imports this name when a later verifier retries a tagged release.
+GPU_RUNTIME_TARGETS = COMPANION_TARGETS
 LINUX_GPU_RUNTIME_MIN_VERSION = (0, 2, 18)
 WINDOWS_GPU_RUNTIME_MIN_VERSION = (0, 2, 18)
 
