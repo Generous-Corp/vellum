@@ -480,6 +480,12 @@ public:
     /// True if this widget handles mouse down/drag through virtual methods even
     /// when it does not expose JS pointer callbacks or focus.
     virtual bool wants_mouse_input() const { return false; }
+    /// True if this widget's drag motion must reach it while the event is being
+    /// handled, not held for the next frame: a widget that starts the operating
+    /// system's drag (begin_file_drag, start_file_drag) from on_mouse_drag,
+    /// which can only be anchored to the event of a button still held. Asked of
+    /// the pressed view and its ancestors. macOS hosts.
+    virtual bool wants_immediate_drag() const { return false; }
     /// Key event with modifiers and up/down state.
     /// Return true if handled (prevents propagation to parent).
     virtual bool on_key_event(const KeyEvent& event) { (void)event; return false; }

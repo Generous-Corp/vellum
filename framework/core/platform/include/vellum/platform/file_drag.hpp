@@ -10,6 +10,15 @@
 /// file promise). When the drag ends, `on_end` reports what the destination
 /// did, once, on the main thread, unless the MainThreadScope is gone by then.
 ///
+/// On macOS no drag is started while this binary's earlier drag has not
+/// reported its end. The system sometimes never reports it (a process that could
+/// have received the drag exiting during it is one way), so it stops blocking
+/// detail::system_drag_expiry after the drag last moved, or for the press that
+/// started it detail::system_drag_press_expiry, so a drag held still keeps its
+/// own press from starting another. A view that starts a
+/// drag from on_mouse_drag says so with View::wants_immediate_drag(), so that
+/// the drag starts while the button is still held.
+///
 /// A recorder installed with set_file_drag_recorder() replaces the operating
 /// system's drag, so tests and automation can start a drag without a real
 /// pointer event and observe exactly what would have been dragged.
@@ -17,8 +26,10 @@
 #include <vellum/platform/main_thread.hpp>
 #include <vellum/platform/native_handle.hpp>
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -91,6 +102,13 @@ struct FileDragEnd {
 /// NSView* on macOS). `triggering_event` is the NSEvent* being handled, or
 /// nullptr for the application's current event. Returns none when the drag
 /// started (or was recorded). Main thread only.
+///
+/// When no mouse button is down any more, or while an earlier system drag in this
+/// process has not reported its end, returns none, starts nothing and reports
+/// DragOperation::none to `on_end` on a later run loop turn. The earlier drag
+/// is not touched, and the next press can drag once it has ended. A second
+/// request from the same press is refused and reported on its own; the first
+/// drag goes on.
 FileDragError begin_file_drag(MainThreadScope& scope, NativeViewHandle view,
                               const FileDragRequest& request,
                               std::function<void(FileDragEnd)> on_end,
@@ -106,14 +124,50 @@ void set_file_drag_recorder(FileDragRecorder recorder);
 /// The system drag-operation mask (macOS NSDragOperation bits) offered for
 /// `allowed`.
 unsigned native_drag_mask(unsigned allowed) noexcept;
-/// The operation a system drag-operation value reports. A drop on the Trash
-/// (delete) counts as a move.
+/// The operation a system drag-operation value reports. Move and delete (a drop
+/// on the Trash) count as a move, 0 as none, and any other answer as a copy.
 DragOperation drag_operation_from_native(unsigned native_operation) noexcept;
 
 namespace detail {
+/// How long after its last movement a system drag that never reports its end
+/// blocks the next one.
+inline constexpr std::chrono::seconds system_drag_expiry{3};
+/// The same for a request from the press that started the drag (its events'
+/// eventNumber): that drag is likelier still held than lost.
+inline constexpr std::chrono::seconds system_drag_press_expiry{30};
+/// How long what a drag holds is kept: after its end is reported, and at most
+/// from its start when no end ever comes. Tests shorten both.
+struct DragHoldTimes {
+    std::chrono::milliseconds linger{5000};
+    std::chrono::milliseconds limit{60000};
+};
+DragHoldTimes& drag_hold_times() noexcept;
+/// macOS: the session and items of one drag, retained because the system may
+/// still message them after it reports the end. The view and its window are
+/// NOT held: the window belongs to the host.
+class DragHold;
+/// Retains them until drop(), and in any case no longer than
+/// drag_hold_times().limit. `session` is an NSDraggingSession*, `items` an
+/// NSArray*, `view` an NSView*.
+std::shared_ptr<DragHold> hold_drag_objects(void* session, void* items, void* view);
+void drop_drag_objects(DragHold* hold) noexcept;
+/// Zeroed storage shared by every copy of this code in the process (two
+/// plug-ins may each load their own), for the one-drag-at-a-time mark.
+void* shared_drag_storage(std::size_t bytes);
+/// Claims the process's one system drag and returns its number, or 0 while an
+/// earlier one has not reported its end. An end that never comes stops counting
+/// system_drag_expiry after the drag last moved, or system_drag_press_expiry
+/// for a request from that drag's own press.
+std::uint64_t claim_system_drag(std::chrono::steady_clock::time_point now, std::int64_t press);
+/// Drag `claim` moved. Ignored unless it still holds the claim.
+void refresh_system_drag(std::uint64_t claim, std::chrono::steady_clock::time_point now);
+/// Drag `claim` ended or never started. Ignored unless it still holds the claim.
+void release_system_drag(std::uint64_t claim);
 /// macOS: whether `event` (an NSEvent*) can anchor a drag from `view`: a
 /// mouse-down or mouse-drag in the view's window.
 bool drag_event_anchors(NativeViewHandle view, void* event);
+/// macOS: whether a mouse button is still down, for the drag `event` would start.
+bool drag_button_down(void* event);
 /// macOS: an NSImage (autoreleased) for `image`, sized in points; nullptr when
 /// the pixel buffer does not match its size.
 void* make_drag_image(const DragImage& image);

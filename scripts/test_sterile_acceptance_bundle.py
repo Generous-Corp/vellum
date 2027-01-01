@@ -114,6 +114,27 @@ class SterileAcceptanceBundleTest(unittest.TestCase):
             )
             self.assertFalse(any("/.git/" in name for name in names))
 
+    def test_bundled_android_helper_finds_its_app_without_a_checkout(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            packed = root / "bundle.tar.gz"
+            bundle.build(packed)
+            with tarfile.open(packed) as archive:
+                archive.extractall(root, filter="data")
+            installed = root / "vellum-sterile-acceptance"
+            program = (
+                "from sdk_installed_consumer import android_consumer_tools;"
+                "print(android_consumer_tools().CONSUMER)"
+            )
+            result = subprocess.run([sys.executable, "-B", "-c", program], cwd=installed,
+                                    text=True, capture_output=True, check=True)
+            app = Path(result.stdout.strip())
+            self.assertEqual(app, installed / "sterile-support/tools/mirror/consumer/android-installed")
+            expected = {path.relative_to(SCRIPT_DIR.parent / "tools/mirror/consumer/android-installed")
+                        for path in (SCRIPT_DIR.parent / "tools/mirror/consumer/android-installed").rglob("*")
+                        if path.is_file() and path.suffix in {".xml", ".txt", ".java", ".cpp", ".hpp"}}
+            self.assertEqual({path.relative_to(app) for path in app.rglob("*") if path.is_file()}, expected)
+
     def test_two_builds_of_one_tree_are_the_same_bundle(self) -> None:
         # The GPU proof and the finalizer each run build(); same tree, same bytes.
         with tempfile.TemporaryDirectory() as temporary:
@@ -505,6 +526,14 @@ class RequireGpuClaimsTest(unittest.TestCase):
         ):
             with self.subTest(transform=transform), self.assertRaises(ValueError):
                 self.validate_with_claims(release_claims(), require=True, transform=transform)
+
+    def test_android_command_line_arguments_reach_validate(self) -> None:
+        with mock.patch.object(validator, "validate", return_value={"artifact": "sdk"}) as validate, \
+                mock.patch("sys.stdout"):
+            self.assertEqual(validator.main(["--archive", "a", "--checksums", "b",
+                                             "--android-ndk", "ndk", "--android-abi", "arm64-v8a"]), 0)
+        self.assertEqual(validate.call_args.kwargs["android_ndk"], Path("ndk").resolve())
+        self.assertEqual(validate.call_args.kwargs["android_abi"], "arm64-v8a")
 
     def test_command_line_flag_reaches_validate(self) -> None:
         seen: dict[str, object] = {}
