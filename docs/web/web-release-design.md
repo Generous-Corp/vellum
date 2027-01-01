@@ -22,8 +22,21 @@ account, package or registry. The `sdk-web-wasm32-release` job of
 
 ## Build an editor
 
-Verify the download with `sha256sum -c SHA256SUMS` and extract the archive
-into an empty directory. From that directory, with Emscripten 7.0.0
+Download the browser archive and `SHA256SUMS` from the same release.
+The list also covers other SDKs and installers. In the download directory,
+set `archive` to the filename for your version. This command requires exactly
+one matching entry and checks only that archive.
+
+```sh
+archive=vellum-sdk-0.2.17-web-wasm32.tar.gz
+entry=$(awk -v file="$archive" '
+    NF == 2 && $2 == file { row = $0; matches++ }
+    END { if (matches != 1) exit 1; print row }
+' SHA256SUMS) && printf '%s\n' "$entry" | sha256sum -c -
+```
+
+Continue only if the command prints `OK` for your archive. Extract it into
+an empty directory. From that directory, with Emscripten 7.0.0
 activated and CMake 3.24 or later plus Ninja installed, run:
 
 ```sh

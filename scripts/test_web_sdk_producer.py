@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -70,6 +71,28 @@ class ReleaseTable(unittest.TestCase):
 
 
 class Notes(unittest.TestCase):
+    def test_the_download_instructions_check_only_the_named_archive(self) -> None:
+        guide = (web.ROOT / "docs/web/web-release-design.md").read_text(encoding="utf-8")
+        command = guide.split("## Build an editor", 1)[1].split("```sh\n", 1)[1].split("```", 1)[0]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            archive = root / "vellum-sdk-0.2.17-web-wasm32.tar.gz"
+            archive.write_bytes(b"browser SDK")
+            entry = release.checksum_line(archive)
+            other = entry.replace(archive.name, "install_core.py") + entry.replace("0.2.17", "0.2.170")
+            for label, rows, valid in (
+                ("only the browser archive downloaded", other + entry, True),
+                ("missing", other, False),
+                ("duplicate", entry + other + entry, False),
+                ("mismatch", other + "0" * 64 + entry[64:], False),
+            ):
+                with self.subTest(label=label):
+                    (root / "SHA256SUMS").write_text(rows, encoding="ascii")
+                    result = subprocess.run(["sh", "-c", command], cwd=root, capture_output=True,
+                                            text=True, timeout=30, check=False)
+                    self.assertEqual(result.returncode == 0, valid, result.stdout + result.stderr)
+                    self.assertEqual(f"{archive.name}: OK" in result.stdout, valid)
+
     def test_the_notes_link_the_web_archive_and_name_the_tested_browser(self) -> None:
         name = "vellum-sdk-0.2.99-web-wasm32.tar.gz"
         members = {name: ["web/manifest.json"],
