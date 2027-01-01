@@ -17,7 +17,8 @@
 # Covered (workflow: job):
 #   product-quality.yml: product-quality   the product-quality lane, prose lint,
 #                                          DesignIR and UI package checks
-#   release-policy.yml:  release-policy    the release-policy lane and the
+#   release-policy.yml:  mirror-source     source checks on framework and mirror changes
+#                        release-policy    the release-policy lane and the
 #                                          base branch's policy over this tree
 #   provenance.yml:      forbidden-deps    extraction and quarantine verification
 #   provenance.yml:      provenance-verify extraction, renderer binding, tooling
@@ -752,6 +753,10 @@ check_mirror_mac() {
     tools.mirror.test_unexports_relink tools.mirror.test_verify_mirror_inertness
 }
 
+check_mirror_source() {
+  python3 -I scripts/run_mirror_source_tests.py --base "$GIT_BASE"
+}
+
 check_draco() {
   python3 -I tools/draco/test_check_draco.py
 }
@@ -790,6 +795,13 @@ run_or_skip_check release-policy check_release_policy_lane
 run_or_skip_check release-policy-base check_release_policy_base
 run_when_touched platform-selection check_platform_selection "$PLATFORM_SELECTION_RE"
 run_when_touched mirror-mac check_mirror_mac "$MIRROR_MAC_RE"
+# Git pathspecs also match names that --name-only would quote. Any diff
+# error reaches the checker, where a failed comparison fails the gate.
+if git diff --quiet --no-renames "$GIT_BASE" HEAD -- framework/ tools/mirror/; then
+  skip_check mirror-source "the change touches no framework or mirror file"
+else
+  run_or_skip_check mirror-source check_mirror_source
+fi
 run_when_touched draco-check check_draco "$DRACO_RE"
 if [[ $FULL -eq 1 ]]; then
   run_or_skip_check forbidden-deps check_forbidden_deps
