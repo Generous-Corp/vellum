@@ -70,10 +70,33 @@ class ReleaseTable(unittest.TestCase):
                 release.web_release_table(f'WEB_RELEASE_LEGS = {{"web-wasm32": {row}}}')
 
 
+# Execute only this fixed example. A guide edit must fail the comparison first.
+DOWNLOAD_COMMAND = r"""archive=vellum-sdk-0.2.17-web-wasm32.tar.gz
+entry=$(awk -v file="$archive" '
+    NF == 2 && $2 == file { row = $0; matches++ }
+    END { if (matches != 1) exit 1; print row }
+' SHA256SUMS) && printf '%s\n' "$entry" | sha256sum -c -
+"""
+
+
 class Notes(unittest.TestCase):
+    def test_an_altered_download_command_is_rejected_before_execution(self) -> None:
+        guide = (web.ROOT / "docs/web/web-release-design.md").read_text(encoding="utf-8")
+        changed = guide.replace("sha256sum -c -", "sha256sum -c SHA256SUMS", 1)
+        self.assertNotEqual(guide, changed)
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(subprocess, "run") as run:
+            with self.assertRaises(AssertionError):
+                self.check_download(changed, Path(temp))
+            run.assert_not_called()
+
+    def check_download(self, guide: str, root: Path) -> subprocess.CompletedProcess[str]:
+        command = guide.split("## Build an editor", 1)[1].split("```sh\n", 1)[1].split("```", 1)[0]
+        self.assertEqual(command, DOWNLOAD_COMMAND)
+        return subprocess.run(["sh", "-c", DOWNLOAD_COMMAND], cwd=root, capture_output=True,
+                              text=True, timeout=30, check=False)
+
     def test_the_download_instructions_check_only_the_named_archive(self) -> None:
         guide = (web.ROOT / "docs/web/web-release-design.md").read_text(encoding="utf-8")
-        command = guide.split("## Build an editor", 1)[1].split("```sh\n", 1)[1].split("```", 1)[0]
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             archive = root / "vellum-sdk-0.2.17-web-wasm32.tar.gz"
@@ -88,8 +111,7 @@ class Notes(unittest.TestCase):
             ):
                 with self.subTest(label=label):
                     (root / "SHA256SUMS").write_text(rows, encoding="ascii")
-                    result = subprocess.run(["sh", "-c", command], cwd=root, capture_output=True,
-                                            text=True, timeout=30, check=False)
+                    result = self.check_download(guide, root)
                     self.assertEqual(result.returncode == 0, valid, result.stdout + result.stderr)
                     self.assertEqual(f"{archive.name}: OK" in result.stdout, valid)
 
