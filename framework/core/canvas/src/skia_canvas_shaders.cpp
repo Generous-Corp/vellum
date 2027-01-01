@@ -921,6 +921,33 @@ bool SkiaCanvas::draw_with_sksl(const std::string& sksl,
     return true;
 }
 
+bool SkiaCanvas::fill_current_path_with_sksl(FillRule rule, const std::string& sksl,
+                                               float w, float h, const ShaderDrawOptions& options) {
+    // Direct native callers and retained commands must obey the same limits.
+    if (!canvas_ || sksl.size() > kMaxPathShaderBytes || options.geometry || options.data_texture ||
+        options.named_uniforms.size() > kMaxPathShaderUniforms)
+        return false;
+    for (const auto& uniform : options.named_uniforms) {
+        if (uniform.name.empty() || uniform.name.size() > kMaxPathShaderNameBytes ||
+            uniform.name == "resolution" || uniform.name.find('\0') != std::string::npos ||
+            uniform.count < 1 || uniform.count > 4)
+            return false;
+    }
+    std::string error;
+    auto shader = build_body_shader(sksl, w, h, options, error);
+    if (!shader) return false;
+
+    // Route through the ordinary path painter for winding, filters and blending.
+    const bool had_gradient = has_gradient_;
+    auto previous = std::move(gradient_shader_);
+    gradient_shader_ = std::move(shader);
+    has_gradient_ = true;
+    fill_current_path(rule);
+    gradient_shader_ = std::move(previous);
+    has_gradient_ = had_gradient;
+    return true;
+}
+
 bool SkiaCanvas::save_layer_with_sksl_post_effect(
         float x, float y, float w, float h,
         const std::string& sksl, const ShaderUniforms& uniforms,

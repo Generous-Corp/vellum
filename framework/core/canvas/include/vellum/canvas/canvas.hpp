@@ -2058,6 +2058,17 @@ protected:
         return gradient_interpolation_;
     }
 
+    static constexpr size_t kMaxPathShaderBytes = 64 * 1024;
+    static constexpr size_t kMaxPathShaderUniforms = 64;
+    static constexpr size_t kMaxPathShaderNameBytes = 64;
+
+    /// Fill the current path once, preserving the path and the current fill.
+    /// The shader receives local coordinates and the canvas size in resolution.
+    virtual bool fill_current_path_with_sksl(FillRule, const std::string&,
+                                             float, float, const ShaderDrawOptions&) {
+        return false;
+    }
+
   private:
     GradientInterpolation gradient_interpolation_{};
 };

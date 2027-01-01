@@ -138,7 +138,9 @@ jobs:
           node --test \
             authoring/chromium/capture/bytes.test.mjs \
             authoring/chromium/capture/canvas-assets.test.mjs \
-            authoring/chromium/capture/viewport.test.mjs
+            authoring/chromium/capture/viewport.test.mjs \
+            scripts/test_canvas_shader_path.mjs \
+            scripts/test_encoder_copy_refusal.mjs
 
       - name: Verify DesignIR and UI packages
         if: steps.reuse.outputs.run_id == ''
