@@ -83,7 +83,7 @@ class Validate(Fixture):
     def test_each_companion_target_validates_and_binds_its_own_record(self):
         for target in release.COMPANION_TARGETS:
             with self.subTest(target=target):
-                version = {"linux": "0.2.17", "windows": "0.2.18"}.get(target.split("-")[0], VERSION)
+                version = "0.2.18" if target.startswith(("linux-", "windows-")) else VERSION
                 consumer = WINDOWS_CONSUMER if target.startswith("windows-") else CONSUMER
                 name = release.archive_name(version, target)
                 (self.gpu / name).write_bytes(BYTES)
@@ -118,9 +118,9 @@ class Validate(Fixture):
         for target in ("linux-x64", "linux-arm64"):
             with self.subTest(target=target):
                 with self.assertRaisesRegex(release.ReleaseError, "unqualified"):
-                    self.run_validate(version="0.2.16", platform=target)
+                    self.run_validate(version="0.2.17", platform=target)
                 with self.assertRaisesRegex(release.ReleaseError, "unqualified"):
-                    self.finalize(self.gpu, self.root / "absent.json", "0.2.16", COMMIT,
+                    self.finalize(self.gpu, self.root / "absent.json", "0.2.17", COMMIT,
                                   self.root / "absent.sha256", platform=target)
         self.assertEqual(self.calls, [])
 
@@ -371,9 +371,9 @@ class Finalize(Fixture):
     def test_finalization_requires_the_target_cmake_pin(self):
         lock_path = self.pins / "gpu-runtime/cmake-lock.json"
         lock = json.loads(lock_path.read_text())
+        version = "0.2.18"
         macos = {"macos-arm64": lock["platforms"]["macos-arm64"]}
         for target in ("darwin-arm64", "linux-x64", "linux-arm64", "windows-x64", "windows-arm64"):
-            version = "0.2.18" if target.startswith("windows-") else "0.2.17"
             consumer = WINDOWS_CONSUMER if target.startswith("windows-") else CONSUMER
             for platforms in ({}, macos):
                 if target == "darwin-arm64" and platforms:

@@ -2011,7 +2011,7 @@ class GreenRehearsal(unittest.TestCase):
     SIGNED = "2026-12-24T01:00:00Z"
     BOUNDARY = dry.LEGACY_BOUNDARY
     RELEASE_GPU = (WORKFLOWS / "gpu-macos.yml").read_text()
-    GPU = re.sub(r"(?ms)^  sdk-ios-(?:device|simulator)-release:\n.*?(?=^  [\w-]+:\n)", "", RELEASE_GPU)
+    GPU = re.sub(r"(?ms)^  sdk-(?:ios-device|ios-simulator|android)-release:\n.*?(?=^  [\w-]+:\n)", "", RELEASE_GPU)
 
     def setUp(self) -> None:
         import test_release_request as trr  # noqa: PLC0415
@@ -2519,23 +2519,23 @@ class GreenRehearsal(unittest.TestCase):
         self.dry_run(required={path: names for path, names in required.items() if path != matrix.DESKTOP_WORKFLOW})
         self.assertIn(f"has not finished {matrix.DESKTOP_WORKFLOW}", self.refusal())
 
-    def test_ios_proof_is_required_only_when_the_source_produces_both_sdks(self) -> None:
-        without_ios = self.enable_desktop_legs(*matrix.DESKTOP_RELEASE_LEGS)
-        self.dry_run("dry-run/v0.2.16/41-1", required=without_ios)
+    def test_phone_proof_is_required_only_when_the_source_produces_the_sdks(self) -> None:
+        without_phones = self.enable_desktop_legs(*matrix.DESKTOP_RELEASE_LEGS)
+        self.dry_run("dry-run/v0.2.16/41-1", required=without_phones)
         self.assertEqual(dry.already_green(self.history.root, self.commit, "0.2.16", self.read),
                          "dry-run/v0.2.16/41-1")
         self.commit = self.history.land(self.history.reconcile(self.workflow(self.RELEASE_GPU)))
         required = dry.required_jobs(self.history.root, self.commit)
-        self.assertEqual(required[matrix.DESKTOP_WORKFLOW], without_ios[matrix.DESKTOP_WORKFLOW])
-        ios_producers = ("sdk-ios-device-release", "sdk-ios-simulator-release")
-        ios_checks = tuple(f"{dry.VALIDATE_JOB}{platform})" for platform in matrix.IOS_PLATFORMS)
-        self.assertEqual(required[GPU_RUN], (*without_ios[GPU_RUN], *ios_producers))
-        self.assertEqual(set(required[dry.FINALIZER_PATH]) - set(without_ios[dry.FINALIZER_PATH]), set(ios_checks))
-        for missing in (None, *ios_producers, *ios_checks):
+        self.assertEqual(required[matrix.DESKTOP_WORKFLOW], without_phones[matrix.DESKTOP_WORKFLOW])
+        producers = ("sdk-ios-device-release", "sdk-ios-simulator-release", "sdk-android-release")
+        phone_checks = tuple(f"{dry.VALIDATE_JOB}{platform})" for platform in (*matrix.IOS_PLATFORMS, *matrix.ANDROID_PLATFORMS))
+        self.assertEqual(required[GPU_RUN], (*without_phones[GPU_RUN], *producers))
+        self.assertEqual(set(required[dry.FINALIZER_PATH]) - set(without_phones[dry.FINALIZER_PATH]), set(phone_checks))
+        for missing in (None, *producers, *phone_checks):
             with self.subTest(missing=missing):
                 self.runs, self.finalizers = [], []
-                self.dry_run(required=required, **({self.key(missing): "absent"} if missing in ios_producers else {}))
-                if missing in ios_checks:
+                self.dry_run(required=required, **({self.key(missing): "absent"} if missing in producers else {}))
+                if missing in phone_checks:
                     self.finalizers = []
                     self.finalizer(100, extra=required[dry.FINALIZER_PATH][len(dry.FINALIZER_JOBS):],
                                    **{self.key(missing): "absent"})
@@ -3017,7 +3017,7 @@ class Wiring(unittest.TestCase):
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
             enabled = [platform for platform, _ in matrix.desktop_legs(source)]  # As HEAD's own table says.
             self.assertEqual(json.loads(outputs["matrix"]),
-                             json.loads(release_matrix("darwin-arm64", "darwin-x64", *matrix.IOS_PLATFORMS, *enabled)))
+                             json.loads(release_matrix("darwin-arm64", "darwin-x64", *matrix.ANDROID_PLATFORMS, *matrix.IOS_PLATFORMS, *enabled)))
             self.assertEqual(outputs["legacy-only"], "false")
         validation = job_text("sdk-release.yml", "validate-sdk-artifacts")
         self.assertIn("matrix: ${{ fromJSON(needs.release-platforms.outputs.matrix) }}", validation)
@@ -3095,7 +3095,7 @@ class IOSSdkReleaseContract(unittest.TestCase):
         start = finalizer.index(guard)
         self.assertLess(finalizer.index("continue", start), finalizer.index("fi", start))
 
-    def test_sdk_source_receipt_preserves_desktop_checks_and_ios_checks(self) -> None:
+    def test_sdk_source_receipt_is_checked_for_desktop_and_mobile(self) -> None:
         import fetch_view_audio_archive as fetch
 
         descriptor = {
@@ -3107,7 +3107,7 @@ class IOSSdkReleaseContract(unittest.TestCase):
         }
         descriptor_digest = "c" * 64
         for platform in ("darwin-universal", "darwin-arm64", *matrix.DESKTOP_RELEASE_LEGS,
-                         "darwin-x64", *matrix.IOS_PLATFORMS):
+                         "darwin-x64", *matrix.IOS_PLATFORMS, *matrix.ANDROID_PLATFORMS):
             required = platform != "darwin-x64"
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
@@ -3305,16 +3305,26 @@ class IOSSdkReleaseContract(unittest.TestCase):
         self.assertIn("ios-device-arm64", selector)
         self.assertIn("ios-simulator-arm64", selector)
 
-    def test_ios_view_audio_fetch_creates_output_directory_before_redirect(self) -> None:
-        for family in ("device", "simulator"):
-            with self.subTest(family=family), tempfile.TemporaryDirectory() as temp:
+    def test_android_publication_uses_only_the_sdk_and_symbols(self) -> None:
+        for platform in matrix.ANDROID_PLATFORMS:
+            with self.subTest(platform=platform):
+                sdk = f"vellum-sdk-0.2.11-{platform}"
+                self.assertEqual(matrix.archives("0.2.11", platform), (f"{sdk}.tar.gz",))
+                self.assertEqual(matrix.sdk_assets("0.2.11", platform), (f"{sdk}.tar.gz", f"{sdk}-symbols.zip"))
+                self.assertFalse(matrix.publication_contract("0.2.14", platform)["web_payload"])
+
+    def test_mobile_view_audio_fetch_creates_output_directories_before_redirect(self) -> None:
+        legs = {"sdk-ios-device-release": ("sdk-ios-device",),
+                "sdk-ios-simulator-release": ("sdk-ios-simulator",),
+                "sdk-android-release": matrix.ANDROID_PLATFORMS}
+        for job, directories in legs.items():
+            with self.subTest(job=job), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
                 fake_bin = root / "bin"
                 fake_bin.mkdir()
                 fake_python = fake_bin / "python3"
                 fake_python.write_text("#!/bin/sh\nprintf '{}\n'")
                 fake_python.chmod(0o755)
-                job = f"sdk-ios-{family}-release"
                 section = re.split(r"\n  [A-Za-z0-9_-]+:\n",
                                    (WORKFLOWS / "gpu-macos.yml").read_text().split(f"  {job}:\n", 1)[1],
                                    maxsplit=1)[0]
@@ -3334,7 +3344,12 @@ class IOSSdkReleaseContract(unittest.TestCase):
                          "RUNNER_TEMP": str(root), "GITHUB_WORKSPACE": str(ROOT), "GH_TOKEN": "test"},
                     capture_output=True, text=True)
                 self.assertEqual(done.returncode, 0, done.stderr)
-                self.assertTrue((root / f"sdk-ios-{family}" / "pulp-view-audio-archive.json").is_file())
+                for directory in directories:
+                    output = f"sdk-{directory}" if directory.startswith("android-") else directory
+                    self.assertTrue((root / output / "pulp-view-audio-archive.json").is_file())
+                    if job == "sdk-android-release":
+                        retention = section.split(f"name: vellum-gpu-{directory}-evidence", 1)[1]
+                        self.assertIn(f"path: ${{{{ runner.temp }}}}/{output}/*", retention.split("retention-days:", 1)[0])
 
     def test_ios_sdk_legs_retain_complete_release_evidence(self) -> None:
         workflow = (WORKFLOWS / "gpu-macos.yml").read_text()

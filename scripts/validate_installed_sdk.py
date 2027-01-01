@@ -25,7 +25,7 @@ from sdk_installed_consumer import (
     CTEST, ValidationError, check_resolved_from, run, validate_diagnose_gpu, validate_gpu_mirror_sdk,
     validate_installed_mirror, validate_sdk_launcher,
 )
-from sdk_release_matrix import assess_sdk, reject_duplicates, RECEIPTS
+from sdk_release_matrix import ANDROID_PLATFORMS, assess_sdk, reject_duplicates, RECEIPTS
 from sdk_target_profile import PROFILES
 from verify_sdk_artifact import (
     payload_contamination_findings,
@@ -876,6 +876,9 @@ def validate(
     runner_search_roots: Iterable[Path] = (),
     view_audio_archive: Path | None = None,
     require_gpu_claims: bool = False,
+    *,
+    android_ndk: Path | None = None,
+    android_abi: str | None = None,
 ) -> dict[str, object]:
     runner_roots = [path.resolve() for path in runner_search_roots]
     checkout_findings = checkout_contamination_findings(runner_roots)
@@ -890,13 +893,18 @@ def validate(
             "--archive", str(archive), "--checksums", str(checksums), "--json",
         ]).stdout, object_pairs_hook=reject_duplicates
     )
-    verify_universal_slices(archive, verification["target"])
+    target = verification["target"]
+    if android_ndk is not None and target not in ANDROID_PLATFORMS:
+        raise ValidationError("--android-ndk requires an Android SDK archive")
+    if android_abi is not None and target != f"android-{android_abi}":
+        raise ValidationError(f"--android-abi {android_abi} does not match the SDK target {target}")
+    verify_universal_slices(archive, target)
     profile = PROFILES.get(verification["target"])
     if profile is not None and not profile.application and verification["claims"]["gpu_renderer"]:
         # A GPU + mirror SDK has no native application to install and drive.
         with tempfile.TemporaryDirectory(prefix="vellum-sterile-consumer-") as temporary_text:
             return validate_gpu_mirror_sdk(verification, archive, Path(temporary_text), view_audio_archive,
-                                           forbid_path, require_gpu_claims)
+                                           forbid_path, require_gpu_claims, android_ndk=android_ndk)
     if require_gpu_claims:
         missing = missing_release_claims(verification.get("claims"))
         if missing:
@@ -1476,6 +1484,9 @@ def main(argv: Iterable[str] | None = None) -> int:
         help="fail unless the artifact claims its profile's release capabilities (macOS: GPU renderer and "
         "every native command; GPU + mirror: GPU renderer, no application command) and passes its receipt",
     )
+    parser.add_argument("--android-ndk", type=Path, help="pinned NDK root for Android installed validation")
+    parser.add_argument("--android-abi", choices=tuple(target.removeprefix("android-") for target in ANDROID_PLATFORMS),
+                        help="require the archive to match this Android ABI")
     parser.add_argument("--forbid-path", type=Path, default=REPO)
     parser.add_argument(
         "--runner-search-root",
@@ -1495,6 +1506,8 @@ def main(argv: Iterable[str] | None = None) -> int:
             args.runner_search_root,
             args.view_audio_archive.resolve() if args.view_audio_archive else None,
             require_gpu_claims=args.require_gpu_claims,
+            android_ndk=args.android_ndk.resolve() if args.android_ndk else None,
+            android_abi=args.android_abi,
         )
     except (OSError, ValueError, InstallError, ValidationError) as error:
         print(f"vellum-installed-sdk-validation: {error}", file=sys.stderr)

@@ -618,7 +618,7 @@ def required_jobs(root: Path, commit: str, timeout: float = READ_SECONDS) -> dic
     """The jobs a dry run of `commit` must pass, by workflow; refuses a legacy or unreadable source.
 
     REQUIRED_JOBS and FINALIZER_JOBS, the job that installs each leg the
-    finalizer selects, and the producers for the selected iOS and desktop legs.
+    finalizer selects, and the producers for the selected iOS, Android and desktop legs.
 
     The legs come from the table in that commit, which the release itself
     reads, so enabling a leg makes it required without a second edit here.
@@ -633,8 +633,10 @@ def required_jobs(root: Path, commit: str, timeout: float = READ_SECONDS) -> dic
     desktop = {sdk.DESKTOP_WORKFLOW: tuple(sdk.desktop_job(platform) for platform in platforms)} if platforms else {}
     ios = tuple(f"sdk-{platform.removesuffix('-arm64')}-release" for platform in sdk.IOS_PLATFORMS
                 if f"{VALIDATE_JOB}{platform})" in selected)
+    android = ("sdk-android-release",) if any(f"{VALIDATE_JOB}{platform})" in selected
+                                              for platform in sdk.ANDROID_PLATFORMS) else ()
     checks = (*FINALIZER_JOBS, *selected, *(f"{VALIDATE_JOB}{platform})" for platform in platforms))
-    return {**REQUIRED_JOBS, GPU_PATH: (*REQUIRED_JOBS[GPU_PATH], *ios), **desktop, FINALIZER_PATH: tuple(dict.fromkeys(checks))}
+    return {**REQUIRED_JOBS, GPU_PATH: (*REQUIRED_JOBS[GPU_PATH], *ios, *android), **desktop, FINALIZER_PATH: tuple(dict.fromkeys(checks))}
 
 
 def already_green(root: Path, commit: str, version: str,

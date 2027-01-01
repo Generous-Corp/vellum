@@ -2,6 +2,7 @@
 // per-binary drag-source class that offers the requested operations and
 // reports the destination's choice.
 
+#include <string>
 #include <vellum/platform/file_drag.hpp>
 #include <vellum/platform/objc_unique_class.hpp>
 
@@ -26,6 +27,9 @@ struct SourceState {
     unsigned allowed = drag_copy;
     std::function<void(FileDragEnd)> on_end;
     bool ended = false;
+    std::uint64_t claim = 0;
+    // Released a while after the end, or at the hard limit without one.
+    std::shared_ptr<DragHold> hold;
 };
 
 SourceState* state_of(id source) {
@@ -44,6 +48,7 @@ void session_ended(id self, SEL, NSDraggingSession*, NSPoint screen_point,
     if (state == nullptr || state->ended)
         return;
     state->ended = true;
+    release_system_drag(state->claim);
     if (state->on_end) {
         const float top = static_cast<float>(NSMaxY(NSScreen.screens.firstObject.frame));
         auto on_end = std::move(state->on_end);
@@ -52,12 +57,25 @@ void session_ended(id self, SEL, NSDraggingSession*, NSPoint screen_point,
                            static_cast<float>(screen_point.x),
                            top - static_cast<float>(screen_point.y)});
     }
-    // AppKit does not keep a drag source alive for its session, so the source
-    // keeps the +1 it was created with and lets go once the session is over.
-    [self release];
+    // AppKit does not keep a drag source alive for its session, and it is not
+    // done with the session when it reports the end, so the source outlives the
+    // report before giving up the +1 it was created with.
+    id source = self;
+    const std::shared_ptr<DragHold> hold = state->hold;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 std::chrono::nanoseconds(drag_hold_times().linger).count()),
+                   dispatch_get_main_queue(), ^{
+                     drop_drag_objects(hold.get());
+                     [source release];
+                   });
 }
 
 void* source_class();
+
+void session_moved(id self, SEL, NSDraggingSession*, NSPoint) {
+    if (SourceState* state = state_of(self))
+        refresh_system_drag(state->claim, std::chrono::steady_clock::now());
+}
 
 void source_dealloc(id self, SEL cmd) {
     delete state_of(self);
@@ -75,6 +93,8 @@ void add_source_methods(void* cls, void*) {
     class_addProtocol(c, @protocol(NSDraggingSource));
     class_addMethod(c, @selector(draggingSession:sourceOperationMaskForDraggingContext:),
                     reinterpret_cast<IMP>(&source_mask), "Q@:@q");
+    class_addMethod(c, @selector(draggingSession:movedToPoint:),
+                    reinterpret_cast<IMP>(&session_moved), "v@:@{CGPoint=dd}");
     class_addMethod(c, @selector(draggingSession:endedAtPoint:operation:),
                     reinterpret_cast<IMP>(&session_ended), "v@:@{CGPoint=dd}Q");
     class_addMethod(c, sel_registerName("dealloc"), reinterpret_cast<IMP>(&source_dealloc), "v@:");
@@ -100,6 +120,68 @@ bool is_drag_event(NSEvent* event) {
 }
 
 } // namespace
+
+class DragHold {
+public:
+    NSMutableArray* objects = nil; // +1
+    void drop() noexcept {
+        NSMutableArray* gone = objects;
+        objects = nil;
+        [gone release];
+    }
+    ~DragHold() { drop(); }
+};
+
+std::shared_ptr<DragHold> hold_drag_objects(void* session, void* items, void*) {
+    auto hold = std::make_shared<DragHold>();
+    hold->objects = [[NSMutableArray alloc] initWithArray:(__bridge NSArray*)items];
+    if (session != nullptr)
+        [hold->objects addObject:(__bridge id)session];
+    // A drag whose end is never reported must not keep these for good.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 std::chrono::nanoseconds(drag_hold_times().limit).count()),
+                   dispatch_get_main_queue(), ^{
+                     hold->drop();
+                   });
+    return hold;
+}
+
+void drop_drag_objects(DragHold* hold) noexcept {
+    if (hold != nullptr)
+        hold->drop();
+}
+
+void* shared_drag_storage(std::size_t bytes) {
+    // Hung on a class every copy of this code sees. The name carries the
+    // layout's version and size, so a copy with another layout takes a mark of
+    // its own and never replaces one that an older copy still points into.
+    const std::string name = "PulpSystemDragMarkV2_" + std::to_string(bytes);
+    const void* key = sel_registerName(name.c_str());
+    id owner = [NSObject class];
+    NSMutableData* data = objc_getAssociatedObject(owner, key);
+    if (data == nil) {
+        data = [NSMutableData dataWithLength:bytes];
+        objc_setAssociatedObject(owner, key, data, OBJC_ASSOCIATION_RETAIN);
+    }
+    return data.mutableBytes;
+}
+
+bool drag_button_down(void* event_handle) {
+    NSEvent* event = (__bridge NSEvent*)event_handle;
+    const auto button = event.buttonNumber;
+    // Any button, not only the event's own: with left and right swapped it is
+    // not documented whether these answers name the physical button or the
+    // logical one.
+    const auto down = [](CGMouseButton which) {
+        return CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, which);
+    };
+    const NSUInteger appkit = [NSEvent pressedMouseButtons];
+    const bool system = down(kCGMouseButtonLeft) || down(kCGMouseButtonRight) ||
+                        down(static_cast<CGMouseButton>(button));
+    // Refuse only when both say nothing is down: a host process that cannot read
+    // one of them must not lose dragging altogether.
+    return appkit != 0 || system;
+}
 
 bool drag_event_anchors(NativeViewHandle view_handle, void* event_handle) {
     NSView* view = (__bridge NSView*)view_handle;
@@ -159,6 +241,14 @@ FileDragError begin_native_file_drag(MainThreadScope::Handle handle, NativeViewH
                                                      : [NSApp currentEvent];
         if (!drag_event_anchors(view_handle, (__bridge void*)event))
             return FileDragError::not_in_drag_event;
+        // A drag asked for late, after the release, must not start: the system
+        // would hold a drag nobody is holding.
+        if (!drag_button_down((__bridge void*)event)) {
+            // Accepted, so its end is still owed: it was dropped nowhere.
+            if (on_end)
+                handle.post([on_end = std::move(on_end)] { on_end(FileDragEnd{}); });
+            return FileDragError::none;
+        }
 
         NSImage* custom = nil;
         if (request.image) {
@@ -199,10 +289,30 @@ FileDragError begin_native_file_drag(MainThreadScope::Handle handle, NativeViewH
                     on_end(end);
             });
         };
+        // One system drag at a time: the system may still be ending the last
+        // one when the next is asked for.
         id source = (__bridge id)make_file_drag_source(request.allowed, std::move(report));
         if (source == nil)
             return FileDragError::unavailable;
-        [view beginDraggingSessionWithItems:items event:event source:source];
+        SourceState* state = state_of(source);
+        state->claim = claim_system_drag(std::chrono::steady_clock::now(), event.eventNumber);
+        if (state->claim == 0) {
+            // An earlier drag is still open: nothing starts, and this request is
+            // reported the way a real end is, on a later run loop turn.
+            if (state->on_end)
+                state->on_end(FileDragEnd{});
+            [source release];
+            return FileDragError::none;
+        }
+        NSDraggingSession* session =
+            [view beginDraggingSessionWithItems:items event:event source:source];
+        if (session == nil) {
+            release_system_drag(state->claim);
+            [source release];
+            return FileDragError::unavailable;
+        }
+        state->hold = hold_drag_objects((__bridge void*)session, (__bridge void*)items,
+                                        (__bridge void*)view);
         return FileDragError::none;
     }
 }
