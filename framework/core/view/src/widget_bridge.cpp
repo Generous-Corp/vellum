@@ -1420,6 +1420,9 @@ void WidgetBridge::poll_async_results() {
 
 void WidgetBridge::service_frame_callbacks() {
     PULP_TRACE_SCOPE_NAMED("js", "frame_callback_pump");
+    if (engine_.closed()) return;
+    const auto ledger = damage_ledger();
+    const auto before = repaint_request_generation_;
     frame_pump_live_ = true;
     if (pending_runtime_settle_rounds_ > 0)
         --pending_runtime_settle_rounds_;
@@ -1428,6 +1431,7 @@ void WidgetBridge::service_frame_callbacks() {
     // Then paramchange subscriptions, so a handler that inspects a bound
     // widget sees it already holding this frame's value.
     service_param_subscriptions();
+    if (engine_.closed()) return;
     // Event-channel handlers also run on the frame tick, never on the writer's
     // audio thread.
     service_event_bindings();
@@ -1457,8 +1461,16 @@ void WidgetBridge::service_frame_callbacks() {
         // suppresses a later poll.
         frames_drained_by_service_ = true;
     }
-    if (pending_runtime_settle_rounds_ > 0)
+    // A timer or frame callback can close the editor and release its root.
+    if (engine_.closed()) return;
+    if (pending_runtime_settle_rounds_ > 0) {
         request_repaint();
+        return;
+    }
+    // An untouched tick has no work to schedule. Asking for a frame here
+    // would keep an idle editor awake indefinitely.
+    if (repaint_request_generation_ == before && !ledger.untouched(root_view()))
+        request_repaint_after(ledger);
 }
 
 // Shell exec/execAsync is a development-only affordance: PULP_BRIDGE_EXEC_ENABLED
@@ -1480,6 +1492,8 @@ void WidgetBridge::service_frame_callbacks() {
 struct WidgetBridge::ApiGroup {
     std::optional<ReloadCapability> gate;
     void (*install)(WidgetBridge&);
+    // Reads still need the host grant. Only writes must wait for publication.
+    bool allow_staged_read = false;
 };
 
 void WidgetBridge::register_api() {
@@ -1581,9 +1595,11 @@ void WidgetBridge::register_api() {
         {ReloadCapability::Clipboard, &BridgeRegistrars::register_platform_services_clipboard_api},
         // Key/value persistence → Storage; asset loading reads file:// paths →
         // Filesystem (granted independently).
+        {ReloadCapability::Storage, &BridgeRegistrars::register_storage_read_api, true},
         {ReloadCapability::Storage, &BridgeRegistrars::register_storage_key_value_api},
-        {ReloadCapability::Filesystem, &BridgeRegistrars::register_asset_loading_api},
+        {ReloadCapability::Filesystem, &BridgeRegistrars::register_asset_loading_api, true},
         {std::nullopt, &BridgeRegistrars::register_drop_event_api},
+        {ReloadCapability::Filesystem, &BridgeRegistrars::register_font_probe_api, true},
         {ReloadCapability::Filesystem, &BridgeRegistrars::register_font_assets_api},
         // Embedded font bytes are sealed panel assets and do not read paths.
         {std::nullopt, &BridgeRegistrars::register_embedded_font_api},
@@ -1593,7 +1609,7 @@ void WidgetBridge::register_api() {
 
     for (const auto& group : kGroups) {
         if (group.gate && !granted_capabilities_.has(*group.gate)) continue;
-        if (group.gate && staged_params_) {
+        if (group.gate && staged_params_ && !group.allow_staged_read) {
             engine_.set_registration_guard([this, capability = *group.gate] {
                 if (!parameters_staged()) return;
                 staged_effect_error_ = "Reload cannot invoke effectful capability: " +

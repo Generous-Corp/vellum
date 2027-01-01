@@ -160,6 +160,8 @@ NEW_SDKS = {
     "v0.2.17": ("New: the first SDKs for Android.", {"Android arm64-v8a", "Android x86_64"}),
 }
 FIXED = {
+    "v0.2.18": "Fixed on macOS: style changes from callbacks appear immediately. "
+               "Scripts can reload after reading assets, checking fonts or reading stored values at the top level.",
     "v0.2.16": "Fixed on macOS: missing dots on imported knobs, edges cut off by opacity, solid blocks where shaders cannot run, "
                "and lost text alignment in imported browser designs (import them again).",
 }

@@ -73,7 +73,7 @@ inline bool create_owner_only_dir(const std::filesystem::path& dir) {
 // "shared" namespace. Returns an empty path when no per-user root is known,
 // so callers fail closed rather than fall back to a shared location.
 inline std::filesystem::path resolve_private_dir(PrivateStoreKind kind,
-                                                 const std::string& storage_identity) {
+                                                 const std::string& storage_identity, bool create = true) {
     const auto root = platform_settings_root();
     if (root.empty())
         return {};
@@ -84,10 +84,12 @@ inline std::filesystem::path resolve_private_dir(PrivateStoreKind kind,
 
     std::error_code ec;
     const auto pulp_dir = root / "Pulp";
+    const auto kind_dir = pulp_dir / private_store_kind_dir(kind);
+    if (!create)
+        return kind_dir / ns;
     std::filesystem::create_directories(pulp_dir, ec);
     if (ec)
         return {};
-    const auto kind_dir = pulp_dir / private_store_kind_dir(kind);
     if (!create_owner_only_dir(kind_dir))
         return {};
     const auto dir = kind_dir / ns;
