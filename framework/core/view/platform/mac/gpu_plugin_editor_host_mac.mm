@@ -29,6 +29,7 @@
 #include <vellum/render/frame_trace_adapter.hpp>
 #include <vellum/runtime/trace.hpp>
 #include "../cpu_editor_frame.hpp"
+#include "../host_test_faults.hpp"
 #include "mac_gpu_host_config.h"
 #include "window_host_mac_internal.hpp"
 #include "window_host_mac_metal_view.h"
@@ -588,7 +589,7 @@ public:
         view_.backingChangedBlock = ^{ this->handle_backing_change(); };
         // The step that failed when no GPU comes up, for the log line below.
         const char* failed_step = "test_fault";
-        if (wants_gpu && gpu_init_failure_for_testing() != GpuInitFailure::create) {
+        if (wants_gpu && !test_faults::editor_gpu_fails_before_device()) {
             std::string proc_error;
             failed_step = "create_dawn_null";
             if (gpu_runtime::ensure_editor_dawn_procs(&proc_error)) {
@@ -611,7 +612,7 @@ public:
             const bool initialized = gpu_->initialize(c);
             failed_step = initialized ? "test_fault" : "initialize";
             const bool fail_after_surface =
-                initialized && gpu_init_failure_for_testing() == GpuInitFailure::after_surface;
+                initialized && test_faults::editor_gpu_fails_after_surface();
             if (fail_after_surface)
                 runtime::log_info("[plugin-gpu-host] test fault reached=after-surface");
             if (initialized && !fail_after_surface) {
@@ -643,18 +644,6 @@ public:
             // However it got here, a root that needs the GPU says it has none.
             gpu_notice_.show(root_);
         }
-    }
-    // VELLUM_TEST_PLUGIN_GPU_INIT_FAILS makes GPU initialization fail, so a
-    // test can drive the CPU fallback on a machine that has a GPU: `1` before
-    // the device is created, `after-surface` once Dawn has configured the
-    // layer's surface (Graphite then fails).
-    enum class GpuInitFailure { none, create, after_surface };
-    static GpuInitFailure gpu_init_failure_for_testing() {
-        const char* v = std::getenv("VELLUM_TEST_PLUGIN_GPU_INIT_FAILS");
-        if (!v) return GpuInitFailure::none;
-        if (std::string(v) == "1") return GpuInitFailure::create;
-        if (std::string(v) == "after-surface") return GpuInitFailure::after_surface;
-        return GpuInitFailure::none;
     }
     ~MacPluginViewHost() override {
         alive_->store(false, std::memory_order_release);
@@ -1667,9 +1656,7 @@ private:
     // view's insertion and its first contents reach the window server
     // together without any wait.
     bool present_cpu_frame() {
-        // VELLUM_TEST_CPU_FRAME_FAILS=1 makes a CPU frame miss output, for tests.
-        if (const char* v = std::getenv("VELLUM_TEST_CPU_FRAME_FAILS"); v && v[0] == '1')
-            return false;
+        if (test_faults::cpu_frame_fails()) return false;
         CpuEditorFrame frame;
         if (!rasterize_scene(CpuPixelOrder::bgra, frame)) return false;
         // Offscreen output is available through capture, never the native layer.
@@ -1706,6 +1693,9 @@ private:
             root_.layout_children_if_needed();
             if (!alive->load(std::memory_order_acquire)) return;
             root_.paint_all(canvas);
+            // Overlays a paint deferred (an open dropdown's menu) go on top.
+            // This root's queue only: another editor draws its own.
+            View::paint_overlays(canvas, &root_);
             return;
         }
 
@@ -1717,6 +1707,7 @@ private:
         canvas.translate(tx, ty);
         canvas.scale(sx, sy);
         root_.paint_all(canvas);
+        View::paint_overlays(canvas, &root_);
         canvas.restore_to_count(saved);
     }
 

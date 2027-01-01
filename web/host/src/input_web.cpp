@@ -49,39 +49,58 @@ using Listeners = vellum::view::web::WebInputListeners::State;
 // clang-format off
 EM_JS(float, vellum_canvas_measure, (const char* selector, int what), {
     if (what === 2) return window.devicePixelRatio || 1;
-    var canvas = document.querySelector(UTF8ToString(selector));
+    var canvas = specialHTMLTargets[UTF8ToString(selector)] || document.querySelector(UTF8ToString(selector));
     if (!canvas) return 0;
     // It has no box while it or a parent is hidden, and the computed size is
     // then the declared one. Otherwise that is the laid out size with its
     // fraction, before any transform.
     if (!canvas.getClientRects().length) return 0;
     var style = getComputedStyle(canvas);
+    if (style.visibility !== "visible" || canvas.checkVisibility?.() === false) return 0;
     return parseFloat(what ? style.height : style.width) || 0;
 });
 
+// Inline styles a host sets on a page's element. Each is remembered as the page
+// had it, with its priority, and given back unless the page has changed it since.
+EM_JS(void, vellum_styles_install, (), {
+    if (Module["vellumStyles"]) return;
+    Module["vellumStyles"] = (element) => {
+        var kept = new Map();
+        var style = element.style;
+        var read = (name) => [style.getPropertyValue(name), style.getPropertyPriority(name)];
+        var ours = (name) => kept.has(name) && String(kept.get(name).ours) === String(read(name));
+        var restore = (name) => {
+            if (ours(name)) style.setProperty(name, ...kept.get(name).had);
+            kept.delete(name);
+        };
+        return {
+            restore,
+            restoreAll: () => { for (var name of [...kept.keys()]) restore(name); },
+            set: (name, value, priority = "") => {
+                var had = ours(name) ? kept.get(name).had : read(name);
+                style.setProperty(name, value, priority);
+                kept.set(name, { had, ours: read(name) });
+            },
+        };
+    };
+});
+
 EM_JS(void, vellum_input_install, (Listeners* self, const char* selector), {
-    var canvas = document.querySelector(UTF8ToString(selector));
+    var canvas = specialHTMLTargets[UTF8ToString(selector)] || document.querySelector(UTF8ToString(selector));
     if (!canvas) return;
     var all = Module["vellumInput"] || (Module["vellumInput"] = new Map());
     var stop = new AbortController();
     var field = document.createElement("textarea");
     var state = { canvas, field, stop, composing: false, moving: false,
-        updating: false, restart: false, styles: new Map() };
+        updating: false, restart: false, styles: Module["vellumStyles"](canvas) };
     all.set(self, state);
-    // Remembers what the page had, and what it reads as now.
-    state.style = (name, value) => {
-        if (!(name in canvas.style)) return;
-        var had = state.styles.has(name) ? state.styles.get(name).had : canvas.style[name];
-        canvas.style[name] = value;
-        state.styles.set(name, { had, ours: canvas.style[name] });
-    };
 
     // A press on a control must not pan the page, select its text or raise a
     // callout. A page that wants touches along one axis to scroll it says so
     // with its own touch-action.
-    if (getComputedStyle(canvas).touchAction === "auto") state.style("touchAction", "none");
-    state.style("userSelect" in canvas.style ? "userSelect" : "webkitUserSelect", "none");
-    state.style("webkitTouchCallout", "none");
+    if (getComputedStyle(canvas).touchAction === "auto") state.styles.set("touch-action", "none");
+    state.styles.set("userSelect" in canvas.style ? "user-select" : "-webkit-user-select", "none");
+    state.styles.set("-webkit-touch-callout", "none");
     state.ownTab = !canvas.hasAttribute("tabindex");
     if (state.ownTab) canvas.tabIndex = 0;
     state.tab = canvas.tabIndex;
@@ -113,8 +132,15 @@ EM_JS(void, vellum_input_install, (Listeners* self, const char* selector), {
         target.addEventListener(type, handler, { signal: stop.signal, passive: false });
     var cancel = (e) => e.preventDefault();
 
-    var pointer = (phase) => (e) => _vellum_input_pointer(self, phase, ...at(e), e.button, e.buttons,
-        e.isPrimary ? 0 : e.pointerId, e.pointerType === "touch" ? 1 : e.pointerType === "pen" ? 2 : 0,
+    // A canvas that is shown again gets events before the observer reports its
+    // box. The new size may take the host down, and then there is no one to tell.
+    var ready = () => {
+        if (!state.shown) resized();
+        return !stop.signal.aborted;
+    };
+    var pointer = (phase) => (e) => ready() && _vellum_input_pointer(self, phase, ...at(e),
+        e.button, e.buttons, e.isPrimary ? 0 : e.pointerId,
+        e.pointerType === "touch" ? 1 : e.pointerType === "pen" ? 2 : 0,
         e.pressure, held(e), e.timeStamp);
     var down = pointer(0);
     var up = pointer(2);
@@ -150,7 +176,7 @@ EM_JS(void, vellum_input_install, (Listeners* self, const char* selector), {
     for (var type of ["mousedown", "contextmenu", "selectstart", "dblclick"]) on(canvas, type, cancel);
     on(canvas, "wheel", (e) => {
         var keep = !pannable();
-        _vellum_input_wheel(self, ...at(e), e.deltaX, e.deltaY, e.deltaMode, held(e));
+        if (ready()) _vellum_input_wheel(self, ...at(e), e.deltaX, e.deltaY, e.deltaMode, held(e));
         if (keep) e.preventDefault();
     });
 
@@ -230,9 +256,16 @@ EM_JS(void, vellum_input_install, (Listeners* self, const char* selector), {
         _vellum_input_text(self, 3, string(e.data || ""));
     });
 
-    var resized = () => _vellum_input_resized(self);
+    // Nothing reports that a canvas with a box becomes visible, so ask until then.
+    var asking;
+    var resized = state.measure = () => {
+        clearTimeout(asking);
+        state.shown = _vellum_input_resized(self);
+        if (!state.shown && !stop.signal.aborted && canvas.offsetWidth)
+            asking = setTimeout(resized, 100);
+    };
     var observer = new ResizeObserver(resized);
-    stop.signal.addEventListener("abort", () => observer.disconnect());
+    stop.signal.addEventListener("abort", () => { observer.disconnect(); clearTimeout(asking); });
     on(window, "resize", resized);
     // Moving to another screen may change the device pixels and nothing else.
     try {
@@ -264,8 +297,7 @@ EM_JS(void, vellum_input_remove, (Listeners* self), {
     state.field.remove();
     // The canvas gets back what it had, except where the page changed it since.
     if (state.ownTab) state.canvas.removeAttribute("tabindex");
-    for (var [name, { had, ours }] of state.styles)
-        if (state.canvas.style[name] === ours) state.canvas.style[name] = had;
+    state.styles.restoreAll();
 });
 
 // The field takes the keyboard only from the canvas, never from the page.
@@ -299,10 +331,13 @@ EM_JS(void, vellum_input_field, (Listeners* self, int wanted, int restart, float
 EM_JS(void, vellum_input_cursor, (Listeners* self, const char* name), {
     var all = Module["vellumInput"];
     var state = all && all.get(self);
-    if (state) state.style("cursor", UTF8ToString(name));
+    if (state) state.styles.set("cursor", UTF8ToString(name));
 });
 
-EM_JS_DEPS(vellum_input, "$UTF8ToString,$lengthBytesUTF8,$stringToUTF8");
+EM_JS(void, vellum_input_measure, (Listeners* self), { Module["vellumInput"]?.get(self)?.measure(); });
+EM_JS(void, vellum_input_leave, (Listeners* self), { Module["vellumInput"]?.get(self)?.field.blur(); });
+
+EM_JS_DEPS(vellum_input, "$specialHTMLTargets,$UTF8ToString,$lengthBytesUTF8,$stringToUTF8");
 // clang-format on
 
 namespace vellum::view::web {
@@ -362,6 +397,8 @@ CanvasBox measure_canvas(const std::string& selector) {
             vellum_canvas_measure(name, 2)};
 }
 
+void install_style_claims() { vellum_styles_install(); }
+
 void WebInputListeners::State::sync() {
     const auto target = router.text_target();
     float u = 0, v = 0, height = 0;
@@ -394,6 +431,7 @@ WebInputListeners::WebInputListeners(const std::string& selector, View& root,
     : state_(new State{root, router, std::move(placement), std::move(resized)}) {
     state_->box = measure_canvas(selector);
     state_->selector = selector;
+    install_style_claims();
     vellum_input_install(state_.get(), selector.c_str());
 }
 
@@ -403,6 +441,8 @@ WebInputListeners::~WebInputListeners() {
 }
 
 void WebInputListeners::sync() { state_->sync(); }
+void WebInputListeners::measure() { vellum_input_measure(state_.get()); }
+void WebInputListeners::leave() { vellum_input_leave(state_.get()); }
 
 } // namespace vellum::view::web
 
@@ -489,10 +529,12 @@ EMSCRIPTEN_KEEPALIVE void vellum_input_blur(Listeners* self) { self->router.blur
 
 EMSCRIPTEN_KEEPALIVE void vellum_input_sync(Listeners* self) { self->sync(); }
 
-EMSCRIPTEN_KEEPALIVE void vellum_input_resized(Listeners* self) {
-    self->box = vellum::view::web::measure_canvas(self->selector);
+/// Whether the canvas is visible.
+EMSCRIPTEN_KEEPALIVE bool vellum_input_resized(Listeners* self) {
+    const auto box = self->box = vellum::view::web::measure_canvas(self->selector);
     // A copy, because the host may destroy the listeners in it.
-    if (const auto resized = self->resized) resized(self->box);
+    if (const auto resized = self->resized) resized(box);
+    return box.width > 0;
 }
 
 } // extern "C"

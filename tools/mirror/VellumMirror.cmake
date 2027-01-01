@@ -271,7 +271,12 @@ function(_vellum_mirror_add_dependency name)
                     SDL3TranslatorResponder SDL3View SDL3Window SDL3_RumbleContext
                     SDL3_RumbleMotor SDL3_cocoametalview
                     SDLCaptureVideoDataOutputSampleBufferDelegate SDLPrivateCameraData
-                    SDL_CocoaVideoData SDL_CocoaWindowData)
+                    SDL_CocoaVideoData SDL_CocoaWindowData
+                    HIDBLEDevice HIDBLEManager SDLEAGLContext SDLInterruptionListener
+                    SDLUITextField SDL_DisplayWatch SDL_LifecycleObserver
+                    SDL_UIKitDisplayData SDL_UIKitDisplayModeData SDL_UIKitVideoData
+                    SDL_UIKitWindowData SDL_uikitmetalview SDL_uikitopenglview
+                    SDL_uikitview SDL_uikitviewcontroller)
                 target_compile_definitions("${_provided}" PRIVATE
                     "${_sdl_class}=${_sdl_class}_${VELLUM_RUNTIME_IDENTITY_TAG}")
             endforeach()
@@ -493,7 +498,8 @@ if(TARGET pulp-view-core AND APPLE)
             "${PROJECT_SOURCE_DIR}/framework/core/view/platform/mac/window_host_mac_metal_view.mm")
     endif()
     target_include_directories(pulp-view-core PRIVATE
-        "${PROJECT_SOURCE_DIR}/framework/core/view/include")
+        "${PROJECT_SOURCE_DIR}/framework/core/view/include"
+        "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
 endif()
 
 if(TARGET pulp-view-core AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -502,8 +508,31 @@ if(TARGET pulp-view-core AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         "${PROJECT_SOURCE_DIR}/framework/core/view/src/plugin_view_host.cpp"
         "${PROJECT_SOURCE_DIR}/framework/core/view/platform/linux/gpu_plugin_editor_host_x11.cpp")
     target_include_directories(pulp-view-core PRIVATE
-        "${PROJECT_SOURCE_DIR}/framework/core/view/include")
+        "${PROJECT_SOURCE_DIR}/framework/core/view/include"
+        "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
     target_link_libraries(pulp-view-core PRIVATE X11::X11)
+endif()
+
+if(TARGET pulp-platform AND WIN32)
+    target_link_libraries(pulp-platform PRIVATE comctl32)
+endif()
+
+# The com.vellum names an app declares for the platform library.
+if(TARGET pulp-platform AND CMAKE_SYSTEM_NAME STREQUAL "Android")
+    target_sources(pulp-platform PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/platform/platform/android/vellum_java_names.cpp")
+endif()
+
+# Android draws into the app's own surface. It has no editor host, so
+# PluginViewHost::create refuses there.
+if(TARGET pulp-view-core AND CMAKE_SYSTEM_NAME STREQUAL "Android")
+    target_sources(pulp-view-core PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/view/src/plugin_view_host.cpp"
+        "${PROJECT_SOURCE_DIR}/framework/core/view/platform/android/plugin_view_host_android.cpp"
+        "${PROJECT_SOURCE_DIR}/framework/core/view/platform/android/window_host_android.cpp")
+    target_include_directories(pulp-view-core PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/view/include"
+        "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
 endif()
 
 # Windows owns the HWND child editor host. Its Dawn surface is created after
@@ -513,7 +542,8 @@ if(TARGET pulp-view-core AND WIN32)
         "${PROJECT_SOURCE_DIR}/framework/core/view/src/plugin_view_host.cpp"
         "${PROJECT_SOURCE_DIR}/framework/core/view/platform/win/gpu_plugin_editor_host_win.cpp")
     target_include_directories(pulp-view-core PRIVATE
-        "${PROJECT_SOURCE_DIR}/framework/core/view/include")
+        "${PROJECT_SOURCE_DIR}/framework/core/view/include"
+        "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
     target_link_libraries(pulp-view-core PRIVATE comctl32 uiautomationcore oleaut32)
 endif()
 
@@ -533,7 +563,8 @@ if(TARGET vellum-skia-dawn-provider)
     endif()
     target_compile_definitions(${VELLUM_PROVIDER_CODE} PRIVATE
         PULP_VIEW_OBJC_SUFFIX=${VELLUM_RUNTIME_OBJC_SUFFIX}
-        VellumMirrorEnvironmentObserver=VellumMirrorEnvironmentObserver_${VELLUM_RUNTIME_IDENTITY_TAG})
+        VellumMirrorEnvironmentObserver=VellumMirrorEnvironmentObserver_${VELLUM_RUNTIME_IDENTITY_TAG}
+        ${_vellum_runtime_ios_objc_names})
 endif()
 
 # The provider force-links the GPU device archive, whose Metal surface view is
@@ -543,6 +574,15 @@ if(TARGET gpu-runtime-device-provider)
     vellum_runtime_source_checked(gpu-runtime-device-provider)
     target_compile_definitions(gpu-runtime-device-provider PRIVATE
         GPU_RUNTIME_OBJC_SUFFIX=${VELLUM_RUNTIME_OBJC_SUFFIX})
+endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    foreach(_target IN ITEMS gpu-runtime-device gpu-runtime-device-provider)
+        if(TARGET ${_target})
+            vellum_runtime_source_checked(${_target})
+            target_compile_definitions(${_target} PRIVATE
+                GpuRuntimeMetalView=GpuRuntimeMetalView${VELLUM_RUNTIME_OBJC_SUFFIX})
+        endif()
+    endforeach()
 endif()
 
 # Optional V8 (VELLUM_ENABLE_V8). The closures build view-script with QuickJS
@@ -591,13 +631,8 @@ if(VELLUM_ENABLE_V8)
     set(VELLUM_MIRROR_HAS_V8 ON)
 endif()
 
-# Optional Draco (VELLUM_ENABLE_DRACO). The closures build render-2d without
-# Draco, so framework/core/render/src/draco_decoder.cpp compiles as the stub that
-# reports the decoder unavailable. This is the one native addition to that
-# unit's compile: the decoder's PULP_HAS_DRACO switch and the static Draco
-# library, whose objects live in vellum-skia-dawn-provider with the rest of the
-# unit. The provider's export list keeps every Draco symbol private; only
-# decode_draco and draco_decoder_available leave it.
+# The recorded Pulp closures use the stub. Vellum enables the decoder on
+# the render target and resolves its Draco references in the shared provider.
 if(VELLUM_ENABLE_DRACO)
     if(NOT TARGET pulp-render)
         message(FATAL_ERROR "Vellum: VELLUM_ENABLE_DRACO needs the mirror's render-2d unit")
@@ -605,6 +640,10 @@ if(VELLUM_ENABLE_DRACO)
     target_link_libraries(pulp-render PRIVATE vellum-draco)
     target_compile_definitions(pulp-render PRIVATE PULP_HAS_DRACO=1)
     target_link_libraries(vellum-skia-dawn-provider PRIVATE vellum-draco)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_link_options(vellum-skia-dawn-provider PRIVATE
+            "LINKER:--exclude-libs,$<TARGET_FILE_NAME:draco_static>")
+    endif()
     install(FILES "${vellum_draco_SOURCE_DIR}/LICENSE"
         DESTINATION "mirror/share/licenses/draco")
 endif()

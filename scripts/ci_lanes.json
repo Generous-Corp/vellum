@@ -24,6 +24,10 @@
         "isolated": true
       },
       {
+        "script": "scripts/test_web_sdk_producer.py",
+        "isolated": true
+      },
+      {
         "script": "scripts/test_linux_arm64_sdk_workflow.py",
         "isolated": true
       },
@@ -179,6 +183,16 @@
       },
       {
         "script": "scripts/test_fetch_pinned_renderer.py",
+        "linux_covered": {
+          "events": [
+            "pull_request",
+            "merge_group"
+          ],
+          "lane": "product-quality"
+        }
+      },
+      {
+        "script": "scripts/test_build_web_payload.py",
         "linux_covered": {
           "events": [
             "pull_request",
@@ -645,6 +659,9 @@
       },
       {
         "script": "scripts/test_fetch_pinned_renderer.py"
+      },
+      {
+        "script": "scripts/test_build_web_payload.py"
       },
       {
         "script": "scripts/test_download_limits.py"

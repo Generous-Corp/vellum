@@ -1,0 +1,14 @@
+{
+  "framework_path": "framework/core/platform/platform/android/vellum_java_names.cpp",
+  "change": "added",
+  "target": "pulp-platform",
+  "origin": "native",
+  "pulp_path": null,
+  "pulp_commits": [],
+  "framework_blob": null,
+  "reason": "Android apps reach the platform library through com.vellum Java names. The com.pulp names stay for Pulp. Written for Vellum.",
+  "platforms": [
+    "android-arm64-v8a",
+    "android-x86_64"
+  ]
+}

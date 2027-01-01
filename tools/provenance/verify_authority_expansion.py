@@ -225,9 +225,11 @@ RELEASE_PIPELINE_ATTESTER = "release-pipeline:Generous-Corp/vellum"
 # 2026-12-21 (v0.2.10 is retired), and v0.2.12 by the same delegation on
 # 2026-12-23 because the parity ports are not finished, and v0.2.13 by the same
 # delegation on 2026-12-24 on the same terms (owner: @vellum-lead), and v0.2.14
-# likewise on 2026-12-25, because it carries the first Linux SDK, and v0.2.15
-# likewise on 2026-12-27, because it carries the first Windows SDKs. The set is
-# exact names, never a pattern, and every release after v0.2.15 needs
+# likewise on 2026-12-25, because it carries the first Linux SDK, v0.2.15
+# likewise on 2026-12-27, because it carries the first Windows SDKs, v0.2.16
+# likewise on 2026-12-29, because the parity record is not finished, and v0.2.17
+# likewise on 2026-12-31, because it carries the first Android and Web SDKs.
+# The set is exact names, never a pattern, and every release after v0.2.17 needs
 # parity-completion-1.json at its release commit.
 AUTHORITY_PROMOTION_KIND = "vellum-authority-promotion-attestation"
 MIRROR_PROMOTION_KIND = "vellum-mirror-promotion-attestation"
@@ -235,7 +237,7 @@ MIRROR_PROMOTION_ATTESTATION_ID = "full-design-import-render-v1-mirror-promotion
 MIRROR_PROMOTION_PARITY = "not-proven-deferred-to-matrix-refreeze"
 MIRROR_PROMOTION_RELEASE_TAGS = frozenset({"v0.1.10", "v0.1.11", "v0.2.0", "v0.2.1", "v0.2.2", "v0.2.3", "v0.2.4",
                                            "v0.2.5", "v0.2.6", "v0.2.7", "v0.2.8", "v0.2.9", "v0.2.11",
-                                           "v0.2.12", "v0.2.13", "v0.2.14", "v0.2.15"})
+                                           "v0.2.12", "v0.2.13", "v0.2.14", "v0.2.15", "v0.2.16", "v0.2.17"})
 MIRROR_RECEIPT_INDEX_PATH = "provenance/mirror/receipts/index.json"
 MIRROR_RECEIPT_INDEX_SCHEMA = "vellum.mirror-receipt-index.v1"
 MIRROR_RECEIPT_PATH = re.compile(r"^provenance/mirror/receipts/[A-Za-z0-9][A-Za-z0-9._-]*\.json$")
@@ -1802,6 +1804,25 @@ def release_bump_problems(
     return problems
 
 
+# Signed with every snapshot whose live re-reads compare only the pull requests
+# that change an exact route. It tells a reader what the other rows are worth.
+UNROUTED_ROWS_NOTE = (
+    "Only pull requests that change an exact route were compared again after they were read. "
+    "The row of any other pull request can be out of date, and one can be missing or already closed."
+)
+
+
+def routed_open_pr_paths(matrix: Any, amendment: Any) -> dict[str, set[str]]:
+    """The exact-route paths of each audited repository. Raises ValueError when they cannot be resolved."""
+    rows = exact_route_rows(matrix, amendment)
+    paths = {
+        repository: {row["path"] for row in rows if row["repository"] == repository}
+        for repository in ("Generous-Corp/pulp", "Generous-Corp/vellum")
+    }
+    # The retired delivery repository carried Vellum's files under the same paths.
+    return paths | {"danielraffel/vellum": paths["Generous-Corp/vellum"]}
+
+
 def validate_open_pr_snapshot(
     snapshot: Any, acceptance: Any, matrix: Any, amendment: Any,
     *, delivery_retired: bool = False, release_tag: str | None = None,
@@ -1832,8 +1853,11 @@ def validate_open_pr_snapshot(
                 bump_evidence.setdefault(row["number"], row)
     snapshot_rows: dict[tuple[str, int], tuple[str, list[str]]] = {}
     snapshot_keys = {"schema_version", "kind", "repositories"}
-    if not isinstance(snapshot, dict) or set(snapshot) not in (snapshot_keys, snapshot_keys | {"captured_at"}):
+    # Releases before the note was signed have no `unrouted_rows`.
+    if not isinstance(snapshot, dict) or set(snapshot) - {"captured_at", "unrouted_rows"} != snapshot_keys:
         return ["open PR snapshot: expected strict snapshot object"]
+    if "unrouted_rows" in snapshot and not exact_scalar(snapshot["unrouted_rows"], UNROUTED_ROWS_NOTE):
+        errors.append("open PR snapshot.unrouted_rows: differs from the rule the live read applies")
     if not exact_scalar(snapshot.get("schema_version"), 3) or not exact_scalar(
         snapshot.get("kind"), "github-open-pull-request-snapshot"
     ):
@@ -1847,23 +1871,9 @@ def validate_open_pr_snapshot(
     seen_repositories: set[str] = set()
     open_overlaps: dict[tuple[str, int], tuple[str, str, list[str], bool]] = {}
     try:
-        exact_routes = exact_route_rows(matrix, amendment)
+        routed_paths = routed_open_pr_paths(matrix, amendment)
     except ValueError as exc:
         return errors + [f"open PR snapshot: cannot resolve exact routes: {exc}"]
-    routed_paths = {
-        "Generous-Corp/pulp": {
-            row["path"] for row in exact_routes
-            if row["repository"] == "Generous-Corp/pulp"
-        },
-        "Generous-Corp/vellum": {
-            row["path"] for row in exact_routes
-            if row["repository"] == "Generous-Corp/vellum"
-        },
-        "danielraffel/vellum": {
-            row["path"] for row in exact_routes
-            if row["repository"] == "Generous-Corp/vellum"
-        },
-    }
     for repository_index, repository_row in enumerate(repositories):
         where = f"open PR snapshot.repositories[{repository_index}]"
         if not isinstance(repository_row, dict) or set(repository_row) != {

@@ -41,13 +41,14 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import build_web_payload  # noqa: E402
 import check_release_hooks  # noqa: E402
 import ios_static_provider  # noqa: E402
 import pinned_cmake  # noqa: E402
 import provider_exports  # noqa: E402
 from install_core import (  # noqa: E402
-    InstallError, NATIVE_HOST_FILES, NATIVE_HOST_IMAGES, RUNTIME_IMAGES_MANIFEST,
-    declared_runtime_images, runtime_images,
+    InstallError, NATIVE_HOST_FILES, NATIVE_HOST_IMAGES, RUNTIME_IMAGES_MANIFEST, WEB_VIEW_INVENTORY,
+    WEB_VIEW_REQUIRED, declared_runtime_images, runtime_images, web_view_problem,
 )
 from sdk_target_profile import (  # noqa: E402,F401  (re-exported for the tests)
     WEBASSEMBLY_RENDERERS, ArtifactError, SdkProfile, require_sdk_archive_target, sdk_profile, signed_vendor_binaries,
@@ -65,7 +66,7 @@ from sdk_native_binaries import (  # noqa: E402,F401  (re-exported for the tests
 
 
 REPO = SCRIPT_DIR.parent
-FRAMEWORK_VERSION = "0.2.15"
+FRAMEWORK_VERSION = "0.2.17"
 CLI_VERSION = FRAMEWORK_VERSION
 CLI_API = 1
 METADATA_SCHEMA = "vellum.sdk-artifact.v1"
@@ -94,15 +95,22 @@ RMLUI_UPSTREAM_PATTERNS = (
     "include/freetype2/*", "**/libfreetype*",
     "include/lua*", "**/liblua*", "**/libvellum-rmlui-lua*",
 )
+# Draco 1.5.9's Apache-2.0 license is part of every Draco-enabled SDK. Keep
+# the digest pinned so a placeholder or substituted notice cannot enter a
+# release artifact while avoiding a second copy of the third-party text here.
+DRACO_LICENSE_SHA256 = "d3709b0fb4b8a94bbb1d02b8a2e484f258b0d9c5c5a01f940391f3fe662cd1a4"
+DRACO_LICENSE_PATH = "mirror/share/licenses/draco/LICENSE"
 # The mirror's CMake package, and the targets in it that SDK consumers link:
 # an editor built on the mirror links MirrorView_core.
 MIRROR_CMAKE_PACKAGE = "mirror/lib/cmake/VellumMirror"
 MIRROR_PACKAGE_FILES = (f"{MIRROR_CMAKE_PACKAGE}/VellumMirrorTargets.cmake",)
 MIRROR_REQUIRED_TARGETS = ("MirrorView_core",)
+# Test settings an SDK may name: they only keep windows off the screen during tests.
+SHIPPED_TEST_SETTINGS = {"VELLUM_TEST_OFFSCREEN", "VELLUM_TEST_SHOW_WINDOWS"}
 UI_PAYLOAD_ENTRIES = (
     "LICENSE.md", "README.md", "package.json", "package-lock.json", "scripts", "src", "test",
 )
-def run(arguments: list[str], *, cwd: Path | None = None) -> None:
+def run(arguments: list[str], *, cwd: Path | None = None) -> str:
     completed = subprocess.run(
         arguments,
         cwd=cwd,
@@ -116,6 +124,7 @@ def run(arguments: list[str], *, cwd: Path | None = None) -> None:
             f"command failed ({completed.returncode}): {' '.join(arguments)}\n"
             f"{completed.stdout}"
         )
+    return completed.stdout
 
 
 def run_output(arguments: list[str], *, cwd: Path | None = None) -> str:
@@ -459,6 +468,15 @@ def check_profile_install(install_tree: Path, profile: SdkProfile, target: str) 
         raise ArtifactError(
             "--skia-archive build did not export the mirror's " + ", ".join(missing)
         )
+    if profile.draco:
+        if missing_package_files(install_tree, (DRACO_LICENSE_PATH,)):
+            raise ArtifactError(f"--skia-archive build did not install {DRACO_LICENSE_PATH}")
+        license_path = install_tree / DRACO_LICENSE_PATH
+        if hashlib.sha256(license_path.read_bytes()).hexdigest() != DRACO_LICENSE_SHA256:
+            raise ArtifactError(
+                f"--skia-archive build installed a Draco license that does not match "
+                f"the pinned {DRACO_LICENSE_PATH}"
+            )
     if leaks := upstream_rmlui_leaks(install_tree):
         raise ArtifactError("SDK install tree carries RmlUi's own files: " + ", ".join(leaks))
     if profile.application and (missing := missing_package_files(install_tree, RMLUI_PACKAGE_FILES)):
@@ -480,20 +498,39 @@ def copy_web_payload(source: Path, destination: Path, commit: str) -> None:
         manifest.get("source_commit") != commit or not isinstance(manifest.get("files"), dict)
     ):
         raise ArtifactError("web payload does not match the SDK source commit")
-    expected = manifest["files"]
-    if nested := sorted(path.name for path in source.iterdir() if path.is_symlink() or not path.is_file()):
+    view = manifest.get("view", {})
+    if not isinstance(view, dict) or any(not name.startswith("view/") for name in view):
+        raise ArtifactError("invalid web payload manifest: view must list files under view/")
+    if nested := sorted(path.name for path in source.iterdir() if path.is_symlink() or not (
+            path.is_file() or (path.name == "view" and path.is_dir()))):
         raise ArtifactError("web payload carries more than regular files: " + ", ".join(nested))
-    actual_names = {path.name for path in source.iterdir() if path.name != "manifest.json"}
-    if actual_names != set(expected):
+    view_paths = list((source / "view").rglob("*"))
+    if irregular := sorted(path.relative_to(source).as_posix() for path in view_paths
+                           if path.is_symlink() or not (path.is_file() or path.is_dir())):
+        raise ArtifactError("web payload carries more than regular files: " + ", ".join(irregular))
+    actual_names = {path.name for path in source.iterdir() if path.is_file() and path.name != "manifest.json"}
+    view_names = {path.relative_to(source).as_posix() for path in view_paths if path.is_file()}
+    if actual_names != set(manifest["files"]) or view_names != set(view) or (
+            (source / "view").exists() and not view_names):
         raise ArtifactError("web payload files do not match its manifest")
-    for name, record in expected.items():
+    inventory = source / WEB_VIEW_INVENTORY
+    if problem := web_view_problem(view_names, inventory.read_bytes() if inventory.is_file() else b""):
+        raise ArtifactError(f"web payload View library: {problem}")
+    if view and (problem := build_web_payload.header_problem(REPO, source / "view/include")):
+        raise ArtifactError(f"web payload View library: {problem}")
+    lock = json.loads((REPO / "gpu-runtime/renderer-lock.json").read_text(encoding="utf-8"))
+    skia = lock["platforms"]["wasm32"]["archives"] if view else {}
+    for name, digest in skia.items():
+        if sha256(source / "view/lib" / name) != digest:
+            raise ArtifactError(f"web payload Skia archive differs from the renderer lock: {name}")
+    for name, record in {**manifest["files"], **view}.items():
         path = source / name
         if (
             not isinstance(record, dict) or record.get("sha256") != sha256(path) or
             record.get("size") != path.stat().st_size
         ):
             raise ArtifactError(f"web payload hash or size mismatch: {name}")
-        check_web_payload_file(path)
+        check_web_payload_file(path, archive=name in WEB_VIEW_REQUIRED and path.suffix == ".a")
     shutil.copytree(source, destination)
 
 
@@ -671,6 +708,100 @@ def normalize_macho_dylibs(
         run([codesign, "--verify", "--strict", str(path)])
 
 
+def provider_dsym_members(bundle: Path) -> dict[str, tuple[Path, bool]]:
+    """Validate the whole tree without following links, including empty directories."""
+    members = {}
+
+    def visit(path: Path) -> None:
+        mode = path.lstat().st_mode
+        if stat.S_ISLNK(mode):
+            raise ArtifactError(f"provider dSYM contains a symlink: {path}")
+        directory = stat.S_ISDIR(mode)
+        if not directory and not stat.S_ISREG(mode):
+            raise ArtifactError(f"provider dSYM contains unsupported entry: {path}")
+        if path == bundle and not directory:
+            raise ArtifactError("provider dSYM root must be a directory")
+        members[path.relative_to(bundle).as_posix()] = (path, directory)
+        if directory:
+            for child in sorted(path.iterdir()):
+                visit(child)
+
+    visit(bundle)
+    return members
+
+
+def check_linux_cxx_floor(payload: Path, target: str) -> None:
+    """Refuse a linux-x64 SDK that Ubuntu 22.04's C++ library cannot load."""
+
+    if target != "linux-x64":
+        return
+    if not any(payload.rglob("libvellum-linux-cxx-runtime.a")):
+        raise ArtifactError("the SDK lacks its C++ runtime archive, libvellum-linux-cxx-runtime.a")
+    # Shared libraries and programs: ELF files of type EXEC (2) or DYN (3).
+    images = []
+    for path in sorted(payload.rglob("*")):
+        if path.is_file() and not path.is_symlink():
+            with path.open("rb") as stream:
+                header = stream.read(18)
+            if header[:4] == b"\x7fELF" and header[16:18] in (b"\x02\0", b"\x03\0"):
+                images.append(str(path))
+    if not images:
+        raise ArtifactError("the SDK has no ELF image to check")
+    run([sys.executable, "-I", str(REPO / "tools" / "mirror" / "check_elf_cxx_floor.py"), *images])
+
+
+def installed_provider(install_tree: Path) -> Path:
+    providers = sorted(
+        path for path in install_tree.rglob("libvellum-skia-dawn-provider*.dylib")
+        if path.is_file() and not path.is_symlink()
+    )
+    if len(providers) != 1:
+        raise ArtifactError(f"expected one installed provider for dSYM, found {len(providers)}")
+    return providers[0]
+
+
+def keep_provider_debug_inputs(provider: Path, directory: Path) -> None:
+    """Keep what dsymutil reads for the provider, to explain two builds whose dSYMs differ.
+
+    The objects vanish with the build directory and `strip -S` removes the
+    debug map, so neither can be looked at afterwards. The build directory's
+    random name is replaced, so `diff -r` of two builds' directories shows
+    whether the compiler (objects) or the linker (debug-map.txt) made the
+    difference. When both agree, it was dsymutil or a path it was given:
+    paths.txt keeps the real paths and object times, which always differ.
+    """
+
+    copies = directory / "objects"
+    copies.mkdir(parents=True)
+    debug_map, objects, paths = [], [], []
+    for line in run_output(["nm", "-ap", str(provider)]).splitlines():
+        entry = re.match(r"([0-9a-f]+) - \S+ \S+ +(\S+) ?(.*)$", line)
+        if not entry:
+            continue
+        if entry[2] != "OSO":
+            debug_map.append(line)
+            continue
+        debug_map.append(f"OSO {entry[3]}")
+        paths.append(f"{int(entry[1], 16)} {entry[3]}")
+        # A member of a static library, `lib.a(member.o)`, is hashed with its
+        # library and not copied: the renderer's libraries are very large.
+        library = re.fullmatch(r"(.+\.a)\([^()]*\)", entry[3])
+        if library:
+            digest = sha256(Path(library[1]))
+        else:
+            copy = copies / f"{len(objects):02}-{Path(entry[3]).name}"
+            shutil.copyfile(entry[3], copy)
+            canonicalize_macho_temp_root(copy)
+            digest = sha256(copy)
+        objects.append(f"{digest} {entry[3]}")
+    if not objects:
+        raise ArtifactError("the provider names no object file in its debug map")
+    for name, lines in (("debug-map.txt", debug_map), ("objects.txt", objects), ("paths.txt", paths)):
+        (directory / name).write_text("\n".join(lines) + "\n", encoding="utf-8")
+        if name != "paths.txt":
+            canonicalize_macho_temp_root(directory / name)
+
+
 def emit_provider_dsym(install_tree: Path, output_dir: Path, version: str, target: str) -> Path:
     """Emit the provider's debug symbols as a release asset outside the SDK payload."""
 
@@ -682,42 +813,64 @@ def emit_provider_dsym(install_tree: Path, output_dir: Path, version: str, targe
     dwarfdump = shutil.which("dwarfdump") or shutil.which("llvm-dwarfdump")
     if dwarfdump is None:
         raise ArtifactError("Darwin SDK artifacts require dwarfdump for provider debug symbols")
-    providers = sorted(
-        path for path in install_tree.rglob("libvellum-skia-dawn-provider*.dylib")
-        if path.is_file() and not path.is_symlink()
-    )
-    if len(providers) != 1:
-        raise ArtifactError(f"expected one installed provider for dSYM, found {len(providers)}")
+    provider = installed_provider(install_tree)
     archive_name = f"vellum-sdk-{version}-{target}-provider.dSYM.zip"
     staging = Path(tempfile.mkdtemp(prefix=f".{archive_name}.", dir=output_dir))
-    temporary = staging / archive_name.removesuffix(".zip")
+    first_bundle = staging / "first" / archive_name.removesuffix(".zip")
+    second_bundle = staging / "second" / archive_name.removesuffix(".zip")
     archive = staging / archive_name
     partial = staging / f"{archive_name}.tmp"
     try:
-        # dsymutil can emit debug sections in worker-completion order. The
-        # provider sidecar is compared byte-for-byte between builds, so keep
-        # its producer single-threaded as well as its ZIP writer deterministic.
-        run([dsymutil, "--num-threads=1", str(providers[0]), "-o", str(temporary)])
-        dwarf = temporary / "Contents" / "Resources" / "DWARF" / providers[0].name
-        if not dwarf.is_file() or dwarf.stat().st_size == 0:
-            raise ArtifactError("dsymutil produced no usable DWARF for the provider")
-        # dsymutil also leaves its relocation map, which only dsymutil reads
-        # back. The release checks admit the DWARF and Info.plist alone.
-        relocations = temporary / "Contents" / "Resources" / "Relocations"
-        if relocations.is_dir():
-            shutil.rmtree(relocations)
-        # dsymutil needs the original debug-map paths while it resolves object
-        # files, but the resulting DWARF is part of the reproducible sidecar.
-        # Normalize them in every file before validation and archiving.
-        for path in sorted(temporary.rglob("*")):
-            if path.is_file() and not path.is_symlink():
-                canonicalize_macho_temp_root(path)
+        def generate(bundle: Path) -> None:
+            # dsymutil can emit debug sections in worker-completion order, so
+            # keep it single-threaded. The count must be its own argument:
+            # Apple's dsymutil ignores "--num-threads=1" with only a warning.
+            output = run([dsymutil, "--num-threads", "1", str(provider), "-o", str(bundle)])
+            if output and re.search(r"\bwarning\b", output, re.IGNORECASE):
+                raise ArtifactError(f"dsymutil emitted a warning; refusing provider dSYM:\n{output}")
+            provider_dsym_members(bundle)
+            dwarf = bundle / "Contents" / "Resources" / "DWARF" / provider.name
+            if not dwarf.is_file() or dwarf.stat().st_size == 0:
+                raise ArtifactError("dsymutil produced no usable DWARF for the provider")
+            # dsymutil also leaves its relocation map, which only dsymutil reads
+            # back. The release checks admit the DWARF and Info.plist alone.
+            relocations = bundle / "Contents" / "Resources" / "Relocations"
+            if relocations.is_dir():
+                shutil.rmtree(relocations)
+            # dsymutil needs the original debug-map paths while it resolves object
+            # files, but the resulting DWARF is part of the reproducible sidecar.
+            # Normalize them in every file before validation and archiving.
+            for path in sorted(bundle.rglob("*")):
+                if path.is_file() and not path.is_symlink():
+                    canonicalize_macho_temp_root(path)
+            from sdk_release_matrix import validate_provider_dwarf
+            try:
+                validate_provider_dwarf(provider, dwarf, output=run_output)
+            except ValueError as error:
+                raise ArtifactError(str(error)) from error
 
-        from sdk_release_matrix import validate_provider_dwarf
-        try:
-            validate_provider_dwarf(providers[0], dwarf, output=run_output)
-        except ValueError as error:
-            raise ArtifactError(str(error)) from error
+        # Run twice from the same installed provider. This catches an
+        # unrepeatable dsymutil before the SDK's second full build starts.
+        generate(first_bundle)
+        generate(second_bundle)
+        first_members = provider_dsym_members(first_bundle)
+        second_members = provider_dsym_members(second_bundle)
+        first_types = {name: directory for name, (_, directory) in first_members.items()}
+        second_types = {name: directory for name, (_, directory) in second_members.items()}
+        if first_types != second_types:
+            changed = sorted(name for name in first_types.keys() | second_types.keys()
+                             if first_types.get(name) != second_types.get(name))
+            raise ArtifactError(
+                f"dsymutil produced non-repeatable provider dSYM: member sets or types differ ({changed})"
+            )
+        for name, (path, directory) in sorted(first_members.items()):
+            if not directory and path.read_bytes() != second_members[name][0].read_bytes():
+                raise ArtifactError(
+                    "dsymutil produced non-repeatable provider dSYM: "
+                    f"canonical member differs: {name}"
+                )
+        temporary = staging / archive_name.removesuffix(".zip")
+        first_bundle.rename(temporary)
 
         with zipfile.ZipFile(partial, "w") as bundle:
             for path in sorted((temporary, *temporary.rglob("*")), key=lambda item: item.as_posix()):
@@ -1020,6 +1173,21 @@ def check_ios_archives(install_tree: Path) -> None:
     """Refuse an iOS install tree whose archives an app could not link together."""
     if errors := ios_static_provider.check(install_tree):
         raise ArtifactError("the iOS SDK's archives do not form one SDK:\n  " + "\n  ".join(errors))
+
+
+def check_test_settings(payload: Path) -> None:
+    """Refuse a payload that names a test setting other than the two that ship on purpose.
+
+    A setting that makes the SDK fail or skip work belongs to test builds alone: anyone who
+    can set the environment of a process that uses the SDK could turn it on.
+    """
+    found: dict[str, str] = {}
+    for path in sorted(item for item in payload.rglob("*") if item.is_file()):
+        for name in set(re.findall(rb"VELLUM_TEST_[A-Z0-9_]*", path.read_bytes())):
+            found.setdefault(name.decode(), path.relative_to(payload).as_posix())
+    if extra := sorted((n, p) for n, p in found.items() if n not in SHIPPED_TEST_SETTINGS):
+        raise ArtifactError("the SDK names test settings that must not ship: " +
+                            ", ".join(f"{name} in {path}" for name, path in extra))
 
 
 def generator_options(target: str) -> list[str]:
@@ -1383,6 +1551,14 @@ def build(args: argparse.Namespace) -> dict[str, object]:
                 # while assigning the deterministic UUID that the final
                 # normalized provider will retain.
                 normalize_macho_dylibs(install_tree, commit, target, canonicalize_paths=False)
+                if getattr(args, "provider_debug_inputs", None):
+                    try:
+                        keep_provider_debug_inputs(installed_provider(install_tree), args.provider_debug_inputs)
+                    except (ArtifactError, OSError, ValueError) as error:
+                        # Only evidence for a later difference; the SDK itself is not affected.
+                        # An incomplete copy must not look like an equal one.
+                        shutil.rmtree(args.provider_debug_inputs, ignore_errors=True)
+                        print(f"vellum-sdk-artifact: no provider debug inputs kept: {error}", file=sys.stderr)
                 sidecar_archive = emit_provider_dsym(
                     install_tree, publication_dir, FRAMEWORK_VERSION, target
                 )
@@ -1417,6 +1593,8 @@ def build(args: argparse.Namespace) -> dict[str, object]:
                 raise ArtifactError(
                     f"--skia-archive payload did not derive the {profile.name} capabilities"
                 )
+            check_linux_cxx_floor(payload, target)
+            check_test_settings(payload)
             if web_payload and not all(
                 metadata["capabilities"]["targets"]["web"]["commands"][name]
                 for name in WEB_COMMANDS
@@ -1506,6 +1684,10 @@ def parser() -> argparse.ArgumentParser:
     value.add_argument(
         "--node-provenance", type=Path,
         help="vellum.node-runtime-provenance.v1 JSON for the exact Node distribution",
+    )
+    value.add_argument(
+        "--provider-debug-inputs", type=Path,
+        help="new directory, outside --output-dir, that keeps the objects and debug map behind a Darwin provider dSYM",
     )
     value.add_argument("--json", action="store_true")
     return value

@@ -1,6 +1,7 @@
 #include "rendered_tree_materializer.hpp"
 #include "token_slot_tree.hpp"
 
+#include <cstdlib>
 #include <vellum/graphics/paint_command.hpp>
 #include <vellum/graphics/plot.hpp>
 #include <vellum/graphics/scene_acceptance.hpp>
@@ -48,6 +49,78 @@ bool text_pointer_policy() {
         !rendered.pointer_transparent_nodes.contains("label")) return false;
     return materialize_rendered_tree(source(R"("auto")"), rendered, &error) &&
            rendered.pointer_transparent_nodes.empty() && rendered.diagnostics.empty();
+}
+
+// A label the importer anchored aligns within its box; every other label keeps
+// the unwrapped, left-aligned line it had.
+bool anchored_text() {
+    using namespace vellum::authoring;
+    const auto source = [](std::string_view extra) {
+        return wrap_tree(std::string(R"({"type":"text","id":"label","text":"Ready",
+            "style":{"width":96,"height":14)") + std::string(extra) + R"(},"children":[]})");
+    };
+    RenderedApplication rendered;
+    std::string error;
+    const auto layout = [&](std::string_view extra) {
+        if (!materialize_rendered_tree(source(extra), rendered, &error) ||
+            !rendered.diagnostics.empty()) {
+            std::cerr << "anchored text: " << error << '\n';
+            std::abort();
+        }
+        return rendered.scene.root.children.front().text_layout;
+    };
+    if (layout("")) return false;
+    const auto centred = layout(R"(,"textAnchor":"center")");
+    if (!centred || centred->align != vellum::graphics::TextAlign::center ||
+        centred->max_lines != 0U) return false;
+    const auto ended = layout(R"(,"textAnchor":"end")");
+    if (!ended || ended->align != vellum::graphics::TextAlign::end) return false;
+    const auto painted = layout(R"(,"textAnchor":"center","textPaintBox":{"x":-20,"width":140})");
+    const auto& painted_node = rendered.scene.root.children.front();
+    if (!painted || !painted_node.text_paint_box ||
+        !near(painted_node.text_paint_box->x, -20.0F) ||
+        !near(painted_node.text_paint_box->width, 140.0F)) return false;
+    const auto moved = wrap_tree(R"JSON({"type":"text","id":"moved","text":"Ready",
+        "style":{"x":12,"y":4,"width":96,"height":14,"textAnchor":"center",
+                 "textPaintBox":{"x":7,"width":140}},"children":[]})JSON");
+    if (!materialize_rendered_tree(moved, rendered, &error) || !rendered.diagnostics.empty()) return false;
+    const auto& moved_node = rendered.scene.root.children.front();
+    if (!moved_node.text_paint_box || !near(moved_node.text_paint_box->x, 19.0F) ||
+        !near(moved_node.text_paint_box->y, 4.0F) ||
+        !near(moved_node.text_paint_box->width, 140.0F) ||
+        !near(moved_node.text_paint_box->height, 14.0F)) {
+        std::cerr << "moved label paint bounds differ from the absolute rectangle\n";
+        return false;
+    }
+    const auto standalone = wrap_tree(R"({"type":"text-run","id":"run","text":"Ready",
+        "style":{"width":96,"height":14,"textAnchor":"center"},"children":[]})");
+    if (!materialize_rendered_tree(standalone, rendered, &error) || !rendered.diagnostics.empty() ||
+        !rendered.scene.root.children.front().text_layout ||
+        rendered.scene.root.children.front().text_layout->align != vellum::graphics::TextAlign::center) {
+        return false;
+    }
+    return !materialize_rendered_tree(source(R"(,"textAnchor":"middle")"), rendered, &error) &&
+           error == "textAnchor must be center or end";
+}
+
+bool anchored_text_keeps_frames() {
+    using namespace vellum::authoring;
+    const auto source = wrap_tree(R"JSON(
+      {"type":"text","id":"label","text":"A much longer replacement",
+       "style":{"x":12,"y":4,"width":42,"height":14,"textAnchor":"center"},
+       "events":{"press":"named:press"},"accessibilityLabel":"Value","children":[]}
+    )JSON");
+    RenderedApplication rendered;
+    std::string error;
+    if (!materialize_rendered_tree(source, rendered, &error) ||
+        rendered.interactions.size() != 1U || rendered.accessibility_nodes.size() != 1U) {
+        std::cerr << "anchored text frames: " << error << '\n';
+        return false;
+    }
+    const auto& interaction = rendered.interactions.front();
+    const auto& accessibility = rendered.accessibility_nodes.front();
+    return near(interaction.bounds.x, 12.0F) && near(interaction.bounds.width, 42.0F) &&
+           near(accessibility.bounds.x, 12.0F) && near(accessibility.bounds.width, 42.0F);
 }
 
 bool imported_form_state() {
@@ -1988,6 +2061,51 @@ bool blend_mode_key() {
     return true;
 }
 
+// Two emoji and a letter are three characters, five UTF-16 units and nine bytes.
+bool selection_counts_utf16_units() {
+    const auto render = [](std::string_view selection, vellum::authoring::RenderedApplication& output,
+                           std::string& error) {
+        const std::string json =
+            R"({"protocol":"vellum.authoring-host.v2","kind":"render-result","tree":{"type":"stack",)"
+            R"("id":"r","style":{"width":200,"height":80},"children":[{"type":"text-input","id":"t",)"
+            R"("primitiveVersion":1,"value":"\uD83D\uDE00a😀","events":{"change":"t:change"},)" +
+            std::string(selection) + R"("children":[]}]}})";
+        return vellum::authoring::materialize_rendered_tree(json, output, &error);
+    };
+    vellum::authoring::RenderedApplication output;
+    std::string error;
+    bool ok = expect(render("", output, error) && output.text_inputs.front().selection_start == 5U &&
+                         output.text_inputs.front().selection_end == 5U,
+                     "an unstated selection is at the end, in UTF-16 units");
+    ok &= expect(render(R"("selection":{"start":2,"end":5},)", output, error) &&
+                     output.text_inputs.front().selection_start == 2U,
+                 "a selection may reach the last UTF-16 unit");
+    ok &= expect(!render(R"("selection":{"start":2,"end":6},)", output, error),
+                 "a selection past the last UTF-16 unit is refused");
+    return ok;
+}
+
+// Interactions follow the document, however many events it lists.
+bool interactions_keep_document_order() {
+    const std::vector<std::string_view> kEvents{
+        "wheel", "press", "drag", "pointerUp", "blur", "focus", "change", "keyDown", "abort", "keyUp"};
+    std::string events;
+    for (const auto event : kEvents) {
+        events += (events.empty() ? "\"" : ",\"") + std::string(event) + "\":\"a\"";
+    }
+    const std::string json =
+        R"({"protocol":"vellum.authoring-host.v2","kind":"render-result","tree":{"type":"stack",)"
+        R"("id":"r","style":{"width":200,"height":80},"children":[{"type":"button","id":"b",)"
+        R"("events":{)" + events + R"(},"children":[]}]}})";
+    vellum::authoring::RenderedApplication output;
+    std::string error;
+    const auto named = [](const auto& item, std::string_view event) { return item.event == event; };
+    return expect(vellum::authoring::materialize_rendered_tree(json, output, &error) &&
+                      std::equal(output.interactions.begin(), output.interactions.end(),
+                                 kEvents.begin(), kEvents.end(), named),
+                  "interactions keep the document's event order");
+}
+
 // Protocol integers are checked as doubles before any integer conversion.
 bool protocol_numbers() {
     bool ok = true;
@@ -2283,6 +2401,10 @@ bool structured_box_paint() {
 }
 
 int main() {
+    if (!anchored_text()) {
+        std::cerr << "anchored text was not aligned\n";
+        return 1;
+    }
     if (!vector_nodes()) return 1;
     if (!gradient_parity()) return 1;
     if (!vector_background_dropped()) return 1;
@@ -2762,12 +2884,15 @@ int main() {
 
 
 
-    return text_pointer_policy() && imported_form_state() && box_material() &&
+    return text_pointer_policy() && anchored_text() && anchored_text_keeps_frames() &&
+           imported_form_state() && box_material() &&
            rounded_border_corner_pixel_regression() && compositing_keys() &&
            explicit_zero_layout() && transform_pivots_once() && transform_ignores_locale() &&
            image_nodes() && path_nodes() && plot_nodes() && grouping_keys() &&
            animation_tracks() && blend_mode_key() && token_receipts() && token_slots() &&
-           scene_version_protocol() && protocol_numbers() && root_background_receipts() &&
+           scene_version_protocol() && protocol_numbers() &&
+           selection_counts_utf16_units() && interactions_keep_document_order() &&
+           root_background_receipts() &&
            token_kind_audit() && structured_box_paint()
                ? 0
                : 1;

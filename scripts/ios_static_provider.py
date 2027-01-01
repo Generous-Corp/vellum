@@ -9,13 +9,18 @@ prelink  links every object of the --whole archives, and what they need from
          the --archive ones, into one relocatable object. Symbols that no rule
          names become local, so an app's own copy of a library the provider
          contains (zlib, yoga, libpng) neither collides with it nor replaces
-         part of it. Fails when the object needs a symbol of ours that neither
+         part of it. This does not cover Objective-C classes: the runtime
+         registers each one for the whole process by name, even when its symbol
+         is local. The build has to rename those. Fails when the object needs a symbol of ours that neither
          it nor a --beside archive (one a consumer links next to it) defines,
          or when an input was built for a newer iOS than the SDK supports.
 
 check    reads an installed SDK. Exactly one archive, the provider, may define
          Skia or Dawn symbols, visible or local; no two archives may define the
-         same symbol; and an object outside the provider that only registers
+         same symbol; an Objective-C class that is not Vellum's own (SDL's, or
+         one shared with Pulp) must end in the identity tag in the provider's
+         file name, or an app's own copy would clash with it at run time; and
+         an object outside the provider that only registers
          itself (a static initializer or an Objective-C class) must be in an
          archive whose CMake target forces it in, because the linker otherwise
          drops it.
@@ -37,6 +42,9 @@ from collections import defaultdict
 from pathlib import Path
 
 PROVIDER_STEM = "libvellum-skia-dawn-provider"
+OBJC_CLASS = "_OBJC_CLASS_$_"
+# Classes only Vellum defines. The mirror's names are Pulp's, renamed.
+OWN_CLASS = re.compile(r"Vellum(?!Mirror)")
 # Archives outside the provider with self-registering objects, and the symbol
 # their CMake target names with -u so the linker always loads that object.
 ANCHORS = {"libvellum-ios-auv3.a": "_vellum_ios_auv3_anchor"}
@@ -265,6 +273,16 @@ def self_registering(path: Path) -> bool:
                           output(["xcrun", "otool", "-l", str(path)])))
 
 
+def untagged_classes(archives: dict[str, list[tuple[str, str]]], provider: str) -> list[str]:
+    """Objective-C classes that another copy of SDL or Pulp in the same app would also define."""
+    tag = provider.removeprefix(PROVIDER_STEM).removesuffix(".a").lstrip("-")
+    return [f"{archive}: the Objective-C class {name} lacks the SDK's identity tag"
+            for archive, table in sorted(archives.items())
+            for name in sorted({symbol.removeprefix(OBJC_CLASS) for kind, symbol in table
+                                if kind != "undefined" and symbol.startswith(OBJC_CLASS)})
+            if not OWN_CLASS.match(name) and not (tag and name.endswith(f"_{tag}"))]
+
+
 def check_archives(archives: dict[str, list[tuple[str, str]]], registering: set[str]) -> list[str]:
     """What is wrong with these archives, given each one's symbols."""
     errors = []
@@ -284,6 +302,8 @@ def check_archives(archives: dict[str, list[tuple[str, str]]], registering: set[
                for name, found in sorted(owners.items()) if name not in providers]
     errors += [f"{symbol} is defined by {', '.join(names)}"
                for symbol, names in sorted(strong.items()) if len(names) > 1]
+    if providers:
+        errors += untagged_classes(archives, providers[0])
     for name in sorted(registering - set(providers)):
         anchor = ANCHORS.get(name)
         if anchor is None:

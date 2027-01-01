@@ -13,6 +13,7 @@
 #include <vellum/view/host_frame_pump.hpp>
 #include <vellum/view/host_window_scale.hpp>
 #include <vellum/view/hover_cursor.hpp>
+#include <vellum/view/platform/win_plugin_input_router.hpp>
 #include <vellum/view/platform/win_pointer_input.hpp>
 #include <vellum/view/plugin_key_routing.hpp>
 #include <vellum/view/pointer_dispatch.hpp>
@@ -20,16 +21,25 @@
 #include <vellum/view/window_host.hpp>
 
 #include "accessibility_win_internal.hpp"
+#include "win_display_refresh.hpp"
+
+#include <imm.h>
 
 #include <bitset>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <exception>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <utility>
 #include <vector>
+
+#if defined(_MSC_VER)
+#pragma comment(lib, "imm32")
+#endif
 
 namespace vellum::view::detail {
 namespace {
@@ -45,6 +55,11 @@ static_assert(win_input::kWmLButtonDown == WM_LBUTTONDOWN &&
               win_input::kWmMButtonDown == WM_MBUTTONDOWN &&
               win_input::kWmMButtonUp == WM_MBUTTONUP);
 
+static_assert(win_input::kGcsCompStr == GCS_COMPSTR && win_input::kGcsCompAttr == GCS_COMPATTR &&
+              win_input::kGcsCompClause == GCS_COMPCLAUSE &&
+              win_input::kGcsCursorPos == GCS_CURSORPOS &&
+              win_input::kGcsResultStr == GCS_RESULTSTR);
+
 HCURSOR load_cursor(View::CursorStyle style) {
     const uint16_t cursor = win_input::system_cursor(style);
     return cursor ? LoadCursorW(nullptr, MAKEINTRESOURCEW(cursor)) : nullptr;
@@ -53,22 +68,76 @@ HCURSOR load_cursor(View::CursorStyle style) {
 class WinPluginViewHost;
 LRESULT CALLBACK host_wnd_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
 
-ATOM register_host_class() {
-    static std::once_flag once;
-    static ATOM atom = 0;
-    std::call_once(once, [] {
+// The editor window's class. Its name carries this module's handle, so two
+// plug-ins in one process never run each other's window procedure, and it goes
+// with the last editor, so nothing of this module stays behind when the host
+// application unloads it.
+class HostWindowClass {
+public:
+    HostWindowClass() {
+        std::lock_guard lock(mutex());
+        if (users()++ > 0) {
+            registered_ = true;
+            return;
+        }
         WNDCLASSW wc{};
         wc.lpfnWndProc = host_wnd_proc;
-        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hInstance = module();
         wc.hCursor = load_cursor(View::CursorStyle::default_);
-        wc.lpszClassName = L"VellumPluginEditorHostWin32";
+        wc.lpszClassName = name();
         wc.style = CS_OWNDC;
-        atom = RegisterClassW(&wc);
-        if (!atom && GetLastError() == ERROR_CLASS_ALREADY_EXISTS)
-            atom = 1;
-    });
-    return atom;
-}
+        registered_ = RegisterClassW(&wc) != 0 || replace_leftover(wc);
+        if (!registered_) --users();
+    }
+    // An editor that closes while Windows destroys its window goes before that
+    // window does. The class then stays, for replace_leftover().
+    ~HostWindowClass() {
+        if (!registered_) return;
+        std::lock_guard lock(mutex());
+        if (--users() == 0) UnregisterClassW(name(), module());
+    }
+    HostWindowClass(const HostWindowClass&) = delete;
+    HostWindowClass& operator=(const HostWindowClass&) = delete;
+
+    explicit operator bool() const { return registered_; }
+
+    static HINSTANCE module() {
+        static const HINSTANCE handle = [] {
+            HMODULE found = nullptr;
+            GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                   GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               reinterpret_cast<LPCWSTR>(&host_wnd_proc), &found);
+            return found;
+        }();
+        return handle;
+    }
+    static const wchar_t* name() {
+        static const std::wstring text =
+            L"VellumPluginEditorHost_" +
+            std::to_wstring(reinterpret_cast<std::uintptr_t>(module()));
+        return text.c_str();
+    }
+
+private:
+    static bool replace_leftover(const WNDCLASSW& wc) {
+        if (GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
+        UnregisterClassW(name(), module());
+        if (RegisterClassW(&wc)) return true;
+        // Its last window may still be on the way out. Only a class of this
+        // module will do.
+        WNDCLASSW found{};
+        return GetClassInfoW(module(), name(), &found) && found.lpfnWndProc == host_wnd_proc;
+    }
+    static std::mutex& mutex() {
+        static std::mutex lock;
+        return lock;
+    }
+    static int& users() {
+        static int count = 0;
+        return count;
+    }
+    bool registered_ = false;
+};
 
 class WinPluginViewHost final : public PluginViewHost {
 public:
@@ -79,15 +148,15 @@ public:
           enable_gpu_timing_(options.enable_gpu_timing),
           shares_keyboard_(options.keyboard == Options::Keyboard::shared_with_host) {
         mark_gpu_surface_pending();
-        if (!register_host_class()) {
+        if (!window_class_) {
             publish_gpu_surface(nullptr, GpuSurfaceState::unavailable);
             return;
         }
-        hwnd_ = CreateWindowExW(0, L"VellumPluginEditorHostWin32", L"",
+        hwnd_ = CreateWindowExW(0, HostWindowClass::name(), L"",
                                 WS_POPUP | WS_CLIPCHILDREN,
                                 0, 0, static_cast<int>(window_.native_width()),
                                 static_cast<int>(window_.native_height()), nullptr, nullptr,
-                                GetModuleHandleW(nullptr), this);
+                                HostWindowClass::module(), this);
         if (hwnd_) {
             use_window_dpi();
             accessibility_ = AccessibilityRegistration(init_uia_accessibility(root_, hwnd_, [this] {
@@ -109,6 +178,7 @@ public:
             SetWindowLongPtrW(hwnd_, GWLP_USERDATA, 0);
         // A control still held would otherwise never hear that its press ended.
         guard_input([this] { lose_pointer(); });
+        end_composition();
         if (is_attached() && GetFocus() == hwnd_) return_keyboard();
         guard_input([this] { stop_frames(); });
         invalidate_gpu_surface();
@@ -291,6 +361,9 @@ public:
     // While nothing of the editor is visible, the timer only looks whether that
     // changed: Windows does not tell a child that its parent was hidden.
     static constexpr UINT hidden_interval_ms = 250;
+    // One frame behind every other message, for a thread that cannot keep up.
+    static constexpr UINT yield_interval_ms = 10;
+    static constexpr UINT refresh_message = WM_APP + 0x4A;
 
     void cancel_retry() {
 #if SK_MILESTONE >= 160
@@ -311,7 +384,8 @@ public:
 
     void handle_paint_message() {
         // Shown again: do not wait for the slow timer.
-        if (frames_running_) pace_frames(frame_interval_ms);
+        if (frames_running_ && frame_timer_ms_ == hidden_interval_ms)
+            pace_frames(frame_interval_ms);
         needs_repaint_ = false;
         paint();
     }
@@ -332,6 +406,28 @@ public:
         in_frame_ = true;
         guard_input([this] { run_frame(); });
         if (*alive) in_frame_ = false;
+    }
+
+    // The display refreshed. A posted message comes before input and painting,
+    // so busy editors on one thread could keep the application from ever
+    // hearing its user. A frame that has to yield takes the timer once instead:
+    // Windows delivers that after everything else.
+    void handle_refresh(WPARAM id, bool failed) {
+        if (!frames_running_ || !refresh_.is_current(id)) return;
+        if (failed) {
+            refresh_.stop();
+            frame_timer_ms_ = 0;
+            pace_frames(frame_interval_ms);
+            return;
+        }
+        const bool others_wait = HIWORD(GetQueueStatus(QS_INPUT | QS_PAINT)) != 0;
+        if (frame_yield_.yields(std::chrono::steady_clock::now(), refresh_.waited(), others_wait) &&
+            pace_frames(yield_interval_ms))
+            return;
+        const auto alive = pointer_.alive_token();
+        handle_frame_timer();
+        // Only now may the next one be posted.
+        if (*alive) refresh_.frame_done();
     }
 
     void run_frame() {
@@ -409,6 +505,10 @@ public:
              GetSystemMetrics(SM_CYDOUBLECLK) / 2});
         if (pointer_.button() == MouseButton::none) hover_cursor_.set_pointer(point);
         const auto alive = pointer_.alive_token();
+        // The click may move the caret, and the input method would go on at the
+        // old place.
+        end_composition();
+        if (!*alive || !is_attached()) return;
         const bool captured = pointer_.press(point, button, mouse_modifiers(wparam), clicks);
         if (!*alive) return;
         // A callback may have pumped the release already.
@@ -606,9 +706,91 @@ public:
                                    message == WM_KEYDOWN || message == WM_SYSKEYDOWN);
     }
 
+    // ── Input method ─────────────────────────────────────────────────────
+    //
+    // A focused TextEditor shows the composition itself. For any other view
+    // Windows shows it in a window of its own and sends the result as
+    // characters.
+
+    bool handle_composition_start() {
+        if (!composition_.start(root_)) return false;
+        place_candidate_window();
+        return true;
+    }
+
+    bool is_composing() const { return composition_.active(); }
+
+    void handle_composition(LPARAM flags) {
+        const auto strings = win_input::composition_strings(static_cast<uint32_t>(flags));
+        win_input::CompositionUpdate update;
+        if (strings.cancelled) update.composing = std::string();
+        if (HIMC context = ImmGetContext(hwnd_)) {
+            if (strings.committed) update.committed = composition_string(context, GCS_RESULTSTR);
+            if (strings.composing) update.composing = composition_string(context, GCS_COMPSTR);
+            const LONG cursor = ImmGetCompositionStringW(context, GCS_CURSORPOS, nullptr, 0);
+            update.cursor = cursor > 0 ? static_cast<int>(cursor) : 0;
+            ImmReleaseContext(hwnd_, context);
+        }
+        const auto alive = pointer_.alive_token();
+        if (!composition_.update(root_, update, [alive]() -> bool { return *alive; })) return;
+        show_input();
+        place_candidate_window();
+        sync_keyboard();
+    }
+
+    void handle_composition_end() {
+        const auto alive = pointer_.alive_token();
+        if (composition_.end(root_, [alive]() -> bool { return *alive; })) show_input();
+    }
+
+    static std::string composition_string(HIMC context, DWORD which) {
+        const LONG bytes = ImmGetCompositionStringW(context, which, nullptr, 0);
+        if (bytes <= 0) return {};
+        std::wstring units(static_cast<size_t>(bytes) / sizeof(wchar_t), L'\0');
+        ImmGetCompositionStringW(context, which, units.data(), static_cast<DWORD>(bytes));
+        return platform::win_text::from_wide(units.c_str());
+    }
+
+    // The input method's list of candidates goes below the caret and must not
+    // cover it. Some input methods read the position, others the rectangle.
+    void place_candidate_window() {
+        TextEditor* field = win_input::composition_field(root_);
+        HIMC context = hwnd_ && field ? ImmGetContext(hwnd_) : nullptr;
+        if (!context) return;
+        // The caret lies in the painted field as it does in the field itself.
+        const Rect local = field->caret_rect();
+        const Rect size = field->local_bounds();
+        const Rect painted = field->painted_bounds_in_root();
+        const float sx = size.width > 0.0f ? painted.width / size.width : 1.0f;
+        const float sy = size.height > 0.0f ? painted.height / size.height : 1.0f;
+        const Rect caret{painted.x + local.x * sx, painted.y + local.y * sy, local.width * sx,
+                         local.height * sy};
+        const POINT top = client_point({caret.x, caret.y});
+        const POINT bottom = client_point({caret.x + caret.width, caret.y + caret.height});
+        CANDIDATEFORM form{0, CFS_CANDIDATEPOS, {top.x, bottom.y}, {}};
+        ImmSetCandidateWindow(context, &form);
+        form.dwStyle = CFS_EXCLUDE;
+        form.rcArea = {top.x, top.y, bottom.x, bottom.y};
+        ImmSetCandidateWindow(context, &form);
+        ImmReleaseContext(hwnd_, context);
+    }
+
+    bool shows_composition() const { return win_input::composition_field(root_) != nullptr; }
+
+    // The text stays in its field, so the input method must not commit it again.
+    void end_composition() {
+        if (!composition_.active()) return;
+        composition_.keep_text(root_);
+        if (HIMC context = hwnd_ ? ImmGetContext(hwnd_) : nullptr) {
+            ImmNotifyIME(context, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+            ImmReleaseContext(hwnd_, context);
+        }
+    }
+
     // The keyboard went to another window: a text field left open would
     // otherwise take it straight back.
     void handle_focus_lost() {
+        end_composition();
         kept_keys_.reset();
         input_method_keys_.reset();
         characters_.reset();
@@ -654,6 +836,7 @@ public:
         owns_capture_ = false;
         hwnd_ = nullptr;
         accessibility_.release();
+        composition_.keep_text(root_);
         // Last, since views hear that their press is over and the clock is gone,
         // and may close the editor.
         const auto alive = pointer_.alive_token();
@@ -671,6 +854,7 @@ private:
     void start_frames() {
         if (frames_running_ || !is_attached()) return;
         frame_timer_ms_ = 0;
+        refresh_.start(hwnd_, refresh_message);
         frames_running_ = pace_frames(frame_interval_ms);
         frame_pump_.suspend();
         if (!root_.frame_clock()) root_.set_frame_clock(&frame_clock_);
@@ -678,13 +862,20 @@ private:
 
     bool pace_frames(UINT interval) {
         if (frame_timer_ms_ == interval) return true;
-        // The same id replaces the running timer.
-        if (!SetTimer(hwnd_, frame_timer_id, interval, nullptr)) return false;
+        if (interval == frame_interval_ms && refresh_.resume()) {
+            KillTimer(hwnd_, frame_timer_id);
+        } else {
+            // The same id replaces the running timer. Without one the display
+            // goes on pacing the frames.
+            if (!SetTimer(hwnd_, frame_timer_id, interval, nullptr)) return false;
+            refresh_.pause();
+        }
         frame_timer_ms_ = interval;
         return true;
     }
 
     void stop_frames() {
+        refresh_.stop();
         if (std::exchange(frames_running_, false) && hwnd_) KillTimer(hwnd_, frame_timer_id);
         if (root_.frame_clock() == &frame_clock_) root_.set_frame_clock(nullptr);
     }
@@ -719,6 +910,15 @@ private:
     }
     Point root_point(int x, int y) const {
         return window_to_root_point(window_.to_logical(x, y));
+    }
+
+    // A point of the root view, in the window's own pixels.
+    POINT client_point(Point point) const {
+        float sx, sy, tx, ty;
+        if (design_viewport_transform(sx, sy, tx, ty)) point = {point.x * sx + tx, point.y * sy + ty};
+        const float scale = window_.scale();
+        return {static_cast<LONG>(std::lround(point.x * scale)),
+                static_cast<LONG>(std::lround(point.y * scale))};
     }
 
     // The scan code and the extended-key bit.
@@ -766,6 +966,8 @@ private:
     // editor, so this comes last.
     void sync_keyboard() {
         if (!is_attached()) return;
+        // Another field was clicked, or a script moved the focus.
+        if (composition_.lost_field(root_)) end_composition();
         const bool holds = GetFocus() == hwnd_;
         if (needs_keyboard()) {
             if (holds) return;
@@ -865,6 +1067,7 @@ private:
         float sx, sy, tx, ty;
         if (!design_viewport_transform(sx, sy, tx, ty)) {
             root_.paint_all(canvas);
+            View::paint_overlays(canvas, &root_);
             return;
         }
         root_.set_bounds({0, 0, design_width_, design_height_});
@@ -874,6 +1077,7 @@ private:
         canvas.translate(tx, ty);
         canvas.scale(sx, sy);
         root_.paint_all(canvas);
+        View::paint_overlays(canvas, &root_);
         canvas.restore_to_count(saved);
     }
 
@@ -881,6 +1085,7 @@ private:
     render::FrameRetry retry_;
     render::FrameOutcome attempt_outcome_ = render::FrameOutcome::failed;
 #endif
+    HostWindowClass window_class_;
     View& root_;
     HWND hwnd_ = nullptr;
     AccessibilityRegistration accessibility_;
@@ -902,8 +1107,11 @@ private:
     // Physical keys whose last press was not text.
     std::bitset<512> ignored_presses_;
     win_input::CharacterInput characters_;
+    win_input::Composition composition_;
     FrameClock frame_clock_;
     HostFramePump frame_pump_;
+    DisplayRefresh refresh_;
+    win_input::FrameYield frame_yield_;
     std::function<void()> idle_callback_;
     bool frames_running_ = false;
     UINT frame_timer_ms_ = 0;
@@ -961,6 +1169,9 @@ LRESULT CALLBACK host_wnd_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
                 return 0;
             }
             break;
+        case WinPluginViewHost::refresh_message:
+            host->handle_refresh(wparam, lparam != 0);
+            return 0;
         case WM_ERASEBKGND:
             return 1;
         case WM_SIZE:
@@ -1003,6 +1214,26 @@ LRESULT CALLBACK host_wnd_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
         case WM_CHAR:
             host->guard_input([&] { host->handle_character({hwnd, message, wparam, lparam}); });
             return 0;
+        case WM_IME_SETCONTEXT:
+            // A text field draws the composition, so Windows need not.
+            if (wparam && host->shows_composition()) lparam &= ~LPARAM(ISC_SHOWUICOMPOSITIONWINDOW);
+            break;
+        case WM_IME_STARTCOMPOSITION:
+        case WM_IME_COMPOSITION:
+        case WM_IME_ENDCOMPOSITION: {
+            // Asked first: text that a failing handler took must not come again.
+            bool used = host->is_composing();
+            host->guard_input([&] {
+                if (message == WM_IME_STARTCOMPOSITION)
+                    used = host->handle_composition_start();
+                else if (used && message == WM_IME_COMPOSITION)
+                    host->handle_composition(lparam);
+                else if (used)
+                    host->handle_composition_end();
+            });
+            if (used) return 0;
+            break;
+        }
         // The parent gets the key itself and makes its own.
         case WM_SYSCHAR:
         case WM_DEADCHAR:

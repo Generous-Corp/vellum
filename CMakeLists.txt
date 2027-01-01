@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(Vellum
-    VERSION 0.2.15
+    VERSION 0.2.17
     DESCRIPTION "Experimental audio-free native application kernel"
     LANGUAGES CXX)
 
@@ -82,8 +82,10 @@ if(VELLUM_ENABLE_ADDRESS_SANITIZER)
     add_link_options(-fsanitize=address)
 endif()
 
+set(VELLUM_PACKAGE_LINUX_CXX_RUNTIME OFF)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     include(cmake/VellumElfUniqueSymbols.cmake)
+    include(cmake/VellumLinuxCxxRuntime.cmake)
 endif()
 
 # The minimum macOS every Vellum binary declares. It is 13.3, not the 13.0 the
@@ -242,6 +244,23 @@ endif()
 
 if(VELLUM_BUILD_TESTS)
     enable_testing()
+    # The non-mirror Windows profile still exercises the native popup backend.
+    if(WIN32 AND NOT VELLUM_PACKAGE_HAS_MIRROR)
+        add_executable(vellum-framework-windows-popup-window-test
+            tools/framework-tests/windows_popup_window_test.cpp
+            framework/core/platform/platform/win/popup_window_win.cpp
+            framework/core/platform/src/popup_window.cpp
+            framework/core/platform/src/main_thread_host.cpp
+            framework/core/platform/src/main_thread_win32.cpp)
+        target_include_directories(vellum-framework-windows-popup-window-test PRIVATE
+            framework/core/platform/include tools/framework-tests)
+        target_compile_features(vellum-framework-windows-popup-window-test PRIVATE cxx_std_20)
+        target_link_libraries(vellum-framework-windows-popup-window-test PRIVATE comctl32)
+        add_test(NAME vellum.framework.windows-popup-window
+            COMMAND vellum-framework-windows-popup-window-test)
+        set_tests_properties(vellum.framework.windows-popup-window PROPERTIES
+            LABELS framework RESOURCE_LOCK windows-desktop TIMEOUT 60)
+    endif()
     find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
 
     add_subdirectory(tools/gpu-diagnostics)
@@ -592,6 +611,21 @@ if(VELLUM_BUILD_TESTS)
             graphics/tests/text_shaping_concurrency_test.cpp)
         target_link_libraries(
             vellum-text-shaping-concurrency-test PRIVATE Vellum::Gpu)
+        if(TARGET vellum-authoring)
+            find_program(VELLUM_TEXT_ANCHOR_NODE NAMES node)
+            add_executable(vellum-text-anchor-render authoring/tests/text_anchor_render.cpp)
+            target_include_directories(vellum-text-anchor-render PRIVATE authoring/src)
+            target_link_libraries(vellum-text-anchor-render
+                PRIVATE Vellum::Authoring Vellum::Gpu Vellum::DawnHeaders)
+            if(VELLUM_TEXT_ANCHOR_NODE)
+                add_test(NAME vellum.gpu.imported-text-anchor
+                    COMMAND "${Python3_EXECUTABLE}"
+                            "${CMAKE_CURRENT_SOURCE_DIR}/authoring/tests/run_text_anchor_browser.py"
+                            $<TARGET_FILE:vellum-text-anchor-render> "${VELLUM_TEXT_ANCHOR_NODE}")
+                set_tests_properties(vellum.gpu.imported-text-anchor PROPERTIES
+                    SKIP_RETURN_CODE 77 LABELS gui)
+            endif()
+        endif()
         add_test(NAME vellum.gpu.text-shaping-concurrency
             COMMAND vellum-text-shaping-concurrency-test)
 
@@ -970,6 +1004,7 @@ if(VELLUM_BUILD_TESTS)
                 "-DVELLUM_BUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}"
                 "-DVELLUM_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
                 "-DVELLUM_INSTALL_LIBDIR=${CMAKE_INSTALL_LIBDIR}"
+                "-DVELLUM_LINUX_CXX_RUNTIME=${VELLUM_PACKAGE_LINUX_CXX_RUNTIME}"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/RunMirrorExportConsumer.cmake")
         set(_vellum_view_audio_archive_arg)
         if(DEFINED VELLUM_VIEW_AUDIO_ARCHIVE AND
@@ -1162,6 +1197,7 @@ endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND VELLUM_BUILD_TESTS)
     vellum_test_elf_unique_symbols()
+    vellum_test_linux_cxx_runtime()
 endif()
 
 # Every test carries one of the pr-fast, gpu or slow class labels.
@@ -1210,7 +1246,7 @@ configure_package_config_file(
     cmake/VellumConfig.cmake.in
     "${CMAKE_CURRENT_BINARY_DIR}/VellumConfig.cmake"
     INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/Vellum"
-    PATH_VARS CMAKE_INSTALL_DATADIR CMAKE_INSTALL_BINDIR)
+    PATH_VARS CMAKE_INSTALL_DATADIR CMAKE_INSTALL_BINDIR CMAKE_INSTALL_LIBDIR)
 write_basic_package_version_file(
     "${CMAKE_CURRENT_BINARY_DIR}/VellumConfigVersion.cmake"
     VERSION "${PROJECT_VERSION}"

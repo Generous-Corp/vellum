@@ -1,0 +1,79 @@
+name: iOS installed runtime
+
+# Builds the simulator SDK, then the app and UI tests in
+# tools/mirror/consumer/ios-installed-runtime against it, and runs them on a
+# headless iPhone simulator. A second, short run breaks the app and must fail. Only for changes to the iOS hosts or these tests.
+# Not a required check.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'framework/core/view/platform/ios/**'
+      - 'tools/mirror/consumer/ios-installed-runtime/**'
+      - 'scripts/ios_installed_runtime.py'
+      - '.github/workflows/ios-installed-runtime.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('vellum-ios-runtime-pr-{0}', github.ref) || format('vellum-ios-runtime-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # As in ios.yml: a git call that needs credentials fails at once.
+  GIT_TERMINAL_PROMPT: "0"
+  GIT_ASKPASS: /usr/bin/false
+  SSH_ASKPASS: /usr/bin/false
+  GCM_INTERACTIVE: never
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: credential.helper
+  GIT_CONFIG_VALUE_0: ""
+
+jobs:
+  ios-installed-runtime:
+    name: ios-installed-runtime
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download the locked renderer archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I scripts/extract_workflow_step.py \
+            --workflow .github/workflows/gpu-macos.yml --job gpu-macos-arm64 \
+            --step "Download and verify the locked Skia and Dawn archive" \
+            --output "$RUNNER_TEMP/ios-renderer-download.sh"
+          VELLUM_RENDERER_PLATFORM=ios-simulator-arm64 bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/ios-renderer-download.sh"
+      - name: Build the simulator SDK
+        shell: bash
+        env:
+          CCACHE_DISABLE: "1"
+        run: |
+          set -euo pipefail
+          test -s "$VELLUM_SKIA_ARCHIVE"
+          python3 scripts/build_sdk_artifact.py --target ios-simulator-arm64 \
+            --skia-archive "$VELLUM_SKIA_ARCHIVE" --output-dir "$RUNNER_TEMP/sdk"
+          mkdir "$RUNNER_TEMP/x"
+          tar -xzf "$RUNNER_TEMP"/sdk/vellum-sdk-*-ios-simulator-arm64.tar.gz -C "$RUNNER_TEMP/x"
+      - name: Build the app against the SDK and run its tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          python3 scripts/ios_installed_runtime.py --prefix "$RUNNER_TEMP/x/sdk" \
+            --work-directory "$RUNNER_TEMP/runtime" --device-type iPhone-17
+      - name: Keep the logs and screenshots
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ios-installed-runtime
+          path: ${{ runner.temp }}/runtime/iPhone-17
+          if-no-files-found: ignore
+          retention-days: 14

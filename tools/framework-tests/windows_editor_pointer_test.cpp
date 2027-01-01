@@ -12,9 +12,11 @@
 #include <vellum/view/view.hpp>
 
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -27,7 +29,10 @@ constexpr float kScales[] = {1.0f, 1.5f};
 class Pad : public View {
 public:
     void on_mouse_event(const MouseEvent& event) override { events.push_back(event); }
-    void on_mouse_cancel(Point) override { ++cancels; }
+    void on_mouse_cancel(Point) override {
+        ++cancels;
+        if (on_cancel) on_cancel();
+    }
     int count(MousePhase phase) const {
         int found = 0;
         for (const auto& event : events) found += event.phase == phase ? 1 : 0;
@@ -35,6 +40,7 @@ public:
     }
     std::vector<MouseEvent> events;
     int cancels = 0;
+    std::function<void()> on_cancel;
 };
 
 template <typename T>
@@ -106,6 +112,90 @@ HCURSOR system_cursor(Name name) {
 
 bool near_point(Point point, float x, float y) {
     return std::abs(point.x - x) < 0.51f && std::abs(point.y - y) < 0.51f;
+}
+
+HMODULE module_of(ULONG_PTR address) {
+    HMODULE module = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCWSTR>(address), &module);
+    return module;
+}
+
+// Every plug-in with an editor brings its own copy of this code. The window
+// class belongs to the copy that made the window and goes with its last editor.
+FRAMEWORK_TEST(the_window_class_belongs_to_the_module_that_runs_its_messages) {
+    // What an older copy left behind under the name they all used to share.
+    WNDCLASSW taken{};
+    taken.lpfnWndProc = DefWindowProcW;
+    taken.hInstance = GetModuleHandleW(nullptr);
+    taken.lpszClassName = L"VellumPluginEditorHostWin32";
+    CHECK(RegisterClassW(&taken) != 0);
+    wchar_t name[96]{};
+    HMODULE module = nullptr;
+    WNDCLASSW found{};
+    {
+        Editor first(1.0f);
+        first.click(110, 60);
+        CHECK(first.pad->count(MousePhase::press) == 1);
+        module = reinterpret_cast<HMODULE>(GetClassLongPtrW(first.child, GCLP_HMODULE));
+        CHECK(module != nullptr);
+        CHECK(module == module_of(GetClassLongPtrW(first.child, GCLP_WNDPROC)));
+        GetClassNameW(first.child, name, 96);
+        CHECK(std::wstring(name).find(std::to_wstring(reinterpret_cast<std::uintptr_t>(module))) !=
+              std::wstring::npos);
+        { Editor second(1.0f); }
+        CHECK(GetClassInfoW(module, name, &found));
+        first.click(110, 60);
+        CHECK(first.pad->count(MousePhase::press) == 2);
+    }
+    CHECK(!GetClassInfoW(module, name, &found));
+    // And an editor opened after that registers it again.
+    Editor later(1.0f);
+    CHECK(later.child != nullptr);
+    CHECK(GetClassInfoW(module, name, &found));
+    UnregisterClassW(L"VellumPluginEditorHostWin32", GetModuleHandleW(nullptr));
+}
+
+// The last editor goes while Windows is still destroying its window, or from
+// one of its own frames. The next one gets a window all the same.
+FRAMEWORK_TEST(an_editor_opens_after_the_last_one_closed_inside_its_own_call) {
+    const auto opens_and_works = [] {
+        Editor next(1.0f);
+        CHECK(next.child != nullptr);
+        next.click(110, 60);
+        CHECK(next.pad->count(MousePhase::press) == 1);
+    };
+    for (const bool at_once : {false, true}) {
+        Editor e(1.0f);
+        e.send(WM_LBUTTONDOWN, MK_LBUTTON, 110, 60);
+        bool opened_inside = false;
+        e.pad->on_cancel = [&] {
+            if (!e.host) return;
+            if (at_once) e.host.reset();
+            else PluginViewHost::close(std::move(e.host));
+            // The window that is going still holds the class.
+            opens_and_works();
+            opened_inside = true;
+        };
+        DestroyWindow(e.parent);
+        CHECK(opened_inside);
+        CHECK(e.host == nullptr);
+        CHECK(!IsWindow(e.child));
+        opens_and_works();
+    }
+    {
+        Editor e(1.0f);
+        e.host->set_idle_callback([&] { PluginViewHost::close(std::move(e.host)); });
+        const ULONGLONG end = GetTickCount64() + 5000;
+        while (e.host && GetTickCount64() < end) {
+            Editor::pump();
+            Sleep(1);
+        }
+        CHECK(e.host == nullptr);
+        CHECK(!IsWindow(e.child));
+        opens_and_works();
+    }
 }
 
 FRAMEWORK_TEST(the_window_has_the_scaled_size_and_the_api_the_logical_one) {

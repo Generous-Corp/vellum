@@ -7,10 +7,13 @@ import gzip
 import importlib.util
 import io
 import random
+import struct
+import warnings
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+import zipfile
 
 HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("compare_sdk_archives", HERE / "compare_sdk_archives.py")
@@ -124,6 +127,82 @@ class CompareSdkArchivesTest(unittest.TestCase):
         found = compare.differences(self.first, self.second)
         self.assertTrue(any(line.startswith("cannot read both archives") for line in found), found)
         self.assertEqual(compare.main(["x", str(self.first), str(self.second)]), 1)
+
+    def test_provider_zip_names_member_and_macho_offset(self) -> None:
+        first = self.root / "first.dSYM.zip"
+        second = self.root / "second.dSYM.zip"
+        header = b"\xcf\xfa\xed\xfe" + b"\0" * 28
+        with zipfile.ZipFile(first, "w") as archive:
+            archive.writestr("bundle/Contents/Resources/DWARF/provider", header + b"one")
+        with zipfile.ZipFile(second, "w") as archive:
+            archive.writestr("bundle/Contents/Resources/DWARF/provider", header + b"two")
+        found = compare.differences(first, second)
+        self.assertEqual(len(found), 1)
+        self.assertIn("bundle/Contents/Resources/DWARF/provider", found[0])
+        self.assertIn("offset 32", found[0])
+        self.assertIn("first 24:", found[0])
+        self.assertIn("second 24:", found[0])
+
+    def test_provider_zip_inventories_empty_directories(self) -> None:
+        for names in (([], []), (["empty/"], []), ([], ["empty/"]),
+                      (["empty/"], ["empty/"]), (["empty/"], ["empty"])):
+            with self.subTest(names=names):
+                first, second = self.root / "one.zip", self.root / "two.zip"
+                for path, members in zip((first, second), names):
+                    with zipfile.ZipFile(path, "w") as archive:
+                        for name in members:
+                            archive.writestr(name, b"")
+                found = compare.differences(first, second)
+                if names[0] == names[1]:
+                    self.assertEqual(found, ["provider dSYM ZIP members are byte-identical"])
+                else:
+                    self.assertTrue(any("empty/" in row and "only in" in row for row in found), found)
+
+    def test_provider_zip_rejects_duplicate_directories(self) -> None:
+        first, second = self.root / "one.zip", self.root / "two.zip"
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            with zipfile.ZipFile(first, "w") as archive:
+                archive.writestr("empty/", b"")
+                archive.writestr("empty/", b"")
+        with zipfile.ZipFile(second, "w"):
+            pass
+        for one, two in ((first, second), (second, first)):
+            self.assertIn("duplicate member 'empty/'", compare.differences(one, two)[0])
+
+    def test_provider_zip_names_load_command_and_section(self) -> None:
+        data = bytearray(188)
+        struct.pack_into("<I", data, 0, 0xfeedfacf)
+        struct.pack_into("<II", data, 16, 1, 152)
+        struct.pack_into("<II16s", data, 32, 0x19, 152, b"__DWARF")
+        struct.pack_into("<I", data, 96, 1)
+        struct.pack_into("<16s16sQQI", data, 104, b"__debug_info", b"__DWARF", 0, 4, 184)
+        for offset, location in ((56, "load command 0 (0x19) at offset 32"),
+                                 (185, "section __DWARF,__debug_info at offset 184")):
+            with self.subTest(offset=offset):
+                changed = bytearray(data)
+                changed[offset] = 1
+                first, second = self.root / "one.zip", self.root / "two.zip"
+                for path, payload in ((first, data), (second, changed)):
+                    with zipfile.ZipFile(path, "w") as archive:
+                        archive.writestr("bundle/DWARF/provider", payload)
+                for one, two in ((first, second), (second, first)):
+                    found = compare.differences(one, two)
+                    self.assertEqual(len(found), 1)
+                    self.assertIn(location, found[0])
+                    self.assertIn(f"offset {offset};", found[0])
+
+    def test_provider_zip_rejects_symlink(self) -> None:
+        first = self.root / "first.dSYM.zip"
+        second = self.root / "second.dSYM.zip"
+        with zipfile.ZipFile(first, "w") as archive:
+            info = zipfile.ZipInfo("bundle/link")
+            info.external_attr = 0o120777 << 16
+            archive.writestr(info, b"target")
+        with zipfile.ZipFile(second, "w") as archive:
+            archive.writestr("bundle/file", b"ok")
+        found = compare.differences(first, second)
+        self.assertTrue(found[0].startswith("cannot read both provider dSYM ZIPs: ZIP contains symlink"))
 
 if __name__ == "__main__":
     unittest.main()

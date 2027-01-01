@@ -29,7 +29,9 @@ if not SUPPORT_ROOT.is_dir():
     SUPPORT_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(SUPPORT_ROOT / "tools/mirror"))
 sys.path.insert(0, str(SCRIPT_DIR))
-from install_core import InstallError, RUNTIME_IMAGES_MANIFEST, runtime_images  # noqa: E402
+from install_core import (  # noqa: E402
+    InstallError, RUNTIME_IMAGES_MANIFEST, WEB_VIEW_INVENTORY, WEB_VIEW_SKIA_ARCHIVES, runtime_images, web_view_problem,
+)
 from verify_mirror_inertness import (  # noqa: E402
     DEBTS, DEBT_SPELLINGS, LIBRARY_GLOBS, NAME_DEBTS, REFERENCE_DEBTS,
     SCHEMA as INERTNESS_SCHEMA, has_complete_plugin_view_host_exports,
@@ -42,7 +44,23 @@ COMPANION_TARGETS = {
     "darwin-arm64": ("arm64", "macos-arm64", "Metal"),
     "darwin-x64": ("x86_64", "macos-arm64", "Metal"),
     "darwin-universal": ("arm64;x86_64", "macos-arm64", "Metal"),
+    "linux-x64": ("x86_64", "linux-x64", None),
+    "linux-arm64": ("aarch64", "linux-arm64", None),
 }
+LINUX_GPU_RUNTIME_MIN_VERSION = (0, 2, 18)
+WINDOWS_GPU_RUNTIME_MIN_VERSION = (0, 2, 18)
+GPU_RUNTIME_TARGETS = {
+    **COMPANION_TARGETS,
+    "windows-x64": ("AMD64", "windows-x64", None),
+    "windows-arm64": ("ARM64", "windows-arm64", None),
+}
+
+
+def gpu_runtime_available(version: str, target: str) -> bool:
+    if target.startswith("windows-"):
+        return target in GPU_RUNTIME_TARGETS and tuple(map(int, version.split("."))) >= WINDOWS_GPU_RUNTIME_MIN_VERSION
+    return "vellum-gpu-runtime" in publication_companions(version, target)
+
 
 
 INSTALLERS = ("install.sh", "install_core.py")
@@ -59,16 +77,31 @@ ANDROID_RELEASE_LEGS = (
 # cli/tests/test_gpu_mirror_validation.py holds the two equal. Whether a leg is
 # enabled is read from the tagged commit's table, never from this copy.
 DESKTOP_RELEASE_LEGS = {
-    "linux-x64": {"enabled": True, "runner": "ubuntu-24.04"},
+    "linux-x64": {"enabled": True, "runner": "ubuntu-22.04"},
     "linux-arm64": {"enabled": True, "runner": "ubuntu-24.04-arm"},
     "windows-x64": {"enabled": True, "runner": "windows-2022"},
     "windows-arm64": {"enabled": True, "runner": "windows-11-arm"},
 }
+# The browser SDK. The desktop producer's run builds it too, so the release finds,
+# waits for and binds that run the same way. It holds no native library, mirror,
+# installer or view-audio archive, so verify_web_sdk checks it instead of verify_sdk.
+WEB_RELEASE_LEGS = {
+    "web-wasm32": {"enabled": True, "runner": "ubuntu-24.04"},
+}
+# Every leg whose SDK comes from the desktop producer's run.
+PRODUCER_LEGS = {**DESKTOP_RELEASE_LEGS, **WEB_RELEASE_LEGS}
+# The hosted images that built a leg in earlier releases. A finalizer from main
+# also finishes a release tagged before its leg moved, and holds that release's
+# job to the image its own table names.
+EARLIER_DESKTOP_RUNNERS = {"linux-x64": ("ubuntu-24.04",)}
 DESKTOP_TABLE_SOURCE = "scripts/sdk_target_profile.py"
 DESKTOP_WORKFLOW = ".github/workflows/sdk-desktop-release.yml"
 DESKTOP_WORKFLOW_NAME = "Desktop SDK producer"
 # The last commit on main before the workflow and the table landed.
 DESKTOP_HISTORICAL_TIP = "fe2eb00c0ee0e64fcf183f439367d7d3de47682c"
+# A commit on main from before the web table landed: v0.2.16, the last release
+# without a browser SDK. A retry of a release up to it has no web leg.
+WEB_HISTORICAL_TIP = "7e34218e2b8d48c04fedac31e7374fee9d87382c"
 # How long the release waits for the producer run its tag started, and how long
 # that run may take to appear in the runs list.
 DESKTOP_RUN_TIMEOUT = 3 * 60 * 60
@@ -155,27 +188,46 @@ def desktop_job(platform: str) -> str:
     return f"sdk-{platform}-release"
 
 
-def desktop_legs_from_table(text: str) -> list[tuple[str, str]]:
-    """The enabled desktop legs a tagged sdk_target_profile.py declares, read without running it."""
-    table = desktop_release_table(text)
-    missing = [platform for platform, row in DESKTOP_RELEASE_LEGS.items() if row["enabled"] and platform not in table]
-    if missing:
-        # Leaving a leg out takes an explicit disabled row in the tagged source.
-        raise ValueError(f"the tagged desktop release table does not mention {', '.join(missing)}, "
-                         "which this release workflow enables")
-    return [(platform, f"vellum-gpu-{platform}-evidence")
-            for platform in DESKTOP_RELEASE_LEGS if table.get(platform, {}).get("enabled")]
+def desktop_legs_from_table(text: str, *, before_web: bool = False) -> list[tuple[str, str]]:
+    """The enabled desktop and web legs a tagged sdk_target_profile.py declares, read without running it.
+
+    Only a source proven to be from `before_web` may lack the web row this release enables.
+    """
+    found = []
+    for label, legs_here, table in (("desktop", DESKTOP_RELEASE_LEGS, desktop_release_table(text)),
+                                    ("web", WEB_RELEASE_LEGS, web_release_table(text))):
+        missing = [platform for platform, row in legs_here.items() if row["enabled"] and platform not in table]
+        if missing and not (label == "web" and before_web and not table):
+            # Leaving a leg out takes an explicit disabled row in the tagged source.
+            raise ValueError(f"the tagged {label} release table does not mention {', '.join(missing)}, "
+                             "which this release workflow enables")
+        found += [(platform, f"vellum-gpu-{platform}-evidence")
+                  for platform in legs_here if table.get(platform, {}).get("enabled")]
+    return found
 
 
 def desktop_release_table(text: str) -> dict[str, dict[str, object]]:
-    """Read the one literal desktop policy used by both producer and finalizer."""
+    """Read the literal desktop policy used by producer and finalizer."""
+    return read_release_table(text, "DESKTOP_RELEASE_LEGS", DESKTOP_RELEASE_LEGS)
+
+
+def web_release_table(text: str, *, required: bool = False) -> dict[str, dict[str, object]]:
+    """Older tags predate the web producer."""
+    return read_release_table(text, "WEB_RELEASE_LEGS", WEB_RELEASE_LEGS, required=required)
+
+
+def read_release_table(text: str, name: str, known: dict[str, dict[str, object]], *,
+                       required: bool = True) -> dict[str, dict[str, object]]:
+    label = "desktop release" if name == "DESKTOP_RELEASE_LEGS" else "web release"
     try:
         module = ast.parse(text)
         values = [node.value for node in module.body
                   if isinstance(node, (ast.Assign, ast.AnnAssign))
-                  and any(isinstance(target, ast.Name) and target.id == "DESKTOP_RELEASE_LEGS"
+                  and any(isinstance(target, ast.Name) and target.id == name
                           for target in (node.targets if isinstance(node, ast.Assign) else [node.target]))]
-        names = [node for node in ast.walk(module) if isinstance(node, ast.Name) and node.id == "DESKTOP_RELEASE_LEGS"]
+        names = [node for node in ast.walk(module) if isinstance(node, ast.Name) and node.id == name]
+        if not names and not required:
+            return {}
         if len(values) != 1 or len(names) != 1 or not isinstance(values[0], ast.Dict):
             raise ValueError("expected one literal table that nothing else uses")
         for row in (values[0], *values[0].values):
@@ -184,15 +236,15 @@ def desktop_release_table(text: str) -> dict[str, dict[str, object]]:
                 raise ValueError("the table repeats a key")
         table = ast.literal_eval(values[0])
     except (SyntaxError, TypeError, ValueError) as error:
-        raise ValueError(f"the tagged desktop release table is unreadable: {error}") from error
+        raise ValueError(f"the tagged {label} table is unreadable: {error}") from error
     if not table:
-        raise ValueError("the tagged desktop release table is empty")
+        raise ValueError(f"the tagged {label} table is empty")
     for platform, row in table.items():
-        if platform not in DESKTOP_RELEASE_LEGS:
-            raise ValueError(f"the tagged desktop release table names an unknown platform {platform!r}")
+        if platform not in known:
+            raise ValueError(f"the tagged {label} table names an unknown platform {platform!r}")
         if (not isinstance(row, dict) or set(row) != {"enabled", "runner"} or type(row["enabled"]) is not bool
-                or row["runner"] != DESKTOP_RELEASE_LEGS[platform]["runner"]):
-            raise ValueError(f"the tagged desktop release table has a malformed {platform} row")
+                or row["runner"] not in (known[platform]["runner"], *EARLIER_DESKTOP_RUNNERS.get(platform, ()))):
+            raise ValueError(f"the tagged {label} table has a malformed {platform} row")
     return table
 
 
@@ -201,12 +253,14 @@ def desktop_legs(source: str, root: Path | None = None) -> list[tuple[str, str]]
 
     A source in the pinned history from before the producer workflow existed has
     none. Any other source, or one Git cannot place, must carry both the workflow
-    and a readable table.
+    and a readable table. One from before the web table has no web leg.
     """
     if not re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", source):
         raise ValueError("the release source is not a full commit")
-    if subprocess.run(["git", "merge-base", "--is-ancestor", source, DESKTOP_HISTORICAL_TIP],
-                      cwd=root).returncode == 0:
+    def is_before(tip: str) -> bool:
+        return subprocess.run(["git", "merge-base", "--is-ancestor", source, tip], cwd=root).returncode == 0
+
+    if is_before(DESKTOP_HISTORICAL_TIP):
         return []
     present = subprocess.check_output(
         ["git", "ls-tree", "--full-tree", "--name-only", source, "--", DESKTOP_WORKFLOW, DESKTOP_TABLE_SOURCE],
@@ -214,18 +268,35 @@ def desktop_legs(source: str, root: Path | None = None) -> list[tuple[str, str]]
     for name in (DESKTOP_WORKFLOW, DESKTOP_TABLE_SOURCE):
         if name not in present:
             raise ValueError(f"the release source has no {name}")
-    text = subprocess.check_output(["git", "show", f"{source}:{DESKTOP_TABLE_SOURCE}"], cwd=root, text=True,
+    return desktop_legs_from_table(desktop_table_text(source, root), before_web=is_before(WEB_HISTORICAL_TIP))
+
+
+def desktop_table_text(source: str, root: Path | None = None) -> str:
+    return subprocess.check_output(["git", "show", f"{source}:{DESKTOP_TABLE_SOURCE}"], cwd=root, text=True,
                                    encoding="utf-8")
-    return desktop_legs_from_table(text)
+
+
+def desktop_runner(platform: str, source: str, root: Path | None = None) -> str:
+    """The hosted image the release source's own table builds a producer leg on."""
+    if not re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", source):
+        raise ValueError("the release source is not a full commit")
+    try:
+        text = desktop_table_text(source, root)
+        table = web_release_table(text) if platform in WEB_RELEASE_LEGS else desktop_release_table(text)
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise ValueError(f"cannot read the desktop release table of {source}") from error
+    if platform not in table:
+        raise ValueError(f"the desktop release table of {source} has no {platform} row")
+    return table[platform]["runner"]
 
 
 def selected_desktop_platforms(platforms: list[str]) -> list[str]:
-    return [platform for platform in platforms if platform in DESKTOP_RELEASE_LEGS]
+    return [platform for platform in platforms if platform in PRODUCER_LEGS]
 
 
 def producer_run_id(platform: str) -> int:
     """The workflow run that built a platform's SDK: the desktop producer's or the GPU proof's."""
-    name = "DESKTOP_RUN_ID" if platform in DESKTOP_RELEASE_LEGS else "SOURCE_RUN_ID"
+    name = "DESKTOP_RUN_ID" if platform in PRODUCER_LEGS else "SOURCE_RUN_ID"
     value = os.environ.get(name, "")
     if not re.fullmatch(r"[1-9][0-9]*", value):
         raise ValueError(f"{platform}: {name} is not a workflow run ID")
@@ -504,8 +575,13 @@ def companion_kinds(platform: str) -> tuple[str, ...]:
 def publication_companions(version: str, platform: str) -> tuple[str, ...]:
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise ValueError("invalid release version")
+    if platform in WEB_RELEASE_LEGS:  # The browser SDK is one archive and has no native profile.
+        return ()
     application_profile(platform)
-    if platform != LEGACY_PLATFORM and tuple(map(int, version.split("."))) < (0, 2, 14):
+    release = tuple(map(int, version.split(".")))
+    if platform.startswith("linux-") and release < LINUX_GPU_RUNTIME_MIN_VERSION:
+        return ()
+    if platform != LEGACY_PLATFORM and release < (0, 2, 14):
         return ()
     return companion_kinds(platform)
 
@@ -619,7 +695,9 @@ def asset_rows(root: Path, version: str, platforms: list[str]) -> dict[str, Path
         if platform == UNIVERSAL_PLATFORM:
             rows["universal-assembly-verification.json"] = (
                 root / "gpu" / platform / "universal-assembly-verification.json")
-        names = ["sdk-verification", "sdk-installed-validation"]
+        names = ["sdk-verification"]
+        if platform not in WEB_RELEASE_LEGS:  # Its one record also holds the producer's browser run.
+            names.append("sdk-installed-validation")
         names.extend(kind.removeprefix("vellum-") + "-verification" for kind in companions)
         if contract["web_payload"]:
             names.append("web-payload")
@@ -741,6 +819,13 @@ sterile_consumer_test installed_mirror_consumer installed_mirror_phase6_debts_in
 installed_mirror_single_skia_provider""".split())
 INTEL_GPU_MIRROR_CHECKS = GPU_MIRROR_CHECKS | {"installed_x64_binaries", "installed_cli_identity"}
 PROBED_GPU_MIRROR_CHECKS = GPU_MIRROR_CHECKS | {"installed_diagnose_gpu"}
+# A mobile SDK's consumers are linked but not run, and its receipt says so.
+LINKED_GPU_MIRROR_CHECKS = (GPU_MIRROR_CHECKS - {"sterile_consumer_test", "installed_mirror_consumer"}
+                            | {"installed_mirror_consumer_linked"})
+IOS_GPU_MIRROR_CHECKS = LINKED_GPU_MIRROR_CHECKS | {
+    "installed_app_and_extension_linked", "installed_second_skia_refused", "other_ios_sdk_refused"}
+ANDROID_GPU_MIRROR_CHECKS = LINKED_GPU_MIRROR_CHECKS | {
+    "installed_android_app_linked", "installed_android_runtime_dependencies_available"}
 NATIVE_RELEASE_COMMANDS = ("build", "run", "test", "capture", "package")
 INERT_CHECKS = set("""no-widgets-gate-definition no-audio-headers no-audio-symbols
 name-only-forward-declarations no-pulp-kept-references plugin-view-host-exports""".split())
@@ -823,15 +908,35 @@ def check_mirror_debts(mirror: dict, proof: dict) -> None:
                 raise ValueError(f"SDK mirror symbol debt lacks inspection evidence for {key}")
 
 
-def check_mirror(mirror: object) -> None:
+def gpu_mirror_checks(platform: str) -> set[str]:
+    """The checks a GPU + mirror SDK's installed receipt must carry, no more and no fewer."""
+    if platform in IOS_PLATFORMS:
+        return IOS_GPU_MIRROR_CHECKS
+    if platform in ANDROID_PLATFORMS:
+        return ANDROID_GPU_MIRROR_CHECKS
+    if platform.startswith(("linux-", "windows-")):
+        return PROBED_GPU_MIRROR_CHECKS
+    return INTEL_GPU_MIRROR_CHECKS if platform == "darwin-x64" else GPU_MIRROR_CHECKS
+
+
+def linked_consumer_output(platform: str) -> str:
+    """What the receipt records for a mirror consumer no build host can run."""
+    return f"linked for {platform}, not run"
+
+
+def check_mirror(mirror: object, platform: str) -> None:
     if not isinstance(mirror, dict) or set(mirror) != {
         "export_id", "origin_commit", "mirror_sha", "consumer_output", "consumer_ran",
         "two_providers_refused", "inertness", "debt_probe_includes",
     }:
         raise ValueError("SDK mirror receipt fields differ")
-    if (mirror["consumer_ran"] is not True or mirror["two_providers_refused"] is not True
-            or not isinstance(mirror["consumer_output"], str)
-            or not mirror["consumer_output"].startswith("mirror consumer: ok")
+    output = mirror["consumer_output"]
+    if platform in (*IOS_PLATFORMS, *ANDROID_PLATFORMS):
+        consumer = mirror["consumer_ran"] is False and output == linked_consumer_output(platform)
+    else:
+        consumer = (mirror["consumer_ran"] is True and isinstance(output, str)
+                    and output.startswith("mirror consumer: ok"))
+    if (not consumer or mirror["two_providers_refused"] is not True
             or not isinstance(mirror["export_id"], str) or not mirror["export_id"].strip()
             or any(not isinstance(mirror[key], str) or not re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", mirror[key])
                    for key in ("origin_commit", "mirror_sha"))):
@@ -972,12 +1077,9 @@ def assess_sdk(record: dict, schema: str, digest: str, version: str, platform: s
             artifact.get("claims"), sort_keys=True, allow_nan=False
         ):
             raise ValueError("SDK receipt claims differ from the verified artifact")
-        check_mirror(record["mirror"])
+        check_mirror(record["mirror"], platform)
         if not application:
-            required = (INTEL_GPU_MIRROR_CHECKS if platform == "darwin-x64"
-                        else PROBED_GPU_MIRROR_CHECKS if platform.startswith(("linux-", "windows-"))
-                        else GPU_MIRROR_CHECKS)
-            if not success_checks(record.get("checks"), required):
+            if not success_checks(record.get("checks"), gpu_mirror_checks(platform)):
                 raise ValueError("SDK receipt has incomplete installed checks")
             return
         rmlui = record["rmlui"]
@@ -1031,8 +1133,10 @@ def check_mirror_install(mirror: dict, archive: tarfile.TarFile, export_path: Pa
             manifest = stream.read()
         json.loads(manifest, object_pairs_hook=reject_duplicates)
     images = {PurePosixPath("sdk") / name for name in runtime_images(manifest, platform).values()}
-    libraries = {path for path in installed_paths if path.parent == mirror / "lib"
-                 and any(path.match(pattern) for pattern in LIBRARY_GLOBS)}
+    # verify_mirror_inertness.py inspects an iOS SDK's libraries at any depth.
+    libraries = {path for path in installed_paths if any(path.match(pattern) for pattern in LIBRARY_GLOBS)
+                 and (path.parent == mirror / "lib"
+                      or platform in IOS_PLATFORMS and path.is_relative_to("sdk"))}
     windows = platform.startswith("windows-")
     if windows:
         libraries.update(path for path in installed_paths if path.parent == mirror / "bin"
@@ -1096,9 +1200,112 @@ def verify_sdk_receipts(trusted: Path, version: str, platform: str, commit: str,
         raise ValueError(str(error)) from error
 
 
+# Everything in the browser SDK outside web/, whose files web/manifest.json lists.
+WEB_SDK_FILES = frozenset((
+    "LICENSE.md", "NOTICE.md", "DEPENDENCIES.md", "README.md",
+    *(f"example/{name}" for name in ("CMakeLists.txt", "editor.cpp", "index.html")),
+    *(f"licenses/{name}.txt" for name in ("choc", "compiler-rt", "emscripten", "libcxx", "libcxxabi", "musl",
+                                          "nanosvg", "nanosvgrast", "yoga")),
+))
+WEB_PAYLOAD_FILES = frozenset((
+    "browser_component_adapter.cpp", "check_wasm_no_engine.py", "index.html", "style.css", "text_semantics.js",
+    "vellum_host.js", "vellum_web_core.js", "vellum_web_core.wasm",
+))
+# The producer's browser run of the installed example: the pinned Chrome, and
+# all three checks of the page with no failure line before them.
+WEB_BROWSER = {"schema": "vellum.browser-runtime-provenance.v1", "product": "Google Chrome",
+               "version": "151.0.7922.47", "requested_version": "151.0.7922.47",
+               "source_action": "browser-actions/setup-chrome@2e1d749697dd1612b833dba4a722266286fbefcd"}
+WEB_BROWSER_RESULT = "index.html?test: 3 checks\n"
+
+
+def same_json(left: object, right: object) -> bool:
+    """Whether two values are the same JSON, where Python's == takes 1, 1.0 and true for equal."""
+    return json.dumps(left, sort_keys=True, allow_nan=False) == json.dumps(right, sort_keys=True, allow_nan=False)
+
+
+def web_renderer(source: str) -> dict:
+    """The renderer lock's WebAssembly row at the release source."""
+    if not re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", source):
+        raise ValueError("the release source is not a full commit")
+    lock = json.loads(subprocess.check_output(["git", "show", f"{source}:gpu-runtime/renderer-lock.json"]),
+                      object_pairs_hook=reject_duplicates)
+    row = lock["platforms"]["wasm32"]
+    if not isinstance(row["archives"], dict) or not all(
+            isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
+            for digest in (row["sha256"], *(row["archives"].get(name) for name in WEB_VIEW_SKIA_ARCHIVES))):
+        raise ValueError("the renderer lock has no complete wasm32 row")
+    return row
+
+
+def verify_web_sdk(evidence: Path, version: str, platform: str, commit: str, renderer: dict) -> dict:
+    """Check the producer's evidence folder against the release, reading the archive without running it."""
+    archive = evidence / archives(version, platform)[0]
+    expected = {archive.name, "SHA256SUMS", "web-sdk-build.json", "browser-provenance.json", "browser-result.txt"}
+    if {path.name for path in evidence.iterdir()} != expected or any(
+            path.is_symlink() or not path.is_file() for path in evidence.iterdir()):
+        raise ValueError("web SDK evidence files differ")
+    line = checksum_line(archive)
+    if (evidence / "SHA256SUMS").read_bytes() != line.encode("ascii"):
+        raise ValueError("web SDK checksum differs from the archive")
+
+    files = {}
+    with tarfile.open(archive, "r:gz") as package:
+        members = package.getmembers()
+        safe_archive_members([member.name for member in members])
+        if any(not (member.isfile() or member.isdir()) for member in members):
+            raise ValueError("web SDK archive holds more than files and folders")
+        for member in members:
+            if member.isfile():
+                with package.extractfile(member) as stream:
+                    files[member.name] = stream.read()
+    payload = {name.removeprefix("web/"): data for name, data in files.items() if name.startswith("web/")}
+    if {name for name in files if not name.startswith("web/")} != WEB_SDK_FILES or not all(
+            files[name].strip() for name in WEB_SDK_FILES):
+        raise ValueError("web SDK license, document or example files differ")
+
+    manifest = json.loads(payload.pop("manifest.json", b"null"), object_pairs_hook=reject_duplicates)
+    records = {name: {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data)} for name, data in payload.items()}
+    view = {name: record for name, record in records.items() if name.startswith("view/")}
+    top = {name: record for name, record in records.items() if name not in view}
+    if (not isinstance(manifest, dict)
+            or set(manifest) != {"schema", "source_commit", "compiler", "backend", "files", "view"}
+            or manifest["schema"] != "vellum.web-payload.v1" or manifest["source_commit"] != commit
+            or manifest["backend"] != "wasm-shared-cpp-core+canvas2d-shell"
+            or not isinstance(manifest["compiler"], str) or not manifest["compiler"].strip()):
+        raise ValueError("web SDK manifest differs from the release")
+    if set(top) != WEB_PAYLOAD_FILES or not same_json([manifest["files"], manifest["view"]], [top, view]):
+        raise ValueError("web SDK files differ from its manifest")
+    if problem := web_view_problem(set(view), payload.get(WEB_VIEW_INVENTORY, b"")) if view else "no files":
+        raise ValueError(f"web SDK View library: {problem}")
+    for name in sorted(WEB_VIEW_SKIA_ARCHIVES):
+        if view[f"view/lib/{name}"]["sha256"] != renderer["archives"][name]:
+            raise ValueError(f"web SDK Skia archive differs from the renderer lock: {name}")
+
+    build = {"source_commit": commit, "renderer_sha256": renderer["sha256"], "archive": archive.name,
+             "archive_sha256": line.split()[0], "archive_bytes": archive.stat().st_size,
+             "content_bytes": sum(map(len, files.values())), "core_wasm_bytes": len(payload["vellum_web_core.wasm"])}
+    if not same_json(read_json(evidence / "web-sdk-build.json"), build):
+        raise ValueError("web SDK build receipt differs from the archive or the release")
+    browser = read_json(evidence / "browser-provenance.json")
+    executable = browser.get("executable_sha256")
+    if (not isinstance(executable, str) or not re.fullmatch(r"[0-9a-f]{64}", executable)
+            or not same_json(browser, {**WEB_BROWSER, "executable_sha256": executable})):
+        raise ValueError("web SDK browser is not the pinned Chrome")
+    if (evidence / "browser-result.txt").read_bytes() != WEB_BROWSER_RESULT.encode("ascii"):
+        raise ValueError("web SDK browser run did not pass its three checks")
+    return {"schema": "vellum.web-sdk-verification.v1", "ok": True, "target": platform, "framework_version": version,
+            "build": build, "browser": browser, "browser_checks": 3, "file_count": len(files)}
+
+
 def verify_sdk(root: Path, version: str, platform: str, commit: str) -> None:
     gpu = root / "gpu" / platform
     trusted = trusted_leg(root, platform)
+    if platform in WEB_RELEASE_LEGS:
+        record = verify_web_sdk(gpu, version, platform, commit, web_renderer(commit))
+        if not same_json(read_json(trusted / RECEIPTS[0][0]), record):
+            raise ValueError(f"{platform} verification differs from the validated one")
+        return
     archive = gpu / archives(version, platform)[0]
     archive_line = checksum_line(archive)
     digest = archive_line.split()[0]
@@ -1118,8 +1325,10 @@ def verify_sdk(root: Path, version: str, platform: str, commit: str) -> None:
     evidence = None
     if publication_contract(version, platform)["web_payload"]:
         evidence = read_json(gpu / "web-payload.json")
-        if set(evidence) != {"schema", "source_commit", "compiler", "backend", "files", "output"}:
+        if set(evidence) != {"schema", "source_commit", "compiler", "backend", "files", "view", "output"}:
             raise ValueError("web payload evidence fields differ")
+        if not isinstance(evidence["view"], dict) or not evidence["view"]:
+            raise ValueError("web payload evidence has no View library")
         if evidence["source_commit"] != commit or not isinstance(evidence["output"], str):
             raise ValueError("web payload evidence source differs")
     with tarfile.open(archive, "r:gz") as handle:
@@ -1229,7 +1438,7 @@ def producer_job(platform: str) -> str:
         "ios-simulator-arm64": "sdk-ios-simulator-release",
         "android-arm64-v8a": "sdk-android-release",
         "android-x86_64": "sdk-android-release",
-        **{name: desktop_job(name) for name in DESKTOP_RELEASE_LEGS},
+        **{name: desktop_job(name) for name in PRODUCER_LEGS},
     }.get(platform, "gpu-macos-arm64")
 
 
@@ -1242,14 +1451,18 @@ def job_evidence(job: dict) -> str:
     return json.dumps([job.get(key) for key in JOB_EVIDENCE])
 
 
-def producer_attempt(pages: object, platform: str, attempt: object, run_id: int, source: str) -> dict:
-    """The job a listing shows for a platform's SDK in this attempt. A desktop leg is held to its hosted runner too."""
-    desktop = DESKTOP_RELEASE_LEGS.get(platform)
+def producer_attempt(pages: object, platform: str, attempt: object, run_id: int, source: str,
+                     root: Path | None = None) -> dict:
+    """The job a listing shows for a platform's SDK in this attempt.
+
+    A producer leg is also held to the hosted image the release source names.
+    """
+    desktop = platform in PRODUCER_LEGS
     try:
         job = attempt_job(pages, producer_job(platform), attempt, run_id, source,
                           DESKTOP_WORKFLOW_NAME if desktop else SOURCE_WORKFLOW_NAME)
-        if desktop and job.get("labels") != [desktop["runner"]]:
-            raise ValueError(f"attempt {attempt} did not build on the hosted runner {desktop['runner']}")
+        if desktop and job.get("labels") != [runner := desktop_runner(platform, source, root)]:
+            raise ValueError(f"attempt {attempt} did not build on the hosted runner {runner}")
     except ValueError as error:
         raise ValueError(f"{platform}: {error}") from error
     return job
@@ -1282,7 +1495,7 @@ def attempt_job(pages: object, name: str, attempt: object, run_id: int, source: 
     return job
 
 
-def newest_job(attempts: object, platform: str, run_id: int, source: str) -> dict:
+def newest_job(attempts: object, platform: str, run_id: int, source: str, root: Path | None = None) -> dict:
     """The job that last built a platform's SDK in this run, which must have succeeded.
 
     A partial rerun lists a job it did not run under a new id and attempt number.
@@ -1296,7 +1509,7 @@ def newest_job(attempts: object, platform: str, run_id: int, source: str) -> dic
         raise ValueError(f"{platform}: the producer run lists no attempt")
     newer = None
     for attempt in range(len(attempts), 0, -1):
-        job = producer_attempt(attempts[attempt - 1], platform, attempt, run_id, source)
+        job = producer_attempt(attempts[attempt - 1], platform, attempt, run_id, source, root)
         if newer is not None and (job["id"] == newer["id"] or any(
                 job[key] != newer[key] for key in ("started_at", "completed_at", "runner_id", "runner_name"))):
             raise ValueError(f"{platform}: attempt {attempt + 1} copies a {name} job that attempt {attempt} does not list")
@@ -1416,9 +1629,10 @@ def verify_renderer_binding(root: Path, platform: str, source: str, lock_path: P
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("legs", "require-android", "publication-companions", "assets", "checksums", "verify-sdk", "bind-trust",
+                                            "validate-web-sdk",
                                             "materialize-pin", "download-validation", "select-validation",
                                             "verify-renderer-binding", "download-source",
-                                            "desktop-legs", "await-desktop-run", "verify-desktop-run",
+                                            "desktop-legs", "desktop-runner", "await-desktop-run", "verify-desktop-run",
                                             "view-audio-archive", "view-audio-platform"))
     parser.add_argument("--validated", action="store_true")
     parser.add_argument("--platform")
@@ -1474,6 +1688,11 @@ def main() -> int:
             print(json.dumps([{"platform": platform, "source_artifact": artifact}
                               for platform, artifact in desktop_legs(args.source)], separators=(",", ":")))
             return 0
+        if args.command == "desktop-runner":
+            if args.source is None or args.platform is None:
+                raise ValueError("desktop-runner needs --source and --platform")
+            print(desktop_runner(args.platform, args.source))
+            return 0
         matrix = legs(os.environ["RELEASE_MATRIX"])
         platforms = [platform for platform, _ in matrix]
         if args.command == "legs":
@@ -1526,6 +1745,12 @@ def main() -> int:
                 print(f"{name}={path}")
         elif args.command == "checksums":
             write_checksums(root, version, platforms)
+        elif args.command == "validate-web-sdk":
+            if args.platform not in platforms or args.platform not in WEB_RELEASE_LEGS:
+                raise ValueError("not a web leg of the release matrix")
+            commit = os.environ["SOURCE_COMMIT"]
+            record = verify_web_sdk(root / "gpu", version, args.platform, commit, web_renderer(commit))
+            (root / RECEIPTS[0][0]).write_text(json.dumps(record, sort_keys=True) + "\n", encoding="utf-8")
         else:
             if args.platform not in platforms and not (args.platform == UNIVERSAL_PLATFORM
                     and {"darwin-arm64", "darwin-x64"}.issubset(platforms)):

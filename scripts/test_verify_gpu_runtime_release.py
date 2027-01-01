@@ -80,21 +80,32 @@ class Validate(Fixture):
     def test_each_companion_target_validates_and_binds_its_own_record(self):
         for target in release.COMPANION_TARGETS:
             with self.subTest(target=target):
-                name = release.archive_name(VERSION, target)
+                version = "0.2.18" if target.startswith("linux-") else VERSION
+                name = release.archive_name(version, target)
                 (self.gpu / name).write_bytes(BYTES)
                 (self.gpu / release.CHECKSUM_NAME).write_text(f"{DIGEST}  {name}\n")
-                source = source_record(archive=name, target=target)
+                source = source_record(archive=name, target=target, version=version)
                 (self.gpu / release.SOURCE_RECORD).write_text(json.dumps(source))
-                record = self.run_validate(platform=target, verify=self.verify(archive=name, target=target))
+                record = self.run_validate(platform=target, version=version, verify=self.verify(archive=name, target=target, version=version))
                 record_path = self.root / "record.json"
                 record_path.write_text(json.dumps(record))
                 output = self.root / "checksum"
-                self.assertEqual(self.finalize(self.gpu, record_path, VERSION, COMMIT, output,
+                self.assertEqual(self.finalize(self.gpu, record_path, version, COMMIT, output,
                                               platform=target), DIGEST)
                 record["target"] = "wrong-target"
                 record_path.write_text(json.dumps(record))
                 with self.assertRaisesRegex(release.ReleaseError, "target differs"):
-                    self.finalize(self.gpu, record_path, VERSION, COMMIT, output, platform=target)
+                    self.finalize(self.gpu, record_path, version, COMMIT, output, platform=target)
+
+    def test_older_linux_release_is_refused_before_reading_artifacts(self):
+        for target in ("linux-x64", "linux-arm64"):
+            with self.subTest(target=target):
+                with self.assertRaisesRegex(release.ReleaseError, "unqualified"):
+                    self.run_validate(version="0.2.17", platform=target)
+                with self.assertRaisesRegex(release.ReleaseError, "unqualified"):
+                    self.finalize(self.gpu, self.root / "absent.json", "0.2.17", COMMIT,
+                                  self.root / "absent.sha256", platform=target)
+        self.assertEqual(self.calls, [])
 
     def test_cli_writes_the_record_without_logging_it(self):
         record = self.run_validate()
@@ -329,6 +340,40 @@ class Finalize(Fixture):
                 with self.assertRaisesRegex(release.ReleaseError, message):
                     self.finalize(self.gpu, self.record(**{field: value}), VERSION, COMMIT, out)
                 self.assertFalse(out.exists())
+
+    def test_legacy_macos_finalization_with_macos_only_lock(self):
+        record = self.record()
+        lock_path = self.pins / "gpu-runtime/cmake-lock.json"
+        lock = json.loads(lock_path.read_text())
+        lock["platforms"] = {"macos-arm64": lock["platforms"]["macos-arm64"]}
+        lock_path.write_text(json.dumps(lock))
+        output = self.root / "published.sha256"
+        self.assertEqual(self.finalize(self.gpu, record, VERSION, COMMIT, output), DIGEST)
+        self.assertEqual(output.read_text(), f"{DIGEST}  {NAME}\n")
+
+    def test_finalization_requires_the_target_cmake_pin(self):
+        lock_path = self.pins / "gpu-runtime/cmake-lock.json"
+        lock = json.loads(lock_path.read_text())
+        macos = {"macos-arm64": lock["platforms"]["macos-arm64"]}
+        for target in ("darwin-arm64", "linux-x64", "linux-arm64"):
+            for platforms in ({}, macos):
+                if target == "darwin-arm64" and platforms:
+                    continue
+                with self.subTest(target=target, platforms=platforms):
+                    lock_path.write_text(json.dumps({**lock, "platforms": platforms}))
+                    record = source_record(archive=release.archive_name("0.2.18", target),
+                                           version="0.2.18", target=target, ok=True,
+                                           gpu_adapter_required=True, device_api_closure="ok",
+                                           schema=release.SCHEMA)
+                    record_path = self.root / "record.json"
+                    record_path.write_text(json.dumps(record))
+                    (self.gpu / record["archive"]).write_bytes(BYTES)
+                    (self.gpu / release.CHECKSUM_NAME).write_text(f"{DIGEST}  {record['archive']}\n")
+                    output = self.root / "out"
+                    error = f"no archive for {target}" if platforms else "must pin exactly"
+                    with self.assertRaisesRegex(release.ReleaseError, error):
+                        self.finalize(self.gpu, record_path, "0.2.18", COMMIT, output, platform=target)
+                    self.assertFalse(output.exists())
 
     def test_unqualified_platform_cannot_validate_or_finalize(self):
         platform = "linux-x64"

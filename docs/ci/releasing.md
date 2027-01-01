@@ -7,12 +7,18 @@ and release name from it, and a tag that differs from `v<version>` is
 refused. Never hard-code a version in a workflow.
 
 1. **Nothing, usually.** After every landing on `main`, `version-at-land.yml`
-   counts the changes since the newest release tag. When something that ships
-   in the SDK has changed, it opens (or updates) a pull request from
-   `automation/version-bump` that moves every version surface to the next
-   version. It lands through the queue like any other change. To steer the
-   level, put `Version-Bump: vellum=<patch|minor|major>` or
-   `Version-Bump: skip reason="..."` on a commit of the change.
+   counts the changes since the newest release tag. The plan job checks the
+   exact `Generous-Corp/vellum` release endpoint for that tag and reads the
+   remote tags again before returning a bump. It refuses the bump if the tags
+   changed. When something that ships in the SDK has changed, the separate
+   push job opens or updates a pull request from `automation/version-bump`
+   that moves every version surface to the next version. It lands through the
+   queue like any other change. To steer
+   the level, put `Version-Bump: vellum=<patch|minor|major>` or
+   `Version-Bump: skip reason="..."` on a commit of the change. No bump is
+   proposed while the plan job sees an unpublished newest tag. A retired
+   newest tag skips the lookup. The publication check applies when planning
+   a proposal. An open bump follows the normal merge queue checks.
 2. The Pulp observatory receiver reconciles the landing and lands its evidence
    commit; `release-tag.yml` tags that commit, signs it, freezes the tag, and
    the tag push runs `gpu-macos.yml` and then `sdk-release.yml`. See
@@ -53,11 +59,17 @@ that has no row for a leg `main` enables fails it too; a disabled leg needs a
 row that says so. These legs publish the SDK archive and its two verification
 records, without the gpu-runtime and RmlUi archives.
 
+The same workflow builds the browser SDK, `web-wasm32`, whose row is in
+`WEB_RELEASE_LEGS`. The release treats its run, job and
+artifact the same way. It has no native library to install, so the release
+reads the archive and the producer's browser run instead, and publishes one
+verification record.
+
 To check a leg before enabling it, start `sdk-desktop-release.yml` by hand and
 name the platform. It builds the commit you start it on, which must be on main.
 A manual run never supplies a release. Every producer run, by hand or for a tag,
 installs the SDK it built and runs a consumer against it. To enable a leg, set
-`enabled` in both copies of the table (`scripts/sdk_release_matrix.py` holds the
+`enabled` in both copies of its table (`scripts/sdk_release_matrix.py` holds the
 other, and a test keeps them equal). That also makes the leg a required part of
 the green dry run a release tag needs. A dry run whose producer failed needs a
 new dry run, because its tag is deleted at the end.

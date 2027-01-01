@@ -7,7 +7,11 @@
 #include <vellum/view/ui_components.hpp>
 #include <vellum/view/view.hpp>
 
+#include <X11/Xatom.h>
+#include <X11/XKBlib.h>
 #include <X11/Xlib.h>
+#include <X11/cursorfont.h>
+#include <X11/extensions/Xfixes.h>
 #include <X11/extensions/XTest.h>
 #include <X11/keysym.h>
 #include <unistd.h>
@@ -22,6 +26,7 @@
 #include <utility>
 #include <vector>
 
+#include <cmath>
 #include <cstdint>
 
 namespace {
@@ -182,6 +187,41 @@ private:
     bool was_on_ = false;
 };
 
+// Makes one key repeat soon and often, whatever the X server is set to, and puts
+// its settings back. It is for use inside a NoKeyRepeat, so repeat ends off.
+class FastKeyRepeat {
+public:
+    FastKeyRepeat(Display* display, KeyCode code) : display_(display), code_(code) {
+        XKeyboardState state{};
+        XGetKeyboardControl(display, &state);
+        repeated_ = state.auto_repeats[code / 8] >> (code % 8) & 1;
+        XkbGetAutoRepeatRate(display, XkbUseCoreKbd, &delay_, &interval_);
+        set_key(AutoRepeatModeOn);
+        XkbSetAutoRepeatRate(display, XkbUseCoreKbd, 200, 40);
+        XAutoRepeatOn(display);
+    }
+    ~FastKeyRepeat() {
+        XAutoRepeatOff(display_);
+        XkbSetAutoRepeatRate(display_, XkbUseCoreKbd, delay_, interval_);
+        set_key(repeated_ ? AutoRepeatModeOn : AutoRepeatModeOff);
+        XSync(display_, False);
+    }
+    FastKeyRepeat(const FastKeyRepeat&) = delete;
+    FastKeyRepeat& operator=(const FastKeyRepeat&) = delete;
+
+private:
+    void set_key(int mode) {
+        XKeyboardControl control{};
+        control.key = code_;
+        control.auto_repeat_mode = mode;
+        XChangeKeyboardControl(display_, KBKey | KBAutoRepeatMode, &control);
+    }
+    Display* display_;
+    KeyCode code_;
+    bool repeated_ = false;
+    unsigned delay_ = 0, interval_ = 0;
+};
+
 // A 640x480 DAW window holding a 400x300 editor at (60, 40).
 class Editor {
 public:
@@ -312,6 +352,169 @@ Display* open_input_display() {
         return nullptr;
     }
     return display;
+}
+
+// Each test runs on its own Xvfb. Keep the property as it was for other cases.
+class DesktopDpi {
+public:
+    explicit DesktopDpi(Display* display) : display_(display) {
+        atom_ = XInternAtom(display_, "RESOURCE_MANAGER", False);
+        Atom type = None;
+        int format = 0;
+        unsigned long count = 0, remaining = 0;
+        unsigned char* bytes = nullptr;
+        XGetWindowProperty(display_, DefaultRootWindow(display_), atom_, 0, 16384, False,
+                           XA_STRING, &type, &format, &count, &remaining, &bytes);
+        existed_ = type == XA_STRING && format == 8;
+        if (existed_ && bytes) saved_.assign(reinterpret_cast<char*>(bytes), count);
+        if (bytes) XFree(bytes);
+    }
+    ~DesktopDpi() {
+        if (existed_) put(saved_);
+        else XDeleteProperty(display_, DefaultRootWindow(display_), atom_);
+        XSync(display_, False);
+    }
+    void put(const std::string& resources) {
+        XChangeProperty(display_, DefaultRootWindow(display_), atom_, XA_STRING, 8, PropModeReplace,
+                        reinterpret_cast<const unsigned char*>(resources.data()), resources.size());
+        XSync(display_, False);
+    }
+private:
+    Display* display_;
+    Atom atom_ = None;
+    bool existed_ = false;
+    std::string saved_;
+};
+
+void check_native_size(Editor& editor, int width, int height) {
+    XWindowAttributes attributes{};
+    CHECK(XGetWindowAttributes(editor.display(), static_cast<Window>(
+        reinterpret_cast<uintptr_t>(editor.host->native_handle())), &attributes));
+    CHECK(attributes.width == width);
+    CHECK(attributes.height == height);
+}
+
+FRAMEWORK_TEST(x11_scaled_sizes_clicks_wheel_hover_and_overlays) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* small = editor.add<Probe>({40, 40, 8, 8});
+    int clicks = 0;
+    small->on_click = [&] { ++clicks; };
+    auto* combo = editor.add<vellum::view::ComboBox>({70, 20, 120, 24});
+    combo->set_items({"Sine", "Saw", "Square"});
+    for (float scale : {1.0f, 1.25f, 1.5f, 2.0f}) {
+        editor.host->set_scale_factor(scale);
+        editor.host->set_size(201, 151);
+        editor.settle();
+        check_native_size(editor, std::lround(201 * scale), std::lround(151 * scale));
+        const int edge = static_cast<int>(40 * scale);
+        editor.click(edge, edge);
+        CHECK(clicks == 1);
+        CHECK(small->is_hovered());
+        editor.click(edge - 1, edge);
+        CHECK(clicks == 1);
+        CHECK(!small->is_hovered());
+        editor.click(edge, edge, 4);
+        CHECK(!small->events.empty());
+        bool wheel = false;
+        for (const auto& event : small->events) {
+            if (!event.is_wheel) continue;
+            wheel = true;
+            CHECK(event.window_position.x == 40 && event.window_position.y == 40);
+            CHECK(event.scroll_delta_y == -1);
+        }
+        CHECK(wheel);
+        small->events.clear();
+        clicks = 0;
+        editor.click(100 * scale, 30 * scale);
+        CHECK(combo->is_open());
+        float x = 0, y = 0, w = 0, h = 0;
+        CHECK(combo->dropdown_window_rect(x, y, w, h));
+        editor.click((x + 20) * scale, (y + h - 6) * scale);
+        CHECK(combo->selected() == 2);
+        CHECK(!combo->is_open());
+    }
+}
+
+FRAMEWORK_TEST(x11_desktop_scale_changes_and_host_override) {
+    Display* display = open_input_display();
+    if (!display) return;
+    // A separate connection outlives Editor, which closes its connection.
+    Display* settings = framework_test::open_x_display();
+    CHECK(settings != nullptr);
+    if (!settings) { XCloseDisplay(display); return; }
+    {
+        DesktopDpi dpi(settings);
+        dpi.put("Xft.dpi: 120\n");
+        Editor editor(display);
+        CHECK(editor.host->scale_factor() == 1.25f);
+        editor.host->set_size(201, 151);
+        dpi.put("Xft.dpi: 144\n");
+        editor.settle();
+        CHECK(editor.host->scale_factor() == 1.5f);
+        check_native_size(editor, 302, 227);
+        dpi.put("Xft.dpi: broken\n");
+        editor.settle();
+        CHECK(editor.host->scale_factor() == 1.0f);
+        check_native_size(editor, 201, 151);
+        // Equal values still establish the caller's policy.
+        editor.host->set_scale_factor(1);
+        dpi.put("Xft.dpi: 192\n");
+        editor.settle();
+        CHECK(editor.host->scale_factor() == 1.0f);
+        editor.host->set_size(205, 155);
+        editor.host->set_scale_factor(2);
+        editor.settle();
+        check_native_size(editor, 410, 310);
+        CHECK(editor.host->get_size().width == 205);
+        CHECK(editor.host->get_size().height == 155);
+        // Neither an event selection nor a window on the DAW connection changed.
+        XWindowAttributes attributes{};
+        XGetWindowAttributes(display, editor.daw, &attributes);
+        CHECK(attributes.your_event_mask == (KeyPressMask | KeyReleaseMask));
+    }
+    XCloseDisplay(settings);
+}
+
+FRAMEWORK_TEST(x11_scale_hover_delivery_may_destroy_detach_or_move_the_editor) {
+    for (int action = 0; action < 3; ++action) {
+        Display* display = open_input_display();
+        if (!display) return;
+        Editor editor(display);
+        auto* small = editor.add<Probe>({40, 40, 8, 8});
+        editor.host->set_scale_factor(1);
+        editor.move(40, 40);
+        CHECK(small->is_hovered());
+        bool delivered = false;
+        small->on_hover_leave = [&] {
+            if (std::exchange(delivered, true)) return;
+            if (action == 0) editor.host.reset();
+            else if (action == 1) editor.host->detach();
+            else editor.host->attach_to_parent(
+                reinterpret_cast<void*>(static_cast<uintptr_t>(editor.frame)));
+        };
+        editor.host->set_scale_factor(2);
+        CHECK(delivered);
+        if (action == 0) CHECK(editor.host == nullptr);
+        else CHECK(editor.host->is_attached() == (action == 2));
+        small->on_hover_leave = {};
+    }
+}
+
+FRAMEWORK_TEST(x11_native_resize_reports_view_units_at_fractional_scale) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    editor.host->set_scale_factor(1.5f);
+    editor.settle();
+    std::vector<std::pair<unsigned, unsigned>> reports;
+    editor.host->set_resize_callback([&](unsigned w, unsigned h) { reports.emplace_back(w, h); });
+    XResizeWindow(display, static_cast<Window>(reinterpret_cast<uintptr_t>(editor.host->native_handle())),
+                  301, 227);
+    editor.settle();
+    check_native_size(editor, 301, 227);
+    CHECK((reports == std::vector<std::pair<unsigned, unsigned>>{{201, 151}}));
 }
 
 FRAMEWORK_TEST(x11_clicks_carry_button_count_modifiers_and_position) {
@@ -579,6 +782,45 @@ FRAMEWORK_TEST(x11_typing_reaches_a_focused_text_field_and_only_that) {
     field->release_input_focus();
     editor.settle();
     CHECK(editor.focus() == editor.daw);
+}
+
+// The one case with the X server's key repeat on, as a user has it.
+FRAMEWORK_TEST(x11_a_held_key_repeats_in_the_field_or_in_the_daw) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* field = editor.add<TextEditor>({20, 20, 200, 30});
+    XSetInputFocus(display, editor.daw, RevertToParent, CurrentTime);
+    editor.click(100, 35);
+    // The first text is drawn before a key is held: it can take seconds.
+    editor.tap(XK_a);
+    editor.host->present_first_frame();
+    CHECK(field->text() == "a");
+    editor.daw_keys();
+
+    const auto hold = [&](KeySym symbol) {
+        const FastKeyRepeat repeat(display, XKeysymToKeycode(display, symbol));
+        editor.key(symbol, true);
+        for (int i = 0; i < 40; ++i) editor.settle();  // about a second
+        editor.key(symbol, false);
+    };
+    hold(XK_b);
+    CHECK(field->text().size() > 3);
+    CHECK(field->text() == "a" + std::string(field->text().size() - 1, 'b'));
+    CHECK(editor.daw_keys().empty());
+
+    // The field has no use for F5: the DAW gets each press and one release.
+    const std::string typed = field->text();
+    hold(XK_F5);
+    CHECK(field->text() == typed);
+    const auto keys = editor.daw_keys();
+    CHECK(keys.size() > 3);
+    for (std::size_t i = 0; i < keys.size(); ++i)
+        CHECK((keys[i] == Editor::Key{XK_F5, i + 1 < keys.size(), true}));
+
+    // The next press is a new one.
+    editor.tap(XK_c);
+    CHECK(field->text() == typed + "c");
 }
 
 FRAMEWORK_TEST(x11_other_layouts_and_dead_keys_type_their_letters) {
@@ -996,6 +1238,199 @@ FRAMEWORK_TEST(x11_clicks_land_under_a_design_viewport) {
     const auto presses = probe->of(MousePhase::press);
     CHECK(presses.size() == 1);
     for (const auto& press : presses) CHECK(press.position.x == 50 && press.position.y == 25);
+}
+
+// The picture the X server shows at the pointer.
+struct CursorPicture {
+    int width = 0, height = 0, hot_x = 0, hot_y = 0;
+    std::vector<unsigned long> pixels;
+    bool operator==(const CursorPicture&) const = default;
+
+    bool blank() const {
+        for (const unsigned long pixel : pixels)
+            if ((pixel >> 24 & 0xff) != 0) return false;
+        return !pixels.empty();
+    }
+};
+
+CursorPicture shown_cursor(Display* display) {
+    CursorPicture picture;
+    if (XFixesCursorImage* image = XFixesGetCursorImage(display)) {
+        picture = {image->width, image->height, image->xhot, image->yhot,
+                   {image->pixels, image->pixels + image->width * image->height}};
+        XFree(image);
+    }
+    return picture;
+}
+
+// What `shape` looks like: the DAW shows it beside the editor.
+CursorPicture font_cursor(Editor& editor, unsigned shape) {
+    const Cursor cursor = XCreateFontCursor(editor.display(), shape);
+    XDefineCursor(editor.display(), editor.daw, cursor);
+    editor.move(-20, -20);
+    const auto picture = shown_cursor(editor.display());
+    XUndefineCursor(editor.display(), editor.daw);
+    XFreeCursor(editor.display(), cursor);
+    return picture;
+}
+
+// Null after marking the case skipped.
+Display* open_cursor_display() {
+    Display* display = open_input_display();
+    int event = 0, error = 0, major = 2, minor = 0;
+    if (!display || (XFixesQueryExtension(display, &event, &error) &&
+                     XFixesQueryVersion(display, &major, &minor)))
+        return display;
+    framework_test::skip_case("the X server has no XFixes extension");
+    XCloseDisplay(display);
+    return nullptr;
+}
+
+FRAMEWORK_TEST(x11_each_view_shows_its_own_cursor) {
+    using Style = vellum::view::View::CursorStyle;
+    Display* display = open_cursor_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* view = editor.add<Probe>({100, 100, 100, 100});
+    const std::pair<Style, unsigned> shapes[] = {
+        {Style::pointer, XC_hand2},
+        {Style::crosshair, XC_crosshair},
+        {Style::text, XC_xterm},
+        {Style::grab, XC_fleur},
+        {Style::not_allowed, XC_X_cursor},
+        {Style::horizontal_resize, XC_sb_h_double_arrow},
+        {Style::vertical_resize, XC_sb_v_double_arrow},
+        {Style::top_left_resize, XC_bottom_right_corner},
+        {Style::top_right_resize, XC_bottom_left_corner},
+    };
+    const auto arrow = font_cursor(editor, XC_left_ptr);
+    CHECK(!arrow.pixels.empty() && !arrow.blank());
+    for (const auto& [style, shape] : shapes) {
+        const auto expected = font_cursor(editor, shape);
+        CHECK(expected != arrow);
+        view->set_cursor(style);
+        editor.move(150, 150);
+        CHECK(shown_cursor(display) == expected);
+        editor.move(50, 50);  // the editor beside the view
+        CHECK(shown_cursor(display) == arrow);
+    }
+    view->set_cursor(Style::invisible);
+    editor.move(150, 150);
+    CHECK(shown_cursor(display).blank());
+}
+
+FRAMEWORK_TEST(x11_scale_changes_update_hover_and_cursor_under_a_still_pointer) {
+    Display* display = open_cursor_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* small = editor.add<Probe>({40, 40, 8, 8});
+    small->set_cursor(vellum::view::View::CursorStyle::text);
+    const auto beam = font_cursor(editor, XC_xterm);
+    const auto arrow = font_cursor(editor, XC_left_ptr);
+    editor.move(40, 40);
+    CHECK(small->is_hovered());
+    CHECK(shown_cursor(display) == beam);
+    editor.host->set_scale_factor(2);
+    editor.settle();
+    CHECK(!small->is_hovered());
+    CHECK(shown_cursor(display) == arrow);
+    for (float scale : {1.25f, 1.5f, 2.0f}) {
+        editor.host->set_scale_factor(scale);
+        editor.move(40 * scale, 40 * scale);
+        CHECK(small->is_hovered());
+        CHECK(shown_cursor(display) == beam);
+        editor.move(40 * scale - 1, 40 * scale);
+        CHECK(!small->is_hovered());
+        CHECK(shown_cursor(display) == arrow);
+    }
+}
+
+FRAMEWORK_TEST(x11_scaled_design_viewport_clicks_use_view_units) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* small = editor.add<Probe>({20, 20, 8, 8});
+    small->set_position(vellum::view::View::Position::absolute);
+    small->set_left(20);
+    small->set_top(20);
+    small->flex().preferred_width = 8;
+    small->flex().preferred_height = 8;
+    editor.host->set_size(200, 150);
+    editor.host->set_design_viewport(100, 75);
+    for (float scale : {1.0f, 1.25f, 1.5f, 2.0f}) {
+        editor.host->set_scale_factor(scale);
+        int clicks = 0;
+        small->on_click = [&] { ++clicks; };
+        editor.click(40 * scale, 40 * scale);
+        CHECK(clicks == 1);
+        editor.click(40 * scale - 1, 40 * scale);
+        CHECK(clicks == 1);
+        small->on_click = {};
+    }
+}
+
+FRAMEWORK_TEST(x11_the_cursor_follows_a_change_under_a_still_pointer) {
+    using Style = vellum::view::View::CursorStyle;
+    Display* display = open_cursor_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* view = editor.add<Probe>({100, 100, 100, 100});
+    const auto hand = font_cursor(editor, XC_hand2);
+    const auto beam = font_cursor(editor, XC_xterm);
+    view->set_cursor(Style::pointer);
+    editor.move(150, 150);
+    CHECK(shown_cursor(display) == hand);
+    view->set_cursor(Style::text);
+    editor.settle();
+    CHECK(shown_cursor(display) == beam);
+}
+
+FRAMEWORK_TEST(x11_the_cursor_follows_a_new_design_size_under_a_still_pointer) {
+    using Style = vellum::view::View::CursorStyle;
+    Display* display = open_cursor_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* view = editor.add<Probe>({50, 30, 50, 40});
+    view->set_position(vellum::view::View::Position::absolute);
+    view->set_left(50);
+    view->set_top(30);
+    view->flex().preferred_width = 50;
+    view->flex().preferred_height = 40;
+    view->set_cursor(Style::text);
+    const auto beam = font_cursor(editor, XC_xterm);
+    const auto arrow = font_cursor(editor, XC_left_ptr);
+    editor.move(150, 100);
+    CHECK(shown_cursor(display) == arrow);
+    editor.host->set_design_viewport(200, 150);  // now (75, 50), on the view
+    editor.settle();
+    CHECK(shown_cursor(display) == beam);
+    editor.host->set_design_viewport(0, 0);
+    editor.settle();
+    CHECK(shown_cursor(display) == arrow);
+}
+
+FRAMEWORK_TEST(x11_the_cursor_outside_the_editor_is_the_daws) {
+    using Style = vellum::view::View::CursorStyle;
+    Display* display = open_cursor_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* view = editor.add<Probe>({0, 0, 400, 300});
+    view->set_cursor(Style::text);
+    const auto beam = font_cursor(editor, XC_xterm);
+    const auto cross = font_cursor(editor, XC_crosshair);
+    const auto arrow = font_cursor(editor, XC_left_ptr);
+    const Cursor daw_cursor = XCreateFontCursor(display, XC_crosshair);
+    XDefineCursor(display, editor.daw, daw_cursor);
+
+    editor.move(380, 150);
+    editor.button(1, true);
+    editor.move(450, 150);
+    CHECK(shown_cursor(display) == arrow);  // the drag is still the editor's
+    editor.button(1, false);
+    CHECK(shown_cursor(display) == cross);
+    editor.move(380, 150);
+    CHECK(shown_cursor(display) == beam);
+    XFreeCursor(display, daw_cursor);
 }
 
 // Counts what the editor asks of the frame loop. Paints are only seen with a GPU.
