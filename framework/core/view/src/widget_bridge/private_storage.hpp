@@ -84,12 +84,12 @@ inline std::filesystem::path resolve_private_dir(PrivateStoreKind kind,
 
     std::error_code ec;
     const auto pulp_dir = root / "Pulp";
+    const auto kind_dir = pulp_dir / private_store_kind_dir(kind);
     if (!create)
-        return pulp_dir / private_store_kind_dir(kind) / ns;
+        return kind_dir / ns;
     std::filesystem::create_directories(pulp_dir, ec);
     if (ec)
         return {};
-    const auto kind_dir = pulp_dir / private_store_kind_dir(kind);
     if (!create_owner_only_dir(kind_dir))
         return {};
     const auto dir = kind_dir / ns;
