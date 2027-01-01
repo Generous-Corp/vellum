@@ -66,7 +66,6 @@ jobs:
               --workflow product-quality.yml --job product-quality \
               --step "Set up Node.js" \
               --step "Verify CLI, installer, artifact, and agent contracts" \
-              --step "Run source-only mirror tests" \
               --step "Fetch the pinned CHOC checkout for mirror parser tests" \
               --step "Run the real CHOC JSON parser bounds regression" \
               --step "Test Chromium capture modules" \
@@ -102,15 +101,6 @@ jobs:
         if: steps.reuse.outputs.run_id == ''
         run: |
           python3 -I scripts/run_ci_lane.py --lane product-quality
-
-      - name: Run source-only mirror tests
-        if: steps.reuse.outputs.run_id == ''
-        shell: bash
-        run: |
-          set -euo pipefail
-          base="${GITHUB_BASE_REF:-main}"
-          git fetch --no-tags origin "$base"
-          python3 -I scripts/run_mirror_source_tests.py --base "origin/$base"
 
       - name: Fetch the pinned CHOC checkout for mirror parser tests
         if: steps.reuse.outputs.run_id == ''

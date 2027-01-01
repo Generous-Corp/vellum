@@ -4,6 +4,13 @@
   "lanes": {
     "release-policy": [
       {
+        "script": "scripts/run_mirror_source_tests.py",
+        "isolated": true,
+        "args": [
+          "--pull-request"
+        ]
+      },
+      {
         "script": "scripts/test_check_release_policy.py",
         "isolated": true
       },

@@ -17,7 +17,8 @@
 # Covered (workflow: job):
 #   product-quality.yml: product-quality   the product-quality lane, prose lint,
 #                                          DesignIR and UI package checks
-#   release-policy.yml:  release-policy    the release-policy lane and the
+#   release-policy.yml:  mirror-source     source checks on framework and mirror changes
+#                        release-policy    the release-policy lane and the
 #                                          base branch's policy over this tree
 #   provenance.yml:      forbidden-deps    extraction and quarantine verification
 #   provenance.yml:      provenance-verify extraction, renderer binding, tooling
@@ -740,9 +741,6 @@ check_release_rehearsal() {
 # touches a file it reads. The other such tests run in the product-quality lane.
 PLATFORM_SELECTION_RE='^(CMakeLists\.txt|(apps/gpu-adapter-probe|apps/gpu-native|graphics|graphics/tests)/CMakeLists\.txt|cmake/[^/]*[Ss]kia_?[Dd]awn[^/]*|cmake/VellumIosStaticProvider\.cmake|gpu-runtime/.*|scripts/framework_test_architecture/.*|scripts/test_skia_dawn_[^/]*\.cmake|tools/framework-tests/.*|tools/mirror/VellumMirror\.cmake)$'
 MIRROR_MAC_RE='^(cmake/.*|gpu-runtime/.*|graphics/CMakeLists\.txt|integrations/.*|provenance/framework/platforms/.*|tools/framework-tests/.*|tools/mirror/.*|tools/provenance/mirror_edge_patterns\.json)$'
-# Source-only mirror checks run before the merge queue.  Their selector always
-# includes the cheap structural modules and adds slower modules by input path.
-MIRROR_SOURCE_RE='^(framework/.*|tools/mirror/.*)$'
 DRACO_RE='^(CMakeLists\.txt|DEPENDENCIES\.md|provenance/third-party-lock\.json|tools/draco/.*)$'
 
 check_platform_selection() {
@@ -797,7 +795,13 @@ run_or_skip_check release-policy check_release_policy_lane
 run_or_skip_check release-policy-base check_release_policy_base
 run_when_touched platform-selection check_platform_selection "$PLATFORM_SELECTION_RE"
 run_when_touched mirror-mac check_mirror_mac "$MIRROR_MAC_RE"
-run_when_touched mirror-source check_mirror_source "$MIRROR_SOURCE_RE"
+# Git pathspecs also match names that --name-only would quote. Any diff
+# error reaches the checker, where a failed comparison fails the gate.
+if git diff --quiet --no-renames "$GIT_BASE" HEAD -- framework/ tools/mirror/; then
+  skip_check mirror-source "the change touches no framework or mirror file"
+else
+  run_or_skip_check mirror-source check_mirror_source
+fi
 run_when_touched draco-check check_draco "$DRACO_RE"
 if [[ $FULL -eq 1 ]]; then
   run_or_skip_check forbidden-deps check_forbidden_deps
