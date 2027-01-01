@@ -804,21 +804,26 @@ public:
         return false;
     }
 
-    // ── HiDPI scale (W8 Windows / L9 Linux) ─────────────────────────────
+    // HiDPI scale: physical pixels per view unit.
     //
-    // The DPI scale that maps host *logical* coordinates to physical pixels:
-    // the editor's view tree is laid out in logical units (a 100pt knob), the
-    // GPU/Skia surface is sized at logical × scale physical pixels, and the
-    // SkiaSurface applies this factor as a canvas transform at paint so the UI
-    // renders crisply on HiDPI displays instead of at 1× (small/blurry).
+    // Windows and X11 use view units for Options::size, set_size(), get_size(),
+    // resize callbacks and the design viewport. Native windows, GPU surfaces
+    // and native input use physical pixels. Requested dimensions round to the
+    // nearest pixel; native resizes retain the exact pixel extent. Pointer
+    // positions divide by scale before the design-viewport transform.
     //
-    // Platform hosts auto-detect the scale from the OS (Windows:
-    // GetDpiForWindow; Linux: Xft.dpi / RANDR) and react to live DPI changes
-    // (WM_DPICHANGED). set_scale_factor() lets a DAW/host override the detected
-    // value (e.g. a per-editor zoom, or when the host owns DPI policy) and
-    // makes the scale plumbing testable without a real display. Passing a
-    // non-positive value is ignored. Default impl is a no-op getter returning
-    // 1.0 (CPU/stub hosts that do not scale).
+    // Windows detects GetDpiForWindow and WM_DPICHANGED. X11 reads Xft.dpi
+    // from the root RESOURCE_MANAGER property (96 means 1), including changes
+    // while open. It does not use toolkit variables or per-monitor RANDR DPI.
+    // A valid set_scale_factor() overrides desktop detection for that editor's
+    // lifetime, even if it equals the detected value.
+    //
+    // X11 differences: desktop scales outside [0.25, 8] mean 1. Host scales
+    // must fit [1/65535, 65535], so native dimensions and logical uint32 sizes
+    // remain representable. Non-finite scales are invalid. Invalid host calls
+    // leave policy unchanged. Sizes clamp to the X11 range of 1 to 65535 pixels.
+    // Wheel deltas stay in lines; their hit positions use the pointer conversion.
+    // The default implementation keeps scale 1.
     virtual void set_scale_factor(float scale) { (void)scale; }
     virtual float scale_factor() const { return 1.0f; }
 

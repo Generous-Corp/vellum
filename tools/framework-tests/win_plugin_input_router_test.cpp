@@ -19,6 +19,9 @@
 #include <vellum/view/text_editor.hpp>
 #include <vellum/view/ui_components.hpp>
 
+#include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -906,4 +909,242 @@ FRAMEWORK_TEST(a_press_inside_an_open_dropdown_reaches_only_an_enabled_combo) {
     // A disabled one takes nothing, so the selection stays at the default.
     CHECK(run(false) <= 0);
 }
+
+// ── Input-method composition ─────────────────────────────────────────────────
+
+struct ComposeRig {
+    View root;
+    TextEditor* field = nullptr;
+    TextEditor* other = nullptr;
+    win_input::Composition composition;
+    bool open = true;
+
+    ComposeRig() {
+        root.set_bounds({0, 0, 240, 100});
+        const auto add = [&](float y) {
+            auto owned = std::make_unique<TextEditor>();
+            auto* raw = owned.get();
+            raw->set_bounds({0, y, 200, 30});
+            root.add_child(std::move(owned));
+            return raw;
+        };
+        field = add(0);
+        other = add(40);
+        field->claim_input_focus();
+    }
+    bool send(win_input::CompositionUpdate update) {
+        return composition.update(root, update, [this] { return open; });
+    }
+    bool compose(std::string text, int cursor) { return send({std::nullopt, std::move(text), cursor}); }
+    bool commit(std::string text) { return send({std::move(text), std::nullopt, 0}); }
+    bool end() { return composition.end(root, [this] { return open; }); }
+};
+
+FRAMEWORK_TEST(a_composition_is_shown_and_its_commit_is_inserted_once) {
+    ComposeRig rig;
+    rig.field->set_text("a");
+    rig.field->set_caret_pos(1);
+    CHECK(rig.composition.start(rig.root));
+    CHECK(rig.compose("caf\xC3\xA9", 4));
+    CHECK(rig.field->has_marked_text());
+    CHECK(rig.field->text() == "acaf\xC3\xA9");
+    // The cursor is counted in UTF-16 units, the field's caret in bytes.
+    CHECK(rig.field->caret_pos() == 6);
+    CHECK(rig.commit("\xE6\x97\xA5"));
+    CHECK(!rig.field->has_marked_text());
+    CHECK(rig.field->text() == "a\xE6\x97\xA5");
+    CHECK(rig.end());
+    CHECK(rig.field->text() == "a\xE6\x97\xA5");
+}
+
+FRAMEWORK_TEST(one_message_may_commit_text_and_go_on_composing) {
+    ComposeRig rig;
+    CHECK(rig.composition.start(rig.root));
+    CHECK(rig.compose("x", 1));
+    CHECK(rig.send({"A", "b", 1}));
+    CHECK(rig.field->text() == "Ab");
+    CHECK(rig.field->has_marked_text());
+}
+
+FRAMEWORK_TEST(a_message_about_the_cursor_or_a_clause_is_no_cancel) {
+    using namespace win_input;
+    const auto is = [](std::uint32_t flags, bool committed, bool composing, bool cancelled) {
+        const auto strings = composition_strings(flags);
+        return strings.committed == committed && strings.composing == composing &&
+               strings.cancelled == cancelled;
+    };
+    CHECK(is(0, false, false, true));
+    CHECK(is(kGcsCursorPos, false, true, false));
+    CHECK(is(kGcsCompAttr, false, true, false));
+    CHECK(is(kGcsCompClause, false, true, false));
+    CHECK(is(kGcsCompStr | kGcsCursorPos, false, true, false));
+    CHECK(is(kGcsResultStr, true, false, false));
+    CHECK(is(kGcsResultStr | kGcsCompStr, true, true, false));
+}
+
+FRAMEWORK_TEST(a_cancelled_composition_leaves_the_text_as_it_was) {
+    ComposeRig rig;
+    rig.field->set_text("kept");
+    CHECK(rig.composition.start(rig.root));
+    CHECK(rig.compose("draft", 5));
+    CHECK(rig.end());
+    CHECK(rig.field->text() == "kept");
+    CHECK(!rig.composition.active());
+
+    CHECK(rig.composition.start(rig.root));
+    CHECK(rig.compose("draft", 5));
+    CHECK(rig.compose("", 0));
+    CHECK(rig.field->text() == "kept");
+}
+
+FRAMEWORK_TEST(a_commit_the_field_refuses_leaves_nothing_behind) {
+    ComposeRig rig;
+    CHECK(rig.composition.start(rig.root));
+    CHECK(rig.compose("abc", 3));
+    rig.field->input_filter = [](std::string_view) { return std::string(); };
+    CHECK(rig.commit("abc"));
+    CHECK(rig.field->text().empty());
+    CHECK(!rig.field->has_marked_text());
+}
+
+FRAMEWORK_TEST(leaving_the_field_keeps_the_composed_text_there) {
+    ComposeRig rig;
+    CHECK(rig.composition.start(rig.root));
+    CHECK(rig.compose("draft", 5));
+    CHECK(!rig.composition.lost_field(rig.root));
+    rig.other->claim_input_focus();
+    CHECK(rig.composition.lost_field(rig.root));
+    rig.composition.keep_text(rig.root);
+    CHECK(rig.field->text() == "draft");
+    CHECK(!rig.field->has_marked_text());
+    CHECK(rig.other->text().empty());
+    CHECK(!rig.composition.active());
+}
+
+FRAMEWORK_TEST(only_a_focused_text_field_takes_a_composition) {
+    struct Plain : View {
+        bool accepts_text_input() const override { return true; }
+    };
+    ComposeRig rig;
+    rig.field->set_enabled(false);
+    CHECK(!rig.composition.start(rig.root));
+    auto owned = std::make_unique<Plain>();
+    auto* plain = owned.get();
+    rig.root.add_child(std::move(owned));
+    plain->claim_input_focus();
+    CHECK(!rig.composition.start(rig.root));
+    plain->release_input_focus();
+    CHECK(!rig.composition.start(rig.root));
+}
+
+FRAMEWORK_TEST(a_commit_may_remove_the_field_or_close_the_editor) {
+    {
+        ComposeRig rig;
+        CHECK(rig.composition.start(rig.root));
+        CHECK(rig.compose("x", 1));
+        std::unique_ptr<View> removed;
+        rig.field->on_change = [&](const std::string&) {
+            if (!removed) removed = rig.root.remove_child(rig.field);
+        };
+        CHECK(rig.send({"A", "b", 1}));
+        CHECK(removed != nullptr);
+        CHECK(rig.field->text() == "A");
+    }
+    ComposeRig rig;
+    CHECK(rig.composition.start(rig.root));
+    CHECK(rig.compose("x", 1));
+    rig.field->on_change = [&](const std::string&) { rig.open = false; };
+    CHECK(!rig.send({"A", "b", 1}));
+    CHECK(rig.field->text() == "A");
+}
+
+// One thread's message queue for five seconds: `editors` that each work `work`
+// ms per frame, on a display that refreshes every `period` ms, and a mouse that
+// moves every 8 ms. Posted messages go first, then input, then timers.
+struct QueueRun {
+    double longest_input_wait = 0;
+    int fewest_frames = 0;
+};
+QueueRun run_queue(int editors, double work, double period, bool watch_others) {
+    using std::chrono::duration_cast;
+    using Clock = win_input::FrameYield::Clock;
+    const auto ms = [](double value) {
+        return duration_cast<Clock::duration>(std::chrono::duration<double, std::milli>(value));
+    };
+    struct Editor {
+        win_input::FrameYield yield;
+        double posts_at = 0, timer_at = -1;
+        int frames = 0;
+    };
+    std::vector<Editor> all(static_cast<size_t>(editors));
+    const auto next_refresh = [&](double now) { return (std::floor(now / period) + 1) * period; };
+    QueueRun result;
+    double now = 0, input_since = 0;
+    while (now < 5000) {
+        Editor* next = nullptr;
+        for (auto& e : all)
+            if (e.timer_at < 0 && e.posts_at <= now && (!next || e.posts_at < next->posts_at))
+                next = &e;
+        if (next) {
+            const bool others = watch_others && input_since <= now;
+            if (next->yield.yields(Clock::time_point(ms(now)), ms(now - next->posts_at), others)) {
+                next->timer_at = now + 15.6;
+                continue;
+            }
+        } else if (input_since <= now) {
+            result.longest_input_wait = std::max(result.longest_input_wait, now - input_since);
+            now += 0.05;
+            input_since = std::max(input_since + 8, now);
+            continue;
+        } else {
+            for (auto& e : all)
+                if (e.timer_at >= 0 && e.timer_at <= now && (!next || e.timer_at < next->timer_at))
+                    next = &e;
+        }
+        if (!next) {
+            now += 0.05;
+            continue;
+        }
+        now += work;
+        ++next->frames;
+        next->timer_at = -1;
+        next->posts_at = next_refresh(now);
+    }
+    if (input_since < now)
+        result.longest_input_wait = std::max(result.longest_input_wait, now - input_since);
+    result.fewest_frames = all.front().frames;
+    for (const auto& e : all) result.fewest_frames = std::min(result.fewest_frames, e.frames);
+    return result;
+}
+
+FRAMEWORK_TEST(busy_editors_leave_the_application_its_input) {
+    struct Load { int editors; double work, hz; };
+    bool starved_without_the_rule = false;
+    for (const Load load : {Load{4, 2.4, 144}, Load{4, 3.0, 120}, Load{5, 2.0, 144},
+                            Load{2, 7.0, 144}, Load{10, 5.0, 60}, Load{1, 2.0, 144}}) {
+        const QueueRun run = run_queue(load.editors, load.work, 1000 / load.hz, true);
+        std::printf("%d editors, %.1f ms, %.0f Hz: input waited %.1f ms at most, %d frames in 5 s\n",
+                    load.editors, load.work, load.hz, run.longest_input_wait, run.fewest_frames);
+        CHECK(run.longest_input_wait < 80);
+        CHECK(run.fewest_frames >= 25);  // every editor still runs
+        if (run_queue(load.editors, load.work, 1000 / load.hz, false).longest_input_wait > 1000)
+            starved_without_the_rule = true;
+    }
+    // The queue is one in which waiting too long alone is not enough.
+    CHECK(starved_without_the_rule);
+}
+
+FRAMEWORK_TEST(a_frame_yields_only_after_others_waited_for_a_while) {
+    using namespace std::chrono_literals;
+    win_input::FrameYield rule;
+    const win_input::FrameYield::Clock::time_point start{};
+    CHECK(!rule.yields(start, 0ms, true));
+    CHECK(!rule.yields(start + 20ms, 0ms, true));
+    CHECK(!rule.yields(start + 25ms, 0ms, false));  // they had their turn
+    CHECK(!rule.yields(start + 40ms, 0ms, true));
+    CHECK(rule.yields(start + 70ms, 0ms, true));
+    CHECK(!rule.yields(start + 77ms, 0ms, true));  // counts from the start again
+    CHECK(rule.yields(start + 80ms, 11ms, false));
+}
+
 int main(int argc, char** argv) { return framework_test::run_all(argc, argv); }

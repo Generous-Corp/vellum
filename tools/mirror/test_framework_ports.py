@@ -722,6 +722,30 @@ class PlatformScopeTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(scopes.get(path), expected)
 
+    def test_windows_popup_backend_is_native_and_scoped(self) -> None:
+        rows, errors = fp.load(HERE.parents[1])
+        self.assertEqual(errors, [])
+        path = "framework/core/platform/platform/win/popup_window_win.cpp"
+        entry = next(row for row in rows if row["framework_path"] == path)
+        self.assertEqual(entry["origin"], "native")
+        self.assertEqual(entry["target"], "pulp-platform")
+        scopes, scope_errors = fp.scopes(HERE.parents[1], set())
+        self.assertEqual(scope_errors, [])
+        self.assertEqual(scopes[path], frozenset({"windows-arm64", "windows-x64"}))
+    def test_windows_popup_replaces_the_null_backend(self) -> None:
+        import mirror_package as mp
+        repo = HERE.parents[1]
+        native = str(repo / "framework/core/platform/platform/win/popup_window_win.cpp")
+        fallback = str(repo / "framework/core/platform/src/popup_window_stub.cpp")
+        for platform in ("windows-x64", "windows-arm64"):
+            self.assertEqual(mp.select_popup_sources(repo, "pulp-platform", platform,
+                                                     [native, fallback]), [native])
+            self.assertEqual(mp.select_popup_sources(repo, "pulp-platform", platform,
+                                                     [fallback]), [fallback])
+        for target, platform in (("other", "windows-x64"), ("pulp-platform", "linux-x64")):
+            self.assertEqual(mp.select_popup_sources(repo, target, platform, [native, fallback]),
+                             [native, fallback])
+
     def test_windows_main_thread_fallback_is_pinned_and_scoped(self) -> None:
         rows, errors = fp.load(HERE.parents[1])
         self.assertEqual(errors, [])

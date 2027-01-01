@@ -626,9 +626,9 @@ This release does not claim to match Pulp's own UI.
 
     def test_every_platform_a_release_builds_has_a_main_limit(self) -> None:
         # Turning a platform on without its line fails here, not when its release is published.
-        # The finalizer takes Android and iOS from the jobs of this workflow, and the desktop SDKs from their table.
+        # The finalizer takes Android and iOS from the jobs of this workflow, and the desktop and browser SDKs from their tables.
         jobs = (ROOT / ".github/workflows/gpu-macos.yml").read_text(encoding="utf-8")
-        built = {"darwin-arm64", *(name for name, row in release_matrix.DESKTOP_RELEASE_LEGS.items() if row["enabled"])}
+        built = {"darwin-arm64", *(name for name, row in release_matrix.PRODUCER_LEGS.items() if row["enabled"])}
         for job, platforms in (("sdk-android-release", release_matrix.ANDROID_PLATFORMS),
                                ("sdk-ios-device-release", release_matrix.IOS_PLATFORMS)):
             if re.search(rf"(?m)^  {job}:", jobs):
@@ -669,13 +669,15 @@ This release does not claim to match Pulp's own UI.
                       "use `PluginViewHost::close()`", "Call `set_size()`", "`PluginViewHost::set_idle_callback()` does nothing",
                       "`acceptsMouseMovedEvents`", "until the process ends"),
             "Linux and Windows": ("no app host, JavaScript app runtime", "import HTML or Claude Design files", "C interface to the app host",
-                                  "packaged Node runtime", "design debug runner", "timeline editor library", "Draco-compressed meshes",
+                                  "packaged Node runtime", "design debug runner", "timeline editor library",
                                   "no design import tools"),
-            "Linux": ("does not accept dropped files", "about two seconds", "not tested in a DAW or on graphics hardware", "glibc 2.35",
-                      "ppa:ubuntu-toolchain-r/test", "display scale 1", "libdbus-1.so.3", "RTLD_GLOBAL", "no color emoji font",
+            "Linux": ("does not accept dropped files", "about two seconds", "not tested in a DAW or on graphics hardware", "glibc 2.35", "glibc 2.38",
+                      "ppa:ubuntu-toolchain-r/test", "Scales other than 1, 1.25, 1.5 and 2 were not tested", "libdbus-1.so.3", "RTLD_GLOBAL", "no color emoji font",
                       "while `avahi-daemon` runs"),
-            "Windows": ("python install_core.py unpack --archive", "`MSVC_RUNTIME_LIBRARY` property to `MultiThreaded`",
+            "Windows": ("cannot decode Draco-compressed meshes", "python install_core.py unpack --archive",
+                        "`MSVC_RUNTIME_LIBRARY` property to `MultiThreaded`",
                         "`vellum_copy_windows_runtime` copies them", "set `Options::use_gpu`, or it stays white", "takes no dropped files",
+                        "only a `TextEditor` shows text while",
                         "`SdlWindowHost` opens windows. `WindowHost::create()` returns null", "(`/MD`)", "Apple's Bonjour for Windows",
                         "software graphics adapter", "Windows Server 2022", "did not run on ARM64", "exception can pass through", "`exceptions()`"),
             "iOS": ("cannot be typed into yet", "VoiceOver does not work yet"),
@@ -683,6 +685,9 @@ This release does not claim to match Pulp's own UI.
             for limit in said:
                 with self.subTest(section=section, limit=limit):
                     self.assertEqual(sections[section].count(limit), 1)
+        # The Linux SDK decodes them.
+        for section in ("Linux and Windows", "Linux"):
+            self.assertNotIn("Draco", sections[section])
 
     def test_the_page_passes_the_text_check(self) -> None:
         import crisp_writing_check
@@ -902,7 +907,7 @@ This release does not claim to match Pulp's own UI.
         self.assertEqual(release_notes.NO_PARITY_CLAIM,
                          {tag for tag in MIRROR_PROMOTION_RELEASE_TAGS if version(tag) > (0, 2, 12)})
         disclaimers = ("This release does not claim that Vellum matches Pulp's own UI", "This release does not claim to match Pulp's own UI.")
-        for tag, stated in (("v0.2.13", True), ("v0.2.14", True), ("v0.2.15", True), ("v0.2.16", True), ("v0.2.17", False)):
+        for tag, stated in (("v0.2.13", True), ("v0.2.14", True), ("v0.2.15", True), ("v0.2.16", True), ("v0.2.17", True), ("v0.2.18", False)):
             with self.subTest(tag=tag):
                 assets = {name.replace("0.2.8", tag[1:]) for name in self.DARWIN_ASSETS}
                 page = self.render_fixture(tag, assets)
@@ -1002,7 +1007,7 @@ This release does not claim to match Pulp's own UI.
         for tag in sorted(release_notes.NO_PARITY_CLAIM):
             with self.subTest(tag=tag):
                 notes = self.render_fixture(tag, {name.replace("0.2.8", tag[1:]) for name in self.DARWIN_ASSETS})
-                if tag != "v0.2.16":
+                if tag not in {"v0.2.16", "v0.2.17"}:
                     self.assertEqual(notes.count("Known limits on macOS:"), 1)
                     continue
                 self.assertEqual(notes.count("- **macOS**: "), 3)
