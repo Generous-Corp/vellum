@@ -12,6 +12,25 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import check_threejs_payload as checker  # noqa: E402
 
+# Compares LoaderUtils.resolveURL with the expression upstream uses for data URIs
+# and prints the mismatches.
+RESOLVE_URL = r"""
+const { LoaderUtils } = await import(process.argv[1]);
+const upstream = (url) => /^data:.*,.*$/i.test(url);
+const urls = ["data:,", "data:,x", "DATA:text/plain,x", "data:text/plain;base64,QQ==", "data:a,b,c",
+    "data:", "data:text/plain", "data", " data:,x", "xdata:,x", "model.bin", "a,b",
+    "data:image/svg+xml;utf8,<svg a='1,2'/>", "data:\u00e9,\ud83d\ude00", "data:\ud800,\udc00",
+    "data:text/plain;base64," + "QUJD".repeat(50000)];
+// Every string of up to five of these characters after the prefix.
+let tails = [""];
+for (let length = 0; length <= 5; length++) {
+    for (const tail of tails) urls.push("data:" + tail);
+    tails = tails.flatMap((tail) => [",", "x", "\n", "\r", "\u2028", "\u2029", "\u0085"].map((c) => tail + c));
+}
+const wrong = urls.filter((url) => LoaderUtils.resolveURL(url, "base/") !== (upstream(url) ? url : "base/" + url));
+console.log(JSON.stringify({ count: urls.length, wrong: wrong.slice(0, 5) }));
+"""
+
 
 def finder_litter(directory, names):
     """copytree ignore for fixture copies: Finder litter FILES only, never a directory."""
@@ -98,6 +117,23 @@ class ThreeJsPayloadTest(unittest.TestCase):
         errors = checker.check(self.root)
         self.assertIn("digest mismatch for LICENSE", errors)
         self.assertIn("lock payload_manifest_sha256 differs from payload-manifest.json", errors)
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node.js to run three.core.js")
+    def test_data_uri_detection_matches_upstream(self):
+        core = (ROOT / "assets/threejs/build/three.core.js").as_uri()
+        done = subprocess.run([shutil.which("node"), "--input-type=module", "-e", RESOLVE_URL, core],
+                              capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        result = json.loads(done.stdout)
+        self.assertGreater(result["count"], 19000)
+        self.assertEqual(result["wrong"], [])
+
+    def test_local_data_uri_change_is_present(self):
+        # The pins change with a Three.js update, so they cannot show a dropped local change.
+        core = (ROOT / "assets/threejs/build/three.core.js").read_text(encoding="utf-8")
+        self.assertIn("static resolveURL( url, path )", core)
+        self.assertNotIn(r"/^data:.*,.*$/i", core,
+                         "apply the local change listed in assets/threejs/README.md again")
 
     def test_cli_exit_status(self):
         script = str(ROOT / "scripts/check_threejs_payload.py")

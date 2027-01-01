@@ -692,7 +692,7 @@ archive and the license file's SHA-256.
 ## Three.js
 
 The repository carries the Three.js 0.183.1 runtime payload (`assets/threejs`)
-for scripted views, unmodified.
+for scripted views, with the local change listed in `assets/threejs/README.md`.
 
 The MIT License
 
