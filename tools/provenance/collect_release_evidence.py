@@ -6,10 +6,14 @@ writes it to disk; this script only reshapes those recorded responses. It never
 calls the network, so each collation is reproducible from the recorded pages.
 
 `verify_authority_expansion.py --release-readiness` trusts the files written
-here (`--check-runs-json`, `--open-pr-snapshot-json`), and the live open-PR
-cursor written here is compared byte-for-byte with `cmp` before and after the
-verifier runs. Output bytes are therefore part of the contract: JSON is written
-with sorted keys and a trailing newline.
+here (`--check-runs-json`, `--open-pr-snapshot-json`). JSON is written with
+sorted keys and a trailing newline.
+
+Before and after the verifier runs, every open pull request is listed again and
+`open-pr-moves` says whether the snapshot still holds. Only a pull request that
+changes an exact route, in the snapshot or now, can make it stale. One that is
+new or has another head or base has its paths read again for that, and paths
+that cannot be read count as a move.
 
 Each open pull request in the snapshot is marked `landable` or `not_landable`.
 Only a landable one (in the merge queue, or carrying a counted APPROVE of its
@@ -32,7 +36,10 @@ sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
 from counted_verdicts import (  # noqa: E402
     ReviewerPolicy, ReviewerPolicyError, counted_approval, load_reviewer_policy,
 )
-from verify_authority_expansion import RETIRED_OPEN_PR_REPOSITORIES  # noqa: E402
+from verify_authority_expansion import (  # noqa: E402
+    BOUNDARY_AMENDMENT_PATH, MATRIX_PATH, RETIRED_OPEN_PR_REPOSITORIES, UNROUTED_ROWS_NOTE,
+    routed_open_pr_paths,
+)
 
 # The verifier accepts exactly these repositories in the open-PR snapshot once
 # the temporary delivery repository is retired, so the snapshot and the live
@@ -238,6 +245,27 @@ def reviewer_policies(checkouts: dict[str, Path]) -> dict[str, ReviewerPolicy | 
     return policies
 
 
+def pull_paths(repository: str, trees: Path, number: int, head: str) -> tuple[str, list[str]]:
+    """The merge base of pull request `number` at `head`, and every path it changes since."""
+    comparison = read_json(trees / f"{number}-compare.json")
+    merge_base_commit = read_json(trees / f"{number}-merge-base-commit.json")
+    head_commit = read_json(trees / f"{number}-head-commit.json")
+    merge_base_sha = comparison.get("merge_base_commit", {}).get("sha")
+    if (
+        merge_base_commit.get("sha") != merge_base_sha
+        or head_commit.get("sha") != head
+    ):
+        raise SystemExit(f"{repository}#{number}: commit lookup differs")
+    merge_base_tree = read_json(trees / f"{number}-merge-base-tree.json")
+    head_tree = read_json(trees / f"{number}-head-tree.json")
+    # GitHub truncates large recursive trees; a truncated listing would make
+    # the changed-path set silently incomplete, so anything but an explicit
+    # `false` is refused.
+    if merge_base_tree.get("truncated") is not False or head_tree.get("truncated") is not False:
+        raise SystemExit(f"{repository}#{number}: recursive tree is truncated")
+    return merge_base_sha, changed_paths(merge_base_tree, head_tree)
+
+
 def snapshot_pull(
     repository: str, repository_root: Path, pull: dict[str, Any],
     policy: ReviewerPolicy | str,
@@ -250,24 +278,7 @@ def snapshot_pull(
         or detail.get("base", {}).get("sha") != pull["base"]["sha"]
     ):
         raise SystemExit(f"{repository}#{number}: list/detail head changed")
-    trees = repository_root / "trees"
-    comparison = read_json(trees / f"{number}-compare.json")
-    merge_base_commit = read_json(trees / f"{number}-merge-base-commit.json")
-    head_commit = read_json(trees / f"{number}-head-commit.json")
-    merge_base_sha = comparison.get("merge_base_commit", {}).get("sha")
-    if (
-        merge_base_commit.get("sha") != merge_base_sha
-        or head_commit.get("sha") != detail["head"]["sha"]
-    ):
-        raise SystemExit(f"{repository}#{number}: commit lookup differs")
-    merge_base_tree = read_json(trees / f"{number}-merge-base-tree.json")
-    head_tree = read_json(trees / f"{number}-head-tree.json")
-    # GitHub truncates large recursive trees; a truncated listing would make
-    # the changed-path set silently incomplete, so anything but an explicit
-    # `false` is refused.
-    if merge_base_tree.get("truncated") is not False or head_tree.get("truncated") is not False:
-        raise SystemExit(f"{repository}#{number}: recursive tree is truncated")
-    paths = changed_paths(merge_base_tree, head_tree)
+    merge_base_sha, paths = pull_paths(repository, repository_root / "trees", number, detail["head"]["sha"])
     state, reason = landability(repository_root, number, detail["head"]["sha"], policy)
     return {
         "number": number,
@@ -340,6 +351,7 @@ def open_pr_snapshot(snapshot_root: Path, checkouts: dict[str, Path]) -> dict[st
     return {
         "schema_version": 3,
         "kind": "github-open-pull-request-snapshot",
+        "unrouted_rows": UNROUTED_ROWS_NOTE,
         "repositories": repositories,
     }
 
@@ -373,6 +385,72 @@ def live_cursor(cursor_root: Path) -> list[dict[str, Any]]:
             raise SystemExit(f"{repository}: duplicate open PR numbers")
         repositories.append({"repository": repository, "pulls": rows})
     return repositories
+
+
+def cursor_rows(cursor: Any) -> dict[str, dict[int, dict[str, Any]]]:
+    rows = {row["repository"]: {pull["number"]: pull for pull in row["pulls"]} for row in cursor}
+    if set(rows) != set(OPEN_PR_REPOSITORIES):
+        raise SystemExit("the open-PR cursor does not cover the audited repositories")
+    return rows
+
+
+def moved_open_prs(snapshot: dict[str, Any], cursor: Any) -> list[tuple[str, dict[str, Any]]]:
+    """Each live pull request that is new since the snapshot or has another head or base."""
+    before, now = cursor_rows(snapshot_cursor(snapshot)), cursor_rows(cursor)
+    return [
+        (repository, pull)
+        for repository in OPEN_PR_REPOSITORIES
+        for number, pull in sorted(now[repository].items())
+        if pull != before[repository].get(number)
+    ]
+
+
+def open_pr_moves(
+    snapshot: dict[str, Any], cursor: Any, reads: Path, routed: dict[str, set[str]]
+) -> list[str]:
+    """Why the snapshot no longer stands for what is open now; empty when it still does.
+
+    `reads` holds the path reads of every pull request `moved_open_prs` names."""
+    snapshot_paths = {
+        (row["repository"], pull["number"]): set(pull["paths"])
+        for row in snapshot["repositories"] for pull in row["pulls"]
+    }
+    before, now = cursor_rows(snapshot_cursor(snapshot)), cursor_rows(cursor)
+    moves = []
+    for repository in OPEN_PR_REPOSITORIES:
+        for number in sorted(before[repository].keys() | now[repository].keys()):
+            pull = now[repository].get(number)
+            if pull == before[repository].get(number):
+                continue
+            label = f"{repository}#{number}"
+            if snapshot_paths.get((repository, number), set()) & routed[repository]:
+                moves.append(f"{label} changes an exact route and " + ("closed" if pull is None else "moved"))
+                continue
+            if pull is None:
+                continue
+            try:
+                _, paths = pull_paths(
+                    repository, reads / repository_slug(repository), number, pull["head_commit"])
+            except (SystemExit, OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+                moves.append(f"{label} moved and its paths cannot be read: {error}")
+                continue
+            if set(paths) & routed[repository]:
+                moves.append(f"{label} now changes an exact route")
+    return moves
+
+
+def command_moved_open_prs(args: argparse.Namespace) -> None:
+    for repository, pull in moved_open_prs(read_json(args.snapshot), read_json(args.cursor)):
+        print(repository, pull["number"], pull["base_commit"], pull["head_commit"])
+
+
+def command_open_pr_moves(args: argparse.Namespace) -> None:
+    routed = routed_open_pr_paths(
+        read_json(args.vellum_checkout / MATRIX_PATH),
+        read_json(args.vellum_checkout / BOUNDARY_AMENDMENT_PATH),
+    )
+    moves = open_pr_moves(read_json(args.snapshot), read_json(args.cursor), args.reads, routed)
+    args.output.write_text("".join(f"{move}\n" for move in moves), encoding="utf-8")
 
 
 def command_repositories(_: argparse.Namespace) -> None:
@@ -568,6 +646,24 @@ def parser() -> argparse.ArgumentParser:
     command.add_argument("--cursor-root", type=Path, required=True)
     command.add_argument("--output", type=Path, required=True)
     command.set_defaults(handler=command_live_cursor)
+
+    command = commands.add_parser(
+        "moved-open-prs",
+        help="print 'repository number base head' of each open PR the snapshot does not have at that head and base",
+    )
+    command.add_argument("--snapshot", type=Path, required=True)
+    command.add_argument("--cursor", type=Path, required=True)
+    command.set_defaults(handler=command_moved_open_prs)
+
+    command = commands.add_parser(
+        "open-pr-moves", help="write one line for each reason the snapshot no longer holds; none when it does"
+    )
+    command.add_argument("--snapshot", type=Path, required=True)
+    command.add_argument("--cursor", type=Path, required=True)
+    command.add_argument("--reads", type=Path, required=True, help="path reads of the moved-open-prs")
+    command.add_argument("--vellum-checkout", type=Path, required=True)
+    command.add_argument("--output", type=Path, required=True)
+    command.set_defaults(handler=command_open_pr_moves)
     return root
 
 

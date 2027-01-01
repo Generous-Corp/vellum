@@ -1182,6 +1182,19 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET
         set_tests_properties(vellum.framework.plugin-view-host-pointer-move PROPERTIES
             TIMEOUT 60)
         vellum_framework_gpu_probe(plugin-view-host-pointer-move)
+        # Deferred overlays in a plug-in editor's frames, read back from
+        # capture. The window is never ordered in.
+        vellum_add_framework_test(plugin-view-host-overlay-paint
+            SOURCES plugin_view_host_overlay_paint_test.mm
+            UNITS Vellum::MirrorView_core Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+        target_include_directories(vellum-framework-plugin-view-host-overlay-paint-test PRIVATE
+            "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+        target_compile_options(vellum-framework-plugin-view-host-overlay-paint-test PRIVATE -fobjc-arc)
+        target_link_libraries(vellum-framework-plugin-view-host-overlay-paint-test PRIVATE
+            "-framework AppKit")
+        set_tests_properties(vellum.framework.plugin-view-host-overlay-paint PROPERTIES
+            TIMEOUT 120)
+        vellum_framework_gpu_probe(plugin-view-host-overlay-paint)
         # Synthetic file and text drags onto a plug-in editor's view, including
         # a drop handler that closes the editor; freed memory is scribbled so
         # a read after the close crashes. The window is never ordered in.
@@ -1217,6 +1230,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET
             "plugin_view_host_live_resize_test.mm"
             "plugin_view_host_idle_after_click_test.mm" "editor_trace_slices_test.mm"
             "plugin_view_host_frame_driver_test.mm" "plugin_view_host_teardown_test.mm" "plugin_view_host_pointer_move_test.mm"
+            "plugin_view_host_overlay_paint_test.mm"
             "plugin_view_host_file_drop_test.mm"
             "plugin_view_host_file_drag_out_test.mm")
     endif()
@@ -1231,6 +1245,7 @@ else()
         "plugin_view_host_live_resize_test.mm"
         "plugin_view_host_idle_after_click_test.mm" "editor_trace_slices_test.mm"
         "plugin_view_host_frame_driver_test.mm" "plugin_view_host_teardown_test.mm" "plugin_view_host_pointer_move_test.mm"
+            "plugin_view_host_overlay_paint_test.mm"
             "plugin_view_host_file_drop_test.mm"
             "plugin_view_host_file_drag_out_test.mm")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
@@ -1577,6 +1592,9 @@ endif()
 vellum_add_framework_test(atspi-mapping
     SOURCES atspi_mapping_test.cpp
     UNITS Vellum::MirrorView_core)
+vellum_add_framework_test(x11-display-scale
+    SOURCES x11_display_scale_test.cpp
+    UNITS Vellum::MirrorView_core)
 vellum_add_framework_test(x11-resize-echo
     SOURCES x11_resize_echo_test.cpp
     UNITS Vellum::MirrorView_core)
@@ -1605,9 +1623,16 @@ if(WIN32)
         PROPERTIES RESOURCE_LOCK windows-desktop)
     vellum_add_framework_test(windows-editor-keyboard
         SOURCES windows_editor_keyboard_test.cpp
-        UNITS Vellum::MirrorView_core)
+        UNITS Vellum::MirrorView_core
+        ARGS --except composition_messages_show_and_commit_the_input_methods_strings)
     set_tests_properties(vellum.framework.windows-editor-keyboard
         PROPERTIES RESOURCE_LOCK windows-desktop)
+    # On its own, since a Windows without an input method may skip it.
+    add_test(NAME vellum.framework.windows-editor-composition-strings
+        COMMAND vellum-framework-windows-editor-keyboard-test
+            --cases composition_messages_show_and_commit_the_input_methods_strings)
+    set_tests_properties(vellum.framework.windows-editor-composition-strings
+        PROPERTIES LABELS framework RESOURCE_LOCK windows-desktop SKIP_RETURN_CODE 77)
     vellum_add_framework_test(windows-popup-window
         SOURCES windows_popup_window_test.cpp
         UNITS Vellum::MirrorFoundation)
@@ -1690,6 +1715,10 @@ target_compile_definitions(vellum-framework-js-bytecode-embed-test PRIVATE
 vellum_add_framework_test(painted-bounds
     SOURCES painted_bounds_test.cpp
     UNITS Vellum::MirrorView_core)
+
+vellum_add_framework_test(text-button-alignment
+    SOURCES text_button_alignment_test.cpp
+    UNITS Vellum::MirrorView_core Vellum::MirrorCanvas)
 
 vellum_add_framework_test(jsx-lock
     SOURCES jsx_lock_test.cpp

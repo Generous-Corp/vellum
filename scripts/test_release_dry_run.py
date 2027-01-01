@@ -1529,6 +1529,59 @@ class Gate(unittest.TestCase):
         self.assertEqual(target, self.history.main)
         self.assertEqual(self.history.git("show", f"{target}:scripts/release_request.py"), "x")
 
+    def test_a_record_behind_another_merge_repeats_no_dry_run_and_loses_no_change(self) -> None:
+        import test_release_request as trr  # noqa: PLC0415
+        history = trr.History(self)
+        first = history.main
+        tested = dry.reconciled_target(history.root, first)
+
+        def change(path: str) -> str:
+            history.branch(history.main)
+            history.write(path, "x\n")
+            return history.commit(f"change {path}")
+
+        landed = history.land(change("scripts/release_request.py"))
+        record = history.reconcile(landed)
+        between = history.land(change("docs/x.md"))
+        late = history.land(record)
+        # The record covers the release file, but the merge before it is not reconciled.
+        self.assertNotEqual(dry.rr.observatory_cursor(history.root, between),
+                            dry.rr.observatory_cursor(history.root, late))
+        self.assertEqual(dry.reconciled_target(history.root, late), tested)
+        run, reason = dry.gate(history.root, "push", between, late, self.runs())
+        self.assertFalse(run)
+        self.assertIn(f"no new commit: the newest reconciled one is still {tested[:12]}", reason)
+        # Only a document is new to the next record, and its dry run still tests the release file.
+        after = history.land(history.reconcile(late))
+        self.assertEqual(dry.reconciled_target(history.root, after), after)
+        run, reason = dry.gate(history.root, "push", late, after, self.runs())
+        self.assertTrue(run, reason)
+        self.assertIn("scripts/release_request.py", reason)
+
+    def test_a_push_without_a_commit_to_tag_runs_nothing_and_says_why(self) -> None:
+        with mock.patch.object(dry, "SEARCH_LIMIT", 0):
+            run, reason = self.push({"scripts/release_request.py": "x\n"})
+        self.assertFalse(run)
+        self.assertIn("there is no commit a dry run could tag", reason)
+
+    def test_a_refused_dry_run_says_so_in_the_summary(self) -> None:
+        github = FakeGitHub(self, {})
+        temp = github.root / "runner-temp"
+        temp.mkdir()
+        row = {"name": dry.FINALIZER, "head_branch": "main", "status": "in_progress", "id": 3}
+        (temp / "runs.json").write_text(json.dumps(self.runs(row)))
+        output = temp / "out"
+        output.write_text("")
+        done = subprocess.run(["bash", "-eo", "pipefail", "-c",
+                               step_script("release-tag.yml", "Decide whether to run a dry run")], cwd=ROOT,
+                              env=github.env(RUNNER_TEMP=str(temp), GITHUB_REF="refs/heads/main", GITHUB_SHA="a" * 40,
+                                             EVENT="workflow_dispatch", BEFORE="", GITHUB_OUTPUT=str(output)),
+                              capture_output=True, text=True, check=False)
+        self.assertEqual(done.returncode, 0, done.stderr[-500:])
+        self.assertEqual(output.read_text(), "run=false\n")
+        self.assertIn("dry run: false (refused, because a release run may be in flight: "
+                      "Finalize immutable SDK release on main (run 3))", (github.root / "summary.md").read_text())
+
     def test_a_push_that_is_not_a_new_reconcile_runs_nothing(self) -> None:
         import test_release_request as trr  # noqa: PLC0415
         history = trr.History(self)
@@ -1556,7 +1609,14 @@ class Gate(unittest.TestCase):
                     run, reason = dry.gate(ROOT, event, "", "a" * 40, self.runs(row))
                     self.assertFalse(run)
                     self.assertIn("in flight", reason)
-                self.assertFalse(self.push({"scripts/release_request.py": "x\n"}, self.runs(row))[0])
+                run, reason = self.push({"scripts/release_request.py": "x\n"}, self.runs(row))
+                self.assertFalse(run)
+                self.assertIn("in flight", reason)
+                # The run's summary shows the first line only, so all of it has to be there.
+                self.assertIn(f"No later record makes up for {self.history.main[:12]}: start a dry run by hand",
+                              reason.splitlines()[0])
+                # Nothing was refused if no dry run was due.
+                self.assertIn("changes no release-path file", self.push({"docs/x.md": "x\n"}, self.runs(row))[1])
         idle = [{"name": "Locked macOS GPU proof", "head_branch": "main", "status": "in_progress", "id": 4},
                 {"name": "Locked macOS GPU proof", "head_branch": "dry-run/v0.1.10/1-1", "status": "in_progress",
                  "id": 5},

@@ -111,6 +111,7 @@ struct RenderedApplication final {
     vellum::graphics::Scene scene;
     /// Every authored node in document order with its source and laid-out box.
     std::vector<NodeRecord> nodes;
+    /// One for each event a node lists, in document order.
     std::vector<Interaction> interactions;
     std::vector<TextInputControl> text_inputs;
     std::vector<ImportedFormControl> imported_form_controls;
