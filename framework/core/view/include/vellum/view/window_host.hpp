@@ -2,6 +2,7 @@
 
 #include <vellum/view/pending_damage.hpp>
 #include <vellum/view/view.hpp>
+#include <vellum/view/view_lifecycle.hpp>
 #include <algorithm>
 #include <cstdint>
 #include <set>
@@ -363,6 +364,16 @@ public:
 
     // Request the host to close and exit its event loop.
     virtual void request_close() {}
+
+    /// End a window host safely from one of its callbacks. Destruction is
+    /// deferred until the enclosing editor callback has returned.
+    static void close(std::unique_ptr<WindowHost> host) {
+        if (!host)
+            return;
+        host->set_resize_callback({});
+        host->set_idle_callback({});
+        EditorCallScope::release(std::move(host));
+    }
 
     // Called periodically while the host event loop is running.
     // Used for editor-side polling such as hot reload.

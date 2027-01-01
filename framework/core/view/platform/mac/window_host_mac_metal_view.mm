@@ -109,6 +109,7 @@ Class metal_layer_class() {
     // released with the view.
     self.repaintBlock = nil;
     self.backingChangedBlock = nil;
+    self.frameChangedBlock = nil;
     [super dealloc];
 }
 #endif
@@ -161,6 +162,7 @@ Class metal_layer_class() {
         self.window ? self.window.backingScaleFactor : [NSScreen mainScreen].backingScaleFactor;
     self.metalLayer.contentsScale = scale;
     self.metalLayer.drawableSize = CGSizeMake(newSize.width * scale, newSize.height * scale);
+    if (self.frameChangedBlock) self.frameChangedBlock();
 }
 
 - (void)viewWillStartLiveResize {

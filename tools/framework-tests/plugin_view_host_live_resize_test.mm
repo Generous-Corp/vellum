@@ -44,6 +44,13 @@ std::unique_ptr<PluginViewHost> make_host(View& root, uint32_t width, uint32_t h
     return PluginViewHost::create(root, options);
 }
 
+std::unique_ptr<PluginViewHost> make_cpu_host(View& root) {
+    PluginViewHost::Options options;
+    options.size = {160, 100};
+    options.use_gpu = false;
+    return PluginViewHost::create(root, options);
+}
+
 NSWindow* hidden_window(CGFloat width, CGFloat height) {
     // Never ordered in: nothing reaches the screen.
     NSWindow* window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, width, height)
@@ -239,6 +246,84 @@ FRAMEWORK_TEST(a_resize_outside_a_live_resize_paints_once) {
     CHECK(painted == 1);
 
     host->detach();
+    host.reset();
+    [window close];
+}
+
+FRAMEWORK_TEST(a_host_view_resize_updates_size_and_calls_the_callback) {
+    Counter root;
+    auto host = make_cpu_host(root);
+    CHECK(host != nullptr);
+    if (!host) return;
+    int callbacks = 0;
+    PluginViewHost::Size reported{};
+    host->set_resize_callback([&](uint32_t width, uint32_t height) {
+        ++callbacks;
+        reported = {width, height};
+    });
+    NSView* view = (__bridge NSView*)host->native_handle();
+    [view setFrameSize:NSMakeSize(211, 133)];
+    CHECK(host->get_size().width == 211 && host->get_size().height == 133);
+    CHECK(callbacks == 1);
+    CHECK(reported.width == 211 && reported.height == 133);
+    CHECK(root.bounds().width == 211 && root.bounds().height == 133);
+    [view setFrameSize:NSMakeSize(211, 133)];
+    host->set_size(180, 120);
+    CHECK(callbacks == 1);
+    host->set_resize_callback([&](uint32_t, uint32_t) { PluginViewHost::close(std::move(host)); });
+    [view setFrameSize:NSMakeSize(212, 134)];
+    CHECK(!host);
+}
+
+FRAMEWORK_TEST(a_mac_plugin_host_runs_its_idle_callback) {
+    Counter root;
+    auto host = make_cpu_host(root);
+    CHECK(host != nullptr);
+    if (!host) return;
+    int calls = 0;
+    NSWindow* window = hidden_window(160, 100);
+    host->attach_to_parent((__bridge void*)window.contentView);
+    host->set_idle_callback([&] {
+        ++calls;
+        host->set_idle_callback({});
+    });
+    NSDate* deadline = [NSDate dateWithTimeIntervalSinceNow:2.0];
+    while (calls == 0 && deadline.timeIntervalSinceNow > 0)
+        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                                 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    CHECK(calls > 0);
+    host->detach();
+    host.reset();
+    [window close];
+}
+
+FRAMEWORK_TEST(idle_survives_an_unavailable_display_link) {
+    Counter root;
+    auto host = make_cpu_host(root);
+    CHECK(host != nullptr);
+    if (!host) return;
+    vellum::view::detail::disable_plugin_editor_frame_link_for_testing(*host);
+    NSWindow* window = hidden_window(160, 100);
+    int calls = 0;
+    host->set_idle_callback([&] {
+        CHECK([NSThread isMainThread]);
+        if (++calls == 2) host->set_idle_callback({});
+    });
+    host->attach_to_parent((__bridge void*)window.contentView);
+    NSDate* deadline = [NSDate dateWithTimeIntervalSinceNow:2];
+    while (calls < 2 && deadline.timeIntervalSinceNow > 0) one_turn();
+    settle();
+    CHECK(calls == 2);
+    CHECK(vellum::view::detail::plugin_editor_frame_link_refreshes(*host) == 0);
+    host->set_idle_callback([&] { PluginViewHost::close(std::move(host)); });
+    host->detach();
+    settle();
+    CHECK(host != nullptr);
+    if (host) host->attach_to_parent((__bridge void*)window.contentView);
+    deadline = [NSDate dateWithTimeIntervalSinceNow:2];
+    while (host && deadline.timeIntervalSinceNow > 0) one_turn();
+    CHECK(!host);
+    settle();
     host.reset();
     [window close];
 }

@@ -662,7 +662,7 @@ This release does not claim to match Pulp's own UI.
                 self.assertIn("- **iOS**: You cannot type into text fields", page)
 
     def test_android_and_web_limits_appear_together_when_both_ship(self) -> None:
-        for version in ("0.2.17", "0.3.0"):
+        for version in ("0.2.17", "0.2.18", "0.3.0"):
             with self.subTest(version=version):
                 web = f"vellum-sdk-{version}-web-wasm32.tar.gz"
                 assets = self.release_assets(version, release_matrix.ANDROID_PLATFORMS)
@@ -681,13 +681,23 @@ This release does not claim to match Pulp's own UI.
         for text in ("something else causes a repaint", "cannot be reloaded"):
             self.assertNotIn(text, limits.split("## macOS")[1].split("## ")[0])
 
+    def test_macos_window_close_guidance_starts_in_v0_2_18(self) -> None:
+        for version in ("0.2.17", "0.2.18"):
+            page = self.render_fixture("v" + version, self.release_assets(version))
+            self.assertEqual("or close a window inside" in page, version == "0.2.17")
+            self.assertEqual("`WindowHost::close()`" in page, version == "0.2.18")
+            self.assertIn("issues/1585", page)
+        limits = (ROOT / release_notes.KNOWN_LIMITS_PAGE).read_text(encoding="utf-8")
+        self.assertNotIn("Call `set_size()`", limits)
+        self.assertNotIn("`PluginViewHost::set_idle_callback()` does nothing", limits)
+
     def test_the_known_limits_page_has_what_left_the_release_page(self) -> None:
         text = (ROOT / release_notes.KNOWN_LIMITS_PAGE).read_text(encoding="utf-8")
         sections = {part.split("\n")[0]: part for part in text.split("\n## ")[1:]}
         self.assertEqual(list(sections), ["macOS", "Linux and Windows", "Linux", "Windows", "iOS", "Android", "Web/Wasm"])
         for section, said in {
             "macOS": ("Pulp v1.312.0 and older", "rebuilt with v0.2.13 or later", "not with VST3 or CLAP", "issues/1585",
-                      "use `PluginViewHost::close()`", "Call `set_size()`", "`PluginViewHost::set_idle_callback()` does nothing",
+                      "use `PluginViewHost::close()`", "`WindowHost::close()`",
                       "`acceptsMouseMovedEvents`", "until the process ends"),
             "Linux and Windows": ("no app host, JavaScript app runtime", "import HTML or Claude Design files", "C interface to the app host",
                                   "packaged Node runtime", "design debug runner", "timeline editor library",
