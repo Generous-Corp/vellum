@@ -12,8 +12,13 @@
 
 #include <vellum/platform/gpu_fwd.hpp>
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+
 namespace vellum::render {
 class RenderLoop;
+struct GpuCacheBytes;
 }
 
 namespace vellum::canvas {
@@ -738,5 +743,12 @@ private:
 
     std::vector<NativeViewHost*> attached_native_views_;
 };
+
+#if defined(__APPLE__) && TARGET_OS_OSX
+namespace detail {
+/// Inspect a macOS window host's GPU cache in framework tests.
+render::GpuCacheBytes mac_window_cache_bytes_for_testing(WindowHost& host);
+}
+#endif
 
 } // namespace vellum::view

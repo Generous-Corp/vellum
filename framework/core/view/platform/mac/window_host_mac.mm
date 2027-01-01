@@ -3426,7 +3426,7 @@ private:
 };
 
 // Keep cache instrumentation out of the public WindowHost interface.
-render::GpuCacheBytes mac_window_cache_bytes_for_testing(WindowHost& host) {
+render::GpuCacheBytes detail::mac_window_cache_bytes_for_testing(WindowHost& host) {
     const auto* gpu = dynamic_cast<const MacGpuWindowHost*>(&host);
     return gpu ? gpu->cache_bytes_for_testing() : render::GpuCacheBytes{};
 }

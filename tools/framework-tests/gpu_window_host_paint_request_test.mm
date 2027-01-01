@@ -32,10 +32,6 @@
 #include <memory>
 #include <string>
 
-namespace vellum::view {
-render::GpuCacheBytes mac_window_cache_bytes_for_testing(WindowHost& host);
-}
-
 namespace {
 
 using namespace vellum::view;
@@ -434,7 +430,7 @@ void check_hidden_cache(bool hide_in_paint) {
     host->repaint();
     CHECK(!host->capture_back_buffer_png().empty());
     CHECK(root.paints > 0);
-    const auto before = mac_window_cache_bytes_for_testing(*host);
+    const auto before = vellum::view::detail::mac_window_cache_bytes_for_testing(*host);
     CHECK(before.purgeable > 0);
     if (hide_in_paint) {
         root.hide_on_paint = host.get();
@@ -444,7 +440,7 @@ void check_hidden_cache(bool hide_in_paint) {
     } else {
         host->hide();
     }
-    const auto after = mac_window_cache_bytes_for_testing(*host);
+    const auto after = vellum::view::detail::mac_window_cache_bytes_for_testing(*host);
     CHECK(after.budgeted < before.budgeted);
     CHECK(after.purgeable == 0);
     const int paints = root.paints;
