@@ -1227,25 +1227,31 @@ class Workflows(unittest.TestCase):
                                  release.checksum_line(output / name))
                 self.assertIn(str(output / name), commands[3])
 
-    def test_linux_runtime_verification_failure_stops_the_producer(self) -> None:
+    def test_linux_runtime_step_rejects_different_archives_and_failed_verification(self) -> None:
         import build_release_companions as companions
 
-        with tempfile.TemporaryDirectory() as tmp:
-            output = Path(tmp)
-            archive = "vellum-gpu-runtime-0.2.18-linux-x64.tar.gz"
+        for fault, error in (("repeat", ValueError), ("verify", subprocess.CalledProcessError)):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp).resolve()
+                archive = "vellum-gpu-runtime-0.2.18-linux-x64.tar.gz"
 
-            def run(command, *, check):
-                self.assertTrue(check)
-                if Path(command[1]).name == "verify_gpu_runtime_artifact.py":
-                    raise subprocess.CalledProcessError(1, command)
-                directory = Path(command[command.index("--output-dir") + 1])
-                (directory / archive).write_bytes(b"runtime")
+                def run(command, *, check):
+                    self.assertTrue(check)
+                    if Path(command[1]).name == "verify_gpu_runtime_artifact.py":
+                        self.assertEqual(fault, "verify")
+                        raise subprocess.CalledProcessError(1, command)
+                    directory = Path(command[command.index("--output-dir") + 1])
+                    changed = fault == "repeat" and directory != output
+                    (directory / archive).write_bytes(b"different" if changed else b"runtime")
 
-            with mock.patch.object(companions, "vellum_version", return_value="0.2.18"), \
-                    mock.patch.object(companions.subprocess, "run", side_effect=run), \
-                    self.assertRaises(subprocess.CalledProcessError):
-                companions.build(ROOT, output, Path("renderer"), "linux-x64", SOURCE, 2, if_available=True)
-            self.assertFalse((output / "vellum-gpu-runtime.sha256").exists())
+                with mock.patch.object(companions, "vellum_version", return_value="0.2.18"), \
+                        mock.patch.object(companions.subprocess, "run", side_effect=run), \
+                        self.assertRaises(error) as caught:
+                    companions.main(["--if-available", "--output-dir", str(output), "--target", "linux-x64",
+                                     "--source-commit", SOURCE, "--renderer-archive", "renderer"])
+                if fault == "repeat":
+                    self.assertIn("repeated builds differ", str(caught.exception))
+                self.assertFalse((output / "vellum-gpu-runtime.sha256").exists())
 
     def test_linux_runs_natively_without_browser_setup_and_retains_validation(self) -> None:
         workflow = FINALIZER.read_text()
