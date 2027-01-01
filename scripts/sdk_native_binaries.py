@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import os
 from pathlib import Path
+import platform
 import re
 import struct
 from typing import Iterable, Iterator
@@ -217,6 +218,97 @@ def target_architecture(target: str) -> str:
     if architecture not in ELF_MACHINES:
         raise ArtifactError(f"unsupported artifact architecture in target {target!r}")
     return architecture
+
+
+def require_native_windows(target: str) -> None:
+    machine = {"windows-x64": "AMD64", "windows-arm64": "ARM64"}[target]
+    if platform.system() != "Windows" or platform.machine().upper() != machine:
+        raise ValueError(f"{target} needs a native Windows {machine} host")
+
+
+def require_windows_object(data: bytes, name: str, target: str) -> None:
+    """Accept a COFF object or bigobj, excluding short import records."""
+    expected = PE_MACHINES[target_architecture(target)]
+    big = data.startswith(b"\0\0\xff\xff")
+    header = 56 if big else 20
+    if len(data) < header or struct.unpack_from("<H", data, 6 if big else 0)[0] != expected:
+        raise ValueError(f"{name} is not a COFF object for {target}")
+    if big:
+        if data[4:6] != b"\x02\0" or data[12:28] != bytes.fromhex("c7a1bad1eebaa94baf20faf66aa4dcb8"):
+            raise ValueError(f"{name} is not a COFF bigobj")
+        count, = struct.unpack_from("<I", data, 44)
+    else:
+        if data[16:18] != b"\0\0":
+            raise ValueError(f"{name} has an unexpected COFF optional header")
+        count, = struct.unpack_from("<H", data, 2)
+    if not count or header + count * 40 > len(data):
+        raise ValueError(f"{name} has a malformed COFF section table")
+    for offset in range(header, header + count * 40, 40):
+        size, start = struct.unpack_from("<II", data, offset + 16)
+        if start and start + size > len(data):
+            raise ValueError(f"{name} has a truncated COFF section")
+        if data[offset:offset + 8] == b".drectve":
+            directives = data[start:start + size].upper()
+            if re.search(rb'/DEFAULTLIB:"?(?:MSVCRT|MSVCPRT|LIBCMTD|LIBCPMTD)|RUNTIMELIBRARY=MD', directives):
+                raise ValueError(f"{name} requires a different runtime than /MT")
+
+
+def require_windows_library(data: bytes, name: str, target: str) -> None:
+    count = 0
+    try:
+        for obj in archive_members(data, Path(name)):
+            require_windows_object(obj, name, target)
+            count += 1
+    except ArtifactError as error:
+        raise ValueError(str(error)) from error
+    if not count:
+        raise ValueError(f"{name} contains no COFF objects")
+
+
+def require_native_linux(target: str) -> None:
+    machine = {"x64": "x86_64", "arm64": "aarch64"}[target_architecture(target)]
+    if platform.system() != "Linux" or platform.machine() != machine:
+        raise ValueError(f"{target} needs a native Linux {machine} host")
+
+
+def require_linux_archive(data: bytes, name: str, target: str) -> None:
+    """Require every object in a GNU ar archive to match the Linux target."""
+    elf_machine = ELF_MACHINES[target_architecture(target)]
+    magic = b"!<arch>\n"
+    if not data.startswith(magic):
+        raise ValueError(f"{name} is not a static ar archive")
+    offset = len(magic)
+    objects = 0
+    while offset < len(data):
+        header = data[offset:offset + 60]
+        size = header[48:58].rstrip(b" ")
+        if header[58:60] != b"`\n" or not size.isdigit():
+            raise ValueError(f"{name} has a malformed ar member header")
+        start = offset + 60
+        end = start + int(size)
+        offset = end + end % 2
+        if offset > len(data):
+            raise ValueError(f"{name} has a truncated ar member")
+        member = header[:16].rstrip(b" ")
+        if member in (b"/", b"//", b"/SYM64/"):
+            continue
+        if (end - start < 64 or data[start:start + 7] != b"\x7fELF\x02\x01\x01"
+                or struct.unpack_from("<HH", data, start + 16) != (1, elf_machine)):
+            raise ValueError(f"{name} contains a member that is not an ELF object for {target}")
+        version, = struct.unpack_from("<I", data, start + 0x14)
+        section_offset, = struct.unpack_from("<Q", data, start + 0x28)
+        header_size, = struct.unpack_from("<H", data, start + 0x34)
+        _, section_count, names_index = struct.unpack_from("<HHH", data, start + 0x3A)
+        if (version != 1 or header_size != 64 or section_offset < header_size
+                or names_index >= section_count):
+            raise ValueError(f"{name} contains a malformed ELF object header")
+        try:
+            check_elf_image(data[start:end], Path(f"{name}:{member.decode('ascii', 'replace')}"), target)
+        except ArtifactError as error:
+            raise ValueError(f"{name} contains a malformed ELF object: {error}") from error
+        objects += 1
+    if not objects:
+        raise ValueError(f"{name} contains no ELF objects")
 
 
 def elf_sections(data: bytes, path: Path) -> list[tuple[int, int, int, int]]:
