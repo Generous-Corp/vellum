@@ -404,6 +404,78 @@ class LinuxCxxRuntimePath(unittest.TestCase):
                     self.assertTrue(archive.samefile(library_dir / "libvellum-linux-cxx-runtime.a"), archive)
 
 
+class ProviderDebugMap(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.provider = touch(self.root, "libvellum-skia-dawn-provider.dylib")
+        self.obj = touch(self.root, "CMakeFiles/vellum-skia-dawn-provider.dir/src/unit.cpp.o")
+        self.command = ["cmake", "--build", str(self.root), "--config", "Release", "--parallel", "2"]
+        self.link_map = self.root / "vellum-skia-dawn-provider-Release.map"
+        self.link_map.write_text(
+            f"# Path: {self.provider.name}\n# Arch: x86_64\n# Object files:\n"
+            f"[  1] {self.obj.relative_to(self.root)}\n[  2] libother.a(unit.o)\n"
+            "# Sections:\n0x1000\t0x0080\t__TEXT\t__text\n# Symbols:\n"
+            "0x1000\t0x0010\t[  1] _api\n0x1010\t0x0010\t[  1] _helper\n"
+            "0x1020\t0x0010\t[  2] _helper\n0x1030\t0x0010\t[  2] _weak\n"
+            "0x2000\t0x0008\t[  1] _data\n# Dead Stripped Symbols:\n"
+            "<<dead>>\t0x0010\t[  1] _unused\n", encoding="utf-8")
+        self.partial = f"0000 - 00 0001 OSO {self.obj}\n" + self.entry("1000", "_api")
+        self.complete = self.partial + self.entry("1010", "_helper")
+
+    @staticmethod
+    def entry(address, name):
+        return (f"{address} - 01 0000 BNSYM\n{address} - 01 0000   FUN {name}\n"
+                f"0010 - 00 0000   FUN \n{address} - 01 0000 ENSYM\n")
+
+    def check_links(self, *maps):
+        outputs = iter(maps)
+
+        def inspect(command):
+            if command == ["nm", "-m", str(self.obj)]:
+                return ("0000 (__TEXT,__text) external _api\n"
+                        "0010 (__TEXT,__text) non-external _helper\n"
+                        "0020 (__TEXT,__text) non-external _unused\n"
+                        "0030 (__TEXT,__text) weak private external _weak\n"
+                        "0040 (__DATA,__data) non-external _data\n")
+            self.assertEqual(command, ["nm", "-ap", str(self.provider)])
+            self.assertTrue(self.provider.is_file())
+            return next(outputs)
+
+        def relink(command):
+            self.assertEqual(command, self.command + ["--target", "vellum-skia-dawn-provider"])
+            self.assertFalse(self.provider.exists())
+            self.provider.touch()
+
+        with mock.patch.object(builder, "run_output", side_effect=inspect), \
+             mock.patch.object(builder, "run", side_effect=relink) as run:
+            try:
+                builder.check_provider_link(self.root, "darwin-x64", self.command)
+            finally:
+                self.assertEqual(run.call_count, len(maps) - 1)
+                self.assertIsNone(next(outputs, None))
+
+    def test_unreadable_object_symbols_stop_the_build(self):
+        with mock.patch.object(builder, "run_output", return_value="unknown format"):
+            with self.assertRaisesRegex(builder.ArtifactError, "no definitions"):
+                builder.check_provider_link(self.root, "darwin-x64", self.command)
+
+    def test_complete_map_needs_one_link(self):
+        self.check_links(self.complete)
+
+    def test_relink_recovers_a_missing_local_function(self):
+        self.check_links(self.partial, self.complete)
+
+    def test_three_incomplete_links_stop_the_build(self):
+        with self.assertRaisesRegex(builder.ArtifactError, "link 3 of 3.*unit.cpp.o _helper at 0x1010"):
+            self.check_links(self.partial, self.partial, self.partial)
+
+    def test_another_address_or_a_truncated_record_does_not_count(self):
+        self.check_links(self.partial + self.entry("1020", "_helper"),
+                         self.complete.rsplit("1010 -", 1)[0], self.complete)
+
+
 class ProviderDsym(unittest.TestCase):
     def test_bundle_entries_are_validated_before_use(self):
         for output_index in (1, 2):
@@ -1069,6 +1141,7 @@ class ProviderDsym(unittest.TestCase):
                  mock.patch.object(builder, "generator_options", return_value=[]), \
                  mock.patch.object(builder.pinned_cmake, "provide", return_value=(Path("/pinned/cmake"), "4.3.3")), \
                  mock.patch.object(builder, "run", side_effect=fake_run), \
+                 mock.patch.object(builder, "check_provider_link") as check_link, \
                  mock.patch.object(builder, "static_archives", return_value=[]), \
                  mock.patch.object(builder, "normalize_macho_dylibs"), \
                  mock.patch.object(builder, "executables_to_normalize", return_value=[]), \
@@ -1085,6 +1158,8 @@ class ProviderDsym(unittest.TestCase):
                         builder.build(args)
                 else:
                     builder.build(args)
+            check_link.assert_called_once()
+            self.assertEqual(check_link.call_args.args[1], target)
             if fail_archive:
                 emit_sidecar.assert_called_once()
                 self.assertEqual({name: (output / name).read_bytes() for name in old}, old)
