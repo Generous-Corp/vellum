@@ -107,7 +107,7 @@ HeadlessSurface::Rgba capture_canvas(const HeadlessSurface::PaintFn& paint, cons
     if (!surface) throw std::runtime_error(error);
     auto rgba = surface->render_rgba(paint);
     if (rgba.width != cfg.width || rgba.height != cfg.height ||
-        rgba.pixels.size() != cfg.width * cfg.height * 4)
+        rgba.pixels.size() != static_cast<size_t>(cfg.width) * cfg.height * 4)
         throw std::runtime_error("Incomplete canvas readback");
     if (const char* path = std::getenv(file_variable)) {
         const auto png = HeadlessSurface::encode_png(rgba);
