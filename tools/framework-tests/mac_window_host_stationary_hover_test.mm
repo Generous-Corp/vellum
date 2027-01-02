@@ -136,6 +136,7 @@ FRAMEWORK_TEST(a_draw_paints_hover_settled_against_its_own_layout) {
     CHECK(content != nil);
     if (!content) return;
     CHECK(!content.window.visible);
+    CHECK(content.window.acceptsMouseMovedEvents);
 
     root.set_bounds({0, 0, 200, 100});
     root.layout_children();
@@ -262,6 +263,64 @@ FRAMEWORK_TEST(a_frame_callback_may_close_the_window) {
 
 FRAMEWORK_TEST(an_idle_callback_may_close_the_window) {
     close_window_from_timer(/*idle=*/true);
+}
+
+FRAMEWORK_TEST(window_close_defers_destruction_until_the_idle_callback_returns) {
+    [NSApplication sharedApplication];
+    View root;
+    WindowOptions options;
+    options.initially_hidden = true;
+    options.use_gpu = false;
+    auto host = WindowHost::create(root, options);
+    CHECK(host != nullptr);
+    if (!host) return;
+    bool inside = false;
+    host->set_idle_callback([&] {
+        WindowHost::close(std::move(host));
+        inside = root.frame_clock() != nullptr;
+    });
+    NSDate* deadline = [NSDate dateWithTimeIntervalSinceNow:2];
+    while (host && deadline.timeIntervalSinceNow > 0)
+        [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:deadline];
+    CHECK(!host);
+    CHECK(inside);
+    CHECK(root.frame_clock() == nullptr);
+}
+
+FRAMEWORK_TEST(closing_the_primary_window_ends_its_application_loop) {
+    [NSApplication sharedApplication];
+    View root, child;
+    WindowOptions options;
+    options.use_gpu = false;
+    options.initially_hidden = true;
+    auto primary = WindowHost::create(root, options);
+    options.secondary_window = true;
+    auto secondary = WindowHost::create(child, options);
+    CHECK(primary && secondary);
+    if (!primary || !secondary) return;
+    int calls = 0;
+    primary->set_idle_callback([&] {
+        if (++calls == 1) {
+            WindowHost::close(std::move(secondary));
+            return;
+        }
+        WindowHost::close(std::move(primary));
+    });
+    __block bool expired = false;
+    NSTimer* deadline = [NSTimer scheduledTimerWithTimeInterval:3 repeats:NO block:^(NSTimer*) {
+        expired = true;
+        [NSApp stop:nil];
+        [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined
+                                            location:NSZeroPoint modifierFlags:0 timestamp:0
+                                        windowNumber:0 context:nil subtype:0 data1:0 data2:0]
+                 atStart:NO];
+    }];
+    primary->run_event_loop();
+    [deadline invalidate];
+    CHECK(!expired);
+    CHECK(calls == 2);
+    CHECK(!primary && !secondary);
+    CHECK(root.frame_clock() == nullptr);
 }
 
 } // namespace

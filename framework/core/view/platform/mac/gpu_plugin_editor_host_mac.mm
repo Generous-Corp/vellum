@@ -587,6 +587,7 @@ public:
         // frame on the main run loop (see queue_paint()).
         view_.repaintBlock = ^{ this->queue_paint(); };
         view_.backingChangedBlock = ^{ this->handle_backing_change(); };
+        view_.frameChangedBlock = ^{ this->handle_external_view_resize(); };
         // The step that failed when no GPU comes up, for the log line below.
         const char* failed_step = "test_fault";
         if (wants_gpu && !test_faults::editor_gpu_fails_before_device()) {
@@ -647,12 +648,15 @@ public:
     }
     ~MacPluginViewHost() override {
         alive_->store(false, std::memory_order_release);
+        has_idle_callback_.store(false, std::memory_order_release);
+        idle_callback_ = nullptr;
         // Stopping waits for a callback in flight, so none runs past here.
         // alive_ is already false: nothing is delivered to the editor.
         stop_frame_link();
         remove_frame_clock();
         view_.repaintBlock = nil;
         view_.backingChangedBlock = nil;
+        view_.frameChangedBlock = nil;
         view_.pointTransform = nil;
         [view_ prepareForTeardown];
         view_.rootView = nullptr;
@@ -783,6 +787,44 @@ public:
         paint();
     }
     Size get_size() const override { return size_; }
+    void set_resize_callback(std::function<void(uint32_t, uint32_t)> callback) override {
+        resize_callback_ = std::move(callback);
+    }
+    void set_idle_callback(std::function<void()> callback) override {
+        idle_callback_ = std::move(callback);
+        has_idle_callback_.store(static_cast<bool>(idle_callback_), std::memory_order_release);
+        if (idle_callback_) start_frame_link();
+        else stop_idle_timer();
+    }
+    void handle_external_view_resize() {
+        const ScopedKeepAlive keep(view_);
+        const auto alive = alive_;
+        const auto bounds = view_.bounds.size;
+        const auto dimension = [](CGFloat value) -> uint32_t {
+            return value > 0 ? static_cast<uint32_t>(std::min<CGFloat>(value, UINT32_MAX)) : 0;
+        };
+        const auto width = dimension(bounds.width);
+        const auto height = dimension(bounds.height);
+        // set_size updates size_ before it asks AppKit to change the frame.
+        if (width == size_.width && height == size_.height) return;
+        size_ = {width, height};
+        const auto current = [&] {
+            return alive->load(std::memory_order_acquire) &&
+                   size_.width == width && size_.height == height;
+        };
+        if (width && height) resize_surfaces();
+        else surfaces_stale_ = true;
+        if (!current()) return;
+        if (!has_design_viewport()) {
+            root_.set_bounds({0, 0, static_cast<float>(width), static_cast<float>(height)});
+            if (!current()) return;
+            root_.layout_children_if_needed();
+            if (!current()) return;
+        }
+        if (width && height) queue_paint();
+        if (!current()) return;
+        if (const auto resized = resize_callback_) resized(width, height);
+    }
     void set_fixed_aspect_ratio(float ratio) override {
         // The plug-in format negotiates the editor size with the DAW.
         fixed_aspect_ratio_ = ratio > 0.0f ? ratio : 0.0f;
@@ -1266,16 +1308,51 @@ public:
     void update_frame_link() {
         const bool continuous = clock_wants_ticks() || needs_continuous_frames(&root_);
         continuous_frames_.store(continuous, std::memory_order_relaxed);
-        if (continuous) start_frame_link();
+        if (continuous || idle_callback_) start_frame_link();
+    }
+    void run_idle_callback() {
+        try {
+            // The callback may replace itself, detach or close the editor.
+            if (const auto idle = idle_callback_) idle();
+        } catch (const std::exception& e) {
+            runtime::log_warn("plug-in editor idle callback failed: {}", e.what());
+        } catch (...) {
+            runtime::log_warn("plug-in editor idle callback failed: unknown exception");
+        }
+    }
+    // Without a display link the paint queue can sleep indefinitely between
+    // repaints. Deliver idle work independently, without forcing a repaint.
+    void start_idle_timer() {
+        if (idle_timer_ || !idle_callback_) return;
+        const auto alive = alive_;
+        MacPluginViewHost* host = this;
+        const auto seconds = std::chrono::duration<double>(refresh_interval()).count();
+        idle_timer_ = [NSTimer timerWithTimeInterval:seconds repeats:YES block:^(NSTimer* timer) {
+            const EditorCallScope call;
+            if (!alive->load(std::memory_order_acquire) || host->idle_timer_ != timer) return;
+            if (!host->view_.window || !host->view_.superview) {
+                if (host->view_.superview) host->mark_waiting_for_window(host->view_);
+                host->stop_idle_timer();
+                return;
+            }
+            host->run_idle_callback();
+        }];
+        [[NSRunLoop mainRunLoop] addTimer:idle_timer_ forMode:NSRunLoopCommonModes];
+    }
+    void stop_idle_timer() {
+        [idle_timer_ invalidate];
+        idle_timer_ = nil;
     }
     void start_frame_link() {
-        if (frame_link_.is_open() || frame_link_unavailable_) return;
+        if (frame_link_.is_open()) return;
         NSWindow* window = view_.window;
         if (window == nil || view_.superview == nil) return;
-        if (!frame_link_.open(&MacPluginViewHost::frame_link_callback, this)) {
-            // No display to pace by: the run-loop frames carry on alone.
+        if (!frame_link_unavailable_ && !frame_link_.open(&MacPluginViewHost::frame_link_callback, this)) {
             frame_link_unavailable_ = true;
             runtime::log_warn("plug-in editor: no display link; frames follow the run loop");
+        }
+        if (frame_link_unavailable_) {
+            start_idle_timer();
             return;
         }
         bind_frame_link_to_screen();
@@ -1331,6 +1408,7 @@ public:
             nominal = frame_link_.nominal_dt();
         if (nominal > 0.0f) frame_pump_.set_nominal_dt(nominal);
     }
+    void disable_frame_link_for_testing() { frame_link_unavailable_ = true; }
     std::uint64_t frame_link_refreshes() const {
         return frame_link_refreshes_.load(std::memory_order_acquire);
     }
@@ -1345,6 +1423,7 @@ public:
     // editor it reaches may destroy this host: returns false then, and the
     // caller must not touch the host again.
     bool stop_frame_link() {
+        stop_idle_timer();
         if (!frame_link_.is_open()) return true;
         view_.coalescePointerInput = NO;
         frame_link_.stop();
@@ -1391,7 +1470,7 @@ public:
         const bool dispatch = should_dispatch_host_frame(
             host->frame_pump_, host->needs_repaint_.load(std::memory_order_relaxed),
             host->continuous_frames_.load(std::memory_order_relaxed),
-            /*has_idle_callback=*/false);
+            host->has_idle_callback_.load(std::memory_order_acquire));
         std::atomic<bool>& queued =
             dispatch ? host->frame_tick_queued_ : host->frame_link_stop_queued_;
         bool expected = false;
@@ -1428,7 +1507,7 @@ public:
     void stop_frame_link_if_idle() {
         frame_link_stop_queued_.store(false, std::memory_order_release);
         if (!needs_repaint_.load(std::memory_order_relaxed) &&
-            !continuous_frames_.load(std::memory_order_relaxed))
+            !continuous_frames_.load(std::memory_order_relaxed) && !idle_callback_)
             stop_frame_link();
     }
     // One refresh on the main run loop: tick the clock, its subscribers and
@@ -1450,7 +1529,7 @@ public:
         if (view == nil || view.window == nil) {
             if (view != nil &&
                 (needs_repaint_.load(std::memory_order_relaxed) ||
-                 continuous_frames_.load(std::memory_order_relaxed)))
+                 continuous_frames_.load(std::memory_order_relaxed) || idle_callback_))
                 mark_waiting_for_window(view);
             stop_frame_link();
             return;
@@ -1463,6 +1542,8 @@ public:
                    is_current_frame_link(generation) && view.superview != nil;
         };
         try {
+            run_idle_callback();
+            if (!tick_still_current()) return;
             // Drag motion held since the last refresh, before the frame
             // decision: a refresh that paints nothing still delivers input.
             [view flushCoalescedPointerInput];
@@ -1762,6 +1843,10 @@ private:
     mac_frame_timing::MacDisplayLinkDriver frame_link_;
     std::atomic<bool> needs_repaint_{false};
     std::atomic<bool> continuous_frames_{false};
+    std::function<void(uint32_t, uint32_t)> resize_callback_;
+    NSTimer* idle_timer_ = nil;
+    std::function<void()> idle_callback_;
+    std::atomic<bool> has_idle_callback_{false};
     std::atomic<bool> frame_tick_queued_{false};
     std::atomic<bool> frame_link_stop_queued_{false};
     // Bumped each time a link starts; see frame_link_callback().
@@ -1912,6 +1997,11 @@ void set_plugin_editor_display_seam(PluginEditorDisplayResolver resolver,
                                     PluginEditorDisplayInterval interval) {
     g_display_resolver = resolver;
     g_display_interval = interval;
+}
+
+void disable_plugin_editor_frame_link_for_testing(PluginViewHost& host) {
+    if (auto* mac = dynamic_cast<MacPluginViewHost*>(&host))
+        mac->disable_frame_link_for_testing();
 }
 
 std::uint64_t plugin_editor_frame_link_refreshes(PluginViewHost& host) {
