@@ -26,7 +26,7 @@ from install_core import (  # noqa: E402
     web_view_twin,
 )
 
-FRAMEWORK_VERSION = "0.2.17"
+FRAMEWORK_VERSION = "0.2.18"
 CLI_VERSION = FRAMEWORK_VERSION
 
 
