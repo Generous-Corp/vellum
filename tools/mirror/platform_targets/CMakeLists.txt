@@ -2,12 +2,21 @@
 # the properties it produced to ${PROBE_REPORT}. Run by test_mirror_platform_targets.py.
 cmake_minimum_required(VERSION 3.24)
 project(MirrorPlatformProbe LANGUAGES C CXX)
-# Android's CMake platform module needs an NDK, which the configure-only probe
-# deliberately does not require. Restore the target identity after the Linux
-# bootstrap toolchain has selected the host compiler.
+# Restore the target identity after the configure-only probe has selected
+# the host compiler without an Android NDK or an iOS SDK on Linux.
 if(PROBE_TARGET_SYSTEM)
     set(CMAKE_SYSTEM_NAME "${PROBE_TARGET_SYSTEM}")
     set(CMAKE_SYSTEM_PROCESSOR "${PROBE_TARGET_PROCESSOR}")
+endif()
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+    if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+        # Linux initialization does not set the Apple platform flags.
+        set(APPLE TRUE)
+        set(IOS TRUE)
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Windows")
+        # Model the SDK's MSVC naming on a host that defaults to MinGW.
+        set(CMAKE_SHARED_LIBRARY_PREFIX "")
+    endif()
 endif()
 set(CMAKE_INSTALL_LIBDIR lib)
 set(CMAKE_INSTALL_BINDIR bin)

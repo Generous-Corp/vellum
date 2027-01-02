@@ -118,11 +118,11 @@ def toolchain(system: str, processor: str, path: Path, apple_sdk: str = "") -> N
     apple = (f'set(CMAKE_OSX_SYSROOT "{apple_sdk}")\n'
              f'set(CMAKE_OSX_ARCHITECTURES "{processor}")\n'
              if system == "iOS" else "")
-    # CMake's Android platform module insists on an NDK before project() runs.
-    # The probe only needs the target identity and generated properties, so
-    # bootstrap that configure as Linux (which supports shared libraries and
-    # the link features used by the mirror) and restore Android after project().
-    cmake_system = "Linux" if system == "Android" else system
+    # CMake checks for an NDK or an Apple SDK before project() finishes.
+    # A Linux host can still inspect the generated iOS target properties.
+    # The probe restores the target identity immediately after project().
+    ios_on_linux = system == "iOS" and os.uname().sysname == "Linux"
+    cmake_system = "Linux" if system == "Android" or ios_on_linux else system
     path.write_text(
         f'set(CMAKE_SYSTEM_NAME {cmake_system})\n'
         f'set(CMAKE_SYSTEM_PROCESSOR {processor})\n'

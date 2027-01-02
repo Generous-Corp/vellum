@@ -477,9 +477,8 @@ class ConsumerProviderPathTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             fixture = Path(tmp)
             (fixture / "CMakeLists.txt").write_text(
-                "cmake_minimum_required(VERSION 3.24)\nproject(Maps NONE)\n"
+                "cmake_minimum_required(VERSION 3.24)\nproject(Maps C)\n"
                 "add_library(vellum-skia-dawn-provider SHARED provider.c)\n"
-                "set_property(TARGET vellum-skia-dawn-provider PROPERTY LINKER_LANGUAGE C)\n"
                 + source[start:end]
                 + 'get_target_property(options vellum-skia-dawn-provider LINK_OPTIONS)\n'
                   'file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/maps.txt" '
