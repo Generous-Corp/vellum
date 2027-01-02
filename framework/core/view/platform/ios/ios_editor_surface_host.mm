@@ -769,6 +769,7 @@ public:
             // after host disposal would otherwise call into freed memory
             // (mirrors the mac plugin host). Drop rootView for the same reason.
             metal_view_.pointTransform = nil;
+            metal_view_.rootToViewTransform = nil;
             metal_view_.rootView = nullptr;
             metal_view_.onWindowChange = nil;
             metal_view_.onLayout = nil;
@@ -935,8 +936,18 @@ public:
                 metal_view_.pointTransform = ^vellum::view::Point(vellum::view::Point pt) {
                     return host->window_to_root_point(pt);
                 };
+                metal_view_.rootToViewTransform = ^vellum::view::Point(vellum::view::Point pt) {
+                    float sx, sy, tx, ty;
+                    const auto size = host->metal_view_.bounds.size;
+                    if (!WindowHost::compute_design_viewport_transform(
+                            static_cast<float>(size.width), static_cast<float>(size.height),
+                            host->design_viewport_w_, host->design_viewport_h_,
+                            sx, sy, tx, ty, host->design_top_align_)) return pt;
+                    return vellum::view::Point{pt.x * sx + tx, pt.y * sy + ty};
+                };
             } else {
                 metal_view_.pointTransform = nil;
+                metal_view_.rootToViewTransform = nil;
             }
         }
         needs_repaint_.store(true, std::memory_order_relaxed);

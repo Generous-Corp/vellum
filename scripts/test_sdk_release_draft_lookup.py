@@ -742,7 +742,10 @@ This release does not claim to match Pulp's own UI.
                         "only a `TextEditor` shows text while",
                         "`SdlWindowHost` opens windows. `WindowHost::create()` returns null", "(`/MD`)", "Apple's Bonjour for Windows",
                         "software graphics adapter", "Windows Server 2022", "did not run on ARM64", "exception can pass through", "`exceptions()`"),
-            "iOS": ("cannot be typed into yet", "VoiceOver does not work yet"),
+            "iOS": ("read plug-in editor labels and values",
+                    "VoiceOver speech",
+                    "physical device",
+                    "You cannot type into text fields in editors yet."),
             "Android": ("text or key presses from a keyboard", "TalkBack does not work yet", "no plug-in editors", "draws on the CPU",
                         "No phone or tablet was tested", "no emoji font", "its own Java classes"),
             "Web/Wasm": ("Tested with Chrome on macOS", "Android keyboard", "cannot be dropped", "only during a paste", "screen readers",
@@ -754,6 +757,22 @@ This release does not claim to match Pulp's own UI.
         # The Linux SDK decodes them.
         for section in ("Linux and Windows", "Linux"):
             self.assertNotIn("Draco", sections[section])
+
+    def test_v0217_keeps_the_published_ios_limit_and_v0218_gets_the_new_caveat(self) -> None:
+        old = self.render_fixture("v0.2.17", self.release_assets("0.2.17", self.V0216_TARGETS))
+        self.assertIn("You cannot type into text fields in editors yet, and VoiceOver does not work yet.", old)
+        self.assertNotIn("An iPhone simulator test", old)
+
+        web = "vellum-sdk-0.2.18-web-wasm32.tar.gz"
+        assets = self.release_assets("0.2.18", (*self.V0216_TARGETS, *release_matrix.ANDROID_PLATFORMS))
+        next_release = self.render_fixture("v0.2.18", assets | {web}, {web: ("web/manifest.json",)})
+        self.assertIn("- **Android**:", next_release)
+        self.assertIn("- **Web/Wasm**:", next_release)
+        self.assertIn("adjusted a control through the accessibility API", next_release)
+        self.assertIn("VoiceOver speech", next_release)
+        self.assertNotIn("VoiceOver does not work yet", next_release)
+        self.assertIn("You cannot type into text fields in editors yet", next_release)
+        self.assertIn(f"/blob/v0.2.18/{release_notes.KNOWN_LIMITS_PAGE})", next_release)
 
     def test_the_page_passes_the_text_check(self) -> None:
         import crisp_writing_check

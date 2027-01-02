@@ -192,6 +192,9 @@ def main() -> None:
         finally:
             subprocess.run(["xcrun", "simctl", "shutdown", device], capture_output=True, check=False)
             subprocess.run(["xcrun", "simctl", "delete", device], capture_output=True, check=False)
+        for line in output.splitlines():
+            if "VoiceOver hosted" in line:
+                print(line)
         missing = unmet(expected, output)
         print(f"{model}: {len(expected) - len(missing)} of {len(expected)} tests passed, evidence in {evidence}")
         if problem := unfinished(output, status):
