@@ -98,7 +98,8 @@ def launch_order(variants: list[str], rounds: int) -> list[tuple[int, str, str]]
 
 def copy_served_files(variants: dict, copy: Path) -> None:
     """Copy what each variant serves into a folder of its own, reading every source
-    folder once. The variant's "sha256" lists the copies, and only those are served."""
+    folder once. The variant's "sha256" lists the copies, and only those are served, each
+    with its type in "kinds"."""
     copied: dict[Path, Path] = {}
     for number, variant in enumerate(variants.values()):
         variant.update(files=copy / str(number), sha256={})
@@ -114,6 +115,9 @@ def copy_served_files(variants: dict, copy: Path) -> None:
                 path.relative_to(variant["files"]).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
                 for path in sorted(folder.rglob("*"))
                 if path.is_file() and path.resolve().is_relative_to(folder)})
+        # Settled here, so that no header is made from what a request says.
+        variant["kinds"] = {name: mimetypes.guess_type(name)[0] or "application/octet-stream"
+                            for name in variant["sha256"]}
 
 
 def launch(chrome: str, variant: dict, mode: str, args: argparse.Namespace) -> dict:
@@ -170,8 +174,7 @@ def launch(chrome: str, variant: dict, mode: str, args: argparse.Namespace) -> d
             name = self.route()
             if name not in variant["sha256"]:
                 return self.reply(404)
-            kind = mimetypes.guess_type(name)[0] or "application/octet-stream"
-            self.reply(200, (variant["files"] / name).read_bytes(), kind)
+            self.reply(200, (variant["files"] / name).read_bytes(), variant["kinds"][name])
 
         def do_POST(self) -> None:  # noqa: N802 - stdlib handler API
             name = self.route()
