@@ -1,8 +1,8 @@
 #include "canvas_raster_scene.hpp"
 #include "graphite_raster_options.hpp"
 
+#include <vellum/canvas/canvas.hpp>
 #include <vellum/canvas/gradient_interpolation.hpp>
-
 #include <vellum/view/screenshot.hpp>
 #include <vellum/view/view.hpp>
 
@@ -11,6 +11,8 @@
 #include <cstdio>
 #include <cstdint>
 #include <fstream>
+#include <initializer_list>
+#include <numbers>
 #include <string>
 #include <vector>
 
@@ -106,11 +108,125 @@ int check_rec2020_fixture() {
     return 0;
 }
 
+constexpr float pi = std::numbers::pi_v<float>;
+constexpr float turn = 2 * pi;
+
+template <typename Draw>
+class ArcScene final : public vellum::view::View {
+public:
+    explicit ArcScene(Draw draw) : draw_(draw) {}
+
+    void paint(canvas::Canvas& target) override {
+        target.set_fill_color(canvas::Color::rgba8(0, 0, 0));
+        target.fill_rect(0, 0, 64, 64);
+        target.set_fill_color(canvas::Color::rgba8(255, 255, 255));
+        target.set_stroke_color(canvas::Color::rgba8(255, 255, 255));
+        target.set_line_width(3);
+        target.begin_path();
+        draw_(target);
+    }
+
+private:
+    Draw draw_;
+};
+
+struct ArcPixel {
+    int x, y;
+    int min_red, max_red;
+};
+
+template <typename Draw>
+bool check_arc(const char* name, Draw draw, std::initializer_list<ArcPixel> samples) {
+    ArcScene scene(draw);
+    uint32_t width = 0, height = 0;
+    const auto rgba = vellum::view::render_to_rgba(scene, 64, 64, 1, &width, &height);
+    if (width != 64 || height != 64 || rgba.size() != 64 * 64 * 4) {
+        std::fprintf(stderr, "%s: could not read raster pixels\n", name);
+        return false;
+    }
+    bool ok = true;
+    for (const auto& sample : samples) {
+        const int red = rgba[(sample.y * width + sample.x) * 4];
+        if (red < sample.min_red || red > sample.max_red) {
+            std::fprintf(stderr, "%s at (%d, %d): red %d, expected %d to %d\n",
+                         name, sample.x, sample.y, red, sample.min_red, sample.max_red);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+bool check_full_turns() {
+    bool ok = check_arc("full circle fill", [](canvas::Canvas& c) {
+        c.arc(32, 32, 16, 0, turn, false);
+        c.fill_current_path();
+    }, {{32, 32, 255, 255}, {16, 16, 0, 0}});
+
+    for (bool anticlockwise : {false, true}) {
+        ok &= check_arc(anticlockwise ? "counterclockwise winding" : "clockwise winding",
+                        [=](canvas::Canvas& c) {
+            const float first_y = anticlockwise ? 5 : 59;
+            const float opposite_y = anticlockwise ? 59 : 5;
+            c.move_to(5, first_y);
+            c.line_to(59, first_y);
+            c.line_to(59, opposite_y);
+            c.line_to(5, opposite_y);
+            c.close_path();
+            c.move_to(32, 48);
+            c.arc(32, 32, 16, pi / 2, pi / 2 + (anticlockwise ? -turn : turn), anticlockwise);
+            c.fill_current_path(canvas::FillRule::nonzero);
+        }, {{32, 32, 0, 0}, {8, 8, 255, 255}});
+    }
+
+    ok &= check_arc("full circle stroke and connecting lines", [](canvas::Canvas& c) {
+        c.move_to(6, 48);
+        c.arc(32, 32, 16, pi / 2, pi / 2 + turn, false);
+        c.line_to(58, 48);
+        c.stroke_current_path();
+    }, {{32, 16, 255, 255}, {18, 48, 255, 255}, {46, 48, 255, 255}, {32, 32, 0, 0}});
+
+    ok &= check_arc("full circle gradient", [](canvas::Canvas& c) {
+        c.arc(32, 32, 20, 0, turn, false);
+        const canvas::Color stops[] = {canvas::Color::rgba8(255, 255, 255),
+                                       canvas::Color::rgba8(96, 96, 96)};
+        const float positions[] = {0, 1};
+        c.set_fill_gradient_linear(12, 32, 52, 32, stops, positions, 2);
+        c.fill_current_path();
+    }, {{22, 32, 210, 216}, {32, 32, 170, 176}, {42, 32, 130, 136}, {9, 32, 0, 0}});
+
+    ok &= check_arc("arc just short of a turn", [](canvas::Canvas& c) {
+        c.set_line_width(1);
+        c.arc(32.5f, 32.5f, 20, 0, -turn + 0.18f, true);
+        c.stroke_current_path();
+    }, {{12, 32, 100, 255}, {52, 34, 0, 0}});
+
+    for (bool anticlockwise : {false, true}) {
+        ok &= check_arc(anticlockwise ? "negative sweep beyond one turn" : "sweep beyond one turn",
+                        [=](canvas::Canvas& c) {
+            c.arc(32, 32, 16, 0, (anticlockwise ? -1 : 1) * (turn + pi / 2), anticlockwise);
+            c.fill_current_path(canvas::FillRule::evenodd);
+        }, {{44, 36, 255, 255}, {32, 22, 255, 255}, {16, 16, 0, 0}});
+    }
+
+    ok &= check_arc("full ellipse", [](canvas::Canvas& c) {
+        c.ellipse(32, 32, 18, 8, 0, 0, turn, false);
+        c.fill_current_path();
+    }, {{46, 32, 255, 255}, {32, 46, 0, 0}});
+
+    ok &= check_arc("rotated full ellipse", [](canvas::Canvas& c) {
+        c.ellipse(32, 32, 18, 8, pi / 2, 0.5f, 0.5f - turn, true);
+        c.fill_current_path();
+    }, {{32, 46, 255, 255}, {46, 32, 0, 0}});
+
+    return ok;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     if (argc != 2) return fail("expected a raster fixture path");
 
+    if (!check_full_turns()) return 1;
     if (check_rec2020_fixture() != 0) return 1;
 
     if (vellum::render::detail::graphite_raster_options().fInternalMultisampleCount !=
