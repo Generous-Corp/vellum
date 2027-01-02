@@ -2,6 +2,7 @@
 
 #include <vellum/view/pending_damage.hpp>
 #include <vellum/view/view.hpp>
+#include <vellum/view/view_lifecycle.hpp>
 #include <algorithm>
 #include <cstdint>
 #include <set>
@@ -12,8 +13,13 @@
 
 #include <vellum/platform/gpu_fwd.hpp>
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+
 namespace vellum::render {
 class RenderLoop;
+struct GpuCacheBytes;
 }
 
 namespace vellum::canvas {
@@ -363,6 +369,16 @@ public:
 
     // Request the host to close and exit its event loop.
     virtual void request_close() {}
+
+    /// End a window host safely from one of its callbacks. Destruction is
+    /// deferred until the enclosing editor callback has returned.
+    static void close(std::unique_ptr<WindowHost> host) {
+        if (!host)
+            return;
+        host->set_resize_callback({});
+        host->set_idle_callback({});
+        EditorCallScope::release(std::move(host));
+    }
 
     // Called periodically while the host event loop is running.
     // Used for editor-side polling such as hot reload.
@@ -738,5 +754,12 @@ private:
 
     std::vector<NativeViewHost*> attached_native_views_;
 };
+
+#if defined(__APPLE__) && TARGET_OS_OSX
+namespace detail {
+/// Inspect a macOS window host's GPU cache in framework tests.
+render::GpuCacheBytes mac_window_cache_bytes_for_testing(WindowHost& host);
+}
+#endif
 
 } // namespace vellum::view

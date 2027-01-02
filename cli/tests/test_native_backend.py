@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from threading import Event
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -20,6 +22,8 @@ CLI = REPO / "cli/vellum_cli.py"
 BACKEND = REPO / "cli/vellum_native_backend.py"
 sys.path.insert(0, str(REPO / "cli"))
 try:
+    import vellum_dev
+    import vellum_web_backend as web
     BACKEND_MODULE = runpy.run_path(str(BACKEND))
 finally:
     sys.path.pop(0)
@@ -178,6 +182,259 @@ class NativeBackendTests(unittest.TestCase):
         with mock.patch.dict(build_app.__globals__, {"run_checked": record_command}):
             built = build_app(context, sdk)
         return context, sdk, built["app"]
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX permission bits")
+    def test_app_replacement_preserves_normal_bundle_mode_when_packaged(self):
+        for mask in (0o022, 0o077):
+            with self.subTest(mask=mask), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                previous = os.umask(mask)
+                try:
+                    normal = root / "normal"
+                    normal.mkdir()
+                    context, sdk, app = self.built_project(root)
+                    with vellum_dev.stage_build(context, Path("macos") / app.name, BackendFailure) as (stage, _):
+                        self.assertEqual(stage.parent.stat().st_mode & 0o077, 0)
+                    with mock.patch.dict(command_result.__globals__, {"ensure_app": lambda *_: {"app": app}}), \
+                            mock.patch.object(shutil, "which", return_value=None):
+                        result = command_result("package", SimpleNamespace(output="dist"), context, sdk)
+                    packaged = Path(result["data"]["output"])
+                    expected = normal.stat().st_mode & 0o777
+                    self.assertEqual([item.stat().st_mode & 0o777 for item in (app, packaged)], [expected, expected])
+                finally:
+                    os.umask(previous)
+
+    def test_app_replacement_failure_preserves_working_app(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            context, sdk, app = self.built_project(Path(temporary))
+            bundle = app / "Contents/Resources/app.js"
+            original = bundle.read_bytes()
+            inode = app.stat().st_ino
+            context["entry"].write_text("const replacement = true;\n")
+            with mock.patch.object(os, "replace", side_effect=OSError("rename refused")), \
+                    mock.patch("ctypes.CDLL", side_effect=OSError("exchange refused")):
+                with self.assertRaises(OSError):
+                    build_app(context, sdk)
+            self.assertTrue(app.is_dir(), "failed publication removed the working app")
+            self.assertEqual(app.stat().st_ino, inode)
+            self.assertEqual(bundle.read_bytes(), original)
+            self.assertEqual(list(app.parent.iterdir()), [app])
+
+    def test_app_replacement_interrupted_before_and_after_exchange(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            context, sdk, app = self.built_project(Path(temporary))
+            original = (app / "Contents/Resources/app.js").read_bytes()
+            publish = vellum_dev.publish_app
+            context["entry"].write_text("const replacement = true;\n")
+            for after in (False, True):
+                def interrupt(staging, destination, **options):
+                    if after:
+                        publish(staging, destination, **options)
+                    raise KeyboardInterrupt
+
+                with mock.patch.object(vellum_dev, "publish_app", interrupt):
+                    with self.assertRaises(KeyboardInterrupt):
+                        build_app(context, sdk)
+                expected = context["entry"].read_bytes() if after else original
+                self.assertEqual((app / "Contents/Resources/app.js").read_bytes(), expected)
+                self.assertEqual(list(app.parent.iterdir()), [app])
+
+    def test_app_replacement_refuses_symlink(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            context, sdk, app = self.built_project(Path(temporary))
+            outside = Path(temporary) / "original"
+            app.rename(outside)
+            app.symlink_to(outside, target_is_directory=True)
+            with self.assertRaisesRegex(BackendFailure, "linked app"):
+                build_app(context, sdk)
+            self.assertTrue(app.is_symlink())
+            self.assertTrue((outside / "Contents/Resources/app.js").is_file())
+
+    def test_app_replacement_exchanges_complete_trees(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            context, sdk, app = self.built_project(Path(temporary))
+            previous = app.stat().st_ino
+            context["entry"].write_text("const replacement = true;\n")
+            updated = build_app(context, sdk)
+            self.assertEqual(app, updated["app"])
+            self.assertNotEqual(app.stat().st_ino, previous)
+            self.assertEqual(updated["bundle"].read_bytes(), context["entry"].read_bytes())
+            self.assertTrue(updated["source_map"].is_file())
+            self.assertEqual(ensure_app(context, sdk, no_build=True)["app"], app)
+            self.assertEqual(list(app.parent.iterdir()), [app])
+
+    def test_app_replacement_refuses_unowned_or_modified_trees(self):
+        for change in ("foreign", "restored", "extra", "edited", "link", "other project", "parent"):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as tmp:
+                context, sdk, app = self.built_project(Path(tmp))
+                original = Path(tmp) / "backup"
+                if change == "foreign":
+                    app.rename(original)
+                    app.mkdir()
+                    (app / "personal").write_text("mine")
+                elif change == "restored":
+                    app.rename(original)
+                    shutil.copytree(original, app)
+                elif change == "extra":
+                    (app / "empty").mkdir()
+                elif change == "edited":
+                    (app / "Contents/Resources/app.js").write_text("keep this")
+                elif change == "link":
+                    (app / "linked").symlink_to(context["entry"])
+                elif change == "other project":
+                    lock = context["root"] / "framework.lock"
+                    value = json.loads(lock.read_text())
+                    value["project"]["id"] = "f" * 24
+                    lock.write_text(json.dumps(value))
+                    context = BACKEND_MODULE["project_context"](str(context["root"]))
+                elif change == "parent":
+                    app.parent.rename(original)
+                    app.parent.symlink_to(original, target_is_directory=True)
+
+                def state():
+                    return (app.stat().st_ino, {p.relative_to(app): p.read_bytes() if p.is_file() else None
+                                               for p in app.rglob("*")})
+
+                before = state()
+                with self.assertRaises(BackendFailure) as caught:
+                    build_app(context, sdk)
+                self.assertEqual(caught.exception.status, "unsafe_destination")
+                self.assertEqual(state(), before)
+
+    def test_app_replacement_serializes_publishers_and_rechecks_ownership(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            context, sdk, app = self.built_project(Path(tmp))
+            entered, contending, proceed = Event(), Event(), Event()
+            original = vellum_dev.publish_app
+            import fcntl
+            acquire = fcntl.flock
+
+            def observe_lock(fd, mode):
+                if entered.is_set():
+                    contending.set()
+                return acquire(fd, mode)
+
+            def hold(staging, destination, **options):
+                if entered.is_set():
+                    self.fail("second publisher exchanged an edited app")
+                original(staging, destination, **options)
+                entered.set()
+                self.assertTrue(proceed.wait(10))
+
+            with mock.patch.object(vellum_dev, "publish_app", hold), \
+                    mock.patch.object(fcntl, "flock", observe_lock), ThreadPoolExecutor(2) as pool:
+                first = pool.submit(build_app, context, sdk)
+                try:
+                    self.assertTrue(entered.wait(10))
+                    second = pool.submit(build_app, context, sdk)
+                    self.assertTrue(contending.wait(10))
+                    (app / "user.txt").write_text("preserve")
+                finally:
+                    proceed.set()
+                first.result(timeout=10)
+                with self.assertRaises(BackendFailure) as refused:
+                    second.result(timeout=10)
+                self.assertEqual(refused.exception.status, "unsafe_destination")
+                self.assertEqual((app / "user.txt").read_text(), "preserve")
+
+    def test_app_replacement_preserves_unexpected_retired_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            context, sdk, app = self.built_project(Path(tmp))
+            original = vellum_dev.publish_app
+            saved = []
+            previous = app.stat()
+            context["entry"].write_text("const newer = true;")
+
+            def race(staging, destination, **options):
+                (destination / "mine").write_text("important")
+                original(staging, destination, **options)
+                saved.append(staging / "mine")
+
+            with mock.patch.object(vellum_dev, "publish_app", race), mock.patch("sys.stderr") as log:
+                updated = build_app(context, sdk)
+            self.assertIn("cleanup incomplete", str(log.write.call_args_list))
+            self.assertFalse(os.path.samestat(previous, app.stat()))
+            self.assertEqual(updated["bundle"].read_bytes(), context["entry"].read_bytes())
+            self.assertTrue(os.path.samestat(previous, saved[0].parent.stat()))
+            self.assertEqual(saved[0].read_text(), "important")
+
+    def test_app_replacement_delayed_publisher_cannot_overwrite_new_sources(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            context, sdk, app = self.built_project(Path(tmp))
+            original = build_app.__globals__["commit_build"]
+            ready, proceed = Event(), Event()
+
+            def delayed(*args):
+                if not ready.is_set():
+                    ready.set()
+                    self.assertTrue(proceed.wait(10))
+                original(*args)
+
+            with mock.patch.dict(build_app.__globals__, {"commit_build": delayed}), ThreadPoolExecutor(1) as pool:
+                old = pool.submit(build_app, context, sdk)
+                try:
+                    self.assertTrue(ready.wait(10))
+                    context["entry"].write_text("const current = true;")
+                    build_app(context, sdk)
+                finally:
+                    proceed.set()
+                with self.assertRaises(BackendFailure) as stale:
+                    old.result(timeout=10)
+                self.assertEqual(stale.exception.status, "source_changed")
+            self.assertEqual((app / "Contents/Resources/app.js").read_bytes(), context["entry"].read_bytes())
+
+    def test_app_replacement_rejects_stale_context_on_both_targets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self.create_project(Path(tmp))
+            sdk = fake_build_sdk(Path(tmp))
+            (project / "src/other.tsx").write_text("export default 2;")
+            (project / "native/other.cpp").write_text("int value;")
+            manifest = project / "app.toml"
+            lock = project / "framework.lock"
+            edits = [(manifest, manifest.read_text().replace("src/main.tsx", "src/other.tsx")),
+                     (lock, json.dumps({**json.loads(lock.read_text()), "revision": 42})),
+                     (project / "native/components.toml", '[manifest]\nschema = "vellum.components.v1"\n'
+                      'components = ["other"]\n[component.other]\nnative_source = "native/other.cpp"\nweb = "fallback"\n')]
+            for backend in (BACKEND_MODULE, vars(web)):
+                context = backend["project_context"](str(project))
+                for path, changed in edits:
+                    original = path.read_text()
+                    path.write_text(changed)
+                    with mock.patch.object(web, "validate_web_payload"), mock.patch.object(web, "sdk_node"), \
+                            mock.patch.dict(backend["build_app"].__globals__, {"run_checked": mock.Mock(
+                                side_effect=AssertionError("stale command ran"))}):
+                        with self.assertRaises(backend["BackendFailure"]) as caught:
+                            backend["build_app"](context, sdk)
+                    self.assertEqual(caught.exception.status, "source_changed")
+                    path.write_text(original)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "requires POSIX FIFOs")
+    def test_app_replacement_record_swap_during_open(self):
+        for receipt, fifo in ((True, True), (False, True), (True, False), (False, False)):
+            with tempfile.TemporaryDirectory() as tmp:
+                context, sdk, app = self.built_project(Path(tmp))
+                before = app.stat()
+                path = (next(app.parent.parent.glob(".*.owner")) if receipt else
+                        app / "Contents/Resources/source-digest.json")
+                original = os.open
+
+                def swap(file, flags, *args, **kwargs):
+                    if Path(file) == path:
+                        self.assertTrue(flags & os.O_NONBLOCK)
+                        moved = path.with_suffix(".saved")
+                        path.rename(moved)
+                        if fifo:
+                            os.mkfifo(path)
+                        else:
+                            shutil.copyfile(moved, path)
+                    return original(file, flags, *args, **kwargs)
+
+                with mock.patch.object(os, "open", swap), self.assertRaises(BackendFailure) as caught:
+                    ensure_app(context, sdk, no_build=not receipt)
+                self.assertEqual(path.is_fifo(), fifo)
+                self.assertTrue(path.with_suffix(".saved").is_file())
+                self.assertEqual(caught.exception.status, "unsafe_destination" if receipt else "build_stale")
+                self.assertTrue(os.path.samestat(before, app.stat()))
 
     def test_no_build_runs_a_fresh_build(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -609,12 +866,20 @@ class NativeBackendTests(unittest.TestCase):
             context = BACKEND_MODULE["project_context"](str(project))
             selected_sdk = root / "MacOSX.sdk"
             selected_sdk.mkdir()
+            legacy = project / ".vellum/build/component-abi/include/vellum/components/abi.h"
+            legacy.parent.mkdir(parents=True)
+            personal = root / "personal"
+            personal.write_text("keep")
+            legacy.symlink_to(personal)
             commands: list[tuple[list[str], Path | None]] = []
 
             def record_command(
                 arguments: list[str], *, cwd: Path | None = None,
             ) -> subprocess.CompletedProcess[str]:
                 commands.append((arguments, cwd))
+                header = Path(arguments[arguments.index("-I") + 1]) / "vellum/components/abi.h"
+                self.assertEqual(header.read_bytes(), abi.read_bytes())
+                self.assertTrue(header.is_relative_to(Path(arguments[arguments.index("-o") + 1]).parent))
                 return subprocess.CompletedProcess(arguments, 0, "", "")
 
             with mock.patch.dict(build_component_modules.__globals__, {
@@ -626,6 +891,9 @@ class NativeBackendTests(unittest.TestCase):
                     context, sdk, root / "VellumComponents",
                 )
 
+            self.assertTrue(legacy.is_symlink())
+            self.assertEqual(personal.read_text(), "keep")
+            self.assertEqual(list((root / "VellumComponents").iterdir()), [])
             self.assertEqual(modules, [{
                 "id": "gamut-field",
                 "path": str(root / "VellumComponents/gamut-field.dylib"),

@@ -24,8 +24,8 @@ void CodeEditor::paint(canvas::Canvas& canvas) {
 
     // Background
     auto bg = (config_.theme == "vs-light")
-        ? canvas::Color::rgba(255, 255, 255)
-        : canvas::Color::rgba(30, 30, 35);
+        ? canvas::Color::rgba8(255, 255, 255)
+        : canvas::Color::rgba8(30, 30, 35);
     canvas.set_fill_color(bg);
     canvas.fill_rect(0, 0, w, h);
 
@@ -34,7 +34,7 @@ void CodeEditor::paint(canvas::Canvas& canvas) {
 
     // Gutter background
     if (config_.line_numbers) {
-        canvas.set_fill_color(canvas::Color::rgba(25, 25, 30));
+        canvas.set_fill_color(canvas::Color::rgba8(25, 25, 30));
         canvas.fill_rect(0, 0, gutter_w, h);
     }
 
@@ -43,23 +43,23 @@ void CodeEditor::paint(canvas::Canvas& canvas) {
     canvas.set_text_align(canvas::TextAlign::left);
 
     auto text_color = (config_.theme == "vs-light")
-        ? canvas::Color::rgba(30, 30, 30)
-        : canvas::Color::rgba(204, 204, 214);
-    auto line_num_color = canvas::Color::rgba(100, 100, 110);
+        ? canvas::Color::rgba8(30, 30, 30)
+        : canvas::Color::rgba8(204, 204, 214);
+    auto line_num_color = canvas::Color::rgba8(100, 100, 110);
     auto keyword_color = (config_.theme == "vs-light")
-        ? canvas::Color::rgba(0, 0, 200)
-        : canvas::Color::rgba(86, 156, 214);
+        ? canvas::Color::rgba8(0, 0, 200)
+        : canvas::Color::rgba8(86, 156, 214);
     auto type_color = (config_.theme == "vs-light")
-        ? canvas::Color::rgba(38, 127, 153)
-        : canvas::Color::rgba(78, 201, 176);
+        ? canvas::Color::rgba8(38, 127, 153)
+        : canvas::Color::rgba8(78, 201, 176);
     auto number_color = (config_.theme == "vs-light")
-        ? canvas::Color::rgba(9, 134, 88)
-        : canvas::Color::rgba(181, 206, 168);
+        ? canvas::Color::rgba8(9, 134, 88)
+        : canvas::Color::rgba8(181, 206, 168);
     auto preprocessor_color = (config_.theme == "vs-light")
-        ? canvas::Color::rgba(175, 0, 219)
-        : canvas::Color::rgba(197, 134, 192);
-    auto comment_color = canvas::Color::rgba(106, 153, 85);
-    auto string_color = canvas::Color::rgba(206, 145, 120);
+        ? canvas::Color::rgba8(175, 0, 219)
+        : canvas::Color::rgba8(197, 134, 192);
+    auto comment_color = canvas::Color::rgba8(106, 153, 85);
+    auto string_color = canvas::Color::rgba8(206, 145, 120);
 
     auto color_for = [&](TokenClass cls) {
         switch (cls) {
@@ -94,7 +94,7 @@ void CodeEditor::paint(canvas::Canvas& canvas) {
 
         // Highlight current line
         if (line_num == cursor_line_) {
-            canvas.set_fill_color(canvas::Color::rgba(40, 40, 50));
+            canvas.set_fill_color(canvas::Color::rgba8(40, 40, 50));
             canvas.fill_rect(gutter_w, y - config_.font_size, w - gutter_w, line_h);
         }
 

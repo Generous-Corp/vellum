@@ -160,6 +160,8 @@ NEW_SDKS = {
     "v0.2.17": ("New: the first SDKs for Android.", {"Android arm64-v8a", "Android x86_64"}),
 }
 FIXED = {
+    "v0.2.18": "Fixed on macOS: style changes from callbacks appear immediately. "
+               "Scripts can reload after reading assets, checking fonts or reading stored values at the top level.",
     "v0.2.16": "Fixed on macOS: missing dots on imported knobs, edges cut off by opacity, solid blocks where shaders cannot run, "
                "and lost text alignment in imported browser designs (import them again).",
 }
@@ -188,11 +190,14 @@ SHORT_LIMITS = {
     ),
 }
 SHORT_LIMITS[(0, 2, 18)] = tuple(
-    ("iOS", "An iPhone simulator test read plug-in editor labels and values and adjusted a control through the accessibility API. "
-            "You cannot type into text fields in editors yet. "
-            "VoiceOver speech and a physical device were not tested.")
-    if row[0] == "iOS" else row
-    for row in SHORT_LIMITS[(0, 2, 17)]
+    (family, text.replace("Do not destroy an editor or close a window inside its own callback: the program can crash. ",
+                          "Use `PluginViewHost::close()` or `WindowHost::close()` inside callbacks. "))
+    if family == "macOS" else
+    (family, "An iPhone simulator test read plug-in editor labels and values and adjusted a control through the accessibility API. "
+             "You cannot type into text fields in editors yet. "
+             "VoiceOver speech and a physical device were not tested.")
+    if family == "iOS" else (family, text)
+    for family, text in SHORT_LIMITS[(0, 2, 17)]
 )
 PACKAGES = (
     ("vellum-sdk", "Vellum SDK", "the `vellum` CLI and libraries for apps and plug-ins, with Skia and [Dawn](https://dawn.googlesource.com/dawn) for GPU rendering and your own GPU work."),
@@ -248,7 +253,7 @@ SMALL_SDK = frozenset(name for name, _ in PARTS[:3])
 MISSING_PARTS = ("The SDK has no app host", "The SDK also has no C interface", "The SDK has no C interface")
 
 
-def package_contents(path: Path) -> frozenset[str]:
+def package_contents(path: Path, *, windows_runtime: bool = False) -> frozenset[str]:
     """Name the parts present in the archive being published."""
     if path.name.endswith(".zip"):
         with ZipFile(path) as archive:
@@ -262,6 +267,8 @@ def package_contents(path: Path) -> frozenset[str]:
         part for part, suffixes in PARTS
         if any(fnmatch.fnmatchcase(name, pattern) for name in names for suffix in suffixes
                for pattern in (suffix, suffix + ".exe", "*/" + suffix, "*/" + suffix + ".exe")))
+    if windows_runtime and "lib/dawn_combined.lib" in names:
+        present |= {"Dawn"}
     if not present:
         raise ValueError(f"package contains no recognized components: {path.name}")
     return present
@@ -413,6 +420,11 @@ def short_page(repository: str, tag: str, rows: list[str], contents: dict[str, l
 
     families = {name.split()[0] for name, _, _ in contents["vellum-sdk"]}
     version = tuple(map(int, tag[1:].split(".")))
+    if version >= (0, 2, 18) and any(name.startswith("Windows ") for name, _, _ in contents["vellum-gpu-runtime"]):
+        sections.append("The Windows GPU runtime test shares an offscreen surface's D3D12 software adapter "
+                        "with compute. Standalone compute on a PC without a graphics card remains unverified. "
+                        "`initialize_standalone()` found no adapter on either Windows test machine. "
+                        "Physical graphics hardware was not tested.")
     if tag in CHANGED_BEHAVIOR:
         sections.append("Changed behavior:\n\n" + CHANGED_BEHAVIOR[tag])
     names = {name for name, _, _ in contents["vellum-sdk"]}
@@ -495,7 +507,8 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False,
                         continue
                     if package_paths is None or name not in package_paths:
                         raise ValueError(f"package contents required for {name}")
-                    found[name] = package_contents(package_paths[name])
+                    windows_runtime = version >= (0, 2, 18) and platform == "Windows" and prefix == "vellum-gpu-runtime"
+                    found[name] = package_contents(package_paths[name], windows_runtime=windows_runtime)
                     contents[prefix].append((package_name(platform, architecture), name, found[name]))
 
     rows = [

@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <mutex>
 #include <string>
 #include <choc/text/choc_JSON.h>
 
@@ -600,14 +601,23 @@ void CanvasWidget::paint(canvas::Canvas& canvas) {
         case CanvasDrawCmd::Type::close_path:
             canvas.close_path();
             break;
-        case CanvasDrawCmd::Type::fill_path:
-            // Thread the JS-supplied fillRule
-            // (0 = nonzero, 1 = evenodd) recorded in cmd.int_val by
-            // canvas2d_api.cpp's `canvasFillPath` reader.
-            canvas.fill_current_path(cmd.int_val == 1
-                                         ? canvas::FillRule::evenodd
-                                         : canvas::FillRule::nonzero);
+        case CanvasDrawCmd::Type::fill_path: {
+            const auto rule = cmd.int_val == 1 ? canvas::FillRule::evenodd : canvas::FillRule::nonzero;
+            if (cmd.shader_sksl.empty()) {
+                canvas.fill_current_path(rule);
+            } else {
+                canvas::Canvas::ShaderDrawOptions options;
+                options.named_uniforms = cmd.shader_uniforms;
+                if (!canvas.fill_current_path_with_sksl(rule, cmd.shader_sksl, widget_bounds.width,
+                                                        widget_bounds.height, options)) {
+                    static std::once_flag reported;
+                    std::call_once(reported, [] {
+                        runtime::log_error("CanvasWidget path shader unavailable. Use a color or gradient.");
+                    });
+                }
+            }
             break;
+        }
         case CanvasDrawCmd::Type::stroke_path:
             canvas.stroke_current_path();
             break;

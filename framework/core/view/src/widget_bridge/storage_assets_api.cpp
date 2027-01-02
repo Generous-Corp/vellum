@@ -504,6 +504,24 @@ std::string WidgetBridge::resolve_script_relative(const std::string& path) const
     return allow_unreviewed_file_paths_ ? path : refuse();
 }
 
+void BridgeRegistrars::register_storage_read_api(WidgetBridge& self) {
+    BridgeApiContext api{self.engine_};
+    register_bridge_function(api, "storageGetItem", [&self](choc::javascript::ArgumentList args) {
+        const auto key = args.get<std::string>(0, "");
+        if (key.empty())
+            return choc::value::createString("");
+        // A candidate may be discarded. Never create or cache a directory for it.
+        constexpr auto kind = detail::PrivateStoreKind::WidgetStorage;
+        const auto& dir = self.parameters_staged()
+            ? detail::resolve_private_dir(kind, self.storage_identity(), false)
+            : detail::cached_private_dir(self.private_store_dirs_, kind, self.storage_identity());
+        if (dir.empty())
+            return choc::value::createString("");
+        const auto path = dir / detail::storage_key_file_name(key);
+        return choc::value::createString(detail::read_private_file(path).value_or(""));
+    });
+}
+
 void BridgeRegistrars::register_storage_key_value_api(WidgetBridge& self) {
     BridgeApiContext api{self.engine_};
 
@@ -518,17 +536,6 @@ void BridgeRegistrars::register_storage_key_value_api(WidgetBridge& self) {
             return {};
         return dir / detail::storage_key_file_name(key);
     };
-
-    register_bridge_function(
-        api, "storageGetItem", [entry_path](choc::javascript::ArgumentList args) {
-            auto key = args.get<std::string>(0, "");
-            if (key.empty())
-                return choc::value::createString("");
-            const auto path = entry_path(key);
-            if (path.empty())
-                return choc::value::createString("");
-            return choc::value::createString(detail::read_private_file(path).value_or(""));
-        });
 
     register_bridge_function(api, "storageSetItem",
                              [entry_path](choc::javascript::ArgumentList args) {
@@ -599,7 +606,7 @@ void BridgeRegistrars::register_asset_loading_api(WidgetBridge& self) {
     });
 }
 
-void BridgeRegistrars::register_font_assets_api(WidgetBridge& self) {
+void BridgeRegistrars::register_font_probe_api(WidgetBridge& self) {
     BridgeApiContext api{self.engine_};
 
     // Font loading: loadFont(path) -> success boolean.
@@ -613,6 +620,10 @@ void BridgeRegistrars::register_font_assets_api(WidgetBridge& self) {
         bool exists = !path.empty() && std::filesystem::exists(path);
         return choc::value::createBool(exists);
     });
+}
+
+void BridgeRegistrars::register_font_assets_api(WidgetBridge& self) {
+    BridgeApiContext api{self.engine_};
 
     // registerFont(family, path, weightMin?, weightMax?) - register a bundled
     // .ttf/.otf with the text renderer under `family`, so set_font() / Label

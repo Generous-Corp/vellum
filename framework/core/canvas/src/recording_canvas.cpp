@@ -1054,6 +1054,10 @@ std::string Canvas::compile_sdf_chart_sksl(SDFShape shape, const std::string& sk
     return "Skia not available: SDF chart shaders require Skia";
 }
 
+std::string Canvas::validate_sksl_path(const std::string& sksl, const ShaderDrawOptions&) {
+    return compile_sksl(sksl);
+}
+
 std::string Canvas::validate_sksl_body(const std::string& sksl, const ShaderDrawOptions&) {
     return compile_sksl(sksl);
 }

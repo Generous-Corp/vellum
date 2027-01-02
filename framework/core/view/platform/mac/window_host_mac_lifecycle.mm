@@ -2,6 +2,7 @@
 // standalone CPU and GPU macOS hosts.
 
 #include "window_host_mac_lifecycle.h"
+#include <vellum/view/view_lifecycle.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -142,6 +143,7 @@ void pump_cocoa_main_thread_until(const std::function<bool()>& ready_to_return) 
 @implementation VellumMirrorWindowDelegate
 
 - (BOOL)windowShouldClose:(NSWindow*)sender {
+    const vellum::view::EditorCallScope call;
     if (self.onClose)
         self.onClose();
     [sender orderOut:nil];
@@ -151,6 +153,7 @@ void pump_cocoa_main_thread_until(const std::function<bool()>& ready_to_return) 
 }
 
 - (void)windowDidResize:(NSNotification*)notification {
+    const vellum::view::EditorCallScope call;
     if (self.onResize) {
         NSWindow* window = notification.object;
         NSSize size = window.contentView.bounds.size;

@@ -271,6 +271,11 @@ CanvasRenderingContext2D.prototype._setBridgeTransform = function(a, b, c, d, e,
 CanvasRenderingContext2D.prototype._applyFillStyle = function() {
     this._fp();
     var fs = this.fillStyle;
+    // Keep the existing solid conversion on hosts missing a gradient or pattern setter.
+    if (fs && typeof fs === "object" && !(fs instanceof CanvasGradient || fs instanceof CanvasPattern)) {
+        throw new TypeError("Unsupported fillStyle. Use a color, gradient or pattern. " +
+            "For a path shader use { sksl, uniforms } with fill().");
+    }
     if (fs && fs._kind === "linear" && typeof canvasSetLinearGradient === "function") {
         var p = fs._params, s = fs._stops;
         var args = [this._id, p.x0, p.y0, p.x1, p.y1];
@@ -336,6 +341,9 @@ CanvasRenderingContext2D.prototype._applyFillStyle = function() {
 CanvasRenderingContext2D.prototype._applyStrokeStyle = function() {
     this._fp();
     var ss = this.strokeStyle;
+    if (ss && typeof ss === "object" && !(ss instanceof CanvasGradient || ss instanceof CanvasPattern)) {
+        throw new TypeError("Unsupported strokeStyle. Use a color, gradient or pattern.");
+    }
     // CanvasPattern as strokeStyle. If the bridge exposes
     // canvasSetStrokePattern, flush the pattern; otherwise fall through to
     // the solid-fallback below.
@@ -900,8 +908,21 @@ CanvasRenderingContext2D.prototype.fill = function(fillRule) {
     this._syncGlobalState();
     this._syncShadowState();
     this._syncFilterState();
-    this._applyFillStyle();
     var rule = (fillRule === "evenodd") ? 1 : 0;
+    var style = this.fillStyle;
+    if (style && typeof style === "object" && typeof style.sksl === "string") {
+        if (typeof canvasFillPathWithShader !== "function") {
+            throw new Error("Path shaders are unavailable. Use a color or gradient.");
+        }
+        var result = canvasFillPathWithShader(this._id, rule, style.sksl,
+            style.uniforms === undefined ? {} : style.uniforms);
+        if (!result || result.success !== true) {
+            throw new Error("Path shader failed. " + (result && result.error ||
+                "Use a color or gradient with this runtime."));
+        }
+        return;
+    }
+    this._applyFillStyle();
     if (typeof canvasFillPath === "function") canvasFillPath(this._id, rule);
 };
 
@@ -929,9 +950,9 @@ CanvasRenderingContext2D.prototype._flushCachedState = function() {
     this._syncDirectionState();
     this._syncTextState();
     var fs = this.fillStyle;
-    if (!(fs && fs._kind)) this._applyFillStyle();
+    if (!fs || typeof fs !== "object") this._applyFillStyle();
     var ss = this.strokeStyle;
-    if (!(ss && ss._kind)) this._applyStrokeStyle();
+    if (!ss || typeof ss !== "object") this._applyStrokeStyle();
 };
 
 // ── Canvas2D state-stack methods (save/restore) ───────────────────────────

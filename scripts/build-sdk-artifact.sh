@@ -24,7 +24,12 @@ node_platform="$(node -p 'process.platform')"
 node_arch="$(node -p 'process.arch')"
 node_dist="node-v${node_version}-${node_platform}-${node_arch}.tar.gz"
 node_url="https://nodejs.org/dist/v${node_version}/${node_dist}"
-node_dist_sha="$(curl -fsSL "https://nodejs.org/dist/v${node_version}/SHASUMS256.txt" | awk -v name="$node_dist" '$2 == name { print $1 }')"
+sums="$RUNNER_TEMP/node-$node_version.sums"
+case "${GITHUB_EVENT_NAME:-}/${GITHUB_REF:-}" in
+  push/refs/tags/v*|push/refs/tags/dry-run/v*) test -s "$sums" ;;
+  *) python3 -I scripts/release_download.py --node-sums "https://nodejs.org/dist/v$node_version/SHASUMS256.txt" "$sums" "$node_dist" ;;
+esac
+node_dist_sha="$(awk -v name="$node_dist" '$2 == name { print $1 }' "$sums")"
 test -n "$node_dist_sha"
 node_license="$(node -p "require('path').join(require('path').dirname(require('path').dirname(process.execPath)), 'LICENSE')")"
 test -s "$node_license"

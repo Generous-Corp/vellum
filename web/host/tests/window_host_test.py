@@ -44,6 +44,11 @@ def verify(page: Page) -> None:
     for kind in ("wasm", "data"):
         page.expect(f"loaded('/other/vellum-web-window-host-test.{kind}')", True,
                     f"an editor elsewhere, created with the same options, loads its own {kind}")
+    message, cause = page.fixture("refusal('./index.html')")
+    page.check(message.startswith("This editor cannot run here. ") and "CompileError" in cause,
+               "a module the browser cannot compile gives a readable message", [message, cause])
+    message, cause = page.fixture("refusal('./absent.wasm')")
+    page.check("This editor" not in message and cause == "undefined", "a missing file keeps its own error", [message, cause])
     page.expect("asked()", ["vellum-web-window-host-test.data", "vellum-web-window-host-test.wasm"],
                 "a page may say itself where they are")
     page.expect("call('host_stack_bytes', 'number')", 512 * 1024, "the editor has the helper's stack")

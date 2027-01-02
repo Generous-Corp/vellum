@@ -133,6 +133,7 @@ RELEASE_PATHS = (
     "scripts/verify_sdk_renderer_platform.sh",
     "scripts/web_sdk_producer.py",
     "scripts/fetch_pinned_renderer.py",
+    "scripts/release_download.py",
     "scripts/create_browser_provenance.py",
     "tools/mirror/fetch_view_audio_archive.py",
 )

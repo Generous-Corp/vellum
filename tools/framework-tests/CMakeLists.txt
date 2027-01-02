@@ -802,6 +802,14 @@ vellum_add_framework_test(knob-fine-drag
     SOURCES knob_fine_drag_test.cpp
     UNITS Vellum::MirrorView_core)
 
+add_test(NAME vellum.framework.rgba-literals
+    COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/test_rgba_literals.py")
+set_tests_properties(vellum.framework.rgba-literals PROPERTIES LABELS framework)
+
+vellum_add_framework_test(view-palette
+    SOURCES view_palette_test.cpp
+    UNITS Vellum::MirrorView_core Vellum::MirrorCanvas)
+
 vellum_add_framework_test(shader-widget-placeholder
     SOURCES shader_widget_placeholder_test.cpp
     UNITS Vellum::MirrorView_core Vellum::MirrorCanvas)
@@ -1548,6 +1556,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET Vellum::MirrorView_core)
     target_link_libraries(vellum-framework-linux-sdl-window-x11-test PRIVATE X11::X11 X11::Xtst)
     add_test(NAME vellum.framework.linux-sdl-window-x11-control
         COMMAND vellum-framework-linux-sdl-window-x11-test --control)
+    add_test(NAME vellum.framework.linux-sdl-window-x11-scaled
+        COMMAND vellum-framework-linux-sdl-window-x11-test --scaled)
+    set_tests_properties(vellum.framework.linux-sdl-window-x11-scaled PROPERTIES
+        ENVIRONMENT "SDL_VIDEO_DRIVER=x11;SDL_VIDEO_X11_SCALING_FACTOR=2;SDL_RENDER_DRIVER=software"
+        SKIP_RETURN_CODE 77 LABELS "framework;linux-host" RESOURCE_LOCK vellum-x11-display TIMEOUT 90)
     # The AT-SPI test's client call is bounded: a call that never returns ends the
     # process with a named failure instead of hanging. This control runs such a
     # call and passes only when the bound fires.
@@ -1655,6 +1668,53 @@ else()
         windows_accessibility_test.cpp windows_editor_pointer_test.cpp
         windows_editor_overlays_test.cpp
         windows_editor_keyboard_test.cpp windows_editor_frames_test.cpp windows_popup_window_test.cpp)
+endif()
+
+if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    vellum_add_framework_test(sdl-window-lifetime
+        SOURCES sdl_window_lifetime_test.cpp
+        UNITS Vellum::MirrorView_core
+        ARGS --except unavailable_video_driver_returns_no_host)
+    add_test(NAME vellum.framework.sdl-window-lifetime-no-driver
+        COMMAND vellum-framework-sdl-window-lifetime-test --cases unavailable_video_driver_returns_no_host)
+    set_tests_properties(vellum.framework.sdl-window-lifetime-no-driver PROPERTIES
+        ENVIRONMENT "SDL_VIDEO_DRIVER=no-such-driver" LABELS framework TIMEOUT 60)
+    # Check the error as well as the null result. A failed video startup
+    # cannot stand in for a window that opened but has no renderer.
+    add_test(NAME vellum.framework.sdl-window-lifetime-no-renderer
+        COMMAND "${CMAKE_COMMAND}"
+            -DTEST_EXECUTABLE=$<TARGET_FILE:vellum-framework-sdl-window-lifetime-test>
+            -DTEST_ARGUMENT=--no-renderer
+            -DTEST_ENVIRONMENT=SDL_RENDER_DRIVER=no-such-renderer
+            -DEXPECTED_EXIT=0 "-DEXPECTED_OUTPUT=SDL_CreateRenderer failed"
+            -P "${PROJECT_SOURCE_DIR}/cmake/CheckExitAndOutput.cmake")
+    set_tests_properties(vellum.framework.sdl-window-lifetime
+        vellum.framework.sdl-window-lifetime-no-renderer PROPERTIES
+        LABELS framework RESOURCE_LOCK windows-desktop TIMEOUT 90)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set_tests_properties(vellum.framework.sdl-window-lifetime
+            vellum.framework.sdl-window-lifetime-no-driver
+            vellum.framework.sdl-window-lifetime-no-renderer PROPERTIES LABELS "framework;linux-host")
+        set_tests_properties(vellum.framework.sdl-window-lifetime
+            vellum.framework.sdl-window-lifetime-no-renderer PROPERTIES RESOURCE_LOCK vellum-x11-display)
+    endif()
+else()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+        sdl_window_lifetime_test.cpp)
+endif()
+
+if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # The shared libraries do not export SDL, so this links its own copy.
+    vellum_add_framework_test(sdl-quit-hint
+        SOURCES sdl_quit_hint_test.cpp
+        UNITS SDL3-static)
+    target_include_directories(vellum-framework-sdl-quit-hint-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/view/src")
+    set_tests_properties(vellum.framework.sdl-quit-hint
+        PROPERTIES RESOURCE_LOCK windows-desktop TIMEOUT 60)
+else()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+        sdl_quit_hint_test.cpp)
 endif()
 
 # The Windows editor's pointer, keyboard and surface-lifecycle logic carries no

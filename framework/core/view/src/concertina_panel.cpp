@@ -56,23 +56,23 @@ void ConcertinaPanel::paint(canvas::Canvas& canvas) {
         auto& section = sections_[i];
 
         // Header background
-        auto bg = canvas::Color::rgba(50, 50, 60);
+        auto bg = canvas::Color::rgba8(50, 50, 60);
         canvas.set_fill_color(bg);
         canvas.fill_rect(0, y, w, header_height_);
 
         // Expand/collapse indicator
-        canvas.set_fill_color(canvas::Color::rgba(160, 160, 175));
+        canvas.set_fill_color(canvas::Color::rgba8(160, 160, 175));
         canvas.set_font("system", 12.0f);
         canvas.fill_text(section.expanded ? "\xe2\x96\xbc" : "\xe2\x96\xb6",
                         8.0f, y + header_height_ * 0.7f);  // ▼ or ▶
 
         // Title
-        canvas.set_fill_color(canvas::Color::rgba(210, 210, 225));
+        canvas.set_fill_color(canvas::Color::rgba8(210, 210, 225));
         canvas.set_font("system", 13.0f);
         canvas.fill_text(section.title, 24.0f, y + header_height_ * 0.7f);
 
         // Header bottom border
-        canvas.set_stroke_color(canvas::Color::rgba(65, 65, 75));
+        canvas.set_stroke_color(canvas::Color::rgba8(65, 65, 75));
         canvas.set_line_width(1.0f);
         canvas.stroke_line(0, y + header_height_, w, y + header_height_);
 
@@ -84,7 +84,7 @@ void ConcertinaPanel::paint(canvas::Canvas& canvas) {
             if (content_h <= 0) content_h = 100.0f;  // Default content height
 
             // Content background
-            canvas.set_fill_color(canvas::Color::rgba(35, 35, 42));
+            canvas.set_fill_color(canvas::Color::rgba8(35, 35, 42));
             canvas.fill_rect(0, y, w, content_h);
 
             // Paint the content view with translated origin

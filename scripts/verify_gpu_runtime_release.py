@@ -56,6 +56,7 @@ SHA = re.compile(r"^[0-9a-f]{64}$")
 COMMIT = re.compile(r"^([0-9a-f]{64}|[0-9a-f]{40})$")
 VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 ADAPTER_SUCCESS = re.compile(r"gpu-runtime artifact consumer: ok \(Dawn [^\s,()]+, compute up\)")
+WINDOWS_SUCCESS = re.compile(r"gpu-runtime artifact consumer: ok \(Dawn [^\s,()]+, compute up, D3D12 cpu, magnitude 5\)")
 HERE = Path(__file__).resolve().parent
 
 
@@ -81,7 +82,8 @@ def check_proof(record: dict, *, finalized: bool = False) -> None:
     require(isinstance(record, dict) and set(record) == fields, "gpu-runtime verification fields differ")
     require(record.get("checked_against_source") is True,
             "gpu-runtime verification checked_against_source differs")
-    require(isinstance(record.get("consumer"), str) and bool(ADAPTER_SUCCESS.fullmatch(record["consumer"])),
+    success = WINDOWS_SUCCESS if record.get("target") in ("windows-x64", "windows-arm64") else ADAPTER_SUCCESS
+    require(isinstance(record.get("consumer"), str) and bool(success.fullmatch(record["consumer"])),
             "gpu-runtime verification lacks a successful consumer run with an adapter")
     require(type(record.get("files_verified")) is int and record["files_verified"] > 0
             and isinstance(record.get("renderer_lock_sha256"), str)
@@ -172,7 +174,7 @@ def source_head(source_root: Path) -> str:
 
 def qualified_platform(version: str, platform: str) -> bool:
     return platform in COMPANION_TARGETS and (
-        not platform.startswith("linux-") or bool(publication_companions(version, platform)))
+        platform.startswith("darwin-") or "vellum-gpu-runtime" in publication_companions(version, platform))
 
 
 def validate(gpu_dir: Path, source_root: Path, version: str, source_commit: str, *,
@@ -233,7 +235,7 @@ def bind_source_pins(record: dict, source_pins: Path) -> None:
     pinned = load_sibling("pinned_cmake", HERE / "pinned_cmake.py")
     try:
         target = record["target"]
-        platform = target if target.startswith("linux-") else pinned.PLATFORM
+        platform = pinned.PLATFORM if target.startswith("darwin-") else target
         version = pinned.read_lock(source_pins, platform=platform)["version"]
     except pinned.PinnedCMakeError as error:
         raise ReleaseError(f"the release source's CMake pin is unusable: {error}") from error
