@@ -61,7 +61,7 @@ sys.path.insert(0, str(ROOT / "cli"))
 from run_editor_session_browser import (  # noqa: E402
     ORIGIN, CheckFailure, FixtureCdp, browser, browser_processes, check,
 )
-from run_text_semantics_browser import stop_browser  # noqa: E402
+from run_text_semantics_browser import left_after_stop, stop_browser  # noqa: E402
 from vellum_cdp import CdpAdmission  # noqa: E402
 from vellum_cdp_client import CdpClientError  # noqa: E402
 
@@ -551,7 +551,7 @@ def run(chrome: str, core_root: Path, capture_dir: Path, control: str | None,
                 cdp.close()
             running = browser_processes(process.pid, profile)
             stop_browser(process, process_group=process.pid)
-            leaked = browser_processes(process.pid, profile)
+            leaked = left_after_stop(lambda: browser_processes(process.pid, profile))
         # The control proves the listing can see this browser at all.
         check(len(running) > 0, "process-listing-control", running)
         check(leaked == [], "leaked-browser-process", leaked)
