@@ -2518,7 +2518,7 @@ std::unique_ptr<View> make_widget(const IRNode& node,
         }
         case NativeWidgetKind::fader: {
             auto fader = std::make_unique<Fader>();
-            if (!text.empty()) fader->set_label(text);
+            if (semantics.show_internal_label && !text.empty()) fader->set_label(text);
             fader->set_value(semantics.normalized_value);
             if (semantics.horizontal)
                 fader->set_orientation(Fader::Orientation::horizontal);
