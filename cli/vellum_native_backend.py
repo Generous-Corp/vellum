@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,12 +13,13 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 from typing import Any, Iterable
 
-from vellum_dev import build_input_digest, staleness, write_source_digest
+from vellum_dev import (
+    bundle_inputs, commit_build, regular_hash, stage_build, staleness, write_source_digest,
+)
 from vellum_manifest import (
-    LOCK_NAME, LOCK_SCHEMA, ManifestError, imported_materialized_design,
+    LOCK_NAME, LOCK_SCHEMA, ManifestError,
     load_app_manifest, load_components_manifest,
 )
 from vellum_png import PngError, montage, read_png, write_png
@@ -162,6 +164,7 @@ def project_context(project_argument: str) -> dict[str, Any]:
         "root": project,
         "lock": lock,
         "entry": entry,
+        "manifest": manifest,
         "slug": slug,
         "application_id": application_id,
         "display_name": display_name.strip(),
@@ -336,14 +339,17 @@ def build_component_modules(
     abi = sdk_include_root / "vellum/components/abi.h"
     if not abi.is_file():
         raise BackendFailure("Installed SDK is missing the custom component ABI header", status="invalid_sdk")
-    include_root = context["root"] / ".vellum/build/component-abi/include"
+    destination.mkdir(parents=True)
+    include_root = destination / ".include"
     projected_abi = include_root / "vellum/components/abi.h"
-    projected_abi.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(abi, projected_abi)
+    projected_abi.parent.mkdir(parents=True)
+    contents = abi.read_bytes()
+    with projected_abi.open("xb") as header:
+        header.write(contents)
+        owned = os.fstat(header.fileno())
     architectures = [flag for arch in COMPONENT_ARCHITECTURES[metadata["target"]] for flag in ("-arch", arch)]
     compiler = component_compiler()
     macos_sdk = component_sdk_root()
-    destination.mkdir(parents=True)
     modules: list[dict[str, str]] = []
     for declaration in declarations:
         source = safe_relative(
@@ -362,18 +368,23 @@ def build_component_modules(
             "-Wl,-undefined,error",
         ], cwd=context["root"])
         modules.append({"id": declaration["id"], "path": str(output)})
+    if (not os.path.samestat(owned, projected_abi.lstat())
+            or regular_hash(projected_abi) != hashlib.sha256(contents).hexdigest()):
+        raise BackendFailure("Component header changed during compilation", status="unsafe_destination")
+    projected_abi.unlink()
+    for directory in (projected_abi.parent, projected_abi.parent.parent, include_root):
+        directory.rmdir()
     return modules
 
 
 def build_app(context: dict[str, Any], sdk: Path) -> dict[str, Any]:
+    with stage_build(context, Path("macos") / f"{context['slug']}.app", BackendFailure) as (staging, publication):
+        return stage_app(context, sdk, staging, publication)
+
+
+def stage_app(context: dict[str, Any], sdk: Path, staging: Path, publication) -> dict[str, Any]:
+    app = publication.app
     project: Path = context["root"]
-    source_digest = build_input_digest(project)
-    build_root = project / ".vellum/build/macos"
-    app = build_root / f"{context['slug']}.app"
-    staging = build_root / f".{context['slug']}.app.staging"
-    if staging.exists():
-        shutil.rmtree(staging)
-    staging.mkdir(parents=True)
     contents = staging / "Contents"
     executable_dir = contents / "MacOS"
     resources = contents / "Resources"
@@ -389,13 +400,10 @@ def build_app(context: dict[str, Any], sdk: Path) -> dict[str, Any]:
         raise BackendFailure("Installed SDK has no @vellum/ui project bundler", status="invalid_sdk")
     bundle = resources / "app.js"
     bundle_command = [str(sdk_node(sdk)), str(bundler), str(context["entry"]), str(bundle)]
-    try:
-        imported_design = imported_materialized_design(project)
-    except ManifestError as error:
-        raise BackendFailure(str(error), status="invalid_imported_design") from error
-    if imported_design is not None:
-        bundle_command.append(str(imported_design))
-    run_checked(bundle_command, cwd=project)
+    with bundle_inputs(project, context, project_context) as (source_digest, flags):
+        publication.check_stage(staging)
+        run_checked(bundle_command + flags, cwd=project)
+    publication.check_stage(staging)
     source_map = bundle.with_suffix(f"{bundle.suffix}.map")
     if not source_map.is_file():
         raise BackendFailure(
@@ -407,7 +415,9 @@ def build_app(context: dict[str, Any], sdk: Path) -> dict[str, Any]:
     executable.chmod(0o755)
     framework_names = copy_frameworks(sdk, frameworks)
     copy_runtime_assets(sdk, resources)
+    publication.check_stage(staging)
     component_modules = build_component_modules(context, sdk, component_directory)
+    publication.check_stage(staging)
     info = {
         "CFBundleDevelopmentRegion": "en",
         "CFBundleDisplayName": context["display_name"],
@@ -424,15 +434,8 @@ def build_app(context: dict[str, Any], sdk: Path) -> dict[str, Any]:
     }
     with (contents / "Info.plist").open("wb") as output:
         plistlib.dump(info, output, sort_keys=True)
-    if build_input_digest(project) != source_digest:
-        raise BackendFailure(
-            "Project sources changed during the build; run vellum build again",
-            status="source_changed",
-        )
     write_source_digest(resources, source_digest)
-    if app.exists():
-        shutil.rmtree(app)
-    os.replace(staging, app)
+    commit_build(context, staging, publication, source_digest)
     installed_components = [
         {"id": item["id"], "path": str(app / "Contents/PlugIns/VellumComponents" / f"{item['id']}.dylib")}
         for item in component_modules

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from contextlib import redirect_stderr
+import io
 import json
 import os
 from pathlib import Path
@@ -8,6 +10,8 @@ import sys
 import tempfile
 import time
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 from urllib.request import urlopen
 
 
@@ -26,6 +30,218 @@ def invoke(*arguments: str, cwd: Path, env: dict[str, str] | None = None) -> sub
         cwd=cwd, text=True, capture_output=True, check=False,
         env={**os.environ, **(env or {})},
     )
+
+
+class PublicationTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.context = {"root": self.root, "lock": {"project": {"id": "a" * 24}}}
+        self.app = self.root / ".vellum/build/web"
+        self.old = self.app.with_name(".web.previous")
+        mode = mock.patch.object(vellum_dev, "_TWO_RENAMES", True)
+        mode.start()
+        self.addCleanup(mode.stop)
+
+    def stage(self):
+        return vellum_dev.stage_build(self.context, Path("web"), vellum_dev.DevError)
+
+    def publish(self, version):
+        with self.stage() as (staging, publication):
+            (staging / "index").write_text(version)
+            digest = vellum_dev.build_input_digest(self.root)
+            vellum_dev.commit_build(self.context, staging, publication, digest)
+
+    def test_failed_stage_keeps_unreceipted_files(self):
+        with self.assertRaisesRegex(OSError, "builder failed"):
+            with self.stage() as (staging, _):
+                unexpected = staging / "personal"
+                unexpected.write_text("keep")
+                raise OSError("builder failed")
+        self.assertEqual(unexpected.read_text(), "keep")
+        self.assertFalse(self.app.exists())
+
+    @unittest.skipUnless(os.name == "posix", "writes through an open directory descriptor")
+    def test_late_file_survives_retirement_on_both_paths(self):
+        self.publish("original")
+        verified = vellum_dev._Publication.verified
+        for windows in (False, True):
+            saved = []
+            fd = os.open(self.app, os.O_RDONLY | os.O_DIRECTORY)
+
+            def insert(publication, path, entries=None):
+                owner = verified(publication, path, entries)
+                if entries is not None and os.path.samestat(os.fstat(fd), path.stat()):
+                    with os.fdopen(os.open("personal", os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                                           0o600, dir_fd=fd), "w") as stream:
+                        stream.write("keep")
+                    saved.append(path / "personal")
+                return owner
+
+            try:
+                with mock.patch.object(vellum_dev, "_TWO_RENAMES", windows), \
+                        mock.patch.object(vellum_dev._Publication, "verified", insert), \
+                        redirect_stderr(io.StringIO()) as log:
+                    self.publish(str(windows))
+                self.assertIn("cleanup incomplete", log.getvalue())
+                self.assertEqual(saved[0].read_text(), "keep")
+                self.assertEqual((self.app / "index").read_text(), str(windows))
+            finally:
+                os.close(fd)
+
+    @unittest.skipUnless(os.name == "posix", "Windows pins directories against rename")
+    def test_changed_parent_refused_before_lock_recovery_and_exchange(self):
+        self.publish("first")
+        parent = self.app.parent
+        saved = self.root / "moved"
+        lock = parent / ".publish.lock"
+        publish = vellum_dev.publish_app
+        recover = vellum_dev._Publication.recover
+
+        def substitute():
+            parent.rename(saved)
+            parent.symlink_to(saved, target_is_directory=True)
+
+        def before_recovery(publication):
+            if phase == "recovery":
+                substitute()
+            recover(publication)
+
+        def late(*args, **kwargs):
+            substitute()
+            publish(*args, **kwargs)
+
+        for windows in (False, True):
+            for phase in ("lock", "recovery", "exchange"):
+                lock.unlink(missing_ok=True)
+                expected = self.old if phase == "recovery" else self.app
+                try:
+                    with mock.patch.object(vellum_dev, "_TWO_RENAMES", windows), \
+                            self.assertRaisesRegex(vellum_dev.DevError, "linked app"):
+                        with self.stage() as (staging, publication):
+                            (staging / "index").write_text("second")
+                            digest = vellum_dev.build_input_digest(self.root)
+                            if phase == "recovery":
+                                self.app.rename(self.old)
+                            if phase == "lock":
+                                substitute()
+                            with mock.patch.object(vellum_dev, "publish_app", late), \
+                                    mock.patch.object(vellum_dev._Publication, "recover", before_recovery):
+                                vellum_dev.commit_build(self.context, staging, publication, digest)
+                    self.assertEqual((saved / expected.name / "index").read_text(), "first")
+                    self.assertEqual((saved / lock.name).exists(), phase != "lock")
+                    self.assertEqual((staging / "index").read_text(), "second")
+                finally:
+                    if parent.is_symlink():
+                        parent.unlink()
+                        saved.rename(parent)
+                    if self.old.exists():
+                        self.old.rename(self.app)
+
+    def test_two_rename_failures_before_and_after_commit(self):
+        self.publish("first")
+        original = self.app.stat()
+        rename = Path.rename
+
+        def fail(path, target):
+            publishing = target == self.app and path != self.old
+            if (before and publishing) or (not before and path == self.old):
+                raise PermissionError("sharing violation")
+            return rename(path, target)
+
+        for before in (True, False):
+            with mock.patch.object(Path, "rename", fail), redirect_stderr(io.StringIO()) as log:
+                if before:
+                    with self.assertRaises(PermissionError):
+                        self.publish("second")
+                    self.assertFalse(self.old.exists())
+                    self.assertTrue(os.path.samestat(original, self.app.stat()))
+                    self.assertEqual((self.app / "index").read_text(), "first")
+                else:
+                    self.publish("second")
+                    self.assertIn("cleanup incomplete", log.getvalue())
+                    self.assertTrue(os.path.samestat(original, self.old.stat()))
+                    self.assertEqual((self.old / "index").read_text(), "first")
+                    self.assertEqual((self.app / "index").read_text(), "second")
+        with self.stage():
+            self.assertFalse(self.old.exists())
+            self.assertEqual((self.app / "index").read_text(), "second")
+        self.publish("third")
+        self.assertEqual((self.app / "index").read_text(), "third")
+
+    def test_recover_interrupted_rename_and_failed_rollback_before_build(self):
+        self.publish("first")
+        original = self.app.stat()
+        rename = Path.rename
+
+        def interrupt(path, target):
+            if target == self.app:
+                raise PermissionError("publication and rollback blocked")
+            result = rename(path, target)
+            if stop and target == self.old:
+                raise KeyboardInterrupt
+            return result
+
+        for stop in (True, False):
+            with mock.patch.object(Path, "rename", interrupt):
+                with self.assertRaises(KeyboardInterrupt if stop else PermissionError):
+                    self.publish("second")
+            self.assertFalse(self.app.exists())
+            self.assertTrue(os.path.samestat(original, self.old.stat()))
+            extra = self.old / "personal"
+            extra.write_text("keep")
+            with self.assertRaises(vellum_dev.DevError):
+                self.publish("third")
+            self.assertFalse(self.app.exists())
+            self.assertEqual(extra.read_text(), "keep")
+            extra.unlink()
+            with self.stage():
+                self.assertTrue(os.path.samestat(original, self.app.stat()))
+                self.assertEqual((self.app / "index").read_text(), "first")
+                self.assertFalse(self.old.exists())
+
+    def test_reparse_attributes_without_path_junction_api(self):
+        self.publish("first")
+        lstat = Path.lstat
+
+        def reparse(path):
+            info = lstat(path)
+            if path == linked:
+                return SimpleNamespace(st_mode=info.st_mode, st_file_attributes=0x400,
+                                       st_dev=info.st_dev, st_ino=info.st_ino)
+            return info
+
+        nested = self.app / "nested"
+        nested.mkdir()
+        for linked in (self.app.parent.parent, self.app.parent, self.app, nested):
+            with self.subTest(path=linked), mock.patch.object(Path, "lstat", reparse):
+                with self.assertRaisesRegex(vellum_dev.DevError, "linked app"):
+                    self.publish("second")
+                self.assertEqual((self.app / "index").read_text(), "first")
+
+    @unittest.skipUnless(os.name == "nt", "requires a Windows junction")
+    def test_windows_junction_in_parent_and_owned_output(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+
+        self.app.parent.parent.mkdir()
+        for path in (self.app.parent, self.app / "nested"):
+            subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(path.relative_to(self.root)), "outside"],
+                           cwd=self.root, capture_output=True, check=True)
+            try:
+                self.assertTrue(path.lstat().st_file_attributes & 0x400)
+                with self.assertRaisesRegex(vellum_dev.DevError, "linked app"):
+                    self.publish("blocked")
+                self.assertEqual(list(outside.iterdir()), [])
+            finally:
+                path.rmdir()
+            if path == self.app.parent:
+                self.publish("first")
+        self.assertEqual((self.app / "index").read_text(), "first")
+        with self.stage():
+            with self.assertRaises(PermissionError):
+                self.app.parent.rename(self.root / "moved")
 
 
 class DevLoopTests(unittest.TestCase):

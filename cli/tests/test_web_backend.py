@@ -1367,28 +1367,39 @@ class WebNoBuildFreshnessTests(unittest.TestCase):
                 BACKEND_MODULE["ensure_build"](context, Path("/unused"), no_build=True)
             self.assertEqual(caught.exception.status, "build_stale")
 
-    def test_a_source_edited_during_the_build_is_not_recorded(self) -> None:
+    def test_web_publication_rechecks_sources_and_ownership_with_private_staging(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            context, _ = self.built_project(root)
-            project = context["root"]
-            shutil.rmtree(project / ".vellum")
+            from concurrent.futures import ThreadPoolExecutor
+            from threading import Barrier
+            project = root / "application"
+            subprocess.run([sys.executable, str(REPO / "cli/vellum_cli.py"), "create", "Web Test",
+                            "-d", str(project), "--json"], check=True, capture_output=True)
+            context = BACKEND_MODULE["project_context"](str(project))
+            build = BACKEND_MODULE["build_app"]
+            destination = context["root"] / ".vellum/build/web"
+            legacy = destination.parent / ".web-staging"
+            legacy.mkdir(parents=True, exist_ok=True)
+            (legacy / "keep").write_text("personal")
             sdk = root / "sdk"
             (sdk / "web").mkdir(parents=True)
             for name in ("vellum_web_core.js", "vellum_web_core.wasm", "vellum_host.js",
                          "text_semantics.js", "style.css", "check_wasm_no_engine.py"):
                 (sdk / "web" / name).write_text("x", encoding="utf-8")
             (sdk / "web/index.html").write_text("{{APP_NAME}}", encoding="utf-8")
-            context.update({
-                "entry": project / "src/main.tsx", "slug": "x", "components": [],
-                "manifest": {"app": {"name": "x"}},
-            })
+            edit_source = True
+            competing = None
+            stages = set()
 
             def bundle_while_editing(arguments: list[str], **_kwargs: object) -> object:
-                if len(arguments) == 4 and arguments[-1].endswith("app.js"):
-                    Path(arguments[-1]).write_text("void 0;\n", encoding="utf-8")
-                    Path(arguments[-1] + ".map").write_text("{}", encoding="utf-8")
-                    (project / "src/main.tsx").write_text("export const b = 1;\n", encoding="utf-8")
+                if len(arguments) >= 4 and arguments[3].endswith("app.js"):
+                    Path(arguments[3]).write_text("void 0;\n", encoding="utf-8")
+                    Path(arguments[3] + ".map").write_text("{}", encoding="utf-8")
+                    if edit_source:
+                        (project / "src/main.tsx").write_text("export const b = 1;\n", encoding="utf-8")
+                    elif competing:
+                        stages.add(arguments[3])
+                        competing.wait(10)
                 return object()
 
             with mock.patch.dict(BACKEND_MODULE["build_app"].__globals__, {
@@ -1397,9 +1408,32 @@ class WebNoBuildFreshnessTests(unittest.TestCase):
                 "run_checked": bundle_while_editing,
             }):
                 with self.assertRaises(BackendFailure) as caught:
-                    BACKEND_MODULE["build_app"](context, sdk)
-            self.assertEqual(caught.exception.status, "source_changed")
-            self.assertFalse((project / ".vellum/build/web").exists())
+                    build(context, sdk)
+                self.assertEqual(caught.exception.status, "source_changed")
+                self.assertFalse(destination.exists())
+                edit_source = False
+                competing = Barrier(2)
+                with ThreadPoolExecutor(2) as pool:
+                    jobs = [pool.submit(build, context, sdk) for _ in range(2)]
+                    for job in jobs:
+                        self.assertEqual(job.result(timeout=20)["root"], destination)
+                self.assertEqual(len(stages), 2)
+                self.assertEqual((legacy / "keep").read_text(), "personal")
+                competing = None
+                for kind in ("modified", "restored"):
+                    if kind == "modified":
+                        (destination / "keep").write_text("personal")
+                    else:
+                        (destination / "keep").unlink()
+                        destination.rename(root / "saved")
+                        shutil.copytree(root / "saved", destination)
+                    before = destination.stat()
+                    with self.assertRaises(BackendFailure) as refused:
+                        build(context, sdk)
+                    self.assertEqual(refused.exception.status, "unsafe_destination")
+                    self.assertTrue(os.path.samestat(before, destination.stat()))
+                    if kind == "modified":
+                        self.assertEqual((destination / "keep").read_text(), "personal")
 
     def test_a_build_with_no_recorded_digest_is_refused(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
