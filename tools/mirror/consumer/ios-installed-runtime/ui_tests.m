@@ -229,6 +229,47 @@ static CGRect whole(Shot *shot) { return CGRectMake(0, 0, shot.width, shot.heigh
     NSLog(@"VoiceOver hosted decrement=%@", gain.value);
 }
 
+- (void)waitForFrame:(CGRect)expected of:(XCUIElement *)element stage:(NSString *)stage {
+    NSPredicate *matchesFrame = [NSPredicate predicateWithBlock:^BOOL(id object, NSDictionary *bindings) {
+        CGRect actual = ((XCUIElement *)object).frame;
+        return fabs(actual.origin.x - expected.origin.x) <= 1 && fabs(actual.origin.y - expected.origin.y) <= 1 &&
+               fabs(actual.size.width - expected.size.width) <= 1 && fabs(actual.size.height - expected.size.height) <= 1;
+    }];
+    XCTNSPredicateExpectation *ready = [[XCTNSPredicateExpectation alloc] initWithPredicate:matchesFrame object:element];
+    XCTAssertEqual([XCTWaiter waitForExpectations:@[ready] timeout:10], XCTWaiterResultCompleted,
+                   @"%@: Gain frame %@, expected %@", stage, NSStringFromCGRect(element.frame), NSStringFromCGRect(expected));
+    NSLog(@"VoiceOver hosted %@ frame=%@ expected=%@", stage, NSStringFromCGRect(element.frame), NSStringFromCGRect(expected));
+}
+
+- (void)waitForViewportState:(NSString *)state {
+    XCUIElement *probe = [self.app descendantsMatchingType:XCUIElementTypeAny][@"Viewport lifecycle"];
+    NSPredicate *matchesState = [NSPredicate predicateWithFormat:@"value == %@", state];
+    XCTNSPredicateExpectation *ready = [[XCTNSPredicateExpectation alloc] initWithPredicate:matchesState object:probe];
+    XCTAssertEqual([XCTWaiter waitForExpectations:@[ready] timeout:10], XCTWaiterResultCompleted,
+                   @"viewport lifecycle %@, expected %@", probe.value, state);
+}
+
+- (void)testGpuEditorGainFrameTracksViewportAndClear {
+    [self launch:@"viewport-input-editor"];
+    XCUIElementQuery *all = [self.app descendantsMatchingType:XCUIElementTypeAny];
+    XCUIElement *gain = all[@"Gain"];
+    XCTAssertTrue([gain waitForExistenceWithTimeout:10]);
+    [self waitForViewportState:@"scaled"];
+    const CGRect window = self.app.frame;
+    const CGFloat side = MIN(window.size.width, window.size.height), scale = side / 320.0;
+    XCTAssertGreaterThan(fabs(scale - 1), 0.1, @"the fixture must scale the design");
+    XCTAssertGreaterThan(fabs(window.size.height - window.size.width) / 2, 10, @"the fixture must letterbox");
+    // The card is centred and Gain lies at (-100, 35, 200, 40) relative to its centre.
+    const CGFloat x = CGRectGetMidX(window), y = CGRectGetMidY(window);
+    [self waitForFrame:CGRectMake(x - 100 * scale, y + 35 * scale, 200 * scale, 40 * scale) of:gain stage:@"scaled"];
+    [all[@"Adjust"] tap];
+    [self waitForViewportState:@"cleared"];
+    [self waitForFrame:CGRectMake(x - 100, y + 35, 200, 40) of:gain stage:@"cleared"];
+    [all[@"Adjust"] tap];
+    [self waitForViewportState:@"destroyed"];
+    XCTAssertFalse(gain.exists, @"the destroyed host must no longer expose Gain");
+}
+
 // The strip changes at every 30th call of the editor's idle callback.
 - (void)testCpuEditorRunsItsIdleCallback {
     [self launch:@"editor cpu"];

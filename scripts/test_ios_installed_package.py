@@ -115,7 +115,7 @@ class RuntimeRunnerTests(unittest.TestCase):
         names = self.runtime.test_names(source)
         self.assertEqual(len(names), source.count("- (void)test"))
         for name in ("testTouchReachesTheViewUnderTheFinger", "testRotation", "testWrongColourIsRejected",
-                     "testHostedEditorVoiceOverQueries"):
+                     "testHostedEditorVoiceOverQueries", "testGpuEditorGainFrameTracksViewportAndClear"):
             self.assertIn(name, names)
 
     def test_the_newest_available_ios_runtime_for_the_model_is_used(self):

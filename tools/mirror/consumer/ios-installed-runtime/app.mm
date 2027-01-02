@@ -11,6 +11,7 @@
 //   still         the same without a frame loop; the slider changes colour in the background
 //   editor        the same page in the plug-in editor host, as an AUv3 shows it
 //   input-editor  adjustable Gain in the plug-in editor
+//   viewport-input-editor  Gain's screen frame through a scaled editor, clearing and teardown
 //   still-editor  that editor without a frame loop, told that its extension became active
 //   lost, lost-editor  the window or editor, which loses its GPU at every tap on the button and
 //                 gets a mark in another colour for each new one
@@ -59,6 +60,12 @@
 #include <new>
 #include <string>
 #include <utility>
+
+// Observe block lifetime without installing a transform or importing the host's private header.
+@protocol ViewportTransformProbe
+@property(nonatomic, readonly) vellum::view::Point (^rootToViewTransform)(vellum::view::Point);
+@property(nonatomic, readonly) vellum::view::Point (^pointTransform)(vellum::view::Point);
+@end
 
 // From the close of a host on, deleted objects are overwritten and never reused, so a host
 // that goes on after its own close is likely to crash. MallocScribble does not do this for
@@ -192,7 +199,7 @@ struct Page {
             };
         strip = add(*card, std::make_unique<vv::View>(), 0x000000);
         strip->set_bounds({20, 210, 200, 20});
-        if (mode == "input-editor") {
+        if (mode == "input-editor" || mode == "viewport-input-editor") {
             slider->set_access_role(vv::View::AccessRole::slider);
             slider->set_access_label("Gain");
             slider->set_access_value("0");
@@ -441,12 +448,15 @@ struct GuardedPage {
 @interface EditorView : UIView {
     std::unique_ptr<Page> _page;
     std::unique_ptr<vv::PluginViewHost> _host;
+    UILabel* _viewportState;
+    bool _viewportFinished;
 }
 @end
 
 @implementation EditorView
 - (void)layoutSubviews {
     [super layoutSubviews];
+    if (_viewportFinished) return;
     const auto width = static_cast<std::uint32_t>(self.bounds.size.width);
     const auto height = static_cast<std::uint32_t>(self.bounds.size.height);
     if (!_host) {
@@ -490,6 +500,28 @@ struct GuardedPage {
         if ([argument(1) isEqualToString:@"lost-editor"]) lose_gpu_at_each_press(*_page, *_host);
         if ([argument(1) isEqualToString:@"losing-editor"]) keep_losing_gpu(*_page, *_host);
         _host->attach_to_parent(self);
+        if ([mode isEqualToString:@"viewport-input-editor"]) {
+            _viewportState = [[[UILabel alloc] initWithFrame:CGRectMake(10, 30, 220, 30)] autorelease];
+            _viewportState.isAccessibilityElement = YES;
+            _viewportState.accessibilityLabel = @"Viewport lifecycle";
+            _viewportState.text = @"Viewport lifecycle";
+            [self addSubview:_viewportState];
+            UIView<ViewportTransformProbe>* editor = (UIView<ViewportTransformProbe>*)_host->native_handle();
+            _host->set_design_viewport(kDesign, kDesign);
+            _viewportState.accessibilityValue = _host->gpu_surface() && editor.rootToViewTransform && editor.pointTransform
+                ? @"scaled" : @"error: GPU or viewport transform missing";
+            page->on_press = [self] {
+                UIView<ViewportTransformProbe>* editor = (UIView<ViewportTransformProbe>*)_host->native_handle();
+                if ([_viewportState.accessibilityValue isEqual:@"scaled"]) {
+                    _host->set_design_viewport(0, 0);
+                    _viewportState.accessibilityValue = !editor.rootToViewTransform && !editor.pointTransform
+                        ? @"cleared" : @"error: transform retained after clear";
+                } else if ([_viewportState.accessibilityValue isEqual:@"cleared"]) {
+                    // Let the touch and its callback finish before destroying their page and host.
+                    dispatch_async(dispatch_get_main_queue(), ^{ [self finishViewport]; });
+                }
+            };
+        }
         if ([mode isEqualToString:@"input-editor"]) {
             UIView* editor = (__bridge UIView*)_host->native_handle();
             // XCUI slider drags can change a value without exercising the
@@ -507,6 +539,18 @@ struct GuardedPage {
     } else if (![argument(1) isEqualToString:@"fit-editor"] && ![argument(1) isEqualToString:@"stuck-editor"]) {
         _host->set_size(width, height);
     }
+}
+- (void)finishViewport {
+    _host->set_design_viewport(kDesign, kDesign);
+    UIView<ViewportTransformProbe>* editor = [(UIView<ViewportTransformProbe>*)_host->native_handle() retain];
+    const bool reinstalled = editor.rootToViewTransform && editor.pointTransform;
+    _viewportFinished = true;
+    _host.reset();
+    const bool cleared = !editor.rootToViewTransform && !editor.pointTransform;
+    [editor release];
+    _page.reset();
+    _viewportState.accessibilityValue = reinstalled && cleared
+        ? @"destroyed" : @"error: transform reinstall or teardown failed";
 }
 - (void)present {
     if (_host) _host->resume_presentation();
