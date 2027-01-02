@@ -35,8 +35,7 @@ files=()
 while read -r sha256 address; do
   file="$packages/${address##*/}"
   # A download may be tried again; a file with another hash never is.
-  curl -fsSL --proto '=https' --proto-redir '=https' --retry 5 --retry-all-errors --retry-delay 5 -o "$file" "$address"
-  printf '%s  %s\n' "$sha256" "$file" | sha256sum --check --quiet --strict
+  python3 -I "$(dirname "$0")/release_download.py" "$address" "$file" "$sha256"
   files+=("$file")
 done < "$lock"
 test "${#files[@]}" -gt 0

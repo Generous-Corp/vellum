@@ -61,7 +61,7 @@ ARM64, X86_64, AR = 0x0100000C, 0x01000007, b"!<arch>\n"
 
 
 LINUX_TARGETS = (("linux-x64", "x86_64", 62), ("linux-arm64", "aarch64", 183))
-LINUX_VERSION = "0.2.17"
+LINUX_VERSION = "0.2.18"
 
 
 def elf_archive(*machines: int) -> bytes:
@@ -382,7 +382,7 @@ class GpuRuntimeArtifactTest(unittest.TestCase):
                 library.write_bytes(elf_archive(machine))
                 exports.write_text(mac_export)
                 self.assert_refused(self.archive(name, metadata), "other interfaces")
-                self.assert_refused(self.archive(builder.archive_name("0.2.16", target)), "unavailable")
+                self.assert_refused(self.archive(builder.archive_name("0.2.17", target)), "unavailable")
 
     def test_linux_archive_rejects_invalid_elf_headers(self) -> None:
         from sdk_native_binaries import require_linux_archive
@@ -548,11 +548,11 @@ class GpuRuntimeArtifactTest(unittest.TestCase):
                     companions.build(ROOT, output, Path("renderer"), "darwin-x64", "a" * 40, 2)
                     self.assertEqual(len(builds), 4)
                     self.assertTrue((output / "vellum-rmlui-sdk.sha256").is_file())
-        with mock.patch.object(companions, "vellum_version", return_value="0.2.16"), \
+        with mock.patch.object(companions, "vellum_version", return_value="0.2.17"), \
                 self.assertRaisesRegex(ValueError, "no companion build"):
             companions.build(ROOT, self.root / "unknown", Path("renderer"), "linux-x64", "a" * 40, 2)
 
-    def test_linux_017_builds_both_runtime_companions_without_rmlui(self) -> None:
+    def test_linux_018_builds_both_runtime_companions_without_rmlui(self) -> None:
         import build_release_companions as companions
         for target in ("linux-x64", "linux-arm64"):
             output = self.root / target
@@ -564,11 +564,11 @@ class GpuRuntimeArtifactTest(unittest.TestCase):
                     directory = Path(command[command.index("--output-dir") + 1])
                     directory.mkdir(parents=True, exist_ok=True)
                     kind = "gpu-runtime" if "build_gpu_runtime" in command[1] else "rmlui-sdk"
-                    name = f"vellum-{kind}-0.2.17-{target}.tar.gz"
+                    name = f"vellum-{kind}-0.2.18-{target}.tar.gz"
                     (directory / name).write_bytes(kind.encode())
                 return subprocess.CompletedProcess(command, 0)
 
-            with mock.patch.object(companions, "vellum_version", return_value="0.2.17"), \
+            with mock.patch.object(companions, "vellum_version", return_value="0.2.18"), \
                     mock.patch.object(companions.subprocess, "run", side_effect=run):
                 companions.build(ROOT, output, Path("renderer"), target, "a" * 40, 2)
             scripts = [Path(command[1]).name for command in commands]
@@ -841,6 +841,22 @@ class GpuRuntimeArtifactTest(unittest.TestCase):
         with self.assertRaisesRegex(verifier.VerificationError, "tagged builder does not support darwin-x64"):
             verifier.regenerate_package_files(
                 self.root, self.root / "renderer.zip", "darwin-x64", provide)
+
+    def test_regeneration_loads_the_v0217_builder_with_the_current_matrix(self) -> None:
+        # The verifier has already imported its own matrix when the tagged builder runs.
+        tagged_scripts = self.root / "scripts"
+        tagged_scripts.mkdir()
+        (tagged_scripts / "build_gpu_runtime_artifact.py").write_text(
+            "from sdk_release_matrix import COMPANION_TARGETS, GPU_RUNTIME_TARGETS, gpu_runtime_available\n"
+            "from build_gpu_runtime_artifact import configure_command, generated_package_files\n",
+            encoding="utf-8")
+        pinned = self.fake_cmake(self.root / "pinned", "pinned")
+        with mock.patch.object(sys, "path", sys.path.copy()):
+            generated, version = verifier.regenerate_package_files(
+                self.root, self.root / "renderer.zip", "darwin-arm64", lambda *_: (pinned, PIN))
+        self.assertEqual(set(generated), set(verifier.GENERATED))
+        self.assertEqual(set(generated.values()), {b"# pinned\n"})
+        self.assertEqual(version, PIN)
 
     def test_regeneration_without_a_pinned_cmake_is_refused(self) -> None:
         def provide(repo: Path, directory: Path) -> tuple[Path, str]:

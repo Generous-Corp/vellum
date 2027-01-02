@@ -3064,6 +3064,21 @@ class Wiring(unittest.TestCase):
 
 
 class IOSSdkReleaseContract(unittest.TestCase):
+    def test_publication_companion_gate_windows_exact_stdout(self) -> None:
+        for version, package_args, expected in (
+            ("0.2.17", [], b"false"),
+            ("0.2.18", [], b"true"),
+            ("0.2.17", ["--package", "vellum-rmlui-sdk"], b"false"),
+            ("0.2.18", ["--package", "vellum-rmlui-sdk"], b"false"),
+        ):
+            with self.subTest(version=version, package=package_args):
+                done = subprocess.run(
+                    [sys.executable, "-I", "scripts/sdk_release_matrix.py", "publication-companions",
+                     "--platform", "windows-x64", *package_args],
+                    cwd=ROOT, env={**os.environ, "RELEASE_VERSION": version},
+                    capture_output=True, check=True)
+                self.assertEqual(done.stdout, expected)
+
     def test_publication_companion_gate_matches_each_platform_contract(self) -> None:
         platforms = ("darwin-x64", "darwin-universal", *matrix.IOS_PLATFORMS,
                      *matrix.PRODUCER_LEGS, "darwin-arm64")

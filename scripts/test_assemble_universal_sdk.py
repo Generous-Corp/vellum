@@ -99,11 +99,22 @@ class UniversalAssemblyTest(unittest.TestCase):
         self.assertTrue(matrix.publication_contract("1.2.3", "darwin-universal")["companions"])
         self.assertIn("vellum-gpu-runtime-1.2.3-darwin-universal.tar.gz", rows)
 
-    def test_linux_companions_start_in_0_2_17_and_exclude_rmlui(self):
-        for target in ("linux-x64", "linux-arm64"):
-            for version in ("0.2.13", "0.2.14", "0.2.16", "0.2.17", "0.3.0"):
+    def test_windows_gpu_runtime_starts_in_0_2_18(self):
+        for target in ("windows-x64", "windows-arm64"):
+            for version in ("0.2.15", "0.2.16", "0.2.17", "0.2.18", "0.3.0"):
                 with self.subTest(target=target, version=version):
-                    supported = version in ("0.2.17", "0.3.0")
+                    supported = version in ("0.2.18", "0.3.0")
+                    rows = matrix.asset_rows(self.root, version, [target])
+                    for name in (f"gpu-runtime-verification-{target}.json", f"vellum-gpu-runtime-{target}.sha256",
+                                 f"vellum-gpu-runtime-{version}-{target}.tar.gz"):
+                        self.assertEqual(name in rows, supported)
+                    self.assertNotIn(f"rmlui-sdk-verification-{target}.json", rows)
+
+    def test_linux_companions_start_in_0_2_18_and_exclude_rmlui(self):
+        for target in ("linux-x64", "linux-arm64"):
+            for version in ("0.2.13", "0.2.14", "0.2.16", "0.2.17", "0.2.18", "0.3.0"):
+                with self.subTest(target=target, version=version):
+                    supported = version in ("0.2.18", "0.3.0")
                     archives = (f"vellum-sdk-{version}-{target}.tar.gz",)
                     if supported:
                         archives += (f"vellum-gpu-runtime-{version}-{target}.tar.gz",)
@@ -114,6 +125,27 @@ class UniversalAssemblyTest(unittest.TestCase):
                     self.assertNotIn(f"rmlui-sdk-verification-{target}.json", rows)
         with self.assertRaisesRegex(ValueError, "no pinned-Skia SDK profile"):
             matrix.publication_contract("1.2.3", "unknown-cpu")
+
+    def test_a_companion_this_version_requires_is_built_by_the_desktop_producer(self):
+        # The finalizer reads a Linux or Windows companion from the desktop
+        # producer's artifact, so requiring one that workflow does not build
+        # fails the release only after every platform has been built.
+        from build_release_companions import vellum_version
+        root = Path(matrix.__file__).resolve().parents[1]
+        version = vellum_version(root)
+        producer = (root / ".github/workflows/sdk-desktop-release.yml").read_text(encoding="utf-8")
+        steps = load_workflow_strict(producer)["jobs"]["build"]["steps"]
+        commands = {"linux": "scripts/build_release_companions.py",
+                    "windows": "scripts/desktop_sdk_producer.py windows-runtime"}
+        for target in matrix.COMPANION_TARGETS:
+            family = target.split("-")[0]
+            if family not in commands or not matrix.gpu_runtime_available(version, target):
+                continue
+            with self.subTest(target=target):
+                condition = f"startsWith(matrix.platform, '{family}-')"
+                self.assertTrue(any(step.get("if") == condition and commands[family] in step.get("run", "")
+                                    for step in steps),
+                                f"Vellum {version} requires a runtime no workflow builds for {target}")
 
     def test_finalizer_binds_companions_for_each_published_mac(self):
         from test_release_dry_run import release_matrix, step_script

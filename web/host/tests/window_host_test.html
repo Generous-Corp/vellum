@@ -50,6 +50,9 @@ await createOther(shared);
 const loaded = performance.getEntriesByType('resource').map((entry) => new URL(entry.name).pathname);
 const asked = [];
 await createOther({ ...shared, locateFile: (file) => { asked.push(file); return `./editor/${file}`; } });
+// What a page is told when the module is not one the browser can compile, and when it is missing.
+const refusal = (wasm) => createOther({ ...shared, locateFile: (file) => file.endsWith('.wasm') ? wasm : `./editor/${file}` })
+  .then(() => 'created', (error) => [error.message, String(error.cause)]);
 const call = (name, result, ...args) => module.ccall(name, result, args.map((a) => typeof a), args);
 let loss;
 // The windows that would still hear a context come back, dropped or not.
@@ -63,6 +66,7 @@ canvas.addEventListener = (type, handler, options) => {
 window.__editorFixture = {
   booted: true,
   errors,
+  refusal,
   call,
   // Frames asked for in a while, once what came before has settled.
   framesIn: async (ms) => { await after(300); const from = frames; await after(ms); return frames - from; },

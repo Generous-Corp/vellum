@@ -153,6 +153,7 @@
     "provenance/framework/ports.d/resource_counters.cpp~64d4e394~1.json": "d1615c0cea8ff981e8c3e1c5195aa995bbb49c42b97de07fcee17b8cb598af2b",
     "provenance/framework/ports.d/screenshot_skia.cpp~b4884005~1.json": "806dfe3dd4d401992f714271488c34cd7c3e694a2193c590f45cb10c3d88f08e",
     "provenance/framework/ports.d/screenshot_skia.cpp~b4884005~2.json": "a862c2e7699ceeea28f1cc42ce61813d10cdfa4b761948eae72dbb011e4f91d2",
+    "provenance/framework/ports.d/sdl_quit_hint.hpp~72905238~1.json": "9b49ea273d8265b5e65d6556df87c2e18f56fcb6ac0af765d059e839da5da293",
     "provenance/framework/ports.d/skia_chromium_raw_ptr_compat.cpp~0e3f90e3~1.json": "43295daa6531aef7311b26afc005a32e6767dc656d574f2e9d6179ba1c8cd5e8",
     "provenance/framework/ports.d/skia_chromium_raw_ptr_compat.cpp~0e3f90e3~2.json": "791efb3f69f598598852f269f56fb9c97bce5cf0b7084031cf5b5941440af29d",
     "provenance/framework/ports.d/test_visibility.hpp~032d6bbe~1.json": "1cc7c5a3911d33ef419af53071d7bf6ce60be42aad06b760c79b95f31574112b",

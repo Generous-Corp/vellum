@@ -34,7 +34,7 @@ sys.path.insert(0, str(REPO / "scripts"))
 
 import pinned_cmake  # noqa: E402
 import sdk_native_binaries  # noqa: E402
-from sdk_release_matrix import COMPANION_TARGETS, GPU_RUNTIME_TARGETS, gpu_runtime_available  # noqa: E402
+from sdk_release_matrix import COMPANION_TARGETS, gpu_runtime_available  # noqa: E402
 from build_sdk_artifact import (  # noqa: E402
     ArtifactError,
     build_root,
@@ -300,13 +300,13 @@ def build(args: argparse.Namespace) -> dict[str, object]:
     linux = target.startswith("linux-")
     windows = target.startswith("windows-")
     if linux or windows:
-        if target not in GPU_RUNTIME_TARGETS or not gpu_runtime_available(version, target):
+        if target not in COMPANION_TARGETS or not gpu_runtime_available(version, target):
             raise ArtifactError(f"gpu-runtime is unavailable for {target} at Vellum {version}")
         if windows:
             sdk_native_binaries.require_native_windows(target)
         else:
             sdk_native_binaries.require_native_linux(target)
-        architecture = GPU_RUNTIME_TARGETS[target][0]
+        architecture = COMPANION_TARGETS[target][0]
     else:
         architecture = macos_architecture(target, "gpu-runtime")
     output_dir = args.output_dir.resolve()
@@ -356,7 +356,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             if (payload / name).read_bytes() != data:
                 raise ArtifactError(f"installed {name} differs from the generated one")
         lock = json.loads((repo / LOCK).read_text(encoding="utf-8"))
-        locked_dawn = lock["platforms"][GPU_RUNTIME_TARGETS[target][1]]["archives"][Path(dawn).name]
+        locked_dawn = lock["platforms"][COMPANION_TARGETS[target][1]]["archives"][Path(dawn).name]
         if sha256(payload / dawn) != locked_dawn:
             raise ArtifactError(f"the installed {dawn} differs from the lock")
         docs = payload / DOC_DIR
@@ -407,7 +407,7 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--renderer-archive", type=Path, required=True,
                         help="the locked skia-builder asset named by gpu-runtime/renderer-lock.json")
     result.add_argument("--output-dir", type=Path, required=True)
-    result.add_argument("--target", choices=sorted(GPU_RUNTIME_TARGETS),
+    result.add_argument("--target", choices=sorted(COMPANION_TARGETS),
                         help="the target to build for (default: this host)")
     result.add_argument("--source-commit", help="require HEAD to be exactly this commit")
     result.add_argument("--allow-dirty", action="store_true",

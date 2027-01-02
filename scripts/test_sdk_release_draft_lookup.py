@@ -475,6 +475,24 @@ class ReleaseNotesTest(unittest.TestCase):
         platforms = ["darwin-arm64", "darwin-x64", "darwin-universal", "linux-x64", "linux-arm64", *desktop]
         return {*release_matrix.asset_rows(Path("/unused"), version, platforms), "release-assets-verification.json"}
 
+    def test_windows_runtime_links_and_limits_follow_the_archives(self):
+        targets = ("windows-x64", "windows-arm64")
+        files = {f"vellum-gpu-runtime-0.2.18-{target}.tar.gz":
+                 ("lib/dawn_combined.lib", "lib/cmake/VellumGpuRuntime/VellumGpuRuntimeConfig.cmake")
+                 for target in targets}
+        assets = self.release_assets("0.2.18", targets)
+        page = self.render_fixture("v0.2.18", assets, files)
+        for name in files:
+            self.assertIn(f"[{name}](https://github.com/{self.REPOSITORY}/releases/download/v0.2.18/{name})", page)
+        self.assertNotIn("This GPU runtime is smaller", page)
+        self.assertIn("D3D12 software adapter", page)
+        self.assertIn("offscreen surface", page)
+        self.assertIn("`initialize_standalone()` found no adapter", page)
+        self.assertIn("PC without a graphics card", page)
+        self.assertIn("Physical graphics hardware was not tested", page)
+        self.assertNotIn("D3D12 software adapter", self.render_fixture("v0.2.18", assets - files.keys()))
+        self.assertNotIn("D3D12 software adapter", self.render_fixture("v0.2.17", self.release_assets("0.2.17", targets)))
+
     def test_each_release_has_one_layout(self) -> None:
         # The pages of v0.2.14 and v0.2.15 are published with the new layout, as the next two tests show, and no
         # later release existed when it came. So a draft with a page in the older layout is not one of ours.
@@ -608,9 +626,9 @@ This release does not claim to match Pulp's own UI.
         shipped = {re.split(r"[ |]+", line)[1] for line in page.splitlines() if line.startswith("| ") and "[vellum-sdk-" in line}
         self.assertEqual(shipped, {line.split("**")[1] for line in page.split("Main limits:")[1].splitlines() if line.startswith("- **")})
         # A later release says the same until it gets its own entry, and links its own page. What was fixed stays with its tag.
-        later = self.render_fixture("v0.2.18", self.release_assets("0.2.18"))
+        later = self.render_fixture("v0.2.17", self.release_assets("0.2.17"))
         self.assertIn("- **macOS**: Do not destroy an editor", later)
-        self.assertIn(f"/blob/v0.2.18/{release_notes.KNOWN_LIMITS_PAGE})", later)
+        self.assertIn(f"/blob/v0.2.17/{release_notes.KNOWN_LIMITS_PAGE})", later)
         self.assertNotIn("Fixed on macOS", later)
 
     def test_a_short_page_refuses_an_sdk_without_a_main_limit(self) -> None:
@@ -662,7 +680,7 @@ This release does not claim to match Pulp's own UI.
                 self.assertIn("- **iOS**: You cannot type into text fields", page)
 
     def test_android_and_web_limits_appear_together_when_both_ship(self) -> None:
-        for version in ("0.2.17", "0.3.0"):
+        for version in ("0.2.17", "0.2.18", "0.3.0"):
             with self.subTest(version=version):
                 web = f"vellum-sdk-{version}-web-wasm32.tar.gz"
                 assets = self.release_assets(version, release_matrix.ANDROID_PLATFORMS)
@@ -672,14 +690,46 @@ This release does not claim to match Pulp's own UI.
                 self.assertIn(f"/v{version}/{web})", page)
                 self.assertNotIn("- **Web/Wasm**:", self.render_fixture(f"v{version}", assets))
 
+    def test_scripted_editor_fixes_are_announced_only_for_v0_2_18(self) -> None:
+        for version in ("0.2.17", "0.2.18", "0.2.19"):
+            page = self.render_fixture("v" + version, self.release_assets(version))
+            self.assertEqual("Scripts can reload" in page, version == "0.2.18")
+            self.assertIn(f"/blob/v{version}/{release_notes.KNOWN_LIMITS_PAGE})", page)
+        limits = (ROOT / release_notes.KNOWN_LIMITS_PAGE).read_text(encoding="utf-8")
+        for text in ("something else causes a repaint", "cannot be reloaded"):
+            self.assertNotIn(text, limits.split("## macOS")[1].split("## ")[0])
+
+    def test_macos_window_close_guidance_starts_in_v0_2_18(self) -> None:
+        for version in ("0.2.17", "0.2.18"):
+            page = self.render_fixture("v" + version, self.release_assets(version))
+            self.assertEqual("or close a window inside" in page, version == "0.2.17")
+            self.assertEqual("`WindowHost::close()`" in page, version == "0.2.18")
+            self.assertIn("issues/1585", page)
+        limits = (ROOT / release_notes.KNOWN_LIMITS_PAGE).read_text(encoding="utf-8")
+        self.assertNotIn("Call `set_size()`", limits)
+        self.assertNotIn("`PluginViewHost::set_idle_callback()` does nothing", limits)
+
+    def test_window_memory_limit_stays_on_historical_pages(self) -> None:
+        old = self.render_fixture("v0.2.15", self.release_assets("0.2.15"))
+        self.assertIn("A hidden editor keeps GPU memory", old)
+        self.assertIn("until the process ends", old)
+        page = self.render_fixture("v0.2.18", self.release_assets("0.2.18"))
+        self.assertIn(f"/blob/v0.2.18/{release_notes.KNOWN_LIMITS_PAGE})", page)
+        limits = (ROOT / release_notes.KNOWN_LIMITS_PAGE).read_text(encoding="utf-8")
+        mac = limits.split("## macOS")[1].split("## ")[0]
+        self.assertNotIn("A hidden editor keeps GPU memory", mac)
+        self.assertNotIn("until the process ends", mac)
+        self.assertIn("directly through AppKit", mac)
+        self.assertIn("`WindowHost::hide()`", mac)
+
     def test_the_known_limits_page_has_what_left_the_release_page(self) -> None:
         text = (ROOT / release_notes.KNOWN_LIMITS_PAGE).read_text(encoding="utf-8")
         sections = {part.split("\n")[0]: part for part in text.split("\n## ")[1:]}
         self.assertEqual(list(sections), ["macOS", "Linux and Windows", "Linux", "Windows", "iOS", "Android", "Web/Wasm"])
         for section, said in {
             "macOS": ("Pulp v1.312.0 and older", "rebuilt with v0.2.13 or later", "not with VST3 or CLAP", "issues/1585",
-                      "use `PluginViewHost::close()`", "Call `set_size()`", "`PluginViewHost::set_idle_callback()` does nothing",
-                      "`acceptsMouseMovedEvents`", "something else causes a repaint", "cannot be reloaded", "until the process ends"),
+                      "use `PluginViewHost::close()`", "`WindowHost::close()`",
+                      "`acceptsMouseMovedEvents`"),
             "Linux and Windows": ("no app host, JavaScript app runtime", "import HTML or Claude Design files", "C interface to the app host",
                                   "packaged Node runtime", "design debug runner", "timeline editor library",
                                   "no design import tools"),

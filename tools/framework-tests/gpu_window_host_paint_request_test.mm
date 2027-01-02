@@ -340,21 +340,20 @@ FRAMEWORK_TEST(a_resize_gets_its_own_retries) {
     host.reset();
 }
 
-// Reports `scale` from `window` and tells its view, as moving the window to a
-// screen of another scale does.
-CGFloat reported_scale = 1.0;
-void change_backing_scale(NSWindow* window, CGFloat scale) {
-    reported_scale = scale;
-    static const Class scaled = [window] {
-        const Class type = objc_allocateClassPair(object_getClass(window), "VellumTestScaledWindow", 0);
-        class_addMethod(type, @selector(backingScaleFactor),
-                        imp_implementationWithBlock(^CGFloat(id) { return reported_scale; }), "d@:");
-        objc_registerClassPair(type);
-        return type;
-    }();
-    object_setClass(window, scaled);
-    [window.contentView viewDidChangeBackingProperties];
-}
+// Replaces a method until the end of the scope.
+struct ScopedMethod {
+    Method method;
+    IMP replacement;
+    IMP previous;
+    ScopedMethod(Class type, SEL selector, id block)
+        : method(class_getInstanceMethod(type, selector)),
+          replacement(imp_implementationWithBlock(block)),
+          previous(method_setImplementation(method, replacement)) {}
+    ~ScopedMethod() {
+        method_setImplementation(method, previous);
+        imp_removeBlock(replacement);
+    }
+};
 
 FRAMEWORK_TEST(a_scale_change_gets_its_own_retries) {
     [NSApplication sharedApplication];
@@ -370,7 +369,12 @@ FRAMEWORK_TEST(a_scale_change_gets_its_own_retries) {
 
     rejections_left = 1;
     NSWindow* window = (__bridge NSWindow*)host->native_window_handle();
-    change_backing_scale(window, window.backingScaleFactor == 3.0 ? 2.0 : 3.0);
+    const CGFloat scale = window.backingScaleFactor == 3.0 ? 2.0 : 3.0;
+    // Moving the window to a screen of another scale reports a new scale and
+    // tells the view. AppKit observes the window, so its class stays as it is:
+    // a window whose class was exchanged crashes when it is released.
+    const ScopedMethod scaled(object_getClass(window), @selector(backingScaleFactor), ^CGFloat(id) { return scale; });
+    [window.contentView viewDidChangeBackingProperties];
     CHECK(paints_during(1.0, *host, root) == 2);  // the rejected frame and its retry
     CHECK(rejections_left == 0);
     CHECK(host->last_frame_gpu_submission_observed());
@@ -396,6 +400,220 @@ FRAMEWORK_TEST(a_frame_without_a_canvas_is_retried_after_the_delay) {
     CHECK(paints_during(1.0, *host, root) == 1);
     CHECK(host->last_frame_gpu_submission_observed());
     host.reset();
+}
+
+FRAMEWORK_TEST(a_retained_metal_view_disconnects_from_the_closed_host) {
+    [NSApplication sharedApplication];
+    Animator root;
+    auto host = make_hidden_host(root);
+    CHECK(host && host->is_gpu_backed());
+    if (!host || !host->is_gpu_backed()) return;
+    NSWindow* window = (__bridge NSWindow*)host->native_window_handle();
+    NSView* view = window.contentView;
+    CHECK([view valueForKey:@"backingChangedBlock"] != nil);
+    host.reset();
+    CHECK(window.delegate == nil);
+    CHECK([view valueForKey:@"backingChangedBlock"] == nil);
+    CHECK([view valueForKey:@"repaintBlock"] == nil);
+    // Never call into a dangling block on a failing build.
+    if (![view valueForKey:@"backingChangedBlock"])
+        [view viewDidChangeBackingProperties];
+}
+
+void check_hidden_cache(bool hide_in_paint) {
+    [NSApplication sharedApplication];
+    // A blurred layer leaves scratch textures in the cache. Back-buffer
+    // readback waits for their use to finish without showing the window.
+    struct Glow : View {
+        WindowHost* hide_on_paint = nullptr;
+        int paints = 0;
+        void paint(vellum::canvas::Canvas& canvas) override {
+            ++paints;
+            canvas.save_layer(0, 0, bounds().width, bounds().height, 1.0f, 8.0f);
+            canvas.set_fill_color(vellum::canvas::Color::hex(0xF0D020));
+            canvas.fill_rect(20, 20, 160, 60);
+            canvas.restore();
+            if (hide_on_paint) {
+                hide_on_paint->hide();
+                hide_on_paint = nullptr;
+            }
+        }
+    } root;
+    auto host = make_hidden_host(root);
+    CHECK(host != nullptr && host->is_gpu_backed());
+    if (!host || !host->is_gpu_backed()) return;
+    root.set_bounds({0, 0, 200, 100});
+    host->repaint();
+    CHECK(!host->capture_back_buffer_png().empty());
+    CHECK(root.paints > 0);
+    const auto before = vellum::view::detail::mac_window_cache_bytes_for_testing(*host);
+    CHECK(before.purgeable > 0);
+    if (hide_in_paint) {
+        root.hide_on_paint = host.get();
+        host->repaint();
+        CHECK(!host->capture_back_buffer_png().empty());
+        CHECK(root.hide_on_paint == nullptr);
+    } else {
+        host->hide();
+    }
+    const auto after = vellum::view::detail::mac_window_cache_bytes_for_testing(*host);
+    CHECK(after.budgeted < before.budgeted);
+    CHECK(after.purgeable == 0);
+    const int paints = root.paints;
+    host->repaint();
+    CHECK(!host->capture_back_buffer_png().empty());
+    CHECK(root.paints > paints);
+    CHECK(host->last_frame_gpu_submission_observed());
+    host.reset();
+}
+
+FRAMEWORK_TEST(a_hidden_editor_releases_purgeable_gpu_memory) {
+    check_hidden_cache(false);
+}
+
+FRAMEWORK_TEST(hiding_during_paint_trims_after_the_frame) {
+    check_hidden_cache(true);
+}
+
+FRAMEWORK_TEST(a_failed_paint_releases_its_canvas_before_trimming) {
+    [NSApplication sharedApplication];
+    struct Interrupted : View {
+        struct Failure {};
+        bool interrupt = false;
+        bool nested = false;
+        void paint(vellum::canvas::Canvas& canvas) override {
+            if (interrupt) {
+                interrupt = false;
+                window_host()->hide();
+                throw Failure{};
+            }
+            if (nested) {
+                nested = false;
+                CHECK(window_host()->capture_back_buffer_png().empty());
+                window_host()->hide();
+            }
+            canvas.save_layer(0, 0, bounds().width, bounds().height, 1.0f, 8.0f);
+            canvas.fill_rect(20, 20, 160, 60);
+            canvas.restore();
+        }
+    } root;
+    auto host = make_hidden_host(root);
+    CHECK(host && host->is_gpu_backed());
+    if (!host || !host->is_gpu_backed()) return;
+    root.set_bounds({0, 0, 200, 100});
+    CHECK(!host->capture_back_buffer_png().empty());
+    const auto cache = [&] { return detail::mac_window_cache_bytes_for_testing(*host); };
+    CHECK(cache().purgeable > 0);
+    root.interrupt = true;
+    try {
+        host->capture_back_buffer_png();
+        CHECK(false);
+    } catch (const Interrupted::Failure&) {
+    }
+    CHECK(cache().purgeable == 0);
+    if (cache().purgeable != 0) return;  // a stale canvas is unsafe to reenter
+    root.nested = true;
+    CHECK(!host->capture_back_buffer_png().empty());
+    CHECK(!root.nested);
+    CHECK(cache().purgeable == 0);
+    CHECK(!host->capture_back_buffer_png().empty());
+    CHECK(host->last_frame_gpu_submission_observed());
+}
+
+// Exercise the normal startup path without ordering a window or activating
+// the test process. Record any attempt to enter the blocking application loop.
+FRAMEWORK_TEST(closing_in_the_first_paint_skips_the_application_loop) {
+    [NSApplication sharedApplication];
+    __block bool ran = false;
+    ScopedMethod run([NSApp class], @selector(run), ^(id) { ran = true; });
+    ScopedMethod policy([NSApp class], @selector(setActivationPolicy:),
+                        ^BOOL(id, NSApplicationActivationPolicy) { return NO; });
+    ScopedMethod activate([NSApp class], @selector(activateIgnoringOtherApps:), ^(id, BOOL) {});
+    for (bool gpu : {true, false}) {
+        struct Closing : View {
+            std::unique_ptr<WindowHost> owner;
+            void paint(vellum::canvas::Canvas&) override {
+                if (owner) WindowHost::close(std::move(owner));
+            }
+        } root;
+        WindowOptions options;
+        options.width = 200;
+        options.height = 100;
+        options.initially_hidden = false;
+        options.use_gpu = gpu;
+        root.owner = WindowHost::create(root, options);
+        CHECK(root.owner && root.owner->is_gpu_backed() == gpu);
+        if (!root.owner) return;
+        root.set_bounds({0, 0, 200, 100});
+        NSWindow* window = (__bridge NSWindow*)root.owner->native_window_handle();
+        ScopedMethod order([window class], @selector(makeKeyAndOrderFront:), ^(NSWindow* w, id) {
+            // The GPU host paints before ordering. Give the CPU view the
+            // synchronous draw it can receive while being ordered.
+            if (gpu) return;
+            NSView* view = w.contentView;
+            auto* bitmap = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
+            [view cacheDisplayInRect:view.bounds toBitmapImageRep:bitmap];
+        });
+        ran = false;
+        root.owner->run_event_loop();
+        CHECK(!window.visible);
+        CHECK(!root.owner);
+        CHECK(!root.window_host());
+        CHECK(!ran);
+    }
+}
+
+FRAMEWORK_TEST(closing_during_capture_defers_teardown) {
+    [NSApplication sharedApplication];
+    struct ClosingView final : View {
+        std::unique_ptr<WindowHost> owner;
+        bool painted = false;
+        void paint(vellum::canvas::Canvas& canvas) override {
+            if (!owner) return;
+            painted = true;
+            // An unguarded close would destroy the canvas still in use.
+            CHECK(EditorCallScope::active());
+            if (!EditorCallScope::active()) return;
+            auto* original = owner.get();
+            owner->hide();
+            WindowHost::close(std::move(owner));
+            CHECK(window_host() == original);
+            canvas.fill_rect(0, 0, 10, 10);
+        }
+    } root;
+    root.owner = make_hidden_host(root);
+    CHECK(root.owner && root.owner->is_gpu_backed());
+    if (!root.owner || !root.owner->is_gpu_backed()) return;
+    root.set_bounds({0, 0, 200, 100});
+    root.owner->repaint();
+    const auto png = root.owner->capture_back_buffer_png();
+    CHECK(root.painted);
+    CHECK(!png.empty());
+    CHECK(!root.owner);
+    CHECK(!root.window_host());
+    root.owner.reset();
+}
+
+FRAMEWORK_TEST(a_closed_window_is_released_with_its_host) {
+    [NSApplication sharedApplication];
+    Animator root;
+    for (bool gpu : {false, true}) {
+        __weak NSWindow* window = nil;
+        @autoreleasepool {
+            WindowOptions options;
+            options.use_gpu = gpu;
+            options.initially_hidden = true;
+            auto host = WindowHost::create(root, options);
+            CHECK(host != nullptr);
+            if (!host) return;
+            CHECK(host->is_gpu_backed() == gpu);
+            window = (__bridge NSWindow*)host->native_window_handle();
+            CHECK(window != nil);
+            CHECK(!window.visible);
+            host.reset();
+        }
+        CHECK(window == nil);
+    }
 }
 
 // Every submission runs out of GPU memory while `outages_left` lasts, so each of
@@ -602,13 +820,13 @@ FRAMEWORK_TEST(a_closed_window_does_not_start_its_gpu_until_its_loop_runs_again)
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     std::string bootstrap_error;
     if (framework_test::gpu_forced_unavailable())
         return framework_test::gpu_unavailable("forced by the required-GPU negative control");
     if (!gpu_runtime::register_native_dawn_bootstrap("framework-test", &bootstrap_error))
         return framework_test::gpu_unavailable("Dawn bootstrap unavailable", bootstrap_error.c_str());
     @autoreleasepool {
-        return framework_test::run_all();
+        return framework_test::run_all(argc, argv);
     }
 }

@@ -770,6 +770,9 @@ public:
     // pure paint-state mutation, no class invariant gets violated by external
     // callers.
     void apply_filter(SkPaint& paint) const;
+
+    bool fill_current_path_with_sksl(FillRule rule, const std::string& sksl,
+                                     float w, float h, const ShaderDrawOptions& options) override;
 };
 
 } // namespace vellum::canvas

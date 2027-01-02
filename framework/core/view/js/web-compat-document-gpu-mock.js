@@ -302,7 +302,27 @@ function __createMockGPUComputePassEncoder(init) {
     };
 }
 
+// Validate the whole batch before counting or forwarding any of its passes.
+// Buffers already returned by finish() share the recording's refusal state.
+function __checkGpuCopyRefusals(buffers) {
+    for (var i = 0; buffers && i < buffers.length; ++i) {
+        var buffer = buffers[i];
+        if (buffer && buffer._checkCopyRefusal) buffer._checkCopyRefusal();
+    }
+}
+
 function __createMockGPUCommandEncoder(init) {
+    var refusedCopy = "";
+    function checkCopyRefusal() {
+        if (refusedCopy) throw new Error("Invalid command encoder after unsupported " + refusedCopy);
+    }
+    function refuseCopy(method, upload) {
+        return function() {
+            refusedCopy = method;
+            throw new Error("GPUCommandEncoder." + method + " is unsupported. " +
+                "For CPU bytes use queue." + upload + "(). GPU-only copies are unavailable.");
+        };
+    }
     init = init || {};
     var computePasses = [];
     // Collect render-pass commands here so they survive into the command
@@ -319,7 +339,7 @@ function __createMockGPUCommandEncoder(init) {
     var collectRenderCommand = function(cmd) {
         if (cmd) renderCommands.push(cmd);
     };
-    return {
+    var encoder = {
         _objectName: "GPUCommandEncoder",
         label: init.label || "",
         _computePasses: computePasses,
@@ -335,10 +355,12 @@ function __createMockGPUCommandEncoder(init) {
             computePasses.push(pass);
             return pass;
         },
-        copyBufferToBuffer: function() {},
-        copyTextureToBuffer: function() {},
-        copyBufferToTexture: function() {},
+        copyBufferToBuffer: refuseCopy("copyBufferToBuffer", "writeBuffer"),
+        copyBufferToTexture: refuseCopy("copyBufferToTexture", "writeTexture"),
+        copyTextureToBuffer: refuseCopy("copyTextureToBuffer", "writeBuffer"),
+        copyTextureToTexture: refuseCopy("copyTextureToTexture", "writeTexture"),
         finish: function(descriptor) {
+            checkCopyRefusal();
             var cmdBuf = __createMockGPUCommandBuffer({ label: descriptor && descriptor.label ? descriptor.label : "" });
             // Attach compute pass commands to the command buffer for native dispatch
             cmdBuf._computePasses = computePasses;
@@ -346,9 +368,12 @@ function __createMockGPUCommandEncoder(init) {
             // so queue.submit can iterate them and call
             // the per-command native dispatcher.
             cmdBuf._commands = renderCommands.slice();
+            Object.defineProperty(cmdBuf, "_checkCopyRefusal", { value: checkCopyRefusal });
             return cmdBuf;
         }
     };
+    Object.defineProperty(encoder, "_checkCopyRefusal", { value: checkCopyRefusal });
+    return encoder;
 }
 
 function __createMockGPUShaderModule(init) {
@@ -445,6 +470,7 @@ function __createMockGPUQueue(init) {
         _submitCount: 0
     };
     queue.submit = function(commandBuffers) {
+        __checkGpuCopyRefusals(commandBuffers);
         queue._submitCount += commandBuffers && typeof commandBuffers.length === "number" ? commandBuffers.length : 0;
     };
     queue.writeBuffer = function(buffer, bufferOffset, data, dataOffset, size) {

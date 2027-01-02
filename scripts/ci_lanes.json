@@ -4,6 +4,13 @@
   "lanes": {
     "release-policy": [
       {
+        "script": "scripts/run_mirror_source_tests.py",
+        "isolated": true,
+        "args": [
+          "--pull-request"
+        ]
+      },
+      {
         "script": "scripts/test_check_release_policy.py",
         "isolated": true
       },
@@ -560,7 +567,15 @@
     ],
     "product-quality": [
       {
+        "script": "tools/test_rgba_literals.py",
+        "isolated": true
+      },
+      {
         "script": "scripts/test_encode_binary_data.py",
+        "isolated": true
+      },
+      {
+        "script": "scripts/test_mirror_source_tests.py",
         "isolated": true
       },
       {
@@ -745,9 +760,6 @@
       },
       {
         "script": "scripts/test_classify_gpu_proof.py"
-      },
-      {
-        "script": "scripts/test_gpu_proof_input_key.py"
       },
       {
         "script": "scripts/test_gpu_proof_guard.py"

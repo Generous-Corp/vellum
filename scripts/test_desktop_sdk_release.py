@@ -777,10 +777,14 @@ class ProducerHelper(unittest.TestCase):
             producer.renderer_coordinates({**lock, "builder": {"repository": "https://example.invalid/x"}}, "linux-x64")
 
     def test_a_download_with_other_bytes_is_refused(self) -> None:
+        def wrong_bytes(args, **kwargs):
+            Path(args[args.index("--output") + 1]).write_bytes(b"x")
+            return subprocess.CompletedProcess(args, 0, "200")
         with tempfile.TemporaryDirectory() as temp, \
-                mock.patch.object(producer, "download_with_retry", side_effect=lambda _, path: path.write_bytes(b"x")), \
-                self.assertRaisesRegex(ValueError, "does not match its lock row"):
-            producer.fetch_renderer("windows-x64", Path(temp) / "renderer")
+                mock.patch.object(subprocess, "run", side_effect=wrong_bytes):
+            with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                producer.fetch_renderer("windows-x64", Path(temp) / "renderer")
+            self.assertEqual(list((Path(temp) / "renderer").iterdir()), [])
 
     def image(self, platform: str) -> bytes:
         if platform.startswith("windows-"):
@@ -1059,14 +1063,15 @@ class PinnedCompiler(unittest.TestCase):
                 (root / "served" / name).write_bytes(data)
             (root / "linux_x64_gcc13.sha256").write_text(rows)
             (root / "os-release").write_text('ID=ubuntu\nVERSION_ID="22.04"\n')
+            (root / "release_download.py").write_bytes((ROOT / "scripts/release_download.py").read_bytes())
             script = (ROOT / "scripts/select_gcc13.sh").read_text()
             self.assertEqual(script.count(". /etc/os-release"), 1)
             (root / "select.sh").write_text(script.replace(". /etc/os-release", f'. "{root}/os-release"'))
             for name, body in (
                     ("sudo", 'exec "$@"'), ("apt-get", ":"), ("update-alternatives", ":"), ("dpkg-query", ":"),
                     ("dpkg", f'for file in "$@"; do echo "${{file##*/}}" >> "{root}/installed"; done'),
-                    # select_gcc13.sh ends its curl call with `-o FILE ADDRESS`.
-                    ("curl", f'address="${{@: -1}}"; cp "{root}/served/${{address##*/}}" "${{@: -2:1}}"'),
+                    # The helper ends its curl call with `--output FILE --url ADDRESS`.
+                    ("curl", f'echo 200; address="${{@: -1}}"; cp "{root}/served/${{address##*/}}" "${{@: -3:1}}"'),
                     ("cc", "echo 13.4.0"), ("c++", "echo 13.4.0"),
                     ("sha256sum", "exec shasum -a 256 --check --status")):
                 (root / "bin" / name).write_text(f"#!/bin/bash\n{body}\n")
@@ -1130,6 +1135,56 @@ class Workflows(unittest.TestCase):
     def step(self, name: str) -> str:
         return PRODUCER.read_text().split(f"      - name: {name}\n", 1)[1].split("\n      - name: ", 1)[0]
 
+    def test_windows_runtime_uses_the_native_toolchain_and_retained_directory(self) -> None:
+        name = "Build and check the Windows GPU runtime"
+        step = self.step(name)
+        self.assertTrue(step.startswith("        if: startsWith(matrix.platform, 'windows-')\n"))
+        self.assertIn('desktop_sdk_producer.py windows-runtime --platform "$SDK_PLATFORM"', step)
+        self.assertIn('--directory "$RUNNER_TEMP/sdk" --renderer "$VELLUM_SKIA_ARCHIVE"', step)
+        text = PRODUCER.read_text()
+        self.assertLess(text.index("export-msvc"), text.index(name))
+        self.assertLess(text.index(name), text.index("Retain the SDK and its release evidence"))
+        self.assertIn("path: ${{ runner.temp }}/sdk/*", self.step("Retain the SDK and its release evidence"))
+
+    def test_windows_runtime_runs_twice_and_rejects_different_archives(self) -> None:
+        import build_release_companions as companions
+        for target in ("windows-x64", "windows-arm64"):
+            for version, different in (("0.2.17", False), ("0.2.18", False), ("0.2.18", True)):
+                with self.subTest(target=target, version=version, different=different), \
+                        tempfile.TemporaryDirectory() as directory, \
+                        mock.patch.object(companions, "vellum_version", return_value=version), \
+                        mock.patch.object(producer.host, "machine", return_value=producer.MACHINES[target]):
+                    output = Path(directory)
+                    calls = []
+
+                    def run(command, *, check):
+                        self.assertTrue(check)
+                        calls.append(command)
+                        if "--output-dir" in command:
+                            path = Path(command[command.index("--output-dir") + 1])
+                            name = f"vellum-gpu-runtime-{version}-{target}.tar.gz"
+                            (path / name).write_bytes(b"other" if different and len(calls) == 2 else b"same")
+
+                    with mock.patch.object(companions.subprocess, "run", side_effect=run):
+                        if different:
+                            with self.assertRaisesRegex(ValueError, "repeated builds differ"):
+                                producer.windows_runtime(target, output, Path("renderer"), SOURCE)
+                            self.assertEqual(len(calls), 2)
+                            continue
+                        producer.windows_runtime(target, output, Path("renderer"), SOURCE)
+                    if version == "0.2.17":
+                        self.assertEqual(calls, [])
+                        continue
+                    self.assertEqual([Path(cmd[1]).name for cmd in calls], [
+                        "build_gpu_runtime_artifact.py", "build_gpu_runtime_artifact.py",
+                        "verify_gpu_runtime_artifact.py", "scan_sdk_builder_paths.py"])
+                    for cmd in calls[:2]:
+                        self.assertEqual(cmd[cmd.index("--source-commit") + 1], SOURCE)
+                        self.assertEqual(cmd[cmd.index("--target") + 1], target)
+                    self.assertIn("--consumer", calls[2])
+                    self.assertIn("--require-adapter", calls[2])
+                    self.assertTrue((output / "vellum-gpu-runtime.sha256").is_file())
+
     def test_a_manual_run_builds_a_commit_on_main(self) -> None:
         manual = "        if: github.event_name == 'workflow_dispatch'"
         ancestry = self.step("Require a manual run's commit to be on main")
@@ -1159,6 +1214,99 @@ class Workflows(unittest.TestCase):
         self.assertIn("python3 -I tools/mirror/fetch_view_audio_archive.py", fetch)
         self.assertIn('--platform "$SDK_PLATFORM" ', fetch)
         self.assertNotIn("--check", fetch)
+
+    def test_linux_runtime_is_built_after_driver_setup_and_kept_with_the_sdk(self) -> None:
+        steps = yaml.safe_load(PRODUCER.read_text())["jobs"]["build"]["steps"]
+        names = [step["name"] for step in steps]
+        title = "Build and check the Linux GPU runtime"
+        self.assertEqual(names.count(title), 1)
+        index = names.index(title)
+        self.assertLess(names.index("Prepare the Linux check of the installed SDK"), index)
+        upload = names.index("Retain the SDK and its release evidence")
+        self.assertLess(index, upload)
+        self.assertEqual(steps[upload]["with"]["path"], "${{ runner.temp }}/sdk/*")
+        step = steps[index]
+        self.assertEqual(step["if"], "startsWith(matrix.platform, 'linux-')")
+        self.assertEqual(step["shell"], "bash")
+        self.assertEqual(step["env"], {"CCACHE_DISABLE": "1"})
+        self.assertNotIn("continue-on-error", step)
+
+    def test_linux_runtime_step_uses_the_pinned_renderer_and_checks_both_builds(self) -> None:
+        import build_release_companions as companions
+
+        step = step_script(PRODUCER, "Build and check the Linux GPU runtime")
+        for target in ("linux-x64", "linux-arm64"):
+            with self.subTest(target=target), tempfile.TemporaryDirectory(prefix="sdk job ") as tmp:
+                root = Path(tmp).resolve()
+                renderer = root / "locked renderer.tar.gz"
+                output = root / "sdk"
+                env = dict(os.environ, RUNNER_TEMP=str(root), VELLUM_SKIA_ARCHIVE=str(renderer),
+                           SDK_PLATFORM=target, GITHUB_SHA=SOURCE)
+                # Exercise the workflow's actual argument expansion, including spaces in paths.
+                shell = r"""python3() { printf '%s\0' "$@"; }""" + "\n" + step
+                args = subprocess.run(["bash", "-c", shell], env=env, capture_output=True,
+                                      check=True).stdout.decode().split("\0")[:-1]
+                self.assertEqual(args[:2], ["-I", "scripts/build_release_companions.py"])
+                commands = []
+
+                def run(command, *, check):
+                    self.assertTrue(check)
+                    commands.append(command)
+                    if "--output-dir" in command:
+                        directory = Path(command[command.index("--output-dir") + 1])
+                        (directory / name).write_bytes(b"runtime")
+
+                with mock.patch.object(companions.subprocess, "run", side_effect=run):
+                    for version in ("0.2.16", "0.2.18"):
+                        name = f"vellum-gpu-runtime-{version}-{target}.tar.gz"
+                        with mock.patch.object(companions, "vellum_version", return_value=version):
+                            companions.main(args[2:])
+                        if version == "0.2.16":
+                            self.assertEqual(commands, [])
+                            self.assertFalse(output.exists())
+                self.assertEqual([Path(cmd[1]).name for cmd in commands], [
+                    "build_gpu_runtime_artifact.py", "build_gpu_runtime_artifact.py",
+                    "verify_gpu_runtime_artifact.py", "scan_sdk_builder_paths.py"])
+                for cmd in commands[:2]:
+                    self.assertEqual(cmd[cmd.index("--target") + 1], target)
+                    self.assertEqual(cmd[cmd.index("--source-commit") + 1], SOURCE)
+                for cmd in commands[:3]:
+                    self.assertEqual(cmd[cmd.index("--renderer-archive") + 1], str(renderer))
+                verify = commands[2]
+                self.assertIn("--consumer", verify)
+                self.assertIn("--require-adapter", verify)
+                self.assertEqual(verify[verify.index("--archive") + 1], str(output / name))
+                self.assertEqual(verify[verify.index("--output") + 1],
+                                 str(output / "gpu-runtime-verification.json"))
+                self.assertEqual((output / "vellum-gpu-runtime.sha256").read_text(),
+                                 release.checksum_line(output / name))
+                self.assertIn(str(output / name), commands[3])
+
+    def test_linux_runtime_step_rejects_different_archives_and_failed_verification(self) -> None:
+        import build_release_companions as companions
+
+        for fault, error in (("repeat", ValueError), ("verify", subprocess.CalledProcessError)):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp).resolve()
+                archive = "vellum-gpu-runtime-0.2.18-linux-x64.tar.gz"
+
+                def run(command, *, check):
+                    self.assertTrue(check)
+                    if Path(command[1]).name == "verify_gpu_runtime_artifact.py":
+                        self.assertEqual(fault, "verify")
+                        raise subprocess.CalledProcessError(1, command)
+                    directory = Path(command[command.index("--output-dir") + 1])
+                    changed = fault == "repeat" and directory != output
+                    (directory / archive).write_bytes(b"different" if changed else b"runtime")
+
+                with mock.patch.object(companions, "vellum_version", return_value="0.2.18"), \
+                        mock.patch.object(companions.subprocess, "run", side_effect=run), \
+                        self.assertRaises(error) as caught:
+                    companions.main(["--if-available", "--output-dir", str(output), "--target", "linux-x64",
+                                     "--source-commit", SOURCE, "--renderer-archive", "renderer"])
+                if fault == "repeat":
+                    self.assertIn("repeated builds differ", str(caught.exception))
+                self.assertFalse((output / "vellum-gpu-runtime.sha256").exists())
 
     def test_linux_runs_natively_without_browser_setup_and_retains_validation(self) -> None:
         workflow = FINALIZER.read_text()
@@ -1243,6 +1391,9 @@ class Workflows(unittest.TestCase):
         self.assertNotRegex(check, r"docker\.sock|--privileged|GH_TOKEN|GITHUB_TOKEN")
         self.assertEqual(re.findall(r'--volume "\$[1-9]:\$[1-9]"', check), [])
         image = (ROOT / "scripts/linux_x64_sdk_check.Dockerfile").read_text()
+        before_setup = image.split("bash /setup/install_linux_sdk_deps.sh")[0]
+        self.assertRegex(before_setup, r"(?m)^COPY .*release_download.py /setup/$")
+        self.assertIn("ln -s /usr/bin/python3.11 /usr/local/bin/python3", before_setup)
         self.assertRegex(image, r"(?m)^FROM ubuntu:22\.04@sha256:[0-9a-f]{64} AS untouched$")
 
     def test_the_container_check_covers_the_producer_too(self) -> None:

@@ -28,9 +28,11 @@ import time
 from typing import Any, Iterable, Iterator, Mapping
 from urllib.parse import parse_qs, quote, unquote_to_bytes
 
-from vellum_dev import build_input_digest, staleness, write_source_digest
+from vellum_dev import (
+    build_input_digest, bundle_inputs, commit_build, stage_build, staleness, write_source_digest,
+)
 from vellum_manifest import (
-    LOCK_NAME, LOCK_SCHEMA, ManifestError, imported_materialized_design,
+    LOCK_NAME, LOCK_SCHEMA, ManifestError,
     load_app_manifest, load_components_manifest,
 )
 from vellum_scenario import (
@@ -356,27 +358,22 @@ def contains_sdk_install_path(payload: bytes, install_prefix: Path) -> bool:
 
 
 def build_app(context: dict[str, Any], sdk: Path) -> dict[str, Any]:
-    project: Path = context["root"]
-    source_digest = build_input_digest(project)
-    destination = project / ".vellum/build/web"
-    staging = project / ".vellum/build/.web-staging"
-    if staging.exists():
-        shutil.rmtree(staging)
-    staging.mkdir(parents=True)
+    with stage_build(context, Path("web"), BackendFailure) as (staging, publication):
+        return stage_web(context, sdk, staging, publication)
+
+
+def stage_web(context: dict[str, Any], sdk: Path, staging: Path, publication) -> dict[str, Any]:
+    destination = publication.app
+    project = context["root"]
     validate_web_payload(sdk)
     bundle = staging / "app.js"
     command = [str(sdk_node(sdk)), str(sdk / "ui/scripts/build-project.mjs"),
                str(context["entry"]), str(bundle)]
-    try:
-        imported = imported_materialized_design(project)
-    except ManifestError as error:
-        raise BackendFailure(str(error), status="invalid_imported_design") from error
-    if imported is not None:
-        command.append(str(imported))
-    run_checked(
-        command, cwd=project,
-        env={**os.environ, "VELLUM_BUILD_FORMAT": "esm"},
-    )
+    with bundle_inputs(project, context, project_context) as (source_digest, flags):
+        publication.check_stage(staging)
+        run_checked(command + flags, cwd=project,
+                    env={**os.environ, "VELLUM_BUILD_FORMAT": "esm"})
+    publication.check_stage(staging)
     source_map = bundle.with_suffix(f"{bundle.suffix}.map")
     if not source_map.is_file():
         raise BackendFailure(
@@ -388,7 +385,9 @@ def build_app(context: dict[str, Any], sdk: Path) -> dict[str, Any]:
         "text_semantics.js", "style.css",
     ):
         shutil.copy2(sdk / "web" / name, staging / name)
+    publication.check_stage(staging)
     components = build_component_modules(context, sdk, staging)
+    publication.check_stage(staging)
     (staging / "vellum_components.json").write_text(json.dumps({
         "schema": "vellum.web-components.v1",
         "components": components,
@@ -400,17 +399,13 @@ def build_app(context: dict[str, Any], sdk: Path) -> dict[str, Any]:
     detector = sdk / "web/check_wasm_no_engine.py"
     run_checked([sys.executable, str(detector), str(staging / "vellum_web_core.wasm")])
     run_checked([sys.executable, str(detector), "--negative-control"])
+    publication.check_stage(staging)
     install_prefix = sdk.parent.parent.parent
     for path in staging.iterdir():
         if path.is_file() and contains_sdk_install_path(
             path.read_bytes(), install_prefix,
         ):
             raise BackendFailure(f"Web output leaked an SDK install path: {path.name}", status="non_relocatable_output")
-    if build_input_digest(project) != source_digest:
-        raise BackendFailure(
-            "Project sources changed during the build; run vellum build again",
-            status="source_changed",
-        )
     write_source_digest(staging, source_digest)
     import hashlib
     files = {path.name: hashlib.sha256(path.read_bytes()).hexdigest()
@@ -419,12 +414,11 @@ def build_app(context: dict[str, Any], sdk: Path) -> dict[str, Any]:
         "schema": "vellum.web-build.v1", "artifact": context["lock"]["framework"]["artifact"],
         "files": files,
     }, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    if destination.exists():
-        shutil.rmtree(destination)
-    os.replace(staging, destination)
+    names = sorted(path.name for path in staging.iterdir())
+    commit_build(context, staging, publication, source_digest)
     return {
         "root": destination, "bundle": bundle.name,
-        "files": sorted(path.name for path in destination.iterdir()),
+        "files": names,
         "components": components,
     }
 

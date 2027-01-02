@@ -28,7 +28,7 @@ ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(SCRIPT_DIR))
 sys.path.insert(0, str(ROOT / "tools/mirror"))
 import sdk_release_matrix as release  # noqa: E402
-from retrying_download import DownloadError, download_with_retry  # noqa: E402
+from release_download import download  # noqa: E402
 from sdk_native_binaries import check_elf_image, check_pe_image  # noqa: E402
 from sdk_target_profile import ArtifactError  # noqa: E402
 
@@ -110,9 +110,7 @@ def fetch_renderer(platform: str, directory: Path) -> Path:
     url, digest = renderer_coordinates(release.read_json(LOCK), platform)
     directory.mkdir(parents=True)
     archive = directory / RENDERER_ASSETS[platform]
-    download_with_retry(url, archive)
-    if file_sha256(archive) != digest:
-        raise ValueError(f"the {platform} renderer archive does not match its lock row")
+    download(url, archive, digest)
     return archive
 
 
@@ -216,6 +214,18 @@ def validate_installed(platform: str, directory: Path, view_audio_receipt: Path,
         (directory / name).write_text(json.dumps(value, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def windows_runtime(platform: str, directory: Path, renderer: Path, commit: str) -> None:
+    """Use the SDK job's compiler and verified renderer for the standalone package."""
+    import build_release_companions as companions
+
+    check_machine(platform)
+    version = companions.vellum_version(ROOT)
+    if not release.gpu_runtime_available(version, platform):
+        print(f"No GPU runtime for {platform} at Vellum {version}")
+        return
+    companions.build(ROOT, directory, renderer, platform, commit, jobs=2)
+
+
 def export_msvc(platform: str, env: Mapping[str, str]) -> None:
     """Give the job's later steps the target's compiler, linker and dumpbin."""
     component, script_name = MSVC_TOOLS[platform]
@@ -251,6 +261,10 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("directory", "view-audio-receipt", "consumer"):
         commands.choices["validate-installed"].add_argument(f"--{name}", type=Path, required=True)
     commands.add_parser("export-msvc").add_argument("--platform", required=True, choices=sorted(MSVC_TOOLS))
+    runtime = commands.add_parser("windows-runtime")
+    runtime.add_argument("--platform", required=True, choices=sorted(MSVC_TOOLS))
+    runtime.add_argument("--directory", type=Path, required=True)
+    runtime.add_argument("--renderer", type=Path, required=True)
     args = parser.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(newline="\n")  # bash reads these lines on Windows too
@@ -272,11 +286,13 @@ def main(argv: list[str] | None = None) -> int:
             bind(args.platform, args.directory, args.renderer, os.environ)
         elif args.command == "check-machine":
             check_machine(args.platform)
+        elif args.command == "windows-runtime":
+            windows_runtime(args.platform, args.directory, args.renderer, os.environ["GITHUB_SHA"])
         elif args.command == "validate-installed":
             validate_installed(args.platform, args.directory, args.view_audio_receipt, args.consumer)
         else:
             export_msvc(args.platform, os.environ)
-    except (ArtifactError, DownloadError, KeyError, OSError, TypeError, ValueError, tarfile.TarError,
+    except (ArtifactError, KeyError, OSError, TypeError, ValueError, tarfile.TarError,
             subprocess.SubprocessError) as error:
         print(f"desktop SDK producer: {error}", file=sys.stderr)
         return 1

@@ -190,7 +190,6 @@ GPU_HOSTED_JOBS = {
     "sdk-ios-simulator-release": "runs-on: macos-15",
     "sdk-android-release": "runs-on: ubuntu-24.04",
     "cancel-destroyed-groups": "runs-on: ubuntu-24.04",
-    "gpu-input-key-lookup": "runs-on: ubuntu-24.04",
     "decide": DECIDE_RUNS_ON,
     "defer": DECIDE_RUNS_ON,
     # Builds no GPU proof: the off-slot packaging measurement, always hosted
@@ -3037,15 +3036,27 @@ class RunnerPolicyTests(unittest.TestCase):
             for target in apple_only & set(args.split()):
                 self.assertTrue(guarded, f"top level requires {target} off Apple")
 
+    def test_release_downloads_use_one_helper_before_builds(self):
+        scripts = [(ROOT / "scripts" / name).read_text() for name in ("build-sdk-artifact.sh", "select_gcc13.sh")]
+        for workflow in ("gpu-macos", "gpu-macos-intel", "sdk-desktop-release"):
+            jobs = load_workflow_strict((WORKFLOWS / f"{workflow}.yml").read_text())["jobs"]
+            for job, body in jobs.items():
+                steps = body.get("steps", [])
+                scripts.extend(s["run"] for s in steps if "run" in s and s.get("if") != "github.event_name == 'merge_group'")
+                if job in ("gpu-macos-arm64", "sdk-intel-release"):
+                    names = [s.get("name") for s in steps]
+                    build = "Build the release GPU slice" if job == "gpu-macos-arm64" else "Build the Intel SDK twice and compare the archives"
+                    self.assertLess(names.index("Fetch Node for the universal payload"), names.index(build))
+                    self.assertNotIn("release_download", steps[names.index("Build matching universal application payload")]["run"])
+        scripts.append((ROOT / "scripts/linux_x64_sdk_check.Dockerfile").read_text())
+        self.assertEqual(sum(script.count("release_download.py") for script in scripts), 9)
+        commands = re.sub(r"(?m)^\s*#.*$", "", "\n".join(scripts))
+        self.assertNotRegex(commands.replace("ca-certificates curl binutils", ""), r"\bcurl\b")
+
     def test_locked_gpu_archive_download_is_resumable_and_hash_gated(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
-        self.assertIn("--retry 12 --retry-max-time 180 --retry-all-errors", gpu)
-        # A fixed --retry-delay turns off curl's exponential backoff, which is
-        # what lets the retries outlast a minutes-long release-CDN outage.
         step = gpu.split("- name: Download and verify the locked Skia and Dawn archive", 1)[1]
-        self.assertNotIn("--retry-delay", step.split("\n      - name:", 1)[0])
-        self.assertIn("--continue-at -", gpu)
-        self.assertIn('printf \'%s  %s\\n\' "$sha256" "$archive" | shasum -a 256 -c -', gpu)
+        self.assertIn('scripts/release_download.py "$url" "$archive" "$sha256"', step.split("\n      - name:", 1)[0])
         # The workflow reads the pin from gpu-runtime's lock; running its own
         # reader must yield exactly the archive the release lock pins.
         step = gpu.split("- name: Download and verify the locked Skia and Dawn archive", 1)[1]
@@ -3179,8 +3190,10 @@ class RunnerPolicyTests(unittest.TestCase):
                 (root / "gpu-runtime/renderer-lock.json").write_text(json.dumps(lock), encoding="utf-8")
                 stub = root / "bin"
                 stub.mkdir()
+                (root / "scripts").mkdir()
+                shutil.copy2(ROOT / "scripts/release_download.py", root / "scripts")
                 (stub / "curl").write_text(
-                    "#!/bin/sh\n"
+                    "#!/bin/sh\necho 200\n"
                     "while [ $# -gt 0 ]; do\n"
                     '  if [ "$1" = --output ]; then printf \'stand-in renderer archive\\n\' > "$2"; fi\n'
                     "  shift\n"
@@ -3426,7 +3439,7 @@ class RunnerPolicyTests(unittest.TestCase):
             return problems
         required = {
             "Check out Vellum": ("fetch-depth: 0", "persist-credentials: false"),
-            "Verify the locked renderer archive": ("shasum -a 256 -c -", "set -euo pipefail"),
+            "Verify the locked renderer archive": ('scripts/release_download.py "$url" "$archive" "$sha256"', "set -euo pipefail"),
             "Build and check Intel binaries": (
                 "-DCMAKE_OSX_ARCHITECTURES=x86_64", "-DVELLUM_REQUIRE_GPU=ON",
                 "-DVELLUM_ENABLE_AUTHORING=OFF", "-DVELLUM_ENABLE_MIRROR=ON",
@@ -4322,7 +4335,7 @@ class RunnerPolicyTests(unittest.TestCase):
     def test_destroyed_group_cancellation_cannot_skip_or_satisfy_a_proof(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
         jobs = workflow_jobs(gpu)
-        self.assertEqual(sorted(jobs), ["cancel-destroyed-groups", "decide", "defer", "gpu-input-key-lookup",
+        self.assertEqual(sorted(jobs), ["cancel-destroyed-groups", "decide", "defer",
                                         "gpu-macos-arm64", "gpu-package-offslot", "sdk-android-release", "sdk-intel-release",
                                         "sdk-ios-device-release", "sdk-ios-simulator-release", "sterile-consumer"])
         # A job skipped because a job it needs failed reports a passing required
@@ -4337,10 +4350,6 @@ class RunnerPolicyTests(unittest.TestCase):
                           if line.startswith("    if:")], [GPU_JOB_GUARD])
         for job in ("gpu-macos-arm64", "sterile-consumer"):
             self.assertNotIn("cancel-destroyed-groups", jobs[job], job)
-        # The shadow receipt lookup comes after the proof, and no job waits on it
-        # (the needs of both proof jobs are pinned above).
-        self.assertEqual(needs["gpu-input-key-lookup"], ["needs: gpu-macos-arm64"])
-        self.assertFalse(any("gpu-input-key-lookup" in line for lines in needs.values() for line in lines))
         helper = jobs["cancel-destroyed-groups"]
         self.assertEqual([line for line in helper.splitlines() if line.startswith("    if:")],
                          ["    if: github.event_name == 'merge_group' || "

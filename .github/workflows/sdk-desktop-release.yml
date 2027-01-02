@@ -283,10 +283,33 @@ jobs:
         shell: bash
         run: bash scripts/install_linux_sdk_deps.sh "$SDK_PLATFORM" --validate
 
+      - name: Build and check the Linux GPU runtime
+        if: startsWith(matrix.platform, 'linux-')
+        shell: bash
+        timeout-minutes: 35
+        env:
+          CCACHE_DISABLE: "1"
+        run: |
+          set -euo pipefail
+          python3 -I scripts/build_release_companions.py --if-available \
+            --target "$SDK_PLATFORM" --source-commit "$GITHUB_SHA" \
+            --renderer-archive "$VELLUM_SKIA_ARCHIVE" --output-dir "$RUNNER_TEMP/sdk" --jobs 2
+
       - name: Prepare the Windows check of the installed SDK
         if: startsWith(matrix.platform, 'windows-')
         shell: bash
         run: python3 -I scripts/desktop_sdk_producer.py export-msvc --platform "$SDK_PLATFORM"
+
+      - name: Build and check the Windows GPU runtime
+        if: startsWith(matrix.platform, 'windows-')
+        shell: bash
+        timeout-minutes: 35
+        env:
+          CCACHE_DISABLE: "1"
+        run: |
+          set -euo pipefail
+          python3 -I scripts/desktop_sdk_producer.py windows-runtime --platform "$SDK_PLATFORM" \
+            --directory "$RUNNER_TEMP/sdk" --renderer "$VELLUM_SKIA_ARCHIVE"
 
       - name: Install and check the SDK
         shell: bash

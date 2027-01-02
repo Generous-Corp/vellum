@@ -760,6 +760,78 @@ def installed_provider(install_tree: Path) -> Path:
     return providers[0]
 
 
+def missing_provider_functions(build_dir: Path, provider: Path, target: str) -> list[str]:
+    """Check the debug map against the functions that survived dead stripping."""
+    # Release uses -x, so the dylib's ordinary symbol table omits local names.
+    # The link map identifies which object supplied each coalesced definition.
+    link_map = build_dir / "vellum-skia-dawn-provider-Release.map"
+    arch = {"darwin-x64": "x86_64", "darwin-arm64": "arm64"}.get(target)
+    if not arch:
+        raise ArtifactError(f"expected a single macOS provider architecture, got {target}")
+    direct: dict[str, set[tuple[int, str]]] = {}
+    try:
+        image = provider_exports.read_link_map(link_map, arch, direct_symbols=direct)
+    except (provider_exports.InspectionError, provider_exports.UsageError) as error:
+        raise ArtifactError(str(error)) from error
+    if (build_dir / image.output).resolve() != provider.resolve():
+        raise ArtifactError(f"{link_map} names a different provider: {image.output}")
+
+    expected = set()
+    for source, kept in direct.items():
+        obj = (build_dir / source).resolve()
+        if "vellum-skia-dawn-provider.dir" not in obj.parts:
+            continue
+        # Clang puts static initializers in a separate code section on Intel.
+        symbols = run_output(["nm", "-m", str(obj)])
+        definitions = re.findall(
+            r"^[0-9a-fA-F]+ (\([^)]+\)) .+ (\S+)$", symbols, re.MULTILINE
+        )
+        if not definitions:
+            raise ArtifactError(f"nm found no definitions in {obj}")
+        functions = {name for section, name in definitions
+                     if section in ("(__TEXT,__text)", "(__TEXT,__StaticInit)")}
+        expected.update((obj, address, name) for address, name in kept if name in functions)
+    if not expected:
+        raise ArtifactError(f"{link_map} identifies no live provider functions")
+
+    # Each function has a start, a named FUN, an unnamed FUN for its size and an end.
+    # Two objects can define local functions with the same name.
+    records = run_output(["nm", "-ap", str(provider)]).splitlines()
+    obj = None
+    for index, line in enumerate(records):
+        fields = line.split(maxsplit=5)
+        if len(fields) < 5 or fields[1] != "-":
+            continue
+        if fields[4] == "OSO" and len(fields) == 6:
+            obj = (build_dir / fields[5]).resolve()
+        elif fields[4] == "SO":
+            obj = None
+        elif fields[4] == "BNSYM" and obj and index + 3 < len(records):
+            fun, size, end = (row.split() for row in records[index + 1:index + 4])
+            if (len(fun) == 6 and fun[4] == "FUN" and size[4:] == ["FUN"]
+                    and end[4:] == ["ENSYM"] and fields[0] == fun[0] == end[0]
+                    and all(row[1] == "-" and re.fullmatch("[0-9a-fA-F]+", row[0])
+                            for row in (fun, size, end))):
+                expected.discard((obj, int(fun[0], 16), fun[5]))
+    return [f"{obj.name} {name} at {address:#x}" for obj, address, name in sorted(expected)]
+
+
+def check_provider_link(build_dir: Path, target: str, build_command: list[str]) -> None:
+    provider = installed_provider(build_dir)
+    for attempt in range(1, 4):
+        missing = missing_provider_functions(build_dir, provider, target)
+        if not missing:
+            return
+        message = (f"provider debug map is incomplete ({len(missing)} missing) after link {attempt} "
+                   f"of 3: {', '.join(missing[:5])}")
+        if attempt == 3:
+            raise ArtifactError(message)
+        print(f"{message}. Relinking.", file=sys.stderr)
+        # Removing only the build output forces CMake to link the same objects again.
+        provider.unlink()
+        run([*build_command, "--target", "vellum-skia-dawn-provider"])
+
+
 def keep_provider_debug_inputs(provider: Path, directory: Path) -> None:
     """Keep what dsymutil reads for the provider, to explain two builds whose dSYMs differ.
 
@@ -1520,7 +1592,10 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             # A bare --parallel is unbounded with the Makefiles generator; take the
             # caller's level, else three jobs (the hosted macOS runner's cores).
             jobs = os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL", "").strip() or "3"
-            run([cmake, "--build", str(build_dir), "--config", "Release", "--parallel", jobs])
+            build_command = [cmake, "--build", str(build_dir), "--config", "Release", "--parallel", jobs]
+            run(build_command)
+            if profile and target.startswith("darwin-"):
+                check_provider_link(build_dir, target, build_command)
             run([cmake, "--install", str(build_dir), "--config", "Release", "--prefix", str(install_tree)])
             if profile and profile.application:
                 remove_install_component(
