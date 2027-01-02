@@ -91,11 +91,11 @@ void LiveConstantEditor::paint(canvas::Canvas& canvas) {
     float w = bounds().width, h = bounds().height;
 
     // Semi-transparent overlay background
-    canvas.set_fill_color(canvas::Color::rgba(20, 20, 28, 230));
+    canvas.set_fill_color(canvas::Color::rgba8(20, 20, 28, 230));
     canvas.fill_rect(0, 0, w, h);
 
     // Header
-    canvas.set_fill_color(canvas::Color::rgba(255, 200, 50));
+    canvas.set_fill_color(canvas::Color::rgba8(255, 200, 50));
     canvas.set_font("system", 14.0f);
     canvas.fill_text("Live Constants", 10, 22);
 
@@ -104,7 +104,7 @@ void LiveConstantEditor::paint(canvas::Canvas& canvas) {
 
     for (auto& c : constants) {
         // Name
-        canvas.set_fill_color(canvas::Color::rgba(180, 180, 195));
+        canvas.set_fill_color(canvas::Color::rgba8(180, 180, 195));
         canvas.set_font("system", 11.0f);
         canvas.fill_text(c.name, 10, y + row_height_ * 0.6f);
 
@@ -113,20 +113,20 @@ void LiveConstantEditor::paint(canvas::Canvas& canvas) {
         float slider_w = w * 0.4f;
         float slider_y = y + row_height_ * 0.4f;
 
-        canvas.set_fill_color(canvas::Color::rgba(50, 50, 60));
+        canvas.set_fill_color(canvas::Color::rgba8(50, 50, 60));
         canvas.fill_rounded_rect(slider_x, slider_y, slider_w, 6, 3);
 
         // Slider fill
         float norm = (c.max_value > c.min_value)
             ? (c.value - c.min_value) / (c.max_value - c.min_value) : 0;
-        canvas.set_fill_color(canvas::Color::rgba(100, 160, 255));
+        canvas.set_fill_color(canvas::Color::rgba8(100, 160, 255));
         canvas.fill_rounded_rect(slider_x, slider_y, slider_w * norm, 6, 3);
 
         // Value text
         std::ostringstream ss;
         ss.precision(3);
         ss << std::fixed << c.value;
-        canvas.set_fill_color(canvas::Color::rgba(220, 220, 230));
+        canvas.set_fill_color(canvas::Color::rgba8(220, 220, 230));
         canvas.fill_text(ss.str(), w * 0.85f, y + row_height_ * 0.6f);
 
         y += row_height_;

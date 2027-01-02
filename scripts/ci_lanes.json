@@ -560,6 +560,10 @@
     ],
     "product-quality": [
       {
+        "script": "tools/test_rgba_literals.py",
+        "isolated": true
+      },
+      {
         "script": "scripts/test_encode_binary_data.py",
         "isolated": true
       },

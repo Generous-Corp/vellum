@@ -64,7 +64,7 @@ void SplashScreen::paint(canvas::Canvas& canvas) {
 
     // Background (semi-transparent black)
     canvas.set_opacity(opacity_);
-    canvas.set_fill_color(canvas::Color::rgba(20, 20, 25));
+    canvas.set_fill_color(canvas::Color::rgba8(20, 20, 25));
     canvas.fill_rect(0, 0, w, h);
 
     // Image
@@ -72,7 +72,7 @@ void SplashScreen::paint(canvas::Canvas& canvas) {
         canvas.draw_image_from_file(image_path_, 0, 0, w, h);
     } else {
         // Default: centered "Loading..." text
-        canvas.set_fill_color(canvas::Color::rgba(200, 200, 210));
+        canvas.set_fill_color(canvas::Color::rgba8(200, 200, 210));
         canvas.set_font("system", 24.0f);
         float text_w = canvas.measure_text("Loading...");
         canvas.fill_text("Loading...", (w - text_w) / 2.0f, h * 0.5f);
