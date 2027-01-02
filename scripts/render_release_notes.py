@@ -192,7 +192,11 @@ SHORT_LIMITS = {
 SHORT_LIMITS[(0, 2, 18)] = tuple(
     (family, text.replace("Do not destroy an editor or close a window inside its own callback: the program can crash. ",
                           "Use `PluginViewHost::close()` or `WindowHost::close()` inside callbacks. "))
-    if family == "macOS" else (family, text)
+    if family == "macOS" else
+    (family, "An iPhone simulator test read plug-in editor labels and values and adjusted a control through the accessibility API. "
+             "You cannot type into text fields in editors yet. "
+             "VoiceOver speech and a physical device were not tested.")
+    if family == "iOS" else (family, text)
     for family, text in SHORT_LIMITS[(0, 2, 17)]
 )
 PACKAGES = (

@@ -114,7 +114,8 @@ class RuntimeRunnerTests(unittest.TestCase):
         source = (self.runtime.SOURCES / "ui_tests.m").read_text()
         names = self.runtime.test_names(source)
         self.assertEqual(len(names), source.count("- (void)test"))
-        for name in ("testTouchReachesTheViewUnderTheFinger", "testRotation", "testWrongColourIsRejected"):
+        for name in ("testTouchReachesTheViewUnderTheFinger", "testRotation", "testWrongColourIsRejected",
+                     "testHostedEditorVoiceOverQueries", "testGpuEditorGainFrameTracksViewportAndClear"):
             self.assertIn(name, names)
 
     def test_the_newest_available_ios_runtime_for_the_model_is_used(self):
@@ -218,6 +219,19 @@ message(STATUS "REASON=${{Vellum_NOT_FOUND_MESSAGE}}")
                               "ios_au_editor_controller.mm"):
                 self.assertNotIn(forbidden, cmake)
             self.assertTrue(all(not p.is_symlink() for p in staged.iterdir()))
+
+    def test_controller_survives_sterile_staging(self):
+        with tempfile.TemporaryDirectory() as directory:
+            staged = Path(directory) / "consumer"
+            consumer.stage_consumer(staged)
+            name = "ios_au_editor_controller_test.mm"
+            source = (staged / name).read_text()
+            self.assertEqual(source, (ROOT / "tools/framework-tests" / name).read_text())
+            self.assertNotIn("ios_touch_view.hpp", source)
+            self.assertNotIn("framework/core/", source)
+            self.assertIn(consumer.MARKER, source)
+            self.assertIn("exercise_factory_queue();", source)
+            self.assertIn("exercise_plugin_editor_voiceover();", source)
 
     def test_staged_runner_works_without_the_checkout(self):
         with tempfile.TemporaryDirectory() as directory:
