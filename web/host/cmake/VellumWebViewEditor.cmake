@@ -40,6 +40,10 @@ function(vellum_add_web_editor name)
     # turns the options into the module, so each module gets a copy: a page may
     # use one object for several. This runs before the module exports Module, and
     # a --pre-js too late.
+    #
+    # A browser that lacks a WebAssembly feature refuses to compile the module,
+    # and so does any browser that is served something else in its place. The two
+    # errors differ by browser, so one message covers both.
     set(_locate "${CMAKE_CURRENT_BINARY_DIR}/${name}-locate.js")
     file(CONFIGURE OUTPUT "${_locate}" @ONLY CONTENT [[
 {
@@ -47,6 +51,10 @@ function(vellum_add_web_editor name)
   Module = (options = {}) => create({
     ...options,
     locateFile: options.locateFile ?? ((file) => new URL(file, import.meta.url).href),
+  }).catch((error) => {
+    if (!String(error).includes("CompileError")) throw error;
+    throw new Error("This editor cannot run here. The browser may be too old for it, or its files " +
+        "did not load completely. Try a current browser, or load the page again.", { cause: error });
   });
 }
 ]])

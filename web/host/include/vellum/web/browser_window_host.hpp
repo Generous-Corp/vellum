@@ -3,6 +3,10 @@
 // WindowHost for a page: a View tree in a <canvas>. This version draws with
 // WebGL2; a later one may draw another way.
 //
+// The canvas belongs to the window. The page must not call getContext() on it,
+// listen for its WebGL events or read its pixels. capture_png() gives a picture,
+// or nothing when the browser cannot give one at that moment.
+//
 // The page gives the canvas its size in CSS, and the tree follows it. A canvas
 // whose CSS leaves the size open keeps the one it has when the host is created,
 // and one that has only its proportions from the width and height attributes
