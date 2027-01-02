@@ -190,7 +190,6 @@ GPU_HOSTED_JOBS = {
     "sdk-ios-simulator-release": "runs-on: macos-15",
     "sdk-android-release": "runs-on: ubuntu-24.04",
     "cancel-destroyed-groups": "runs-on: ubuntu-24.04",
-    "gpu-input-key-lookup": "runs-on: ubuntu-24.04",
     "decide": DECIDE_RUNS_ON,
     "defer": DECIDE_RUNS_ON,
     # Builds no GPU proof: the off-slot packaging measurement, always hosted
@@ -4322,7 +4321,7 @@ class RunnerPolicyTests(unittest.TestCase):
     def test_destroyed_group_cancellation_cannot_skip_or_satisfy_a_proof(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
         jobs = workflow_jobs(gpu)
-        self.assertEqual(sorted(jobs), ["cancel-destroyed-groups", "decide", "defer", "gpu-input-key-lookup",
+        self.assertEqual(sorted(jobs), ["cancel-destroyed-groups", "decide", "defer",
                                         "gpu-macos-arm64", "gpu-package-offslot", "sdk-android-release", "sdk-intel-release",
                                         "sdk-ios-device-release", "sdk-ios-simulator-release", "sterile-consumer"])
         # A job skipped because a job it needs failed reports a passing required
@@ -4337,10 +4336,6 @@ class RunnerPolicyTests(unittest.TestCase):
                           if line.startswith("    if:")], [GPU_JOB_GUARD])
         for job in ("gpu-macos-arm64", "sterile-consumer"):
             self.assertNotIn("cancel-destroyed-groups", jobs[job], job)
-        # The shadow receipt lookup comes after the proof, and no job waits on it
-        # (the needs of both proof jobs are pinned above).
-        self.assertEqual(needs["gpu-input-key-lookup"], ["needs: gpu-macos-arm64"])
-        self.assertFalse(any("gpu-input-key-lookup" in line for lines in needs.values() for line in lines))
         helper = jobs["cancel-destroyed-groups"]
         self.assertEqual([line for line in helper.splitlines() if line.startswith("    if:")],
                          ["    if: github.event_name == 'merge_group' || "
