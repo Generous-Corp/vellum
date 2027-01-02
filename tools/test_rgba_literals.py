@@ -1,4 +1,8 @@
-"""Keep byte literals out of normalized Color::rgba calls in first-party C++."""
+"""Keep byte literals out of normalized Color::rgba calls in first-party C++.
+
+Only arguments consisting of a single numeric literal are checked. The guard
+does not evaluate expressions such as casts or conditional operators.
+"""
 
 from pathlib import Path
 import re
@@ -9,7 +13,14 @@ ROOT = Path(__file__).resolve().parents[1]
 # source path and exact expression and explain the required headroom.
 HDR = {}
 CALL = re.compile(r"\bColor\s*::\s*rgba\s*\(")
-SKIP = re.compile(r'//[^\n]*|/\*.*?\*/|R"([^ ()\\\t\n]*)\(.*?\)\1"|"(?:\\.|[^"\\])*"', re.S)
+SKIP = re.compile(
+    r'//[^\n]*|/\*.*?\*/|R"([^ ()\\\t\n]*)\(.*?\)\1"'
+    # Keep numbers intact so their separators cannot open character literals.
+    r"|(?P<separated>\b[0-9][\w.]*'[\w.']+)"
+    r"|'(?:\\[^\r\n]|[^'\\\r\n])+'"
+    r'|"(?:\\[^\r\n]|[^"\\\r\n])*(?:"|(?=[\r\n]|\Z))',
+    re.S,
+)
 NUMBER = re.compile(r"\+?\s*(0[xX][\da-fA-F]+|0[bB][01]+|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)[fFlLuU]*")
 
 
@@ -25,7 +36,7 @@ def excessive(arg):
 
 
 def violations(source, path, allowed):
-    clean = SKIP.sub(lambda m: " " * len(m[0]), source)
+    clean = SKIP.sub(lambda m: m["separated"] or " " * len(m[0]), source)
     for match in CALL.finditer(clean):
         start = match.end()
         depth = 0
@@ -53,6 +64,16 @@ class RgbaLiterals(unittest.TestCase):
         good = 'Color::rgba(1.f, 0, .5, v / 255.f) // Color::rgba(20, 30, 40)\n'
         good += 'Color::rgba8(45, 20, 30); "Color::rgba(30, 40, 50)"'
         self.assertEqual(list(violations(good, "a.cpp", {})), [])
+        bad = "Color::rgba(200, 200, 200)"
+        for source in (
+            f"""line.find('"'); {bad}; log("done");""",
+            f"""case'"': {bad}; log("done");""",
+            f"auto n = 1'000; {bad}; auto m = 2'000;",
+            "Color::rgba(1'000'000, 0, 0);",
+            f'"unfinished\n{bad}; log("done");',
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(len(list(violations(source, "a.cpp", {}))), 1)
         hdr = "Color::rgba(2.f, 1, 1)"
         allowed = {("a.cpp", hdr): "twice reference white"}
         self.assertEqual(list(violations(hdr, "a.cpp", allowed)), [])
