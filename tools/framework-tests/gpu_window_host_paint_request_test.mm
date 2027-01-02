@@ -459,6 +459,108 @@ FRAMEWORK_TEST(hiding_during_paint_trims_after_the_frame) {
     check_hidden_cache(true);
 }
 
+FRAMEWORK_TEST(a_failed_paint_releases_its_canvas_before_trimming) {
+    [NSApplication sharedApplication];
+    struct Interrupted : View {
+        struct Failure {};
+        bool interrupt = false;
+        bool nested = false;
+        void paint(vellum::canvas::Canvas& canvas) override {
+            if (interrupt) {
+                interrupt = false;
+                window_host()->hide();
+                throw Failure{};
+            }
+            if (nested) {
+                nested = false;
+                CHECK(window_host()->capture_back_buffer_png().empty());
+                window_host()->hide();
+            }
+            canvas.save_layer(0, 0, bounds().width, bounds().height, 1.0f, 8.0f);
+            canvas.fill_rect(20, 20, 160, 60);
+            canvas.restore();
+        }
+    } root;
+    auto host = make_hidden_host(root);
+    CHECK(host && host->is_gpu_backed());
+    if (!host || !host->is_gpu_backed()) return;
+    root.set_bounds({0, 0, 200, 100});
+    CHECK(!host->capture_back_buffer_png().empty());
+    const auto cache = [&] { return detail::mac_window_cache_bytes_for_testing(*host); };
+    CHECK(cache().purgeable > 0);
+    root.interrupt = true;
+    try {
+        host->capture_back_buffer_png();
+        CHECK(false);
+    } catch (const Interrupted::Failure&) {
+    }
+    CHECK(cache().purgeable == 0);
+    if (cache().purgeable != 0) return;  // a stale canvas is unsafe to reenter
+    root.nested = true;
+    CHECK(!host->capture_back_buffer_png().empty());
+    CHECK(!root.nested);
+    CHECK(cache().purgeable == 0);
+    CHECK(!host->capture_back_buffer_png().empty());
+    CHECK(host->last_frame_gpu_submission_observed());
+}
+
+// Exercise the normal startup path without ordering a window or activating
+// the test process. Record any attempt to enter the blocking application loop.
+struct ScopedMethod {
+    Method method;
+    IMP replacement;
+    IMP previous;
+    ScopedMethod(Class type, SEL selector, id block)
+        : method(class_getInstanceMethod(type, selector)),
+          replacement(imp_implementationWithBlock(block)),
+          previous(method_setImplementation(method, replacement)) {}
+    ~ScopedMethod() {
+        method_setImplementation(method, previous);
+        imp_removeBlock(replacement);
+    }
+};
+
+FRAMEWORK_TEST(closing_in_the_first_paint_skips_the_application_loop) {
+    [NSApplication sharedApplication];
+    __block bool ran = false;
+    ScopedMethod run([NSApp class], @selector(run), ^(id) { ran = true; });
+    ScopedMethod policy([NSApp class], @selector(setActivationPolicy:),
+                        ^BOOL(id, NSApplicationActivationPolicy) { return NO; });
+    ScopedMethod activate([NSApp class], @selector(activateIgnoringOtherApps:), ^(id, BOOL) {});
+    for (bool gpu : {true, false}) {
+        struct Closing : View {
+            std::unique_ptr<WindowHost> owner;
+            void paint(vellum::canvas::Canvas&) override {
+                if (owner) WindowHost::close(std::move(owner));
+            }
+        } root;
+        WindowOptions options;
+        options.width = 200;
+        options.height = 100;
+        options.initially_hidden = false;
+        options.use_gpu = gpu;
+        root.owner = WindowHost::create(root, options);
+        CHECK(root.owner && root.owner->is_gpu_backed() == gpu);
+        if (!root.owner) return;
+        root.set_bounds({0, 0, 200, 100});
+        NSWindow* window = (__bridge NSWindow*)root.owner->native_window_handle();
+        ScopedMethod order([window class], @selector(makeKeyAndOrderFront:), ^(NSWindow* w, id) {
+            // The GPU host paints before ordering. Give the CPU view the
+            // synchronous draw it can receive while being ordered.
+            if (gpu) return;
+            NSView* view = w.contentView;
+            auto* bitmap = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
+            [view cacheDisplayInRect:view.bounds toBitmapImageRep:bitmap];
+        });
+        ran = false;
+        root.owner->run_event_loop();
+        CHECK(!window.visible);
+        CHECK(!root.owner);
+        CHECK(!root.window_host());
+        CHECK(!ran);
+    }
+}
+
 FRAMEWORK_TEST(closing_during_capture_defers_teardown) {
     [NSApplication sharedApplication];
     struct ClosingView final : View {

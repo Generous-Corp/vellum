@@ -1561,7 +1561,9 @@ namespace {
 // primary host running NSApp owns a stop, and a normal close already marks
 // its dispatcher as stopping. The host need not survive [NSApp run].
 void stop_owned_loop(const std::weak_ptr<std::atomic<bool>>& loop) {
-    if (auto alive = loop.lock(); alive && alive->load(std::memory_order_acquire)
+    // A close during show() precedes [NSApp run]. Leave the startup code
+    // a stop signal even when there is no running loop to wake.
+    if (auto alive = loop.lock(); alive && alive->exchange(false, std::memory_order_acq_rel)
                                      && [NSApp isRunning])
         mac_lifecycle::request_cocoa_app_stop();
 }
@@ -1844,18 +1846,23 @@ public:
             vellum::view::mac_lifecycle::register_cocoa_dispatcher_liveness(dispatcher_alive);
             auto dispatcher_token = vellum::events::MainThreadDispatcher::register_backend(
                 vellum::view::mac_lifecycle::make_cocoa_main_thread_backend(dispatcher_alive));
-            // See header for initially_hidden.
-            if (options_initially_hidden_) {
-                [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
-            } else {
-                [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
-                mac_menu::install_application_menu(
-                    menu_commands_, [] { vellum::view::mac_lifecycle::request_cocoa_app_stop(); });
-                show();
-                [NSApp activateIgnoringOtherApps:YES];
-            }
             if (!delegate_.isSecondaryWindow) primary_loop_ = dispatcher_alive;
-            [NSApp run];
+            {
+                // show() may close the host in its first paint. Finish all
+                // synchronous host access before releasing that close.
+                const EditorCallScope startup;
+                // See header for initially_hidden.
+                if (options_initially_hidden_) {
+                    [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+                } else {
+                    [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+                    mac_menu::install_application_menu(
+                        menu_commands_, [] { vellum::view::mac_lifecycle::request_cocoa_app_stop(); });
+                    show();
+                    [NSApp activateIgnoringOtherApps:YES];
+                }
+            }
+            if (dispatcher_alive->load(std::memory_order_acquire)) [NSApp run];
             vellum::view::mac_lifecycle::pump_cocoa_main_thread_until(ready_to_return);
             dispatcher_alive->store(false, std::memory_order_release);
             vellum::events::MainThreadDispatcher::unregister_backend(dispatcher_token);
@@ -2086,7 +2093,7 @@ public:
     }
     void hide() override {
         // Trimming cannot release resources while the frame owns its canvas.
-        if (frame_active_)
+        if (frame_depth_ != 0)
             trim_after_frame_ = true;
         else if (skia_surface_)
             skia_surface_->trim_gpu_resources(render::SkiaSurface::TrimLevel::everything());
@@ -2359,37 +2366,42 @@ public:
             vellum::view::mac_lifecycle::register_cocoa_dispatcher_liveness(dispatcher_alive);
             auto dispatcher_token = vellum::events::MainThreadDispatcher::register_backend(
                 vellum::view::mac_lifecycle::make_cocoa_main_thread_backend(dispatcher_alive));
-            // When initially_hidden is set,
-            // skip Dock icon, focus stealing, and the show() call. Window
-            // is created and the run loop still drives the bridge; it just
-            // doesn't put glass on the user's screen. Used by
-            // live-host smoke tests that need to exercise the frame pump
-            // without flashing a window during CI / local validation.
-            if (options_initially_hidden_) {
-                [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
-            } else {
-                adopt_foreground_role();
-            }
-
-            // A hidden CAMetalLayer may receive no display-link ticks in an
-            // unattended/CI WindowServer session. Drive the exact same gated
-            // frame callback from the common run loop in that mode so idle
-            // work, Inspector publication, and frame-delayed capture remain
-            // deterministic. Visible windows stay paced by real vsync.
-            // A window closed earlier drives frames again, and starts its GPU if need be.
-            if (close_state_.reopen()) allow_gpu_start();
-            if (options_initially_hidden_)
-                start_hidden_frame_timer();
-            else
-                start_display_link();
-
-            if (!options_initially_hidden_) {
-                show();
-                [window_ makeFirstResponder:metal_view_];
-                [NSApp activateIgnoringOtherApps:YES];
-            }
             if (!delegate_.isSecondaryWindow) primary_loop_ = dispatcher_alive;
-            [NSApp run];
+            {
+                // show() may close the host in its first paint. Finish all
+                // synchronous host access before releasing that close.
+                const EditorCallScope startup;
+                // When initially_hidden is set,
+                // skip Dock icon, focus stealing, and the show() call. Window
+                // is created and the run loop still drives the bridge; it just
+                // doesn't put glass on the user's screen. Used by
+                // live-host smoke tests that need to exercise the frame pump
+                // without flashing a window during CI / local validation.
+                if (options_initially_hidden_) {
+                    [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+                } else {
+                    adopt_foreground_role();
+                }
+
+                // A hidden CAMetalLayer may receive no display-link ticks in an
+                // unattended/CI WindowServer session. Drive the exact same gated
+                // frame callback from the common run loop in that mode so idle
+                // work, Inspector publication, and frame-delayed capture remain
+                // deterministic. Visible windows stay paced by real vsync.
+                // A window closed earlier drives frames again, and starts its GPU if need be.
+                if (close_state_.reopen()) allow_gpu_start();
+                if (options_initially_hidden_)
+                    start_hidden_frame_timer();
+                else
+                    start_display_link();
+
+                if (!options_initially_hidden_) {
+                    show();
+                    [window_ makeFirstResponder:metal_view_];
+                    [NSApp activateIgnoringOtherApps:YES];
+                }
+            }
+            if (dispatcher_alive->load(std::memory_order_acquire)) [NSApp run];
             vellum::view::mac_lifecycle::pump_cocoa_main_thread_until(ready_to_return);
             dispatcher_alive->store(false, std::memory_order_release);
             vellum::events::MainThreadDispatcher::unregister_backend(dispatcher_token);
@@ -2527,7 +2539,7 @@ private:
 
     std::unique_ptr<render::GpuSurface> gpu_surface_;
     std::unique_ptr<render::SkiaSurface> skia_surface_;
-    bool frame_active_ = false;
+    unsigned frame_depth_ = 0;
     bool trim_after_frame_ = false;
     vellum::view::mac_frame_timing::MacDisplayLinkDriver display_link_;
     NSTimer* hidden_frame_timer_ = nil;
@@ -2960,9 +2972,23 @@ private:
         if (clip) canvas.restore_to_count(clip_saved);  // close the partial-repaint clip
     }
 
+    struct FrameScope {
+        MacGpuWindowHost& host;
+        explicit FrameScope(MacGpuWindowHost& h) : host(h) { ++host.frame_depth_; }
+        ~FrameScope() {
+            if (--host.frame_depth_ == 0 && host.trim_after_frame_) {
+                host.trim_after_frame_ = false;
+                host.skia_surface_->trim_gpu_resources(render::SkiaSurface::TrimLevel::everything());
+            }
+        }
+    };
+
     bool render_frame(std::vector<uint8_t>* capture_pixels = nullptr,
                       uint32_t* capture_width = nullptr,
                       uint32_t* capture_height = nullptr) {
+        // A nested capture cannot acquire another drawable on this surface.
+        const FrameScope frame(*this);
+        if (frame_depth_ > 1) return false;
         // Top-level frame span for the live host frame handler: one per rendered
         // frame, tagged with the FrameClock's monotonic frame index. This is the
         // real per-frame drive point (layout → paint → submit → present below).
@@ -3030,7 +3056,6 @@ private:
             return false;
         }
 
-        frame_active_ = true;
         if (frame_ok_count_++ == 0) {
             CGFloat scale = metal_view_.metalLayer.contentsScale;
             fprintf(stderr, "[gpu-host] first frame: logical=%.0fx%.0f gpu=%ux%u scale=%.1f\n",
@@ -3063,17 +3088,26 @@ private:
         // while it paints (a view animating by asking for a repaint from
         // paint()) stays set, so the next vsync paints again.
         needs_repaint_.store(false, std::memory_order_relaxed);
-        paint_scene(*canvas, clip);
+        try {
+            paint_scene(*canvas, clip);
 
-        // Env-var one-shot .skp capture: when PULP_SKP_CAPTURE_DIR is set, dump
-        // this frame's draw ops to a backend-independent .skp for offline
-        // inspection (Skia debugger / SVG). Re-runs paint_scene into the capture
-        // canvas so the artifact matches what was just presented; one-shot per
-        // env value, so a live loop writes one file, not one per frame.
-        vellum::render::maybe_capture_skp_from_env(
-            static_cast<int>(width_), static_cast<int>(height_),
-            [this](canvas::Canvas& c) { paint_scene(c); },
-            skia_surface_->graphite_context());
+            // Env-var one-shot .skp capture: when PULP_SKP_CAPTURE_DIR is set, dump
+            // this frame's draw ops to a backend-independent .skp for offline
+            // inspection (Skia debugger / SVG). Re-runs paint_scene into the capture
+            // canvas so the artifact matches what was just presented; one-shot per
+            // env value, so a live loop writes one file, not one per frame.
+            vellum::render::maybe_capture_skp_from_env(
+                static_cast<int>(width_), static_cast<int>(height_),
+                [this](canvas::Canvas& c) { paint_scene(c); },
+                skia_surface_->graphite_context());
+        } catch (...) {
+            // Release the canvas before a deferred trim. Never present a
+            // partially painted drawable or reuse its damage bounds.
+            skia_surface_->end_frame();
+            skia_surface_->present_frame(*gpu_surface_, render::FrameOutcome::failed);
+            tracker_.invalidate_all();
+            throw;
+        }
 
         // THIS IS THE SECOND TREE WALK OF THE FRAME, and it is deliberate.
         // `begin_host_frame` already answered this question at the TOP of the
@@ -3107,11 +3141,6 @@ private:
         }
 
         outcome = skia_surface_->present_frame(*gpu_surface_, outcome);
-        frame_active_ = false;
-        if (trim_after_frame_) {
-            trim_after_frame_ = false;
-            skia_surface_->trim_gpu_resources(render::SkiaSurface::TrimLevel::everything());
-        }
         if (!startup_logged_) {
             startup_logged_ = true;
             startup_report_.surface = gpu_surface_->startup_timings();

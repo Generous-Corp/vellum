@@ -1310,6 +1310,16 @@ public:
         continuous_frames_.store(continuous, std::memory_order_relaxed);
         if (continuous || idle_callback_) start_frame_link();
     }
+    void run_idle_callback() {
+        try {
+            // The callback may replace itself, detach or close the editor.
+            if (const auto idle = idle_callback_) idle();
+        } catch (const std::exception& e) {
+            runtime::log_warn("plug-in editor idle callback failed: {}", e.what());
+        } catch (...) {
+            runtime::log_warn("plug-in editor idle callback failed: unknown exception");
+        }
+    }
     // Without a display link the paint queue can sleep indefinitely between
     // repaints. Deliver idle work independently, without forcing a repaint.
     void start_idle_timer() {
@@ -1325,14 +1335,7 @@ public:
                 host->stop_idle_timer();
                 return;
             }
-            try {
-                // The callback may replace itself, detach or close the editor.
-                if (const auto idle = host->idle_callback_) idle();
-            } catch (const std::exception& e) {
-                runtime::log_warn("plug-in editor idle callback failed: {}", e.what());
-            } catch (...) {
-                runtime::log_warn("plug-in editor idle callback failed: unknown exception");
-            }
+            host->run_idle_callback();
         }];
         [[NSRunLoop mainRunLoop] addTimer:idle_timer_ forMode:NSRunLoopCommonModes];
     }
@@ -1539,10 +1542,8 @@ public:
                    is_current_frame_link(generation) && view.superview != nil;
         };
         try {
-            if (const auto idle = idle_callback_) {
-                idle();
-                if (!tick_still_current()) return;
-            }
+            run_idle_callback();
+            if (!tick_still_current()) return;
             // Drag motion held since the last refresh, before the frame
             // decision: a refresh that paints nothing still delivers input.
             [view flushCoalescedPointerInput];

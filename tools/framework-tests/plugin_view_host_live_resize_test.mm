@@ -24,6 +24,7 @@
 #include <cstdio>
 #include <functional>
 #include <memory>
+#include <stdexcept>
 #include <string>
 
 namespace {
@@ -292,6 +293,33 @@ FRAMEWORK_TEST(a_mac_plugin_host_runs_its_idle_callback) {
         [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
                                  beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
     CHECK(calls > 0);
+    host->detach();
+    host.reset();
+    [window close];
+}
+
+FRAMEWORK_TEST(a_throwing_idle_callback_does_not_starve_a_pending_repaint) {
+    Counter root;
+    auto host = make_host(root, 160, 100);
+    if (!has_gpu(host.get())) return;
+    NSWindow* window = hidden_window(160, 100);
+    host->attach_to_parent((__bridge void*)window.contentView);
+    settle();
+    int calls = 0;
+    int before = 0;
+    host->set_idle_callback([&] {
+        if (++calls == 1) {
+            before = root.paints;
+            host->repaint();
+        }
+        throw std::runtime_error("idle failure");
+    });
+    NSDate* deadline = [NSDate dateWithTimeIntervalSinceNow:5];
+    while ((calls < 2 || root.paints == before) && deadline.timeIntervalSinceNow > 0) one_turn();
+    host->set_idle_callback({});
+    CHECK(detail::plugin_editor_frame_link_refreshes(*host) > 0);
+    CHECK(calls >= 2);
+    CHECK(root.paints > before);
     host->detach();
     host.reset();
     [window close];
