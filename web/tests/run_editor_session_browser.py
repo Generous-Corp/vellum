@@ -38,7 +38,7 @@ from vellum_browser import (  # noqa: E402
 )
 from vellum_cdp import CdpAdmission  # noqa: E402
 from vellum_cdp_client import ALLOWED_COMMANDS, CdpClient, CdpClientError  # noqa: E402
-from run_text_semantics_browser import stop_browser  # noqa: E402
+from run_text_semantics_browser import left_after_stop, stop_browser  # noqa: E402
 
 SKIP = 77
 RESIZE_DISPATCH = "applySize(measureEntry(entry))"
@@ -172,12 +172,14 @@ def stage(core_root: Path, negative_control: bool) -> dict[str, bytes]:
 
 
 def browser_processes(group: int, profile: str) -> list[str]:
-    listing = subprocess.run(["ps", "-axww", "-o", "pid=,pgid=,command="],
+    """The browser's running processes. An exited one nobody collected yet is not running."""
+    listing = subprocess.run(["ps", "-axww", "-o", "pid=,pgid=,stat=,command="],
                              text=True, capture_output=True, check=True).stdout
     found = []
     for line in listing.splitlines():
-        fields = line.split(None, 2)
-        if len(fields) == 3 and (fields[1] == str(group) or profile in fields[2]):
+        fields = line.split(None, 3)
+        if len(fields) == 4 and not fields[2].startswith("Z") and (
+                fields[1] == str(group) or profile in fields[3]):
             found.append(line.strip())
     return found
 
@@ -309,7 +311,7 @@ def run(chrome: str, core_root: Path, capture_dir: Path, negative_control: bool)
                 cdp.close()
             running = browser_processes(process.pid, profile)
             stop_browser(process, process_group=process.pid)
-            leaked = browser_processes(process.pid, profile)
+            leaked = left_after_stop(lambda: browser_processes(process.pid, profile))
         # The control proves the listing can see this browser at all.
         check(len(running) > 0, "process-listing-control", running)
         check(leaked == [], "leaked-browser-process", leaked)

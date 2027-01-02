@@ -97,6 +97,14 @@ def stop_browser(
         process.wait(timeout)
 
 
+def left_after_stop(list_processes: Callable[[], list[str]], timeout: float = 10) -> list[str]:
+    """The processes still listed once the killed ones had time to leave the list."""
+    deadline = time.monotonic() + timeout
+    while (left := list_processes()) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    return left
+
+
 class ProofTimeout(Exception):
     """The browser did not deliver its proof; names the phase that stalled."""
 

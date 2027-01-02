@@ -7,10 +7,12 @@ import subprocess
 import os
 import signal
 import sys
+import time
 import unittest
 from unittest import mock
 
-from run_text_semantics_browser import stop_browser
+from run_editor_session_browser import browser_processes
+from run_text_semantics_browser import left_after_stop, stop_browser
 
 
 class FakeProcess:
@@ -108,6 +110,35 @@ class BrowserProcessCleanupTests(unittest.TestCase):
                 os.killpg(process.pid, signal.SIGKILL)
             except OSError:
                 pass
+
+    def test_a_process_that_leaves_late_is_not_a_leak(self) -> None:
+        listings = iter([["8755 chrome"], ["8755 chrome"], []])
+        self.assertEqual(left_after_stop(lambda: next(listings)), [])
+
+    def test_a_process_that_stays_is_a_leak(self) -> None:
+        self.assertEqual(left_after_stop(lambda: ["8755 chrome"], timeout=0.3), ["8755 chrome"])
+
+    @unittest.skipUnless(os.name == "posix", "process groups require POSIX")
+    def test_an_exited_process_is_not_listed_as_running(self) -> None:
+        process = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE,
+                                   start_new_session=True)
+        profile = os.urandom(16).hex()  # in no command line
+        try:
+            self.assertEqual(len(browser_processes(process.pid, profile)), 1)
+            assert process.stdin is not None
+            process.stdin.write(b"\n")
+            process.stdin.close()
+            deadline = time.monotonic() + 10
+            state = ""
+            while not state.startswith("Z") and time.monotonic() < deadline:
+                time.sleep(0.05)
+                state = subprocess.run(["ps", "-o", "stat=", "-p", str(process.pid)],
+                                       text=True, capture_output=True, check=False).stdout.strip()
+            self.assertTrue(state.startswith("Z"), state)
+            self.assertEqual(browser_processes(process.pid, profile), [])
+        finally:
+            process.kill()
+            process.wait(timeout=5)
 
 
 if __name__ == "__main__":
