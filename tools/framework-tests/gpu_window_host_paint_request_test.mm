@@ -328,21 +328,20 @@ FRAMEWORK_TEST(a_resize_gets_its_own_retries) {
     host.reset();
 }
 
-// Reports `scale` from `window` and tells its view, as moving the window to a
-// screen of another scale does.
-CGFloat reported_scale = 1.0;
-void change_backing_scale(NSWindow* window, CGFloat scale) {
-    reported_scale = scale;
-    static const Class scaled = [window] {
-        const Class type = objc_allocateClassPair(object_getClass(window), "VellumTestScaledWindow", 0);
-        class_addMethod(type, @selector(backingScaleFactor),
-                        imp_implementationWithBlock(^CGFloat(id) { return reported_scale; }), "d@:");
-        objc_registerClassPair(type);
-        return type;
-    }();
-    object_setClass(window, scaled);
-    [window.contentView viewDidChangeBackingProperties];
-}
+// Replaces a method until the end of the scope.
+struct ScopedMethod {
+    Method method;
+    IMP replacement;
+    IMP previous;
+    ScopedMethod(Class type, SEL selector, id block)
+        : method(class_getInstanceMethod(type, selector)),
+          replacement(imp_implementationWithBlock(block)),
+          previous(method_setImplementation(method, replacement)) {}
+    ~ScopedMethod() {
+        method_setImplementation(method, previous);
+        imp_removeBlock(replacement);
+    }
+};
 
 FRAMEWORK_TEST(a_scale_change_gets_its_own_retries) {
     [NSApplication sharedApplication];
@@ -358,7 +357,12 @@ FRAMEWORK_TEST(a_scale_change_gets_its_own_retries) {
 
     rejections_left = 1;
     NSWindow* window = (__bridge NSWindow*)host->native_window_handle();
-    change_backing_scale(window, window.backingScaleFactor == 3.0 ? 2.0 : 3.0);
+    const CGFloat scale = window.backingScaleFactor == 3.0 ? 2.0 : 3.0;
+    // Moving the window to a screen of another scale reports a new scale and
+    // tells the view. AppKit observes the window, so its class stays as it is:
+    // a window whose class was exchanged crashes when it is released.
+    const ScopedMethod scaled(object_getClass(window), @selector(backingScaleFactor), ^CGFloat(id) { return scale; });
+    [window.contentView viewDidChangeBackingProperties];
     CHECK(paints_during(1.0, *host, root) == 2);  // the rejected frame and its retry
     CHECK(rejections_left == 0);
     CHECK(host->last_frame_gpu_submission_observed());
@@ -506,20 +510,6 @@ FRAMEWORK_TEST(a_failed_paint_releases_its_canvas_before_trimming) {
 
 // Exercise the normal startup path without ordering a window or activating
 // the test process. Record any attempt to enter the blocking application loop.
-struct ScopedMethod {
-    Method method;
-    IMP replacement;
-    IMP previous;
-    ScopedMethod(Class type, SEL selector, id block)
-        : method(class_getInstanceMethod(type, selector)),
-          replacement(imp_implementationWithBlock(block)),
-          previous(method_setImplementation(method, replacement)) {}
-    ~ScopedMethod() {
-        method_setImplementation(method, previous);
-        imp_removeBlock(replacement);
-    }
-};
-
 FRAMEWORK_TEST(closing_in_the_first_paint_skips_the_application_loop) {
     [NSApplication sharedApplication];
     __block bool ran = false;
