@@ -608,18 +608,17 @@ This release does not claim to match Pulp's own UI.
         shipped = {re.split(r"[ |]+", line)[1] for line in page.splitlines() if line.startswith("| ") and "[vellum-sdk-" in line}
         self.assertEqual(shipped, {line.split("**")[1] for line in page.split("Main limits:")[1].splitlines() if line.startswith("- **")})
         # A later release says the same until it gets its own entry, and links its own page. What was fixed stays with its tag.
-        later = self.render_fixture("v0.2.17", self.release_assets("0.2.17"))
+        later = self.render_fixture("v0.2.18", self.release_assets("0.2.18"))
         self.assertIn("- **macOS**: Do not destroy an editor", later)
-        self.assertIn(f"/blob/v0.2.17/{release_notes.KNOWN_LIMITS_PAGE})", later)
+        self.assertIn(f"/blob/v0.2.18/{release_notes.KNOWN_LIMITS_PAGE})", later)
         self.assertNotIn("Fixed on macOS", later)
 
     def test_a_short_page_refuses_an_sdk_without_a_main_limit(self) -> None:
         for family, target in (("Android", "android-arm64-v8a"), ("Android", "android-x86_64"), ("Web/Wasm", "wasm32")):
-            for version in ("0.2.16", "0.3.0"):
-                sdk = f"vellum-sdk-{version}-{target}.tar.gz"
-                with self.subTest(target=target, version=version):
-                    with self.assertRaisesRegex(ValueError, f"no main limit for {family}, "):
-                        self.render_fixture(f"v{version}", self.release_assets(version) | {sdk})
+            sdk = f"vellum-sdk-0.2.16-{target}.tar.gz"
+            with self.subTest(target=target):
+                with self.assertRaisesRegex(ValueError, f"no main limit for {family}, "):
+                    self.render_fixture("v0.2.16", self.release_assets("0.2.16") | {sdk})
         # An older release keeps its page.
         self.assertIn("vellum-sdk-0.2.15-android-x86_64.tar.gz",
                       self.render_fixture("v0.2.15", {"vellum-sdk-0.2.15-android-x86_64.tar.gz"}))
@@ -634,7 +633,7 @@ This release does not claim to match Pulp's own UI.
             if re.search(rf"(?m)^  {job}:", jobs):
                 built.update(platforms)
         families = {platform.split()[0] for platform, _, targets in release_notes.PLATFORMS if built & set(targets)}
-        self.assertLessEqual({"macOS", "iOS", "Linux", "Windows"}, families)
+        self.assertLessEqual({"macOS", "iOS", "Android", "Linux", "Windows", "Web/Wasm"}, families)
         self.assertEqual(built - {target for _, _, targets in release_notes.PLATFORMS for target in targets}, set())
         latest = release_notes.SHORT_LIMITS[max(release_notes.SHORT_LIMITS)]
         self.assertEqual(families - {family for family, _ in latest}, set())
@@ -651,10 +650,32 @@ This release does not claim to match Pulp's own UI.
                 self.assertEqual("**iOS**" in page, missing != {device, simulator})
         self.assertNotIn("New: the first SDKs", self.render_fixture("v0.2.17", self.release_assets("0.2.17", self.V0216_TARGETS)))
 
+    def test_the_android_sdks_are_new_in_v0_2_17_with_their_limits(self) -> None:
+        targets = (*self.V0216_TARGETS, *release_matrix.ANDROID_PLATFORMS)
+        full = self.release_assets("0.2.17", targets)
+        arm, x86 = (f"vellum-sdk-0.2.17-{platform}.tar.gz" for platform in release_matrix.ANDROID_PLATFORMS)
+        for missing in (set(), {arm}, {x86}, {arm, x86}):
+            page = self.render_fixture("v0.2.17", full - missing)
+            with self.subTest(missing=missing):
+                self.assertEqual("New: the first SDKs for Android." in page, not missing)
+                self.assertEqual("- **Android**: An app cannot take text" in page, missing != {arm, x86})
+                self.assertIn("- **iOS**: You cannot type into text fields", page)
+
+    def test_android_and_web_limits_appear_together_when_both_ship(self) -> None:
+        for version in ("0.2.17", "0.3.0"):
+            with self.subTest(version=version):
+                web = f"vellum-sdk-{version}-web-wasm32.tar.gz"
+                assets = self.release_assets(version, release_matrix.ANDROID_PLATFORMS)
+                page = self.render_fixture(f"v{version}", assets | {web}, {web: ("web/manifest.json",)})
+                self.assertIn("- **Android**: An app cannot take text", page)
+                self.assertIn("- **Web/Wasm**: Screen readers cannot read an editor", page)
+                self.assertIn(f"/v{version}/{web})", page)
+                self.assertNotIn("- **Web/Wasm**:", self.render_fixture(f"v{version}", assets))
+
     def test_the_known_limits_page_has_what_left_the_release_page(self) -> None:
         text = (ROOT / release_notes.KNOWN_LIMITS_PAGE).read_text(encoding="utf-8")
         sections = {part.split("\n")[0]: part for part in text.split("\n## ")[1:]}
-        self.assertEqual(list(sections), ["macOS", "Linux and Windows", "Linux", "Windows", "iOS"])
+        self.assertEqual(list(sections), ["macOS", "Linux and Windows", "Linux", "Windows", "iOS", "Android", "Web/Wasm"])
         for section, said in {
             "macOS": ("Pulp v1.312.0 and older", "rebuilt with v0.2.13 or later", "not with VST3 or CLAP", "issues/1585",
                       "use `PluginViewHost::close()`", "Call `set_size()`", "`PluginViewHost::set_idle_callback()` does nothing",
@@ -672,6 +693,10 @@ This release does not claim to match Pulp's own UI.
                         "`SdlWindowHost` opens windows. `WindowHost::create()` returns null", "(`/MD`)", "Apple's Bonjour for Windows",
                         "software graphics adapter", "Windows Server 2022", "did not run on ARM64", "exception can pass through", "`exceptions()`"),
             "iOS": ("cannot be typed into yet", "VoiceOver does not work yet"),
+            "Android": ("text or key presses from a keyboard", "TalkBack does not work yet", "no plug-in editors", "draws on the CPU",
+                        "No phone or tablet was tested", "no emoji font", "its own Java classes"),
+            "Web/Wasm": ("Tested with Chrome on macOS", "Android keyboard", "cannot be dropped", "only during a paste", "screen readers",
+                         "shadow root", "no border or padding", "single-threaded", "scalar build"),
         }.items():
             for limit in said:
                 with self.subTest(section=section, limit=limit):
