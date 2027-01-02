@@ -218,8 +218,10 @@ class _Directories(ExitStack):
         super().__init__()
         self.bound = {}
 
-    def check(self):
+    def check(self, *, destination: Path | None = None):
         for path, (info, _) in self.bound.items():
+            if destination is not None and path not in destination.parents:
+                continue
             if not os.path.samestat(info, _checked_entry(path)):
                 raise _unsafe(path)
 
@@ -418,8 +420,8 @@ class _Publication:
             self.check_stage(staging)
             publish_app(staging, self.app, replace=owner is not None, dirs=self.dirs)
         finally:
-            # The public rename commits the build. Cleanup can retain an old
-            # tree for inspection, but must never turn success into failure.
+            # Retirement may leave a verified build in place with old files
+            # retained for inspection. Check publication separately below.
             try:
                 self.dirs.check()
                 if staging.exists() and os.path.samestat(candidate, staging.lstat()):
@@ -429,6 +431,15 @@ class _Publication:
             except (OSError, DevError) as error:
                 with suppress(OSError, ValueError):
                     print(f"Build cleanup incomplete under {self.app.parent}: {error}", file=sys.stderr)
+
+        # A descriptor-relative exchange can succeed in a detached build tree.
+        # Under the lock, require the public name to still reach our candidate.
+        try:
+            self.dirs.check(destination=self.app)
+            if not os.path.samestat(candidate, _checked_entry(self.app)):
+                raise _unsafe(self.app)
+        except (OSError, DevError) as error:
+            raise DevError(f"Published build is no longer at {self.app}", status="unsafe_destination") from error
 
 
 def commit_build(context: dict[str, Any], staging: Path, publication: _Publication, source_digest: str) -> None:
@@ -459,7 +470,8 @@ def stage_build(context: dict[str, Any], relative: Path, failure: type[Exception
                 with _build_lock(publication.state, dirs):
                     publication.recover()
             dirs.check()
-            os.mkdir(dirs.child(staging), 0o700, dir_fd=dirs.fd(scratch))
+            # Scratch is private. The published tree uses normal mkdir permissions under the caller's umask.
+            os.mkdir(dirs.child(staging), dir_fd=dirs.fd(scratch))
             publication.candidate = _checked_entry(staging)
             try:
                 yield staging, publication

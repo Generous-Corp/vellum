@@ -139,6 +139,58 @@ class PublicationTests(unittest.TestCase):
                     if self.old.exists():
                         self.old.rename(self.app)
 
+    @unittest.skipUnless(os.name == "posix", "requires directory-relative exchange")
+    def test_exchange_into_detached_build_directory_is_not_success(self):
+        self.publish("first")
+        parent = self.app.parent
+        saved = self.root / "detached"
+        name = "renameatx_np" if sys.platform == "darwin" else "renameat2"
+        exchange = getattr(vellum_dev.ctypes.CDLL(None, use_errno=True), name)
+
+        def move_at_exchange(*args):
+            parent.rename(saved)
+            parent.mkdir()
+            return exchange(*args)
+
+        library = SimpleNamespace(**{name: move_at_exchange})
+        with mock.patch.object(vellum_dev, "_TWO_RENAMES", False), \
+                mock.patch.object(vellum_dev.ctypes, "CDLL", return_value=library), \
+                redirect_stderr(io.StringIO()), self.assertRaises(vellum_dev.DevError) as caught:
+            self.publish("second")
+        self.assertEqual(caught.exception.status, "unsafe_destination")
+        self.assertFalse(self.app.exists())
+        self.assertEqual((saved / self.app.name / "index").read_text(), "second")
+
+    def test_lost_candidate_after_retirement_is_not_a_cleanup_warning(self):
+        self.publish("first")
+        saved = self.root / "detached"
+
+        def detach(*args):
+            self.app.rename(saved)
+            self.app.mkdir()
+            (self.app / "index").write_text("foreign")
+            raise OSError("retirement interrupted")
+
+        with mock.patch.object(vellum_dev._Publication, "retire", detach), \
+                redirect_stderr(io.StringIO()), self.assertRaises(vellum_dev.DevError) as caught:
+            self.publish("second")
+        self.assertEqual(caught.exception.status, "unsafe_destination")
+        self.assertEqual((saved / "index").read_text(), "second")
+        self.assertEqual((self.app / "index").read_text(), "foreign")
+
+    @unittest.skipUnless(os.name == "posix", "Windows pins the scratch directory")
+    def test_retirement_losing_only_scratch_keeps_public_success(self):
+        self.publish("first")
+
+        def detach(publication, *args):
+            publication.scratch.rename(self.root / "moved")
+            raise OSError("retirement interrupted")
+
+        with mock.patch.object(vellum_dev._Publication, "retire", detach), redirect_stderr(io.StringIO()) as log:
+            self.publish("second")
+        self.assertIn("cleanup incomplete", log.getvalue())
+        self.assertEqual((self.app / "index").read_text(), "second")
+
     def test_two_rename_failures_before_and_after_commit(self):
         self.publish("first")
         original = self.app.stat()

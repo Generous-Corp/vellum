@@ -26,9 +26,11 @@ gap, the next build checks the receipt and restores the old tree before
 bundling. When both names exist it verifies both before retiring the backup.
 Move aside unverified trees for inspection.
 
-The rename into the public location commits the build. A cleanup warning
-afterward leaves the new output public. Check the reported directory for
-retained files. Cleanup removes only verified entries. A late addition stays
+Scratch stays private. Published output uses the normal directory permissions
+under the caller's umask. After replacement and cleanup, the builder checks
+that the public path still names the new output. A missing or replaced output
+fails the build. A retirement warning alone leaves the new output public.
+Check the reported directory for retained files. Cleanup removes only verified entries. A late addition stays
 in the retired directory. Failed builds without a receipt can leave nonempty
 staging directories. On macOS and Linux an interruption may leave private
 staging and ownership files. Automatic name recovery applies only to the

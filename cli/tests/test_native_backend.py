@@ -183,6 +183,27 @@ class NativeBackendTests(unittest.TestCase):
             built = build_app(context, sdk)
         return context, sdk, built["app"]
 
+    @unittest.skipUnless(os.name == "posix", "requires POSIX permission bits")
+    def test_app_replacement_preserves_normal_bundle_mode_when_packaged(self):
+        for mask in (0o022, 0o077):
+            with self.subTest(mask=mask), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                previous = os.umask(mask)
+                try:
+                    normal = root / "normal"
+                    normal.mkdir()
+                    context, sdk, app = self.built_project(root)
+                    with vellum_dev.stage_build(context, Path("macos") / app.name, BackendFailure) as (stage, _):
+                        self.assertEqual(stage.parent.stat().st_mode & 0o077, 0)
+                    with mock.patch.dict(command_result.__globals__, {"ensure_app": lambda *_: {"app": app}}), \
+                            mock.patch.object(shutil, "which", return_value=None):
+                        result = command_result("package", SimpleNamespace(output="dist"), context, sdk)
+                    packaged = Path(result["data"]["output"])
+                    expected = normal.stat().st_mode & 0o777
+                    self.assertEqual([item.stat().st_mode & 0o777 for item in (app, packaged)], [expected, expected])
+                finally:
+                    os.umask(previous)
+
     def test_app_replacement_failure_preserves_working_app(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             context, sdk, app = self.built_project(Path(temporary))
