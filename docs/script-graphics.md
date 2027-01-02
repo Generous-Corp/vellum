@@ -30,7 +30,9 @@ to the current canvas width and height on every replay. Declaring it as a
 `float2` is optional. Supplying a value for it is an error. Path shaders
 accept up to 65,536 bytes of UTF-8 source and 64 named uniforms with names
 up to 64 bytes each. The bridge checks these limits before compilation.
-Use finite numbers or arrays of one to four
+Only `resolution` is automatic. Names such as `value`, `time` and `reach`
+can take vectors. For example, supply `{value: [0.25, 0.75]}` for a
+`float2 value` uniform. Use finite numbers or arrays of one to four
 numbers for named float uniforms. Match each declared width. A compilation or
 binding error throws before the bridge records the fill. The path remains
 available to subsequent strokes and fills.

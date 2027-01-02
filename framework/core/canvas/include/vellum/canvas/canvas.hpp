@@ -2062,6 +2062,9 @@ protected:
     static constexpr size_t kMaxPathShaderUniforms = 64;
     static constexpr size_t kMaxPathShaderNameBytes = 64;
 
+    /// Path fills bind only resolution and explicitly supplied uniforms.
+    static std::string validate_sksl_path(const std::string& sksl, const ShaderDrawOptions& options);
+
     /// Fill the current path once, preserving the path and the current fill.
     /// The shader receives local coordinates and the canvas size in resolution.
     virtual bool fill_current_path_with_sksl(FillRule, const std::string&,

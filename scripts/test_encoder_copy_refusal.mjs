@@ -3,9 +3,10 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 
-function setup(nativeBridge) {
+function setup(nativeBridge, submit) {
     const context = vm.createContext({
         Element: function Element() {},
+        __gpuQueueSubmitImpl: submit,
         __toUint8Array: bytes => Uint8Array.from(bytes),
     });
     function load(name) {
@@ -69,3 +70,21 @@ for (const nativeBridge of [false, true]) {
         assert.equal(device.queue._submitCount, 1);
     });
 }
+
+test('a refused second buffer prevents native dispatch of the first clear', () => {
+    const calls = [];
+    const device = setup(true, (...args) => calls.push(args));
+    const good = device.createCommandEncoder();
+    good.beginRenderPass({ colorAttachments: [{
+        view: { _nativeBridge: true, _nativeCanvasId: 'panel' },
+        loadOp: 'clear', clearValue: { r: 0.25, g: 0.75, b: 0, a: 1 }, storeOp: 'store',
+    }] }).end();
+    const clear = good.finish();
+    const bad = device.createCommandEncoder();
+    const recorded = bad.finish();
+    assert.throws(() => bad.copyTextureToTexture({}, {}, [1, 1, 1]), /unsupported/);
+    assert.throws(() => device.queue.submit([clear, recorded]), /Invalid command encoder/);
+    assert.deepEqual(calls, []);
+    device.queue.submit([clear]);
+    assert.deepEqual(calls, [['panel', 0.25, 0.75, 0, 1]]);
+});

@@ -512,8 +512,6 @@ void BridgeRegistrars::register_canvas2d_api(WidgetBridge& self) {
                 uniform.name = std::string(name);
                 if (uniform.name.empty() || uniform.name.find('\0') != std::string::npos)
                     return canvas_sdf_result(false, "Invalid path shader uniform name");
-                if (!canvas::Canvas::sksl_declares_uniform(cmd.shader_sksl, uniform.name))
-                    return canvas_sdf_result(false, "Undeclared path shader uniform " + uniform.name);
                 if (value.isArray() && (value.size() == 0 || value.size() > 4))
                     return canvas_sdf_result(false, "Path shader uniforms need one to four numbers");
                 uniform.count = value.isArray() ? static_cast<int>(value.size()) : 1;
@@ -528,7 +526,7 @@ void BridgeRegistrars::register_canvas2d_api(WidgetBridge& self) {
                 options.named_uniforms.push_back(std::move(uniform));
             }
         }
-        if (auto error = canvas::Canvas::validate_sksl_body(cmd.shader_sksl, options); !error.empty())
+        if (auto error = canvas::Canvas::validate_sksl_path(cmd.shader_sksl, options); !error.empty())
             return canvas_sdf_result(false, error);
         cmd.shader_uniforms = std::move(options.named_uniforms);
         c->add_command(std::move(cmd));

@@ -182,6 +182,15 @@ FRAMEWORK_TEST(script_path_shader_respects_winding_and_restores_the_fill) {
     }, 20, 48);
     CHECK(resized.g > left.g + .05f && resized.r < left.r - .05f);
     CHECK(std::abs(resized.g - .8f * 20.5f / 96.f) < .025f);
+
+    // A path may use a widget uniform name with a different width.
+    fill.shader_sksl = "uniform float2 value; half4 main(float2 p) { return half4(value,0,1); }";
+    fill.shader_uniforms = {{"value", 2, {.25f, .75f}}};
+    widget.add_command(fill);
+    const auto vector = render_and_sample(192, 96, [&](Canvas& c) { widget.paint(c); }, 20, 48);
+    CHECK(std::abs(vector.r - .25f) < .025f);
+    CHECK(std::abs(vector.g - .75f) < .025f);
+    CHECK(vector.b < .025f);
 }
 
 FRAMEWORK_TEST(the_current_path_fill_rule_changes_the_painted_pixels) {

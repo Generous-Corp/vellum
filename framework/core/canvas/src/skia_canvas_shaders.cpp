@@ -820,6 +820,46 @@ bool SkiaCanvas::draw_with_sksl(const std::string& sksl,
 
 namespace {
 
+sk_sp<SkShader> build_path_shader(const std::string& sksl, float w, float h,
+                                 const Canvas::ShaderDrawOptions& options,
+                                 std::string& error) {
+    if (sksl.empty() || sksl.size() > Canvas::kMaxPathShaderBytes ||
+        options.geometry || options.data_texture ||
+        options.named_uniforms.size() > Canvas::kMaxPathShaderUniforms) {
+        error = "Invalid path shader source or options";
+        return nullptr;
+    }
+    // Check every binding before reflection can trigger compilation.
+    for (const auto& u : options.named_uniforms) {
+        if (u.name.empty() || u.name.size() > Canvas::kMaxPathShaderNameBytes ||
+            u.name == "resolution" || u.name.find('\0') != std::string::npos ||
+            u.count < 1 || u.count > 4) {
+            error = "Invalid path shader uniform";
+            return nullptr;
+        }
+        for (int i = 0; i < u.count; ++i) {
+            if (!std::isfinite(u.v[i])) {
+                error = "Expected finite path shader uniform " + u.name;
+                return nullptr;
+            }
+        }
+    }
+    auto effect = RuntimeEffectCache::instance().get_or_compile(sksl, error);
+    if (!effect) return nullptr;
+    CheckedRuntimeShader builder(effect);
+    builder.uniform("resolution", SkV2{w, h});
+    for (const auto& u : options.named_uniforms) {
+        if (!effect->findUniform(std::string_view(u.name))) {
+            error = "Undeclared path shader uniform " + u.name;
+            return nullptr;
+        }
+        builder.float_uniform(u.name, u.v, u.count);
+    }
+    auto shader = builder.make_shader();
+    error = builder.error();
+    return shader;
+}
+
 sk_sp<SkShader> build_body_shader(const std::string& sksl, float w, float h,
                                  const Canvas::ShaderDrawOptions& options,
                                  std::string& error) {
@@ -886,6 +926,12 @@ sk_sp<SkImageFilter> build_post_filter(const std::string& sksl, float w, float h
 
 } // namespace
 
+std::string Canvas::validate_sksl_path(const std::string& sksl, const ShaderDrawOptions& options) {
+    std::string error;
+    build_path_shader(sksl, 1.0f, 1.0f, options, error);
+    return error;
+}
+
 std::string Canvas::validate_sksl_body(const std::string& sksl, const ShaderDrawOptions& options) {
     std::string error;
     build_body_shader(sksl, 1.0f, 1.0f, options, error);
@@ -923,18 +969,9 @@ bool SkiaCanvas::draw_with_sksl(const std::string& sksl,
 
 bool SkiaCanvas::fill_current_path_with_sksl(FillRule rule, const std::string& sksl,
                                                float w, float h, const ShaderDrawOptions& options) {
-    // Direct native callers and retained commands must obey the same limits.
-    if (!canvas_ || sksl.size() > kMaxPathShaderBytes || options.geometry || options.data_texture ||
-        options.named_uniforms.size() > kMaxPathShaderUniforms)
-        return false;
-    for (const auto& uniform : options.named_uniforms) {
-        if (uniform.name.empty() || uniform.name.size() > kMaxPathShaderNameBytes ||
-            uniform.name == "resolution" || uniform.name.find('\0') != std::string::npos ||
-            uniform.count < 1 || uniform.count > 4)
-            return false;
-    }
+    if (!canvas_) return false;
     std::string error;
-    auto shader = build_body_shader(sksl, w, h, options, error);
+    auto shader = build_path_shader(sksl, w, h, options, error);
     if (!shader) return false;
 
     // Route through the ordinary path painter for winding, filters and blending.

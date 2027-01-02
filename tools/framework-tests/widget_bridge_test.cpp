@@ -966,6 +966,9 @@ FRAMEWORK_TEST(path_shader_validation_precedes_command_recording) {
     CHECK(refusal("'x'.repeat(65537)", "{}") == "path-shader-source-too-large");
     CHECK(refusal("'é'.repeat(32769)", "{}") == "path-shader-source-too-large");
     CHECK(refusal("'bad'", "{['x'.repeat(65)]:1}") == "path-shader-uniform-name-too-long");
+    CHECK(refusal("'bad'", "{first:1, ['x'.repeat(65)]:1}") == "path-shader-uniform-name-too-long");
+    CHECK(refusal("'bad'", "{first:1, resolution:[1,2]}") == "path-shader-resolution-reserved");
+    CHECK(refusal("'bad'", "{first:1, later:[1,'bad']}") == "Expected numeric path shader uniform later");
     CHECK(refusal("'bad'", "(() => {let u={}; for(let i=0;i<65;i++)u['u'+i]=1; return u;})()")
           == "path-shader-too-many-uniforms");
     CHECK(refusal("'uniform float2 resolution; half4 main(float2 p){return half4(resolution,0,1);}'",
@@ -986,6 +989,15 @@ FRAMEWORK_TEST(path_shader_validation_precedes_command_recording) {
     CHECK(cmd.int_val == 1);
     CHECK(cmd.shader_sksl == shader);
     CHECK(cmd.shader_uniforms.size() == 1 && cmd.shader_uniforms.front().count == 3);
+
+    const std::string path = "uniform float2 value; half4 main(float2 p) { return half4(value,0,1); }";
+    CHECK(h.js_string("canvasFillPathWithShader('panel', 0, '" + path + "', {value:1}).success") == "false");
+    CHECK(widget->command_count() == count + 1);
+    CHECK(h.js_string("canvasFillPathWithShader('panel', 0, '" + path + "', {value:[0.25,0.75]}).success") == "true");
+    CHECK(widget->command_count() == count + 2);
+    const auto& values = widget->commands().back().shader_uniforms;
+    CHECK(values.size() == 1 && values.front().name == "value" && values.front().count == 2 &&
+          values.front().v[0] == .25f && values.front().v[1] == .75f);
 }
 
 FRAMEWORK_TEST(shader_replacements_validate_before_publishing) {
