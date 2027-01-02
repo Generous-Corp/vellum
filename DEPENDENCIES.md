@@ -140,8 +140,9 @@ it does not adjudicate license compatibility.
 `assets/threejs` carries Three.js 0.183.1 (MIT), the runtime a scripted view
 loads as ES modules: `build/three.webgpu.js`, `build/three.core.js`,
 `build/three.module.js`, the OrbitControls, GLTFLoader, BufferGeometryUtils and
-SkeletonUtils add-ons, `LICENSE` and `package.json`. The files are unmodified
-bytes of `mrdoob/three.js` at revision `077dd13c0e869d9f3dbe55875686f920367de457`.
+SkeletonUtils add-ons, `LICENSE` and `package.json`. The files are the
+bytes of `mrdoob/three.js` at revision `077dd13c0e869d9f3dbe55875686f920367de457`,
+with the local change listed in `assets/threejs/README.md`.
 Each file is pinned by SHA-256 in `assets/threejs/payload-manifest.json`, and
 that manifest is pinned in `provenance/third-party-lock.json`.
 `scripts/check_threejs_payload.py` refuses a missing, extra or changed file,

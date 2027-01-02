@@ -6,7 +6,7 @@
   "source": "https://github.com/mrdoob/three.js",
   "revision": "077dd13c0e869d9f3dbe55875686f920367de457",
   "files": {
-    "build/three.core.js": "1e79048d841b9377116730404385c1fd429942042f0261d44846bccb5e75d658",
+    "build/three.core.js": "227fba012d2fd38bacebf1b8a3737657b0527b2cdcd27fb7a388c8da659002fd",
     "build/three.module.js": "37eb6eda102d61f1d56235bed8556624cc01f6317696baabce255d13a2ef987a",
     "build/three.webgpu.js": "90eb928d841cfcdf00cc6e0f922ccf8e5d1ffafc922e3c854a24e653a9c97004",
     "examples/jsm/controls/OrbitControls.js": "faabb4e8dfd9235ee4a9fd7c9a3d75f90f1689dbd4944bd6fd32117dacec5f93",

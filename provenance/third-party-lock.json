@@ -149,8 +149,8 @@
       "license": "MIT",
       "source": "https://github.com/mrdoob/three.js",
       "path": "assets/threejs",
-      "payload_manifest_sha256": "1ed7c6f46541a8b803ba7c6386ae6b7751d4b30c1b82b3532db534481eba5b34",
-      "surface": "unmodified runtime payload (three.webgpu build, core and module companions, OrbitControls, GLTFLoader, BufferGeometryUtils, SkeletonUtils) that scripted views load as ES modules; each file is pinned by SHA-256 in assets/threejs/payload-manifest.json"
+      "payload_manifest_sha256": "032d10501d96a2f6cb3f4af048b0f44e8fe17b762bfb3be395fed8770deaa4ae",
+      "surface": "runtime payload (three.webgpu build, core and module companions, OrbitControls, GLTFLoader, BufferGeometryUtils, SkeletonUtils) that scripted views load as ES modules, with the one local change listed in assets/threejs/README.md; each file is pinned by SHA-256 in assets/threejs/payload-manifest.json"
     },
     {
       "name": "Perfetto",

@@ -47833,7 +47833,7 @@ class LoaderUtils {
 		if ( /^(https?:)?\/\//i.test( url ) ) return url;
 
 		// Data URI
-		if ( /^data:.*,.*$/i.test( url ) ) return url;
+		if ( /^data:[^,\n\r\u2028\u2029]*,.*$/i.test( url ) ) return url;
 
 		// Blob URL
 		if ( /^blob:.*$/i.test( url ) ) return url;
