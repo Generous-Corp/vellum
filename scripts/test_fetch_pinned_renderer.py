@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+import hashlib
 import json
 import shutil
 import subprocess
@@ -22,6 +24,7 @@ class ArchiveName(unittest.TestCase):
             for relative in ("bin", "gpu-runtime", "provenance", "scripts"):
                 (root / relative).mkdir()
             shutil.copy2(ROOT / "scripts/fetch_pinned_renderer.py", root / "scripts")
+            shutil.copy2(ROOT / "scripts/release_download.py", root / "scripts")
             shutil.copy2(ROOT / "gpu-runtime/renderer-lock.json", root / "gpu-runtime")
             lock = json.loads((ROOT / "provenance/third-party-lock.json").read_text())
             lock["runtime_toolchain_dependencies"]["renderer"]["artifact"]["name"] = name
@@ -77,28 +80,44 @@ class ArchiveName(unittest.TestCase):
         run, curl_ran, args = self.run_helper("skia.tar.gz")
         self.assertTrue(curl_ran)
         self.assertEqual(run.returncode, 1)  # the fake does not create a valid archive
-        self.assertIn("--retry", args)
-        self.assertEqual(args[args.index("--retry") + 1], "12")
-        self.assertEqual(args[args.index("--retry-max-time") + 1], "180")
-        self.assertIn("--retry-all-errors", args)
+        self.assertEqual(args[args.index("--connect-timeout") + 1], "20")
+        self.assertEqual(args[args.index("--continue-at") + 1], "-")
+        self.assertLessEqual(float(args[args.index("--max-time") + 1]), 120)
 
     def test_retry_policy_is_observed_at_the_subprocess_boundary(self) -> None:
         sys.path.insert(0, str(ROOT / "scripts"))
-        import fetch_pinned_renderer
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / "provenance").mkdir()
-            lock = json.loads((ROOT / "provenance/third-party-lock.json").read_text())
-            lock["runtime_toolchain_dependencies"]["renderer"]["artifact"]["name"] = "skia.tar.gz"
-            (root / "provenance/third-party-lock.json").write_text(json.dumps(lock))
-            with mock.patch.object(fetch_pinned_renderer, "ROOT", root), \
-                 mock.patch.object(fetch_pinned_renderer.subprocess, "run", return_value=None) as run:
-                with mock.patch.object(sys, "argv", ["fetch_pinned_renderer.py"]):
-                    self.assertEqual(fetch_pinned_renderer.main(), 1)
-            args = run.call_args.args[0]
-            self.assertEqual(args[args.index("--retry") + 1], "12")
-            self.assertEqual(args[args.index("--retry-max-time") + 1], "180")
-            self.assertIn("--retry-all-errors", args)
+        import release_download as transfer
+        digest = hashlib.sha256(b"ok").hexdigest()
+        for code, status, data, calls in ((6, 0, b"", 2), (7, 0, b"", 2), (22, 503, b"", 2),
+                                          (0, 206, b"1" * 64 + b"  node.tar.gz\n", 1),
+                                          (22, 404, b"", 1), (0, 200, b"bad", 1), (18, 200, b"o", 2)):
+            with self.subTest(code=code, status=status), tempfile.TemporaryDirectory() as directory:
+                target = Path(directory) / "archive"
+                target.write_bytes(b"old")
+                def attempt(args, **kwargs):
+                    self.assertEqual(float(args[args.index("--max-time") + 1]), kwargs["timeout"])
+                    self.assertEqual(target.read_bytes(), b"old")
+                    self.assertEqual("--continue-at" in args, status != 206)
+                    path = Path(args[args.index("--output") + 1])
+                    path.write_bytes(data if run.call_count == 1 else b"ok")
+                    result, http = (code, status) if run.call_count == 1 else (0, 200)
+                    return subprocess.CompletedProcess(args, result, str(http))
+                with mock.patch.object(transfer.subprocess, "run", side_effect=attempt) as run, \
+                     mock.patch.object(transfer.time, "sleep") as sleep:
+                    with self.assertRaises(ValueError) if calls == 1 else nullcontext():
+                        expected = "node.tar.gz" if status == 206 else digest
+                        transfer.download("https://example.invalid", target, expected, node_sums=status == 206)
+                    self.assertEqual(sleep.call_args_list, [] if calls == 1 else [mock.call(2)])
+                    self.assertEqual(run.call_count, calls)
+                    self.assertEqual(target.read_bytes(), b"old" if calls == 1 else b"ok")
+                    self.assertEqual(list(target.parent.iterdir()), [target])
+
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(
+                transfer.subprocess, "run", side_effect=subprocess.TimeoutExpired("curl", 1)) as run:
+            with self.assertRaises(TimeoutError):
+                transfer.download("https://example.invalid", Path(directory) / "archive", "0" * 64, budget=1)
+            self.assertLessEqual(run.call_args.kwargs["timeout"], 1)
+            self.assertEqual(list(Path(directory).iterdir()), [])
 
     def test_platform_lock_validation_stops_before_curl(self) -> None:
         lock = json.loads((ROOT / "gpu-runtime/renderer-lock.json").read_text())

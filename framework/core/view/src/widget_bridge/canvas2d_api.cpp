@@ -13,6 +13,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -476,6 +477,60 @@ void BridgeRegistrars::register_canvas2d_api(WidgetBridge& self) {
             c->add_command(cmd);
         }
         return choc::value::Value();
+    });
+
+    register_bridge_function(api, "canvasFillPathWithShader", [&self](choc::javascript::ArgumentList args) {
+        auto* c = dynamic_cast<CanvasWidget*>(self.widget(args.get<std::string>(0, "")));
+        if (!c) return canvas_sdf_result(false, "No canvas for path shader");
+
+        CanvasDrawCmd cmd;
+        cmd.type = CanvasDrawCmd::Type::fill_path;
+        cmd.int_val = args.get<double>(1, 0) == 1 ? 1 : 0;
+        using Canvas = canvas::Canvas;
+        if (args.numArgs < 3 || !args[2] || !args[2]->isString() || args[2]->getString().empty())
+            return canvas_sdf_result(false, "Provide a nonempty SkSL path shader or use a color");
+        const auto source = args[2]->getString();
+        if (source.size() > Canvas::kMaxPathShaderBytes)
+            return canvas_sdf_result(false, "path-shader-source-too-large");
+        cmd.shader_sksl = std::string(source);
+        canvas::Canvas::ShaderDrawOptions options;
+        if (args.numArgs >= 4) {
+            if (!args[3] || !args[3]->isObject())
+                return canvas_sdf_result(false, "Path shader uniforms must be an object");
+            const auto& uniforms = *args[3];
+            if (uniforms.size() > Canvas::kMaxPathShaderUniforms)
+                return canvas_sdf_result(false, "path-shader-too-many-uniforms");
+            for (uint32_t i = 0; i < uniforms.size(); ++i) {
+                const auto member = uniforms.getObjectMemberAt(i);
+                const std::string_view name(member.name);
+                if (name.size() > Canvas::kMaxPathShaderNameBytes)
+                    return canvas_sdf_result(false, "path-shader-uniform-name-too-long");
+                if (name == "resolution")
+                    return canvas_sdf_result(false, "path-shader-resolution-reserved");
+                const auto& value = member.value;
+                Canvas::NamedUniform uniform{};
+                uniform.name = std::string(name);
+                if (uniform.name.empty() || uniform.name.find('\0') != std::string::npos)
+                    return canvas_sdf_result(false, "Invalid path shader uniform name");
+                if (value.isArray() && (value.size() == 0 || value.size() > 4))
+                    return canvas_sdf_result(false, "Path shader uniforms need one to four numbers");
+                uniform.count = value.isArray() ? static_cast<int>(value.size()) : 1;
+                for (int j = 0; j < uniform.count; ++j) {
+                    const auto component = value.isArray() ? value[static_cast<uint32_t>(j)] : value;
+                    if (!component.isFloat() && !component.isInt())
+                        return canvas_sdf_result(false, "Expected numeric path shader uniform " + uniform.name);
+                    uniform.v[j] = static_cast<float>(component.getWithDefault<double>(0));
+                    if (!std::isfinite(uniform.v[j]))
+                        return canvas_sdf_result(false, "Expected finite path shader uniform " + uniform.name);
+                }
+                options.named_uniforms.push_back(std::move(uniform));
+            }
+        }
+        if (auto error = canvas::Canvas::validate_sksl_path(cmd.shader_sksl, options); !error.empty())
+            return canvas_sdf_result(false, error);
+        cmd.shader_uniforms = std::move(options.named_uniforms);
+        c->add_command(std::move(cmd));
+        return canvas_sdf_result(true);
     });
 
     register_bridge_function(api, "canvasStrokePath", [&self](choc::javascript::ArgumentList args) {

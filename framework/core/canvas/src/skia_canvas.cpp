@@ -1270,37 +1270,32 @@ void SkiaCanvas::close_path() {
 // we use the (oval, startDeg, sweepDeg, forceMoveTo=false) overload for
 // `arc` / `ellipse` and the (p1, p2, radius) overload for `arcTo`.
 // Per-corner roundRect uses SkRRect::MakeRectRadii.
-//
-// Angles arrive as radians (Canvas2D spec). Skia's arcTo wants degrees.
-// `anticlockwise` flips the sweep sign per the HTML5 spec: when false, the
-// arc is drawn clockwise from start to end; when true, anticlockwise. The
-// shim's normalization (already in JS) ensured `sweep` was in the right
-// direction; we re-normalize here so direct C++ callers (e.g. tests, AOT
-// paths) get the same behavior without going through JS.
 namespace {
 constexpr float kRadToDeg = 57.29577951308232f; // 180 / PI
 constexpr float kTwoPi = 6.283185307179586f;
 
-// Normalize (start, end, anticlockwise) into a (startDeg, sweepDeg) pair
-// matching Canvas2D semantics. Mirrors the JS shim:
-//   sweep = end - start
-//   if anticlockwise && sweep > 0  -> sweep -= 2π
-//   if !anticlockwise && sweep < 0 -> sweep += 2π
-// The full-circle case (|sweep| >= 2π) is clamped to 2π so SkPath::arcTo
-// produces a complete circle rather than wrapping multiple times.
-void normalize_arc_sweep(float start_rad, float end_rad,
-                         bool anticlockwise,
-                         float& start_deg_out, float& sweep_deg_out) {
+void append_arc(SkPathBuilder& path, const SkRect& oval,
+                float start_rad, float end_rad, bool anticlockwise, bool force_move_to) {
     float sweep_rad = end_rad - start_rad;
+    const float start_deg = start_rad * kRadToDeg;
+    // Adding a turn to a float start angle can round the end angle.
+    const bool full_turn = std::abs(sweep_rad) >= kTwoPi ||
+        (sweep_rad != 0.0f && (end_rad == start_rad + kTwoPi || end_rad == start_rad - kTwoPi));
+    if (full_turn) {
+        // Skia treats a 360 degree sweep as zero. Two half turns keep the contour open.
+        const float start = std::fmod(start_deg, 360.0f);
+        const float half_sweep = anticlockwise ? -180.0f : 180.0f;
+        path.arcTo(oval, start, half_sweep, force_move_to);
+        path.arcTo(oval, start + half_sweep, half_sweep, /*forceMoveTo=*/false);
+        return;
+    }
+
     if (anticlockwise) {
         if (sweep_rad > 0) sweep_rad -= kTwoPi;
     } else {
         if (sweep_rad < 0) sweep_rad += kTwoPi;
     }
-    if (sweep_rad > kTwoPi) sweep_rad = kTwoPi;
-    if (sweep_rad < -kTwoPi) sweep_rad = -kTwoPi;
-    start_deg_out = start_rad * kRadToDeg;
-    sweep_deg_out = sweep_rad * kRadToDeg;
+    path.arcTo(oval, start_deg, sweep_rad * kRadToDeg, force_move_to);
 }
 } // namespace
 
@@ -1311,13 +1306,7 @@ void SkiaCanvas::arc(float cx, float cy, float radius,
     if (radius <= 0.0f) return;
     SkRect oval = SkRect::MakeLTRB(cx - radius, cy - radius,
                                     cx + radius, cy + radius);
-    float start_deg = 0.0f, sweep_deg = 0.0f;
-    normalize_arc_sweep(start_angle, end_angle, anticlockwise,
-                        start_deg, sweep_deg);
-    // forceMoveTo=false so the arc connects to the current point with an
-    // implicit lineTo, matching the Canvas2D spec which says arc() adds
-    // an arc to the current subpath.
-    path_builder_->arcTo(oval, start_deg, sweep_deg, /*forceMoveTo=*/false);
+    append_arc(*path_builder_, oval, start_angle, end_angle, anticlockwise, /*force_move_to=*/false);
 }
 
 void SkiaCanvas::arc_to(float x1, float y1, float x2, float y2, float radius) {
@@ -1339,12 +1328,9 @@ void SkiaCanvas::ellipse(float cx, float cy, float rx, float ry,
                          bool anticlockwise) {
     if (!path_builder_) return;
     if (rx <= 0.0f || ry <= 0.0f) return;
-    float start_deg = 0.0f, sweep_deg = 0.0f;
-    normalize_arc_sweep(start_angle, end_angle, anticlockwise,
-                        start_deg, sweep_deg);
     if (rotation == 0.0f) {
         SkRect oval = SkRect::MakeLTRB(cx - rx, cy - ry, cx + rx, cy + ry);
-        path_builder_->arcTo(oval, start_deg, sweep_deg, /*forceMoveTo=*/false);
+        append_arc(*path_builder_, oval, start_angle, end_angle, anticlockwise, /*force_move_to=*/false);
         return;
     }
     // Rotated ellipse: build the arc into a temporary oval-aligned path,
@@ -1353,7 +1339,7 @@ void SkiaCanvas::ellipse(float cx, float cy, float rx, float ry,
     // honours the CSS rotation parameter.
     SkPathBuilder tmp;
     SkRect oval = SkRect::MakeLTRB(-rx, -ry, rx, ry);
-    tmp.arcTo(oval, start_deg, sweep_deg, /*forceMoveTo=*/true);
+    append_arc(tmp, oval, start_angle, end_angle, anticlockwise, /*force_move_to=*/true);
     SkMatrix m = SkMatrix::I();
     m.preTranslate(cx, cy);
     m.preRotate(rotation * kRadToDeg);

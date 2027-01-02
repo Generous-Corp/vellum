@@ -428,7 +428,7 @@ void emit_widget_specific(CodeStream& out,
             break;
         }
         case NativeWidgetKind::fader: {
-            if (!text.empty())
+            if (semantics.show_internal_label && !text.empty())
                 emit_line(out, depth, opts.indent_spaces, std::string(var) + "->set_label(" + cpp_string_literal(text) + ");");
             emit_line(out, depth, opts.indent_spaces,
                       std::string(var) + "->set_value(/* imported static param value */ " +

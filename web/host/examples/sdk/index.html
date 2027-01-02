@@ -11,7 +11,7 @@ const report = {checks: 0, failures: []};
 try {
     const {default: createEditor} = await import("./editor.js");
     const editor = await createEditor();
-    if (editor._open_editor() !== 1) throw new Error("Could not open a WebGL2 editor");
+    if (editor._open_editor() !== 1) throw new Error("The browser cannot draw this editor.");
     report.checks++;
     const deadline = performance.now() + 5000;
     while (!editor._painted() && performance.now() < deadline) {
@@ -24,7 +24,7 @@ try {
     status.textContent = "Editor ready";
 } catch (error) {
     report.failures.push(String(error));
-    status.textContent = String(error);
+    status.textContent = error.message ?? String(error);
 }
 
 if (new URLSearchParams(location.search).has("test")) {

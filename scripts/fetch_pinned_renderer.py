@@ -8,12 +8,10 @@ gpu-runtime/renderer-lock.json, such as wasm32.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 
@@ -79,16 +77,10 @@ def main() -> int:
     directory = Path(tempfile.mkdtemp(prefix="vellum-skia-")).resolve()
     archive = directory / name
     try:
-        subprocess.run(["curl", "-q", "-fL", "--proto", "=https", "--proto-redir", "=https",
-                        "--retry", "12", "--retry-max-time", "180", "--retry-all-errors",
-                        "--url", url, "-o", str(archive)], check=True)
-        digest = hashlib.sha256()
-        with archive.open("rb") as source:
-            for chunk in iter(lambda: source.read(1024 * 1024), b""):
-                digest.update(chunk)
-        if digest.hexdigest() != artifact["sha256"]:
-            raise ValueError("pinned Skia/Dawn archive digest mismatch")
-    except (OSError, subprocess.CalledProcessError, ValueError) as error:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from release_download import download
+        download(url, archive, artifact["sha256"])
+    except (OSError, ValueError) as error:
         shutil.rmtree(directory)
         print(f"fetch_pinned_renderer: {error}", file=sys.stderr)
         return 1

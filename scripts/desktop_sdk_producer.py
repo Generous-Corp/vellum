@@ -28,7 +28,7 @@ ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(SCRIPT_DIR))
 sys.path.insert(0, str(ROOT / "tools/mirror"))
 import sdk_release_matrix as release  # noqa: E402
-from retrying_download import DownloadError, download_with_retry  # noqa: E402
+from release_download import download  # noqa: E402
 from sdk_native_binaries import check_elf_image, check_pe_image  # noqa: E402
 from sdk_target_profile import ArtifactError  # noqa: E402
 
@@ -110,9 +110,7 @@ def fetch_renderer(platform: str, directory: Path) -> Path:
     url, digest = renderer_coordinates(release.read_json(LOCK), platform)
     directory.mkdir(parents=True)
     archive = directory / RENDERER_ASSETS[platform]
-    download_with_retry(url, archive)
-    if file_sha256(archive) != digest:
-        raise ValueError(f"the {platform} renderer archive does not match its lock row")
+    download(url, archive, digest)
     return archive
 
 
@@ -276,7 +274,7 @@ def main(argv: list[str] | None = None) -> int:
             validate_installed(args.platform, args.directory, args.view_audio_receipt, args.consumer)
         else:
             export_msvc(args.platform, os.environ)
-    except (ArtifactError, DownloadError, KeyError, OSError, TypeError, ValueError, tarfile.TarError,
+    except (ArtifactError, KeyError, OSError, TypeError, ValueError, tarfile.TarError,
             subprocess.SubprocessError) as error:
         print(f"desktop SDK producer: {error}", file=sys.stderr)
         return 1

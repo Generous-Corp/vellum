@@ -599,6 +599,7 @@ esac
                 (root / relative).mkdir()
             (root / "archive-fixture").write_bytes(archive_bytes)
             shutil.copy2(r.ROOT / "scripts/fetch_pinned_renderer.py", root / "scripts")
+            shutil.copy2(r.ROOT / "scripts/release_download.py", root / "scripts")
             lock = json.loads((r.ROOT / "provenance/third-party-lock.json").read_text())
             artifact = lock["runtime_toolchain_dependencies"]["renderer"]["artifact"]
             artifact["sha256"] = hashlib.sha256(b"renderer fixture").hexdigest()
@@ -609,11 +610,12 @@ import shutil
 import sys
 
 args = sys.argv[1:]
-output = Path(args[args.index("-o") + 1])
+output = Path(args[args.index("--output") + 1])
+print(200)
 assert Path.cwd() in output.resolve().parents
 assert {artifact["url"]!r} in args
 shutil.copyfile("archive-fixture", output)
-Path("downloaded").write_text(str(output))
+Path("downloaded").write_text(str(output.stat().st_ino))
 """)
             consumer = f"""#!{sys.executable}
 from pathlib import Path
@@ -639,9 +641,9 @@ Path("consumed").write_text(str(candidate))
             downloaded, consumed = root / "downloaded", root / "consumed"
             if not downloaded.exists():
                 return run, consumed.exists(), None, None
-            archive = Path(downloaded.read_text())
+            archive = Path(consumed.read_text()) if consumed.exists() else root / "missing"
             mode = stat.S_IMODE(archive.parent.stat().st_mode) if archive.parent.exists() else None
-            same_archive = consumed.exists() and Path(consumed.read_text()) == archive
+            same_archive = consumed.exists() and archive.stat().st_ino == int(downloaded.read_text())
             return run, consumed.exists(), mode, same_archive
 
     def test_renderer_recipes_gate_each_consumer_on_the_archive_digest(self):
@@ -655,7 +657,7 @@ Path("consumed").write_text(str(candidate))
         for name, command in recipes.items():
             with self.subTest(recipe=name):
                 run, consumed, _, _ = self.run_source_recipe(command, archive_bytes=b"wrong bytes")
-                self.assertIn("pinned Skia/Dawn archive digest mismatch", run.stderr)
+                self.assertIn("SHA-256 mismatch", run.stderr)
                 self.assertNotEqual(run.returncode, 0)
                 self.assertFalse(consumed)
 
