@@ -954,6 +954,52 @@ FRAMEWORK_TEST(basename_script_path_seals_fonts_from_current_directory) {
 
 constexpr auto kGoodBodyShader = "half4 main(float2 p) { return half4(1, 0, 0, 1); }";
 
+FRAMEWORK_TEST(path_shader_validation_precedes_command_recording) {
+    Harness h;
+    h.bridge.load_script("createCanvas('panel', '');");
+    auto* widget = dynamic_cast<view::CanvasWidget*>(h.bridge.widget("panel"));
+    if (!widget) throw std::runtime_error("Missing script canvas");
+    const auto count = widget->command_count();
+    const auto refusal = [&](const std::string& source, const std::string& uniforms) {
+        return h.js_string("canvasFillPathWithShader('panel', 0, " + source + ", " + uniforms + ").error");
+    };
+    CHECK(refusal("'x'.repeat(65537)", "{}") == "path-shader-source-too-large");
+    CHECK(refusal("'é'.repeat(32769)", "{}") == "path-shader-source-too-large");
+    CHECK(refusal("'bad'", "{['x'.repeat(65)]:1}") == "path-shader-uniform-name-too-long");
+    CHECK(refusal("'bad'", "{first:1, ['x'.repeat(65)]:1}") == "path-shader-uniform-name-too-long");
+    CHECK(refusal("'bad'", "{first:1, resolution:[1,2]}") == "path-shader-resolution-reserved");
+    CHECK(refusal("'bad'", "{first:1, later:[1,'bad']}") == "Expected numeric path shader uniform later");
+    CHECK(refusal("'bad'", "(() => {let u={}; for(let i=0;i<65;i++)u['u'+i]=1; return u;})()")
+          == "path-shader-too-many-uniforms");
+    CHECK(refusal("'uniform float2 resolution; half4 main(float2 p){return half4(resolution,0,1);}'",
+                  "{resolution:[1,2]}") == "path-shader-resolution-reserved");
+    CHECK(h.js_string("canvasFillPathWithShader('panel', 0, 'invalid', {}).success") == "false");
+    const std::string shader = "uniform float3 tint; half4 main(float2 p) { return half4(tint, 1); }";
+    const auto fill = [&](const std::string& uniforms) {
+        return h.js_string("canvasFillPathWithShader('panel', 1, '" + shader + "', " + uniforms + ").success");
+    };
+    CHECK(fill("{tint:[1,0]}") == "false");
+    CHECK(fill("{typo:[1,0,0]}") == "false");
+    CHECK(fill("{tint:[1,'zero',0]}") == "false");
+    CHECK(widget->command_count() == count);
+    CHECK(fill("{tint:[1,0,0]}") == "true");
+    if (widget->command_count() != count + 1) throw std::runtime_error("Missing path command");
+    const auto& cmd = widget->commands().back();
+    CHECK(cmd.type == view::CanvasDrawCmd::Type::fill_path);
+    CHECK(cmd.int_val == 1);
+    CHECK(cmd.shader_sksl == shader);
+    CHECK(cmd.shader_uniforms.size() == 1 && cmd.shader_uniforms.front().count == 3);
+
+    const std::string path = "uniform float2 value; half4 main(float2 p) { return half4(value,0,1); }";
+    CHECK(h.js_string("canvasFillPathWithShader('panel', 0, '" + path + "', {value:1}).success") == "false");
+    CHECK(widget->command_count() == count + 1);
+    CHECK(h.js_string("canvasFillPathWithShader('panel', 0, '" + path + "', {value:[0.25,0.75]}).success") == "true");
+    CHECK(widget->command_count() == count + 2);
+    const auto& values = widget->commands().back().shader_uniforms;
+    CHECK(values.size() == 1 && values.front().name == "value" && values.front().count == 2 &&
+          values.front().v[0] == .25f && values.front().v[1] == .75f);
+}
+
 FRAMEWORK_TEST(shader_replacements_validate_before_publishing) {
     Harness h;
     h.bridge.load_script("createKnob('dial', 0, 0, 100, 80);");

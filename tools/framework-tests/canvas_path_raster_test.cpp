@@ -14,6 +14,11 @@
 #include <vellum/canvas/path.hpp>
 #include <vellum/render/headless_surface.hpp>
 #include <vellum/view/svg_path_widget.hpp>
+#include <vellum/view/canvas_widget.hpp>
+
+#include <cstdlib>
+#include <fstream>
+#include <stdexcept>
 
 #include <cmath>
 #include <cstdint>
@@ -91,6 +96,101 @@ std::vector<Canvas::Point2D> ring_points(float cx, float cy, float r_outer, floa
         }
     }
     return pts;
+}
+
+HeadlessSurface::Rgba capture_canvas(const HeadlessSurface::PaintFn& paint, const char* file_variable) {
+    HeadlessSurface::Config cfg;
+    cfg.width = 192;
+    cfg.height = 96;
+    std::string error;
+    auto surface = HeadlessSurface::create(cfg, &error);
+    if (!surface) throw std::runtime_error(error);
+    auto rgba = surface->render_rgba(paint);
+    if (rgba.width != cfg.width || rgba.height != cfg.height ||
+        rgba.pixels.size() != cfg.width * cfg.height * 4)
+        throw std::runtime_error("Incomplete canvas readback");
+    if (const char* path = std::getenv(file_variable)) {
+        const auto png = HeadlessSurface::encode_png(rgba);
+        std::ofstream out(path, std::ios::binary);
+        if (png.empty() || !out.write(reinterpret_cast<const char*>(png.data()), png.size()))
+            throw std::runtime_error("Could not save the canvas capture");
+    }
+    return rgba;
+}
+
+Pixel canvas_pixel(const HeadlessSurface::Rgba& rgba, unsigned x, unsigned y) {
+    const auto* p = rgba.pixels.data() + (y * rgba.width + x) * 4;
+    return {p[0] / 255.f, p[1] / 255.f, p[2] / 255.f};
+}
+
+FRAMEWORK_TEST(script_path_shader_respects_winding_and_restores_the_fill) {
+    using Cmd = vellum::view::CanvasDrawCmd;
+    vellum::view::CanvasWidget widget;
+    widget.set_bounds({0, 0, 192, 96});
+    auto add = [&](Cmd::Type type, float x = 0, float y = 0) {
+        Cmd cmd;
+        cmd.type = type;
+        cmd.x = x;
+        cmd.y = y;
+        widget.add_command(cmd);
+    };
+    add(Cmd::Type::begin_path);
+    for (float inset : {0.f, 22.f}) {
+        add(Cmd::Type::move_to, 8 + inset, 48);
+        add(Cmd::Type::line_to, 96, 4 + inset);
+        add(Cmd::Type::line_to, 184 - inset, 48);
+        add(Cmd::Type::line_to, 96, 92 - inset);
+        add(Cmd::Type::close_path);
+    }
+    Cmd fill;
+    fill.type = Cmd::Type::fill_path;
+    fill.int_val = 1;
+    fill.shader_sksl = R"(
+        uniform float2 resolution;
+        uniform float gain;
+        half4 main(float2 p) {
+            float x = p.x / resolution.x;
+            return half4((1-x)*gain, x*gain, 0, 1);
+        })";
+    fill.shader_uniforms.push_back({"gain", 1, {0.8f}});
+    widget.add_command(fill);
+    const auto frame = capture_canvas([&](Canvas& c) {
+        widget.paint(c);
+        c.set_fill_color(rgb(0, 0, 1));
+        square_ring_path(c);
+        CHECK(c.fill_current_path_with_sksl(FillRule::nonzero, fill.shader_sksl, 192, 96, {}));
+        c.fill_current_path(FillRule::nonzero);
+    }, "VELLUM_PATH_SHADER_PNG");
+    const auto left = canvas_pixel(frame, 20, 48);
+    const auto right = canvas_pixel(frame, 172, 48);
+    CHECK(left.r > .6f && left.g < .2f && left.b < .05f);
+    CHECK(right.g > .6f && right.r < .2f && right.b < .05f);
+    const auto hole = canvas_pixel(frame, 96, 48);
+    const auto outside = canvas_pixel(frame, 160, 12);
+    CHECK(hole.r + hole.g + hole.b < .05f);
+    CHECK(outside.r + outside.g + outside.b < .05f);
+    CHECK(canvas_pixel(frame, 24, 24).b > .95f);
+
+    // Replay the same retained path at half width. Its gradient must follow the widget.
+    widget.set_bounds({0, 0, 96, 96});
+    const auto resized = render_and_sample(192, 96, [&](Canvas& c) {
+        widget.paint(c);
+        Canvas::ShaderDrawOptions stale;
+        stale.named_uniforms.push_back({"resolution", 2, {192, 96}});
+        square_ring_path(c);
+        CHECK(!c.fill_current_path_with_sksl(FillRule::nonzero, fill.shader_sksl, 96, 96, stale));
+    }, 20, 48);
+    CHECK(resized.g > left.g + .05f && resized.r < left.r - .05f);
+    CHECK(std::abs(resized.g - .8f * 20.5f / 96.f) < .025f);
+
+    // A path may use a widget uniform name with a different width.
+    fill.shader_sksl = "uniform float2 value; half4 main(float2 p) { return half4(value,0,1); }";
+    fill.shader_uniforms = {{"value", 2, {.25f, .75f}}};
+    widget.add_command(fill);
+    const auto vector = render_and_sample(192, 96, [&](Canvas& c) { widget.paint(c); }, 20, 48);
+    CHECK(std::abs(vector.r - .25f) < .025f);
+    CHECK(std::abs(vector.g - .75f) < .025f);
+    CHECK(vector.b < .025f);
 }
 
 FRAMEWORK_TEST(the_current_path_fill_rule_changes_the_painted_pixels) {

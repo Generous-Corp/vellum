@@ -608,6 +608,8 @@ function __installNativeGpuBufferedDrawAugmentation() {
     __createMockGPUQueue = function(init) {
         var queue = originalCreateMockGPUQueue(init || {});
         queue.submit = function(commandBuffers) {
+            // A standalone legacy queue has no copy refusal state.
+            if (typeof __checkGpuCopyRefusals === "function") __checkGpuCopyRefusals(commandBuffers);
             queue._submitCount += commandBuffers && typeof commandBuffers.length === "number" ? commandBuffers.length : 0;
             if (!queue._nativeBridge || !commandBuffers) {
                 return;
