@@ -294,6 +294,21 @@ FRAMEWORK_TEST(rotated_dropdown_flips_to_keep_the_far_edge_on_screen) {
     CHECK(combo->selected() == 1);
 }
 
+FRAMEWORK_TEST(the_thumb_of_a_scrolled_pane_follows_the_pointer) {
+    View root;
+    root.set_bounds({0, 0, 400, 300});
+    auto* pane = add<ScrollView>(root, {40, 30, 200, 100});
+    pane->set_content_size({200, 400});
+    pane->scroll_by(0, 150, false);
+    // The thumb is 25 high on a 100 high track and now covers 37.5 to 62.5.
+    HostPointerSession session(root);
+    CHECK(session.press({235, 75}, MouseButton::left, 0, 1));
+    CHECK(pane->target_scroll_y() == 150);  // on the thumb, so it did not jump
+    session.motion({235, 100}, 0);
+    session.release({235, 100}, MouseButton::left, 0);
+    CHECK(std::abs(pane->scroll_y() - 250) < 0.01f);  // 25 of 75 is a third of 300
+}
+
 FRAMEWORK_TEST(a_press_an_overlay_consumes_holds_hover_until_release) {
     View root;
     root.set_bounds({0, 0, 200, 100});
