@@ -60,7 +60,7 @@ row that says so. These legs publish the SDK archive and its two verification
 records, without the gpu-runtime and RmlUi archives.
 
 The same workflow builds the browser SDK, `web-wasm32`, whose row is in
-`WEB_RELEASE_LEGS` and is disabled too. The release treats its run, job and
+`WEB_RELEASE_LEGS`. The release treats its run, job and
 artifact the same way. It has no native library to install, so the release
 reads the archive and the producer's browser run instead, and publishes one
 verification record.

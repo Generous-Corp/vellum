@@ -154,7 +154,11 @@ WINDOWS_LIMITS = {
               "builds and runs small programs with the installed SDK."),
 }
 # What each short page says is new and was fixed, by exact tag.
-NEW_IOS = {"v0.2.16": "New: the first SDKs for iPhone, iPad and the iOS simulator."}
+# The named SDKs must all be in the release.
+NEW_SDKS = {
+    "v0.2.16": ("New: the first SDKs for iPhone, iPad and the iOS simulator.", {"iOS device arm64", "iOS simulator arm64"}),
+    "v0.2.17": ("New: the first SDKs for Android.", {"Android arm64-v8a", "Android x86_64"}),
+}
 FIXED = {
     "v0.2.16": "Fixed on macOS: missing dots on imported knobs, edges cut off by opacity, solid blocks where shaders cannot run, "
                "and lost text alignment in imported browser designs (import them again).",
@@ -162,18 +166,25 @@ FIXED = {
 # The main limits on a short page, by the first release that says them. A release without an entry takes the last one
 # before it. A platform without a line cannot ship an SDK: short_page() refuses it, and a test holds the platforms that
 # a release builds to this table. KNOWN_LIMITS_PAGE has these too, with the details.
+LIMITS_0_2_16 = (
+    ("macOS", "Do not destroy an editor or close a window inside its own callback: the program can crash. "
+              "If the GPU hangs while an editor closes, the host can freeze "
+              "([issue 1585](https://github.com/Generous-Corp/vellum/issues/1585))."),
+    ("macOS", "Plug-ins with different Vellum versions older than v0.2.13 can crash one host. Rebuild them."),
+    ("macOS", "`pulp ship` in Pulp v1.312.0 and older refuses plug-ins with a scripted editor."),
+    ("Windows", "Build with `/MT`, also for debugging. `/MD` and `/MTd` do not link."),
+    ("Windows", "After catching an exception from Skia or Dawn, stop using them: they can hang. "
+                "A C++ stream set to throw can end the process."),
+    ("Linux", "The x64 SDK needs glibc 2.35, and GCC 13 to build on Ubuntu 22.04."),
+    ("iOS", "You cannot type into text fields in editors yet, and VoiceOver does not work yet."),
+)
 SHORT_LIMITS = {
-    (0, 2, 16): (
-        ("macOS", "Do not destroy an editor or close a window inside its own callback: the program can crash. "
-                  "If the GPU hangs while an editor closes, the host can freeze "
-                  "([issue 1585](https://github.com/Generous-Corp/vellum/issues/1585))."),
-        ("macOS", "Plug-ins with different Vellum versions older than v0.2.13 can crash one host. Rebuild them."),
-        ("macOS", "`pulp ship` in Pulp v1.312.0 and older refuses plug-ins with a scripted editor."),
-        ("Windows", "Build with `/MT`, also for debugging. `/MD` and `/MTd` do not link."),
-        ("Windows", "After catching an exception from Skia or Dawn, stop using them: they can hang. "
-                    "A C++ stream set to throw can end the process."),
-        ("Linux", "The x64 SDK needs glibc 2.35, and GCC 13 to build on Ubuntu 22.04."),
-        ("iOS", "You cannot type into text fields in editors yet, and VoiceOver does not work yet."),
+    (0, 2, 16): LIMITS_0_2_16,
+    (0, 2, 17): (
+        *LIMITS_0_2_16,
+        ("Android", "An app cannot take text from the keyboard yet, TalkBack does not work yet, and there are no plug-in editors."),
+        ("Web/Wasm", "Screen readers cannot read an editor, files and text cannot be dropped on it, and Android keyboards "
+                     "cannot delete text in it."),
     ),
 }
 PACKAGES = (
@@ -398,7 +409,7 @@ def short_page(repository: str, tag: str, rows: list[str], contents: dict[str, l
     if tag in CHANGED_BEHAVIOR:
         sections.append("Changed behavior:\n\n" + CHANGED_BEHAVIOR[tag])
     names = {name for name, _, _ in contents["vellum-sdk"]}
-    news = [NEW_IOS[tag]] if tag in NEW_IOS and names >= {"iOS device arm64", "iOS simulator arm64"} else []
+    news = [NEW_SDKS[tag][0]] if tag in NEW_SDKS and names >= NEW_SDKS[tag][1] else []
     if tag in FIXED and "macOS" in families:
         news.append(FIXED[tag])
     if news:

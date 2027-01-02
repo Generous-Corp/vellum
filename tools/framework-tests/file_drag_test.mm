@@ -108,9 +108,68 @@ FRAMEWORK_TEST(native_operation_mapping) {
     CHECK(native_drag_mask(drag_copy | drag_move) == 17u);
     CHECK(drag_operation_from_native(0) == DragOperation::none);
     CHECK(drag_operation_from_native(1) == DragOperation::copy);
+    CHECK(drag_operation_from_native(2) == DragOperation::copy); // link
+    CHECK(drag_operation_from_native(4) == DragOperation::copy); // generic, REAPER's answer
+    CHECK(drag_operation_from_native(8) == DragOperation::copy); // private
     CHECK(drag_operation_from_native(16) == DragOperation::move);
     CHECK(drag_operation_from_native(32) == DragOperation::move); // Trash counts as a move
     CHECK(drag_operation_from_native(1 | 16) == DragOperation::move);
+}
+
+FRAMEWORK_TEST(one_system_drag_at_a_time_until_it_ends_or_expires) {
+    using detail::claim_system_drag;
+    using detail::refresh_system_drag;
+    using detail::release_system_drag;
+    constexpr auto expiry = detail::system_drag_expiry;
+    const auto start = std::chrono::steady_clock::time_point{} + std::chrono::hours(1);
+    const auto first = claim_system_drag(start, 1);
+    CHECK(first != 0);
+    CHECK(claim_system_drag(start + 100ms, 2) == 0); // still ending
+    release_system_drag(first);
+    const auto second = claim_system_drag(start + 200ms, 2);
+    CHECK(second != 0);
+    // A drag held far past the expiry still blocks while it keeps moving.
+    refresh_system_drag(second, start + 60s);
+    CHECK(claim_system_drag(start + 60s + expiry - 1ms, 3) == 0);
+    // Held still, its own press cannot start another for much longer.
+    CHECK(claim_system_drag(start + 70s, 2) == 0);
+    // A lost end report must not disable dragging for good.
+    const auto third = claim_system_drag(start + 60s + expiry, 3);
+    CHECK(third != 0);
+    // The expired drag's late reports say nothing about the newer one.
+    release_system_drag(second);
+    refresh_system_drag(second, start + 1000s);
+    CHECK(claim_system_drag(start + 60s + expiry + 1ms, 4) == 0);
+    // Nor is one press's long block endless, should every press share a number.
+    const auto fourth = claim_system_drag(start + 60s + expiry + detail::system_drag_press_expiry, 3);
+    CHECK(fourth != 0);
+    release_system_drag(third);
+    CHECK(claim_system_drag(start + 60s + expiry + detail::system_drag_press_expiry + 1ms, 5) == 0);
+    release_system_drag(fourth);
+    const auto last = claim_system_drag(start + 2000s, 5);
+    CHECK(last != 0);
+    // A reported end frees the next one at once.
+    release_system_drag(last);
+    const auto after = claim_system_drag(start + 2000s, 6);
+    CHECK(after != 0);
+    release_system_drag(after);
+}
+
+FRAMEWORK_TEST(a_lost_end_blocks_a_new_press_3s_and_the_same_press_30s) {
+    using detail::claim_system_drag;
+    CHECK(detail::system_drag_expiry == std::chrono::seconds(3));
+    CHECK(detail::system_drag_press_expiry == std::chrono::seconds(30));
+    const auto start = std::chrono::steady_clock::time_point{} + std::chrono::hours(5);
+    CHECK(claim_system_drag(start, 7) != 0); // its end never comes
+    CHECK(claim_system_drag(start + 2999ms, 8) == 0);
+    CHECK(claim_system_drag(start + 29999ms, 7) == 0);
+    const auto next = claim_system_drag(start + 3s, 8);
+    CHECK(next != 0);
+    detail::release_system_drag(next);
+    CHECK(claim_system_drag(start + 100s, 9) != 0);
+    const auto again = claim_system_drag(start + 130s, 9);
+    CHECK(again != 0);
+    detail::release_system_drag(again);
 }
 
 FRAMEWORK_TEST(request_validation_refuses_before_any_drag_starts) {
