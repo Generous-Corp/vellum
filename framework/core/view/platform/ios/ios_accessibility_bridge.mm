@@ -191,6 +191,8 @@ bool accessibility_elements_have_same_views(NSArray* first, NSArray* second) {
     for (NSUInteger index = 0; index < first.count; ++index) {
         id firstElement = first[index];
         id secondElement = second[index];
+        // A native child view stands for itself.
+        if (firstElement == secondElement) continue;
         if (![firstElement isKindOfClass:[VellumAccessibilityElement class]] ||
             ![secondElement isKindOfClass:[VellumAccessibilityElement class]])
             return false;

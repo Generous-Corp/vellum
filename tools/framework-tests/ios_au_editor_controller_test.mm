@@ -325,6 +325,57 @@ void exercise_accessibility_list_change_guard() {
     }
 }
 
+void exercise_native_child_accessibility() {
+    @autoreleasepool {
+        View root;
+        auto knob = std::make_unique<AdjustableProofView>();
+        knob->set_access_role(View::AccessRole::slider);
+        knob->set_access_label("Gain");
+        knob->set_bounds({0, 0, 120, 40});
+        root.add_child(std::move(knob));
+        auto host = PluginViewHost::create(root, PluginViewHost::Size{400, 300});
+        CHECK(host != nullptr);
+        UIView<EditorProbe> *editor = (__bridge UIView<EditorProbe> *)host->native_handle();
+        CHECK(editor.accessibilityElements.count == 1U);
+
+        NSHashTable* live = [NSHashTable weakObjectsHashTable];
+        @autoreleasepool {
+            UIView* label = [[[UIView alloc] init] autorelease];
+            label.isAccessibilityElement = YES;
+            label.accessibilityLabel = @"Licence";
+            [live addObject:label];
+            CHECK(host->attach_native_child_view((__bridge void *)label, 0, 50, 120, 40));
+            CHECK([editor refreshVellumAccessibilityElements]);
+            NSArray* elements = editor.accessibilityElements;
+            CHECK(elements.count == 2U);
+            CHECK([[elements[0] accessibilityLabel] isEqual:@"Gain"]);
+            CHECK(elements[1] == label);
+            CHECK([editor accessibilityElementCount] == 2);
+            CHECK([editor accessibilityElementAtIndex:1] == label);
+            CHECK([editor indexOfAccessibilityElement:label] == 1);
+            // Nothing changed, so nothing may be reported.
+            CHECK(![editor refreshVellumAccessibilityElements]);
+            label.hidden = YES;
+            CHECK([editor refreshVellumAccessibilityElements]);
+            CHECK(editor.accessibilityElements.count == 1U);
+            label.hidden = NO;
+            CHECK([editor refreshVellumAccessibilityElements]);
+            host->detach_native_child_view((__bridge void *)label);
+        }
+        // Checked before the next query: the list itself must not keep the view.
+        CHECK(live.allObjects.count == 0);
+        CHECK(![editor refreshVellumAccessibilityElements]);
+        CHECK(editor.accessibilityElements.count == 1U);
+
+        // A host that goes away with a child still attached.
+        UIView* last = [[[UIView alloc] init] autorelease];
+        CHECK(host->attach_native_child_view((__bridge void *)last, 0, 50, 120, 40));
+        CHECK(editor.accessibilityElements.count == 2U);
+        host.reset();
+        std::printf("VoiceOver native child attached=1 detached=1\n");
+    }
+}
+
 void exercise_accessibility_adjustment_replacement() {
     @autoreleasepool {
         View root;
@@ -386,11 +437,13 @@ int main(int argc, char** argv) {
         const std::string name(argv[1]);
         if (name == "voiceover") exercise_plugin_editor_voiceover();
         else if (name == "ownership") exercise_accessibility_list_change_guard();
+        else if (name == "native-child") exercise_native_child_accessibility();
         else return 2;
         return 0;
     }
     exercise_plugin_editor_voiceover();
     exercise_accessibility_list_change_guard();
+    exercise_native_child_accessibility();
     exercise_accessibility_adjustment_replacement();
     exercise_controller(true, true);
     exercise_controller(false, false);

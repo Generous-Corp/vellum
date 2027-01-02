@@ -64,7 +64,7 @@ vellum::view::MouseEvent ios_mouse_event_from_touch(
     // Pointers whose press was offered to the gesture recognizers. An open dropdown
     // or overlay keeps its touches from recognizers on the views underneath.
     std::unordered_set<int> _gesturePointers;
-    NSArray<UIAccessibilityElement *>* _vellumAccessibilityElements;
+    NSArray* _vellumAccessibilityElements;  // VellumAccessibilityElement or UIView
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -90,6 +90,7 @@ vellum::view::MouseEvent ios_mouse_event_from_touch(
 
 - (void)dealloc {
     [_vellumAccessibilityElements release];
+    _vellumAccessibilityElements = nil;  // UIKit removes the subviews after this
     self.pointTransform = nil;
     self.rootToViewTransform = nil;
     self.onActive = nil;
@@ -117,10 +118,14 @@ vellum::view::MouseEvent ios_mouse_event_from_touch(
     return _vellumAccessibilityElements ?: @[];
 }
 
+// The controls of the tree first, then the native views an editor attached on
+// top of them. UIKit asks only this list, so a view missing here is unreachable.
 - (BOOL)refreshVellumAccessibilityElements {
-    NSArray* next = self.rootView
-        ? vellum::view::create_accessibility_elements(*self.rootView, self)
-        : @[];
+    NSMutableArray* next = [NSMutableArray array];
+    if (self.rootView)
+        [next addObjectsFromArray:vellum::view::create_accessibility_elements(*self.rootView, self)];
+    for (UIView* child in self.subviews)
+        if (!child.hidden && child.alpha > 0 && !child.accessibilityElementsHidden) [next addObject:child];
     NSArray* previous = _vellumAccessibilityElements ?: @[];
     const BOOL changed = !vellum::view::accessibility_elements_have_same_views(previous, next);
     if (changed) {
@@ -128,6 +133,17 @@ vellum::view::MouseEvent ios_mouse_event_from_touch(
         _vellumAccessibilityElements = [next retain];
     }
     return changed;
+}
+
+// The list keeps its entries alive, so a detached view leaves it at once.
+- (void)willRemoveSubview:(UIView*)subview {
+    [super willRemoveSubview:subview];
+    if (![_vellumAccessibilityElements containsObject:subview]) return;
+    NSMutableArray* rest = [_vellumAccessibilityElements mutableCopy];
+    [rest removeObjectIdenticalTo:subview];
+    [_vellumAccessibilityElements release];
+    _vellumAccessibilityElements = rest;
+    UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, nil);
 }
 
 - (NSInteger)accessibilityElementCount {

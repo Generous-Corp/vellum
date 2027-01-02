@@ -13,7 +13,7 @@ namespace vellum::view {
 NSArray<UIAccessibilityElement *>* create_accessibility_elements(
     View& root, UIView* container);
 
-/// Return whether two accessibility snapshots contain the same View identities.
+/// Return whether two accessibility snapshots contain the same Views and native child views.
 /// Values and frames are live on each element and do not change the traversal list.
 bool accessibility_elements_have_same_views(NSArray* first, NSArray* second);
 }
