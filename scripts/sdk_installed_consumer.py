@@ -9,12 +9,13 @@ SDK: no app host, authoring runtime, @vellum/ui or RmlUi package, and no
 shell installer or activation on Windows. It is verified and extracted by
 the installer core alone, then judged by the mirror's CMake consumer.
 
-An iOS SDK's consumers are cross-compiled and linked. No build host runs them,
-so the receipt records linked consumers, never a run.
+The iOS and Android checks cross-compile and link their consumers. The receipt
+records the links without running the consumers.
 """
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import io
 import json
@@ -33,6 +34,8 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from install_core import RUNTIME_IMAGES_MANIFEST, extract_archive, runtime_images  # noqa: E402
 import ios_installed_consumer  # noqa: E402
+from sdk_native_binaries import check_elf_image  # noqa: E402
+from sdk_target_profile import ArtifactError  # noqa: E402
 from sdk_release_matrix import (  # noqa: E402
     ANDROID_PLATFORMS, GPU_MIRROR_SCHEMA, IOS_PLATFORMS, RECEIPTS, assess_sdk, claimed_application_commands,
     linked_consumer_output, read_json,
@@ -153,7 +156,11 @@ def validate_diagnose_gpu(launcher: Path, probe: Path, env: dict[str, str], *,
 IOS_SDKS = {"ios-device-arm64": "iphoneos", "ios-simulator-arm64": "iphonesimulator"}
 
 
-def cross_arguments(target: str) -> list[str]:
+ANDROID_NDK_VERSION = "30.0.14904198"
+ANDROID_API = 26
+
+
+def cross_arguments(target: str, android_ndk: Path | None = None) -> list[str]:
     """The CMake arguments that build a consumer for a target the host cannot run; none for a host target."""
 
     if target in IOS_PLATFORMS:
@@ -163,7 +170,18 @@ def cross_arguments(target: str) -> list[str]:
                 # CMake searches only the iOS SDK for packages unless told otherwise.
                 "-DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH"]
     if target in ANDROID_PLATFORMS:
-        raise ValidationError(f"no installed-consumer toolchain for {target}")
+        if android_ndk is None:
+            raise ValidationError("Android installed validation requires --android-ndk")
+        toolchain = android_ndk / "build/cmake/android.toolchain.cmake"
+        properties = android_ndk / "source.properties"
+        if not toolchain.is_file() or not properties.is_file():
+            raise ValidationError("Android NDK toolchain or source.properties is missing")
+        revisions = re.findall(r"^Pkg\.BaseRevision[ \t]*=[ \t]*(\S+)[ \t]*$",
+                               properties.read_text(encoding="utf-8"), re.MULTILINE)
+        if revisions != [ANDROID_NDK_VERSION]:
+            raise ValidationError(f"Android installed validation requires NDK {ANDROID_NDK_VERSION}")
+        return [f"-DCMAKE_TOOLCHAIN_FILE={toolchain}", f"-DANDROID_ABI={target.removeprefix('android-')}",
+                f"-DANDROID_PLATFORM=android-{ANDROID_API}", "-DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH"]
     return []
 
 
@@ -180,6 +198,83 @@ def validate_ios_consumers(sdk_prefix: Path, root: Path, target: str) -> None:
         raise ValidationError(f"command failed ({error.returncode}): {' '.join(error.cmd)}\n"
                               f"{error.stdout}{error.stderr}") from error
     except RuntimeError as error:
+        raise ValidationError(str(error)) from error
+
+
+def android_consumer_tools():
+    # Keep the helper beside its tools/ tree in the source-free bundle.
+    scripts = str(SUPPORT_ROOT / "scripts")
+    if scripts not in sys.path:
+        sys.path.append(scripts)
+    import android_installed_consumer
+    return android_installed_consumer
+
+
+def android_ndk_tool(ndk: Path, name: str) -> Path:
+    tools = list(ndk.glob(f"toolchains/llvm/prebuilt/*/bin/{name}"))
+    if len(tools) != 1 or not tools[0].is_file():
+        raise ValidationError(f"Android NDK must carry one {name} tool")
+    return tools[0]
+
+
+def check_android_abi(paths: Iterable[Path], target: str) -> None:
+    for path in paths:
+        try:
+            check_elf_image(path.read_bytes(), path, target)
+        except ArtifactError as error:
+            raise ValidationError(str(error)) from error
+
+
+def android_apk_tools(ndk: Path) -> tuple[Path, Path, Path] | None:
+    sdk = Path(os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or ndk.parent.parent)
+    platform = sdk / "platforms/android-35"
+    java_home = os.environ.get("JAVA_HOME")
+    javac = shutil.which("javac")
+    java = Path(java_home) if java_home else (Path(javac).resolve().parent.parent if javac else None)
+    if java is None or not (java / "bin/javac").is_file() or not (java / "bin/keytool").is_file():
+        return None
+    if not (platform / "android.jar").is_file():
+        return None
+    versions = [path for path in (sdk / "build-tools").glob("*")
+                if re.fullmatch(r"\d+\.\d+\.\d+", path.name) and int(path.name.partition(".")[0]) >= 35]
+    for tools in sorted(versions, key=lambda path: tuple(map(int, path.name.split("."))), reverse=True):
+        if all((tools / name).is_file() for name in ("aapt2", "d8", "zipalign", "apksigner")):
+            return java, tools, platform
+    return None
+
+
+def validate_android_consumer(sdk_prefix: Path, work: Path, target: str,
+                              ndk: Path, cross: list[str]) -> None:
+    android = android_consumer_tools()
+    readelf = android_ndk_tool(ndk, "llvm-readelf")
+    work.mkdir()
+    build = work / "build"
+    try:
+        if tools := android_apk_tools(ndk):
+            java, build_tools, platform = tools
+            apk = android.build_apk(argparse.Namespace(ndk=ndk, abi=target.removeprefix("android-"),
+                                                       java_home=java, build_tools=build_tools, platform=platform),
+                                    sdk_prefix, work)
+            if not apk.is_file():
+                raise ValidationError("Android consumer produced no APK")
+        else:
+            source = work / "consumer"
+            shutil.copytree(android.CONSUMER, source)
+            run(["cmake", "-S", str(source), "-B", str(build), "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
+                 *cross, f"-DVELLUM_SDK_PREFIX={sdk_prefix}"], cwd=work)
+            run(["cmake", "--build", str(build), "--config", "Release"], cwd=work)
+        check_resolved_from(build, sdk_prefix)
+        app = build / android.LIBRARY
+        check_android_abi([app], target)
+        libraries = android.runtime_libraries(readelf, app, sdk_prefix)
+        shipped = {library.name for library in libraries if library != app}
+        public = read_json(ndk / "meta/system_libs.json")
+        for library in libraries:
+            for name in set(android.needed(readelf, library)) - shipped:
+                since = public.get(name)
+                if not isinstance(since, str) or not since.isdecimal() or int(since) > ANDROID_API:
+                    raise ValidationError(f"{library.name} needs {name}, unavailable at Android API {ANDROID_API}")
+    except android.CheckFailed as error:
         raise ValidationError(str(error)) from error
 
 
@@ -259,7 +354,8 @@ def mirror_build_origin(mirror: Path, target: str, receipt_origin: str) -> str:
 
 
 def validate_installed_mirror(
-    sdk_prefix: Path, root: Path, target: str, view_audio_archive: Path | None = None
+    sdk_prefix: Path, root: Path, target: str, view_audio_archive: Path | None = None,
+    *, android_ndk: Path | None = None,
 ) -> dict[str, object]:
     """Build and run a consumer of the landed mirror's units from the package alone.
 
@@ -287,7 +383,7 @@ def validate_installed_mirror(
         "-DCMAKE_FIND_USE_PACKAGE_REGISTRY=FALSE",
         "-DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=FALSE",
         "-DCMAKE_BUILD_TYPE=Release",
-        *(cross := cross_arguments(target)),
+        *(cross := cross_arguments(target, android_ndk)),
     ]
     ninja = shutil.which("ninja")
     if (target.startswith("windows-") or cross) and not ninja:
@@ -329,13 +425,23 @@ def validate_installed_mirror(
         ], cwd=root)
 
     inertness_path = root / "mirror-inertness.json"
+    symbol_environment = None
+    if target in ANDROID_PLATFORMS:
+        # The pinned view-audio floor is Mach-O. GNU nm on Linux only reads the ELF images.
+        llvm_nm = android_ndk_tool(android_ndk, "llvm-nm")
+        symbol_tools = root / "android-symbol-tools"
+        symbol_tools.mkdir()
+        (symbol_tools / "nm").symlink_to(llvm_nm.resolve())
+        symbol_environment = {
+            **os.environ, "PATH": os.pathsep.join((str(symbol_tools), os.environ.get("PATH", ""))),
+        }
     completed = subprocess.run([
         sys.executable, str(inertness_tool),
         "--prefix", str(sdk_prefix), "--target", target, "--consumer-build", str(build),
         "--image", str(consumer), "--output", str(inertness_path),
         *(('--view-audio-archive', str(view_audio_archive))
           if view_audio_archive is not None else ()),
-    ], text=True, capture_output=True, check=False)
+    ], text=True, capture_output=True, check=False, env=symbol_environment)
     if completed.returncode not in (0, 1) or not inertness_path.is_file():
         raise ValidationError(
             f"mirror inertness evidence is unusable:\n{completed.stdout}{completed.stderr}"
@@ -385,7 +491,8 @@ def validate_draco_decoder(sdk_prefix: Path, root: Path, images: Iterable[str]) 
 def validate_gpu_mirror_sdk(verification: dict, archive: Path, root: Path,
                             view_audio_archive: Path | None = None,
                             forbid_path: Path | None = None,
-                            require_release_claims: bool = False) -> dict[str, object]:
+                            require_release_claims: bool = False, *,
+                            android_ndk: Path | None = None) -> dict[str, object]:
     """Validate a verified GPU + mirror SDK through its installed CMake consumers.
 
     The installer core extracts the archive it verified (and re-verifies it
@@ -406,10 +513,25 @@ def validate_gpu_mirror_sdk(verification: dict, archive: Path, root: Path,
                    verification.get("source_commit"))
     if require_release_claims:
         assess_sdk(verification, RECEIPTS[0][1], *coordinates)
+    target = verification["target"]
+    cross = cross_arguments(target, android_ndk)
     extracted = root / "extracted"
-    extracted.mkdir()
-    extract_archive(archive, extracted, verification["sha256"])
-    sdk_prefix = extracted / "sdk"
+    if target in ANDROID_PLATFORMS:
+        android = android_consumer_tools()
+        # The helper hashes and extracts in separate reads. Give it a private copy.
+        snapshot = root / archive.name
+        shutil.copyfile(archive, snapshot)
+        try:
+            sdk_prefix = android.unpack(snapshot, verification["sha256"], extracted)
+        except android.CheckFailed as error:
+            raise ValidationError(str(error)) from error
+        finally:
+            snapshot.unlink()
+        check_android_abi(sorted(sdk_prefix.rglob("*.so")), target)
+    else:
+        extracted.mkdir()
+        extract_archive(archive, extracted, verification["sha256"])
+        sdk_prefix = extracted / "sdk"
     package_text = "\n".join(path.read_text(encoding="utf-8")
                              for path in sorted((sdk_prefix / "lib/cmake/Vellum").glob("*.cmake")))
     if "Vellum::Gpu" not in package_text:
@@ -420,7 +542,6 @@ def validate_gpu_mirror_sdk(verification: dict, archive: Path, root: Path,
     if missing := sorted(path for path in images.values() if not (sdk_prefix / path).is_file()):
         raise ValidationError(f"GPU + mirror SDK lacks the runtime images its manifest names: {missing}")
     intel = verification["target"] == "darwin-x64"
-    cross = cross_arguments(verification["target"])
     if intel:
         for image in sorted((*sdk_prefix.rglob("*.dylib"), *sdk_prefix.rglob("*.a"))):
             # The image goes first: Xcode 16.4 reads every word after
@@ -453,7 +574,7 @@ def validate_gpu_mirror_sdk(verification: dict, archive: Path, root: Path,
             env=runtime_search_environment(sdk_prefix, images.values()))
     if verification["target"].startswith("linux-"):
         validate_draco_decoder(sdk_prefix, root, images.values())
-    mirror = validate_installed_mirror(sdk_prefix, root, verification["target"], view_audio_archive)
+    mirror = validate_installed_mirror(sdk_prefix, root, target, view_audio_archive, android_ndk=android_ndk)
     checks = {
         "checksum_and_payload_manifest": True,
         "artifact_contamination_scan": verification["contamination_free"],
@@ -475,6 +596,9 @@ def validate_gpu_mirror_sdk(verification: dict, archive: Path, root: Path,
         validate_ios_consumers(sdk_prefix, root, verification["target"])
         checks |= {"installed_app_and_extension_linked": True, "installed_second_skia_refused": True,
                    "other_ios_sdk_refused": True}
+    if target in ANDROID_PLATFORMS:
+        validate_android_consumer(sdk_prefix, root / "android-consumer", target, android_ndk, cross)
+        checks |= {"installed_android_app_linked": True, "installed_android_runtime_dependencies_available": True}
     if intel:
         checks.update(installed_x64_binaries=True, installed_cli_identity=True)
     if probed:
