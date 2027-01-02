@@ -64,3 +64,25 @@ Skia and Dawn are built without C++ exceptions on Windows:
 - An iPhone simulator test read plug-in editor labels and values and adjusted a control through the accessibility API. VoiceOver speech and a physical device were not tested.
 - You cannot type into text fields in editors yet.
 - Link your app with Xcode 27 or later if you can. An app that brings its own Skia or Dawn then fails to link, as it should. With an older Xcode, CMake warns that it cannot refuse a second copy, the linker prints `duplicate symbol` only as a warning, and the app may mix the two copies.
+
+## Android
+
+- An app cannot take text or key presses from a keyboard yet, and TalkBack does not work yet. A hovering mouse or pen, mouse wheels and mouse buttons other than the first do nothing.
+- There are no plug-in editors: creating one is refused with an error in the log.
+- Drawing and touch were tested with the x86_64 SDK in an emulator that draws on the CPU. The arm64-v8a SDK was built and linked, but not run. No phone or tablet was tested.
+- The SDK has no emoji font. Color emoji need a font from the device. One was found in the emulator; this was not checked on a phone or tablet.
+- Your app supplies its own Java classes. The SDK ships native libraries only.
+
+## Web/Wasm
+
+These hold for an editor built with the browser SDK. [Using it from an SDK](../web/browser-wasm-proof.md#using-it-from-an-sdk) says how to build one and which headers the SDK leaves out.
+
+- Tested with Chrome on macOS.
+- An Android keyboard deletes text without sending a key, which is not handled.
+- Files and text cannot be dropped on the canvas.
+- A page can read the system clipboard only during a paste. A paste the program starts itself, such as from a menu it draws, gets the text last copied or pasted in the page.
+- The tree is not exposed to screen readers.
+- The canvas must be in the document itself, not in a shadow root.
+- The canvas must have no border or padding, and a CSS transform on it may only move and scale it.
+- An editor is single-threaded, with a 512 KB stack that `-sSTACK_SIZE` in its own link options changes.
+- The SDK has only Skia's scalar build, so an editor cannot be built against its SIMD one.

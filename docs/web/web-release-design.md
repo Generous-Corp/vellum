@@ -1,11 +1,9 @@
 # Vellum WebAssembly SDK
 
-The web SDK is one archive, `vellum-sdk-<version>-web-wasm32.tar.gz`. The
-`sdk-web-wasm32-release` job of `sdk-desktop-release.yml` builds it. Releases
-do not carry it yet: its row in `WEB_RELEASE_LEGS` is disabled. Until then,
-start that workflow by hand for `web-wasm32` and take the archive and its
-`SHA256SUMS` from the run's artifact. It is a direct download and requires no
-npm account, package or registry.
+The web SDK is one archive, `vellum-sdk-<version>-web-wasm32.tar.gz`, on the
+release page of its version. It is a direct download and requires no npm
+account, package or registry. The `sdk-web-wasm32-release` job of
+`sdk-desktop-release.yml` builds it.
 
 ## Archive layout
 
@@ -24,8 +22,21 @@ npm account, package or registry.
 
 ## Build an editor
 
-Verify the download with `sha256sum -c SHA256SUMS` and extract the archive
-into an empty directory. From that directory, with Emscripten 7.0.0
+Download the browser archive and `SHA256SUMS` from the same release.
+The list also covers other SDKs and installers. In the download directory,
+set `archive` to the filename for your version. This command requires exactly
+one matching entry and checks only that archive.
+
+```sh
+archive=vellum-sdk-0.2.17-web-wasm32.tar.gz
+entry=$(awk -v file="$archive" '
+    NF == 2 && $2 == file { row = $0; matches++ }
+    END { if (matches != 1) exit 1; print row }
+' SHA256SUMS) && printf '%s\n' "$entry" | sha256sum -c -
+```
+
+Continue only if the command prints `OK` for your archive. Extract it into
+an empty directory. From that directory, with Emscripten 7.0.0
 activated and CMake 3.24 or later plus Ninja installed, run:
 
 ```sh
@@ -52,9 +63,9 @@ The headless browser check covers the example. Native GPU performance,
 mobile browsers and the Canvas2D shell are outside this check.
 
 The producer records the compressed archive size, total file bytes before
-compression and core WebAssembly file size in `web-sdk-build.json`. When the
-row is enabled, the release checks the archive, this record and the browser
-run again without running anything from the archive, and publishes the result
-as `sdk-verification-web-wasm32.json`. The
+compression and core WebAssembly file size in `web-sdk-build.json`. The
+release checks the archive, this record and the browser run again without
+running anything from the archive, and publishes the result as
+`sdk-verification-web-wasm32.json`. The
 download includes C++ link libraries. A deployed editor serves only the
 files from its own page build.
