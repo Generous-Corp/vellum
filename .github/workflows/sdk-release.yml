@@ -491,6 +491,21 @@ jobs:
           xcodebuild -version
           xcrun ld -version_details | grep '"version"'
 
+      - name: Install the pinned NDK that checks an Android SDK
+        if: startsWith(matrix.platform, 'android-')
+        env:
+          ANDROID_NDK_VERSION: 30.0.14904198
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$sdkmanager"
+          (set +o pipefail; yes | "$sdkmanager" --licenses > /dev/null) || true
+          "$sdkmanager" --install "ndk;${ANDROID_NDK_VERSION}"
+          ndk="$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION"
+          grep -Fx "Pkg.BaseRevision = $ANDROID_NDK_VERSION" "$ndk/source.properties"
+          printf 'VELLUM_RELEASE_NDK=%s\n' "$ndk" >> "$GITHUB_ENV"
+
       - name: Check the machine type of a desktop SDK
         if: startsWith(matrix.platform, 'linux-') || startsWith(matrix.platform, 'windows-')
         shell: bash
@@ -569,6 +584,8 @@ jobs:
             cmp "$view_audio" "$input/pulp-view-audio/libpulp-view-audio.a"
           fi
           validator="$RUNNER_TEMP/trusted-sterile/vellum-sterile-acceptance/validate_installed_sdk.py"
+          ndk=
+          case "$RELEASE_PLATFORM" in android-*) ndk="${VELLUM_RELEASE_NDK:?no NDK was installed}" ;; esac
           built_on=
           if [ "$RELEASE_PLATFORM" = linux-x64 ]; then
             built_on="$(python3 -I scripts/sdk_release_matrix.py desktop-runner --platform linux-x64 --source "$SOURCE_COMMIT")"
@@ -586,6 +603,7 @@ jobs:
               --forbid-path "$GITHUB_WORKSPACE" \
               --runner-search-root "$RUNNER_TEMP/trusted-sterile" \
               --view-audio-archive "$view_audio" \
+              ${ndk:+--android-ndk "$ndk" --android-abi "${RELEASE_PLATFORM#android-}"} \
               --require-gpu-claims \
               --output "$RUNNER_TEMP/trusted-sdk-installed-validation.json" \
               --json > "$RUNNER_TEMP/trusted-sdk-installed-validation.stdout.json"

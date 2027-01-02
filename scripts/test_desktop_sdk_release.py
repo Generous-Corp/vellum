@@ -185,7 +185,7 @@ class Selection(unittest.TestCase):
     def test_disabled_legs_leave_the_release_as_it_was_before_the_producer(self) -> None:
         done = self.select(table=re.sub(r'"enabled": True', '"enabled": False', self.profile))
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual([name for name, _ in self.platforms()], ["darwin-arm64", "darwin-x64", *release.IOS_PLATFORMS])
+        self.assertEqual([name for name, _ in self.platforms()], ["darwin-arm64", "darwin-x64", *release.ANDROID_PLATFORMS, *release.IOS_PLATFORMS])
 
     def test_only_a_source_proven_to_predate_the_policy_may_lack_it(self) -> None:
         def commit(start: str | None = None, **changes: str | None) -> str:
@@ -1199,6 +1199,35 @@ class Workflows(unittest.TestCase):
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertEqual(len(done.stderr.splitlines()), 1, done.stderr)
                 self.assertTrue(done.stderr.startswith(expected), done.stderr)
+
+    def test_only_an_android_sdk_is_checked_with_the_ndk(self) -> None:
+        from sdk_installed_consumer import ANDROID_NDK_VERSION
+
+        script = step_script(FINALIZER, "Rebuild trusted controls and run the complete installed journey")
+        choice = script[script.index("ndk=\n"):script.index("\nfi\n", script.index('if [ "$built_on" = ')) + 4]
+        ndk = f"/sdk root/ndk/{ANDROID_NDK_VERSION}"
+        for platform, installed, passed in ((release.ANDROID_PLATFORMS[0], ndk, True), (release.ANDROID_PLATFORMS[1], ndk, True),
+                                            (release.ANDROID_PLATFORMS[0], "", None), ("darwin-arm64", "", False),
+                                            ("ios-device-arm64", "", False), ("linux-arm64", "", False)):
+            with self.subTest(platform=platform, installed=installed), tempfile.TemporaryDirectory() as temp:
+                done = subprocess.run(["bash", "-euo", "pipefail", "-c", 'python3() { printf "[%s]\\n" "$@" >&2; }\n' + choice],
+                                      capture_output=True, text=True,
+                                      env={**os.environ, "RELEASE_PLATFORM": platform, "VELLUM_RELEASE_NDK": installed,
+                                           "RUNNER_TEMP": temp, "RELEASE_ARCHIVE": "a.tar.gz", "input": "/gpu",
+                                           "GITHUB_WORKSPACE": "/work", "view_audio": "/va.a", "validator": "/validate.py"})
+                self.assertEqual(done.returncode == 0, passed is not None, done.stderr)
+                if passed is None:
+                    self.assertIn("no NDK was installed", done.stderr)
+                else:
+                    options = f"[--android-ndk]\n[{ndk}]\n[--android-abi]\n[{platform.removeprefix('android-')}]\n"
+                    self.assertEqual(options in done.stderr, passed)
+                    self.assertEqual("--android-" in done.stderr, passed)
+        # The job installs the version that the check accepts.
+        job = FINALIZER.read_text().split("\n  validate-sdk-artifacts:\n", 1)[1]
+        install = job.split("      - name: Install the pinned NDK that checks an Android SDK\n", 1)[1].split("\n      - name: ", 1)[0]
+        self.assertIn("        if: startsWith(matrix.platform, 'android-')\n", install)
+        self.assertIn(f"          ANDROID_NDK_VERSION: {ANDROID_NDK_VERSION}\n", install)
+        self.assertIn("printf 'VELLUM_RELEASE_NDK=%s\\n' \"$ndk\" >> \"$GITHUB_ENV\"", install)
 
     def test_no_foreign_compiler_reaches_the_release_runner(self) -> None:
         # The validator's setup leaves out GCC 13, and the containers get no network, root or credential.

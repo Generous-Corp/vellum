@@ -1,7 +1,8 @@
 # Installed Android consumer
 
-An app built from a packed `android-arm64-v8a` SDK archive and run on a headless
-emulator. It compiles no Vellum source and sets no mirror build macro.
+An app built from a packed Android SDK archive and run on a headless emulator. The
+hosted check runs the `android-x86_64` SDK. The `android-arm64-v8a` SDK is built and
+linked, but not run. The app compiles no Vellum source and sets no mirror build macro.
 `scripts/android_installed_consumer.py` checks:
 
 - every library loads straight from the APK, and nothing it needs is missing;
