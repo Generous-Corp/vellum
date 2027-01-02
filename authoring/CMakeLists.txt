@@ -5,6 +5,9 @@ add_library(vellum-authoring SHARED
     src/service_bridge.cpp
     src/tree_dump.cpp)
 add_library(Vellum::Authoring ALIAS vellum-authoring)
+# Portable C++. It keeps the name it had as Objective-C++ so that its history
+# and review diffs stay readable.
+set_source_files_properties(src/rendered_tree_materializer.mm PROPERTIES LANGUAGE CXX)
 
 set_target_properties(vellum-authoring PROPERTIES
     EXPORT_NAME Authoring

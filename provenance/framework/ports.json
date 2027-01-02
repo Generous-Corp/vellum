@@ -2037,6 +2037,16 @@
       "pulp_commits": [],
       "framework_blob": null,
       "reason": "Candidate-side parameter model for staged scripted UI reload: a rejected candidate never writes live parameters and an accepted one replays its writes once. Vellum wrote this; Pulp has no staged reload."
+    },
+    {
+      "framework_path": "framework/core/view/platform/linux/x11_display_scale.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "reason": "Read live Xft DPI on the editor connection and bound X11 scale conversions."
     }
   ]
 }

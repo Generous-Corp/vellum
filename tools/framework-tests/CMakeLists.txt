@@ -299,24 +299,28 @@ add_test(NAME vellum.framework.plugin-instance-hooks
 set_tests_properties(vellum.framework.plugin-instance-hooks PROPERTIES LABELS framework)
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES plugin_instance_hooks_test.cpp)
 
-# Dropped HTTP connections. The two client sources compile here directly, because
-# the test needs the private entry points that replace the trusted certificates.
-# macOS only: the fix is a socket option that Linux does not have.
-if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET mbedtls)
-    vellum_add_direct_framework_test(http-reset
-        SOURCE http_reset_test.cpp
-        FRAMEWORK_SOURCES
-            framework/core/runtime/src/http.cpp
-            framework/core/runtime/src/model_download.cpp
-        LIBS mbedtls mbedx509 mbedcrypto "-framework Security" "-framework CoreFoundation"
-        TIMEOUT 180)
-    target_include_directories(vellum-framework-http-reset-test PRIVATE
-        "${PROJECT_SOURCE_DIR}/framework/core/runtime/src"
-        "${PROJECT_SOURCE_DIR}/framework/external/cpp-httplib")
-    target_compile_definitions(vellum-framework-http-reset-test PRIVATE CPPHTTPLIB_MBEDTLS_SUPPORT)
-else()
-    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES http_reset_test.cpp)
-endif()
+# HTTP connections that drop, answers that arrive early, and uploads that wait
+# for the server. The two client sources compile here directly, because the tests
+# need the private entry points that replace the trusted certificates. macOS only.
+foreach(_http_test IN ITEMS reset early-answer expect)
+    string(REPLACE "-" "_" _http_source "http_${_http_test}_test.cpp")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET mbedtls)
+        vellum_add_direct_framework_test(http-${_http_test}
+            SOURCE ${_http_source}
+            FRAMEWORK_SOURCES
+                framework/core/runtime/src/http.cpp
+                framework/core/runtime/src/model_download.cpp
+            LIBS mbedtls mbedx509 mbedcrypto "-framework Security" "-framework CoreFoundation"
+            TIMEOUT 180)
+        target_include_directories(vellum-framework-http-${_http_test}-test PRIVATE
+            "${PROJECT_SOURCE_DIR}/framework/core/runtime/src"
+            "${PROJECT_SOURCE_DIR}/framework/external/cpp-httplib")
+        target_compile_definitions(vellum-framework-http-${_http_test}-test PRIVATE
+            CPPHTTPLIB_MBEDTLS_SUPPORT)
+    else()
+        set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES ${_http_source})
+    endif()
+endforeach()
 
 # The offscreen switch's header is dependency-free; this test also proves ctest
 # sets VELLUM_TEST_OFFSCREEN for every registered test.
@@ -1178,6 +1182,19 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET
         set_tests_properties(vellum.framework.plugin-view-host-pointer-move PROPERTIES
             TIMEOUT 60)
         vellum_framework_gpu_probe(plugin-view-host-pointer-move)
+        # Deferred overlays in a plug-in editor's frames, read back from
+        # capture. The window is never ordered in.
+        vellum_add_framework_test(plugin-view-host-overlay-paint
+            SOURCES plugin_view_host_overlay_paint_test.mm
+            UNITS Vellum::MirrorView_core Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+        target_include_directories(vellum-framework-plugin-view-host-overlay-paint-test PRIVATE
+            "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+        target_compile_options(vellum-framework-plugin-view-host-overlay-paint-test PRIVATE -fobjc-arc)
+        target_link_libraries(vellum-framework-plugin-view-host-overlay-paint-test PRIVATE
+            "-framework AppKit")
+        set_tests_properties(vellum.framework.plugin-view-host-overlay-paint PROPERTIES
+            TIMEOUT 120)
+        vellum_framework_gpu_probe(plugin-view-host-overlay-paint)
         # Synthetic file and text drags onto a plug-in editor's view, including
         # a drop handler that closes the editor; freed memory is scribbled so
         # a read after the close crashes. The window is never ordered in.
@@ -1190,6 +1207,18 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET
         set_tests_properties(vellum.framework.plugin-view-host-file-drop PROPERTIES
             TIMEOUT 60
             ENVIRONMENT "MallocScribble=1")
+
+        # Dragging a file out of a plug-in editor. AppKit's drag session is
+        # replaced, so nothing is dragged on screen.
+        vellum_add_framework_test(plugin-view-host-file-drag-out
+            SOURCES plugin_view_host_file_drag_out_test.mm
+            UNITS Vellum::MirrorView_core Vellum::MirrorRender_2d)
+        target_compile_options(vellum-framework-plugin-view-host-file-drag-out-test PRIVATE -fobjc-arc)
+        target_link_libraries(vellum-framework-plugin-view-host-file-drag-out-test PRIVATE
+            "-framework AppKit")
+        set_tests_properties(vellum.framework.plugin-view-host-file-drag-out PROPERTIES
+            TIMEOUT 120
+            ENVIRONMENT "MallocScribble=1")
     else()
         set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
             "gpu_surface_swapchain_macos_test.mm" "plugin_view_host_offscreen_test.mm"
@@ -1201,7 +1230,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET
             "plugin_view_host_live_resize_test.mm"
             "plugin_view_host_idle_after_click_test.mm" "editor_trace_slices_test.mm"
             "plugin_view_host_frame_driver_test.mm" "plugin_view_host_teardown_test.mm" "plugin_view_host_pointer_move_test.mm"
-            "plugin_view_host_file_drop_test.mm")
+            "plugin_view_host_overlay_paint_test.mm"
+            "plugin_view_host_file_drop_test.mm"
+            "plugin_view_host_file_drag_out_test.mm")
     endif()
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
@@ -1214,7 +1245,9 @@ else()
         "plugin_view_host_live_resize_test.mm"
         "plugin_view_host_idle_after_click_test.mm" "editor_trace_slices_test.mm"
         "plugin_view_host_frame_driver_test.mm" "plugin_view_host_teardown_test.mm" "plugin_view_host_pointer_move_test.mm"
-            "plugin_view_host_file_drop_test.mm")
+            "plugin_view_host_overlay_paint_test.mm"
+            "plugin_view_host_file_drop_test.mm"
+            "plugin_view_host_file_drag_out_test.mm")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         "runtime_effect_names_gpu_test.cpp")
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
@@ -1559,6 +1592,9 @@ endif()
 vellum_add_framework_test(atspi-mapping
     SOURCES atspi_mapping_test.cpp
     UNITS Vellum::MirrorView_core)
+vellum_add_framework_test(x11-display-scale
+    SOURCES x11_display_scale_test.cpp
+    UNITS Vellum::MirrorView_core)
 vellum_add_framework_test(x11-resize-echo
     SOURCES x11_resize_echo_test.cpp
     UNITS Vellum::MirrorView_core)
@@ -1579,6 +1615,12 @@ if(WIN32)
         SOURCES windows_accessibility_test.cpp
         UNITS Vellum::MirrorView_core)
     target_link_libraries(vellum-framework-windows-accessibility-test PRIVATE ole32 oleaut32)
+    vellum_add_framework_test(windows-editor-overlays
+        SOURCES windows_editor_overlays_test.cpp
+        UNITS Vellum::MirrorView_core)
+    target_link_libraries(vellum-framework-windows-editor-overlays-test PRIVATE ole32 windowscodecs)
+    set_tests_properties(vellum.framework.windows-editor-overlays
+        PROPERTIES RESOURCE_LOCK windows-desktop TIMEOUT 90)
     vellum_add_framework_test(windows-editor-pointer
         SOURCES windows_editor_pointer_test.cpp
         UNITS Vellum::MirrorView_core)
@@ -1587,9 +1629,16 @@ if(WIN32)
         PROPERTIES RESOURCE_LOCK windows-desktop)
     vellum_add_framework_test(windows-editor-keyboard
         SOURCES windows_editor_keyboard_test.cpp
-        UNITS Vellum::MirrorView_core)
+        UNITS Vellum::MirrorView_core
+        ARGS --except composition_messages_show_and_commit_the_input_methods_strings)
     set_tests_properties(vellum.framework.windows-editor-keyboard
         PROPERTIES RESOURCE_LOCK windows-desktop)
+    # On its own, since a Windows without an input method may skip it.
+    add_test(NAME vellum.framework.windows-editor-composition-strings
+        COMMAND vellum-framework-windows-editor-keyboard-test
+            --cases composition_messages_show_and_commit_the_input_methods_strings)
+    set_tests_properties(vellum.framework.windows-editor-composition-strings
+        PROPERTIES LABELS framework RESOURCE_LOCK windows-desktop SKIP_RETURN_CODE 77)
     vellum_add_framework_test(windows-popup-window
         SOURCES windows_popup_window_test.cpp
         UNITS Vellum::MirrorFoundation)
@@ -1604,6 +1653,7 @@ if(WIN32)
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         windows_accessibility_test.cpp windows_editor_pointer_test.cpp
+        windows_editor_overlays_test.cpp
         windows_editor_keyboard_test.cpp windows_editor_frames_test.cpp windows_popup_window_test.cpp)
 endif()
 
@@ -1686,6 +1736,10 @@ target_compile_definitions(vellum-framework-js-bytecode-embed-test PRIVATE
 vellum_add_framework_test(painted-bounds
     SOURCES painted_bounds_test.cpp
     UNITS Vellum::MirrorView_core)
+
+vellum_add_framework_test(text-button-alignment
+    SOURCES text_button_alignment_test.cpp
+    UNITS Vellum::MirrorView_core Vellum::MirrorCanvas)
 
 vellum_add_framework_test(jsx-lock
     SOURCES jsx_lock_test.cpp

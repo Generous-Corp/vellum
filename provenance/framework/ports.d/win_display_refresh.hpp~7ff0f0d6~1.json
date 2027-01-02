@@ -1,0 +1,10 @@
+{
+  "framework_path": "framework/core/view/platform/win/win_display_refresh.hpp",
+  "change": "added",
+  "target": null,
+  "origin": "native",
+  "pulp_path": null,
+  "pulp_commits": [],
+  "framework_blob": null,
+  "reason": "The thread that paces the Windows editor's frames with the display. Written for Vellum."
+}

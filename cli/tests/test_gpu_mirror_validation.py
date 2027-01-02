@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import runpy
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -38,6 +39,37 @@ MIRROR_FILES |= PROBE_FILE
 # The SDKs that carry the GPU adapter probe. An iOS SDK has no command-line tools.
 PROBED = tuple(target for target in LAYOUTS if target.startswith(("linux-", "windows-")))
 
+DRACO_PASS = "PASS draco_decodes_a_triangle_with_its_gltf_ids_or_is_the_stub\n1 cases, 0 failed, 0 skipped\n"
+
+
+def android_elf(abi: str) -> bytes:
+    header = bytearray(128)
+    header[:6] = b"\x7fELF\x02\x01"
+    struct.pack_into("<H", header, 18, {"arm64-v8a": 183, "x86_64": 62}[abi])
+    struct.pack_into("<Q", header, 0x28, 64)
+    struct.pack_into("<HH", header, 0x3A, 64, 1)
+    return bytes(header)
+
+
+def android_archive(root: Path, target: str, abi: str | None = None) -> Path:
+    provider, unit = LAYOUTS[target]
+    image = android_elf(abi or target.removeprefix("android-"))
+    files = {f"sdk/{name}": image for name in (provider, *(unit.format(v) for v in
+                                                          ("canvas", "foundation", "state-core")))}
+    return gpu_archive(root, target, files={**MIRROR_FILES, **files})
+
+
+def fake_ndk(root: Path, version: str = "30.0.14904198") -> Path:
+    ndk = root / "ndk"
+    toolchain = ndk / "build/cmake/android.toolchain.cmake"
+    toolchain.parent.mkdir(parents=True, exist_ok=True)
+    toolchain.touch()
+    llvm_nm = ndk / "toolchains/llvm/prebuilt/fixture/bin/llvm-nm"
+    llvm_nm.parent.mkdir(parents=True, exist_ok=True)
+    llvm_nm.touch()
+    (ndk / "source.properties").write_text(f"Pkg.BaseRevision = {version}\n")
+    return ndk
+
 
 class FakeToolchain:
     """Stands in for CMake, the consumer and the inertness tool, and records every command."""
@@ -50,6 +82,7 @@ class FakeToolchain:
     def __init__(self, package_dir: str | None = None, conflict: str = CONFLICT) -> None:
         self.conflict = conflict
         self.has_adapter = True
+        self.draco_output = DRACO_PASS
         self.commands: list[list[str]] = []
         self.environments: dict[str, dict[str, str] | None] = {}
         # Where configure "resolves" Vellum: the SDK on the prefix path unless named.
@@ -69,10 +102,14 @@ class FakeToolchain:
                 # A project's own directories are not packages it resolved.
                 "VellumMinimalScene_BINARY_DIR:STATIC=/elsewhere/build\n", encoding="utf-8")
             (build / "vellum-mirror-consumer.exe").write_bytes(b"")
+            (build / "vellum-draco-consumer.exe").write_bytes(b"")
             return SimpleNamespace(stdout="")
         if Path(arguments[0]).name.startswith("vellum-mirror-consumer"):
             self.environments["consumer"] = env
             return SimpleNamespace(stdout="mirror consumer: ok\n")
+        if Path(arguments[0]).name.startswith("vellum-draco-consumer"):
+            self.environments["draco"] = env
+            return SimpleNamespace(stdout=self.draco_output)
         return SimpleNamespace(stdout="")
 
     def subprocess_run(self, arguments, *, env=None, cwd=None, **_):
@@ -95,6 +132,7 @@ class FakeToolchain:
                 "data": {"probe": probe,
                          "reason": "empty-adapter" if control else "ok"}}), "")
         if "--output" in arguments:
+            self.environments["inertness"] = env
             Path(arguments[arguments.index("--output") + 1]).write_text('{"inert": true}', encoding="utf-8")
             return subprocess.CompletedProcess(arguments, 0, "", "")
         self.run(arguments)  # configure writes the cache, then generation refuses
@@ -104,8 +142,11 @@ class FakeToolchain:
         namespace["run"] = self.run
         namespace["subprocess"] = SimpleNamespace(run=self.subprocess_run, CompletedProcess=subprocess.CompletedProcess)
         # The iOS app and extension need Xcode; test_ios_installed_package.py covers their runner.
+        namespace["validate_android_consumer"] = (
+            lambda _prefix, _work, target, ndk, _cross: self.commands.append(["android-consumer", target, str(ndk)]))
         namespace["validate_ios_consumers"] = lambda *arguments: self.commands.append(["ios-consumers", arguments[-1]])
-        namespace["shutil"] = SimpleNamespace(which=lambda name: name if name == "ninja" else None, copytree=lambda source, destination: None)
+        namespace["shutil"] = SimpleNamespace(which=lambda name: name if name == "ninja" else None,
+                                               copytree=lambda source, destination: None, copyfile=shutil.copyfile)
 
     def mentions(self, text: str) -> bool:
         return any(text in argument for command in self.commands for argument in command)
@@ -122,17 +163,16 @@ class GpuMirrorValidation(unittest.TestCase):
             with self.subTest(target=target), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 (root / "archive").mkdir()
-                archive = gpu_archive(root / "archive", target, files=MIRROR_FILES)
+                android = target.startswith("android-")
+                archive = (android_archive(root / "archive", target) if android else
+                           gpu_archive(root / "archive", target, files=MIRROR_FILES))
                 consumer = runpy.run_path(str(CONSUMER))
                 toolchain = FakeToolchain()
                 toolchain.install(consumer["validate_installed_mirror"].__globals__)
                 (root / "work").mkdir()
-                if target.startswith("android-"):
-                    with self.assertRaisesRegex(consumer["ValidationError"], f"no installed-consumer toolchain for {target}"):
-                        consumer["validate_gpu_mirror_sdk"](verification_of(archive), archive, root / "work")
-                    self.assertEqual(toolchain.commands, [])
-                    continue
-                evidence = consumer["validate_gpu_mirror_sdk"](verification_of(archive), archive, root / "work")
+                ndk = fake_ndk(root) if android else None
+                evidence = consumer["validate_gpu_mirror_sdk"](verification_of(archive), archive, root / "work",
+                                                               android_ndk=ndk)
                 self.assertTrue(all(evidence["checks"].values()), evidence["checks"])
                 self.assertEqual((evidence["target"], evidence["mirror"]["origin_commit"]), (target, ORIGIN))
                 self.assertEqual(toolchain.mentions("diagnose-gpu"), target in PROBED)
@@ -152,6 +192,14 @@ class GpuMirrorValidation(unittest.TestCase):
                 self.assertEqual(toolchain.mentions("test_dawn_provider_topology.py"), target.startswith("linux-"))
                 proof = next(command for command in toolchain.commands if "--consumer-build" in command)
                 self.assertEqual(proof[proof.index("--target") + 1], target)
+                if android:
+                    self.assert_linked_only(evidence, toolchain, target)
+                    self.assertIn(["android-consumer", target, str(ndk)], toolchain.commands)
+                    nm = Path(toolchain.environments["inertness"]["PATH"].split(os.pathsep)[0]) / "nm"
+                    self.assertEqual(nm.resolve(), (ndk / "toolchains/llvm/prebuilt/fixture/bin/llvm-nm").resolve())
+                    self.assertIn("installed_android_app_linked", evidence["checks"])
+                    self.assertIn("installed_android_runtime_dependencies_available", evidence["checks"])
+                    continue
                 if target == "ios-device-arm64":
                     self.assert_linked_only(evidence, toolchain, target)
                     continue
@@ -257,7 +305,7 @@ class GpuMirrorValidation(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, refusal):
                     validate(*arguments)
     def assert_linked_only(self, evidence: dict, toolchain: FakeToolchain, target: str) -> None:
-        """An iOS SDK's consumers are cross-built, never run, and never reported as run."""
+        """Mobile receipts record linking without a run."""
         self.assertNotIn("consumer", toolchain.environments)
         self.assertFalse(any(command[0] == "ctest" for command in toolchain.commands))
         self.assertEqual((evidence["mirror"]["consumer_ran"], evidence["mirror"]["consumer_output"]),
@@ -267,15 +315,75 @@ class GpuMirrorValidation(unittest.TestCase):
         self.assertEqual({Path(command[2]).name for command in configured},
                          {"consumer-source", "mirror-consumer-source", "mirror-provider-conflict"})
         for command in configured:
-            self.assertIn("-DCMAKE_OSX_SYSROOT=iphoneos", command)
+            if target.startswith("android-"):
+                self.assertIn(f"-DANDROID_ABI={target.removeprefix('android-')}", command)
+                self.assertIn("-DANDROID_PLATFORM=android-26", command)
+                self.assertTrue(any(item.endswith("/android.toolchain.cmake") for item in command))
+            else:
+                self.assertIn("-DCMAKE_OSX_SYSROOT=iphoneos", command)
         # The origin a run would report is checked while compiling instead.
         self.assertTrue(toolchain.mentions(f"-DVELLUM_EXPECTED_ORIGIN={ORIGIN}"))
-        self.assertIn(["ios-consumers", target], toolchain.commands)
+        if target.startswith("ios-"):
+            self.assertIn(["ios-consumers", target], toolchain.commands)
 
-    def test_an_android_sdk_has_no_consumer_toolchain_yet(self):
+    def test_android_requires_the_pinned_ndk(self):
         consumer = runpy.run_path(str(CONSUMER))
-        with self.assertRaisesRegex(consumer["ValidationError"], "no installed-consumer toolchain for android-x86_64"):
-            consumer["cross_arguments"]("android-x86_64")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for ndk, message in ((None, "requires --android-ndk"),
+                                 (root / "missing", "toolchain or source.properties is missing"),
+                                 (fake_ndk(root, "0.0.0"), "requires NDK 30.0.14904198")):
+                with self.subTest(ndk=ndk), self.assertRaisesRegex(consumer["ValidationError"], message):
+                    consumer["cross_arguments"]("android-x86_64", ndk)
+
+    def test_android_refuses_an_archive_holding_the_other_abi(self):
+        consumer = runpy.run_path(str(CONSUMER))
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            archive = android_archive(root, "android-x86_64", "arm64-v8a")
+            work = root / "work"
+            work.mkdir()
+            toolchain = FakeToolchain()
+            toolchain.install(consumer["validate_installed_mirror"].__globals__)
+            with self.assertRaisesRegex(consumer["ValidationError"], "not built for android-x86_64"):
+                consumer["validate_gpu_mirror_sdk"](verification_of(archive), archive, work,
+                                                    android_ndk=fake_ndk(root))
+            self.assertEqual(toolchain.commands, [])
+
+    def test_android_unpacks_a_private_snapshot_of_the_verified_archive(self):
+        consumer = runpy.run_path(str(CONSUMER))
+        android = consumer["android_consumer_tools"]()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            archive = android_archive(root, "android-x86_64")
+            verification = verification_of(archive)
+            work = root / "work"
+            work.mkdir()
+            FakeToolchain().install(consumer["validate_installed_mirror"].__globals__)
+            unpack_original = android.unpack
+
+            def replace_original(snapshot, digest, destination):
+                archive.write_bytes(b"changed after verification")
+                return unpack_original(snapshot, digest, destination)
+
+            with mock.patch.object(android, "unpack", side_effect=replace_original):
+                receipt = consumer["validate_gpu_mirror_sdk"](verification, archive, work,
+                                                              android_ndk=fake_ndk(root))
+            self.assertEqual(receipt["artifact_sha256"], verification["sha256"])
+            self.assertFalse((work / archive.name).exists())
+
+    def test_android_requires_the_provider_conflict_to_be_refused(self):
+        consumer = runpy.run_path(str(CONSUMER))
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            archive = android_archive(root, "android-x86_64")
+            work = root / "work"
+            work.mkdir()
+            FakeToolchain(conflict="unrelated configure failure").install(
+                consumer["validate_installed_mirror"].__globals__)
+            with self.assertRaisesRegex(consumer["ValidationError"], "installed_mirror_single_skia_provider"):
+                consumer["validate_gpu_mirror_sdk"](verification_of(archive), archive, work,
+                                                    android_ndk=fake_ndk(root))
 
     def test_a_failed_ios_consumer_is_a_validation_failure_that_prints_nothing(self):
         consumer = runpy.run_path(str(CONSUMER))
@@ -306,6 +414,29 @@ class GpuMirrorValidation(unittest.TestCase):
             for absent in ("bin/vellum-app-host", "lib/libvellum-authoring.dylib", "lib/cmake/VellumRmlUi"):
                 self.assertFalse((sdk / absent).exists(), absent)
             self.assertFalse((root / "work/extracted/ui").exists())
+
+    def test_only_a_linux_sdk_must_decode_a_draco_mesh(self):
+        for target in LAYOUTS:
+            if target.startswith("android-"):
+                continue  # no consumer toolchain
+            linux = target.startswith("linux-")
+            for output in (DRACO_PASS, ""):
+                with self.subTest(target=target, output=output), tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    (root / "archive").mkdir()
+                    (root / "work").mkdir()
+                    archive = gpu_archive(root / "archive", target, files=MIRROR_FILES)
+                    consumer = runpy.run_path(str(CONSUMER))
+                    toolchain = FakeToolchain()
+                    toolchain.draco_output = output
+                    toolchain.install(consumer["validate_installed_mirror"].__globals__)
+                    judge = lambda: consumer["validate_gpu_mirror_sdk"](verification_of(archive), archive, root / "work")
+                    if linux and not output:
+                        with self.assertRaisesRegex(consumer["ValidationError"], "did not decode a Draco mesh"):
+                            judge()
+                    else:
+                        judge()
+                    self.assertEqual("draco" in toolchain.environments, linux)
 
     def test_the_minimal_scene_consumer_builds_and_runs_against_the_package(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -600,12 +731,143 @@ class ElfTopologyProbe(unittest.TestCase):
                 self.probe.elf_main(host, gpu, provider, [])
 
 
+class AndroidAppValidation(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.consumer = runpy.run_path(str(CONSUMER))
+        self.namespace = self.consumer["validate_android_consumer"].__globals__
+        self.android = self.consumer["android_consumer_tools"]()
+        self.prefix = self.root / "sdk"
+        self.prefix.mkdir()
+        self.ndk = fake_ndk(self.root)
+        self.readelf = self.ndk / "toolchains/llvm/prebuilt/fixture/bin/llvm-readelf"
+        self.public = self.ndk / "meta/system_libs.json"
+        self.public.parent.mkdir()
+        self.public.write_text('{"libvulkan.so": "24", "libc.so": "21"}')
+        self.linked = self.prefix / "libfixture.so"
+        self.linked.write_bytes(android_elf("x86_64"))
+        self.work = self.root / "android-consumer"
+        self.commands = []
+
+    def dependencies(self, dependency):
+        self.readelf.write_text(
+            '#!/bin/sh\ncase "$2" in\n'
+            f'*/{self.android.LIBRARY}) echo " 0x0000000000000001 (NEEDED) Shared library: [libfixture.so]";;\n'
+            f'*/{self.linked.name}) echo " 0x0000000000000001 (NEEDED) Shared library: [{dependency}]";;\n'
+            '*) exit 2;;\nesac\n')
+        self.readelf.chmod(0o755)
+
+    def write_link(self, build, *, abi="x86_64"):
+        build.mkdir(exist_ok=True)
+        (build / self.android.LIBRARY).write_bytes(android_elf(abi))
+        (build / "CMakeCache.txt").write_text(f"Vellum_DIR:PATH={self.prefix}/lib/cmake/Vellum\n")
+
+    def validate(self, tools=None, *, abi="x86_64"):
+        def cmake(command, *, cwd):
+            self.assertEqual(cwd, self.work)
+            self.commands.append(command)
+            if command[1] == "--build":
+                self.write_link(Path(command[2]), abi=abi)
+
+        with mock.patch.dict(self.namespace, run=cmake, android_apk_tools=lambda _: tools):
+            cross = self.consumer["cross_arguments"]("android-x86_64", self.ndk)
+            self.consumer["validate_android_consumer"](self.prefix, self.work, "android-x86_64", self.ndk, cross)
+
+    def test_native_consumer_uses_the_extracted_sdk_and_pinned_ndk(self):
+        self.dependencies("libvulkan.so")
+        self.validate()
+        configure, build = self.commands
+        self.assertIn(f"-DVELLUM_SDK_PREFIX={self.prefix}", configure)
+        self.assertIn("-DANDROID_ABI=x86_64", configure)
+        self.assertIn(f"-DCMAKE_TOOLCHAIN_FILE={self.ndk}/build/cmake/android.toolchain.cmake", configure)
+        self.assertEqual(build[:3], ["cmake", "--build", str(self.work / "build")])
+
+    def test_an_app_resolving_another_package_is_refused(self):
+        self.dependencies("libvulkan.so")
+        write_link = self.write_link
+
+        def wrong_package(build, *, abi):
+            write_link(build, abi=abi)
+            (build / "CMakeCache.txt").write_text(f"Vellum_DIR:PATH={self.root}/other/lib/cmake/Vellum\n")
+
+        with mock.patch.object(self, "write_link", side_effect=wrong_package):
+            with self.assertRaisesRegex(self.consumer["ValidationError"], "did not resolve its Vellum packages"):
+                self.validate()
+
+    def test_an_app_with_the_wrong_abi_is_refused(self):
+        self.dependencies("libvulkan.so")
+        with self.assertRaisesRegex(self.consumer["ValidationError"], "not built for android-x86_64"):
+            self.validate(abi="arm64-v8a")
+
+    def test_a_transitive_library_missing_from_the_sdk_is_refused(self):
+        self.dependencies("libmissing.so")
+        with self.assertRaisesRegex(self.consumer["ValidationError"], "libfixture.so needs libmissing.so"):
+            self.validate()
+
+    def test_a_system_library_unavailable_at_the_minimum_api_is_refused(self):
+        self.dependencies("libvulkan.so")
+        self.public.write_text('{"libvulkan.so": "28"}')
+        with self.assertRaisesRegex(self.consumer["ValidationError"], "libvulkan.so, unavailable at Android API 26"):
+            self.validate()
+
+    def test_the_ndk_must_provide_readelf(self):
+        with self.assertRaisesRegex(self.consumer["ValidationError"], "must carry one llvm-readelf"):
+            self.validate()
+
+    def test_the_apk_helper_is_used_when_packaging_tools_are_available(self):
+        self.dependencies("libc.so")
+        tools = (self.root / "jdk", self.root / "build-tools", self.root / "platform")
+
+        def package(args, prefix, work):
+            self.assertEqual((args.java_home, args.build_tools, args.platform), tools)
+            self.assertEqual((args.ndk, args.abi, prefix, work), (self.ndk, "x86_64", self.prefix, self.work))
+            self.write_link(work / "build")
+            apk = work / "test.apk"
+            apk.touch()
+            return apk
+
+        with mock.patch.object(self.android, "build_apk", side_effect=package) as helper:
+            self.validate(tools)
+            helper.assert_called_once()
+        self.assertEqual(self.commands, [])
+
+    def test_an_apk_build_without_an_apk_is_refused(self):
+        self.dependencies("libc.so")
+
+        def package(_args, _prefix, work):
+            self.write_link(work / "build")
+            return work / "missing.apk"
+
+        with mock.patch.object(self.android, "build_apk", side_effect=package):
+            with self.assertRaisesRegex(self.consumer["ValidationError"], "produced no APK"):
+                self.validate((self.root, self.root, self.root))
+
+    def test_complete_android_packaging_tools_are_selected(self):
+        sdk, jdk = self.root / "sdk-tools", self.root / "jdk"
+        platform = sdk / "platforms/android-35"
+        tools = sdk / "build-tools/36.0.0"
+        for file in (platform / "android.jar", jdk / "bin/javac", jdk / "bin/keytool",
+                     tools / "d8", tools / "aapt2", tools / "apksigner", tools / "zipalign"):
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.touch()
+        incomplete = sdk / "build-tools/36.1.0"
+        incomplete.mkdir()
+        with mock.patch.dict(os.environ, ANDROID_HOME=str(sdk), JAVA_HOME=str(jdk)):
+            self.assertEqual(self.consumer["android_apk_tools"](self.ndk), (jdk, tools, platform))
+            (tools / "zipalign").unlink()
+            self.assertIsNone(self.consumer["android_apk_tools"](self.ndk))
+
+
 class GpuMirrorReleaseReceipt(unittest.TestCase):
     """The receipt a GPU + mirror SDK's release validation writes is the one the release verifier accepts."""
 
     def produce(self, root: Path, target: str):
         (root / "archive").mkdir()
-        archive = gpu_archive(root / "archive", target, files=MIRROR_FILES)
+        android = target.startswith("android-")
+        archive = (android_archive(root / "archive", target) if android else
+                   gpu_archive(root / "archive", target, files=MIRROR_FILES))
         verification = verification_of(archive)
         consumer = runpy.run_path(str(CONSUMER))
         FakeToolchain().install(consumer["validate_installed_mirror"].__globals__)
@@ -618,7 +880,8 @@ class GpuMirrorReleaseReceipt(unittest.TestCase):
                              check_mirror=lambda mirror, _: mirrors.append(mirror)):
             (root / "work").mkdir()
             receipt = consumer["validate_gpu_mirror_sdk"](verification, archive, root / "work",
-                                                          require_release_claims=True)
+                                                          require_release_claims=True,
+                                                          android_ndk=fake_ndk(root) if android else None)
             mirrors.clear()
 
             def verify(record: dict, platform: str = target, artifact: bool = True,
@@ -635,7 +898,8 @@ class GpuMirrorReleaseReceipt(unittest.TestCase):
             yield receipt, verify, mirrors
 
     def test_the_release_verifier_accepts_the_gpu_mirror_receipt(self):
-        for target in ("linux-x64", "windows-x64", "windows-arm64", "ios-device-arm64"):
+        for target in ("linux-x64", "windows-x64", "windows-arm64", "ios-device-arm64",
+                       "android-arm64-v8a", "android-x86_64"):
             with self.subTest(target=target), tempfile.TemporaryDirectory() as temporary:
                 for receipt, verify, mirrors in self.produce(Path(temporary), target):
                     verify(receipt)
@@ -680,6 +944,17 @@ class GpuMirrorReleaseReceipt(unittest.TestCase):
             check(inspected, "lib/extra/canvas.a")
         # Elsewhere only mirror/lib is inspected, as before.
         check(inspected, "lib/extra/feature.a", platform="darwin-arm64")
+
+    def test_android_receipt_requires_every_app_and_link_check(self):
+        for target in ("android-arm64-v8a", "android-x86_64"):
+            with tempfile.TemporaryDirectory() as temporary:
+                for receipt, verify, _ in self.produce(Path(temporary), target):
+                    checks = receipt["checks"]
+                    for name in checks:
+                        for invalid in ({k: v for k, v in checks.items() if k != name}, {**checks, name: False}):
+                            with self.subTest(target=target, name=name, value=invalid.get(name)):
+                                with self.assertRaisesRegex(ValueError, "incomplete installed checks"):
+                                    verify({**receipt, "checks": invalid})
 
     def test_a_linked_receipt_and_a_run_receipt_are_never_interchangeable(self):
         matrix = runpy.run_path(str(MATRIX))
@@ -804,7 +1079,7 @@ class GpuMirrorReleaseReceipt(unittest.TestCase):
 
 
 class ValidatorDispatch(unittest.TestCase):
-    def run_validator(self, target: str, claims_gpu: bool) -> tuple[list[list[str]], object]:
+    def run_validator(self, target: str, claims_gpu: bool, **options) -> tuple[list[list[str]], object]:
         validator = runpy.run_path(str(VALIDATOR))
         namespace = validator["validate"].__globals__
         commands: list[list[str]] = []
@@ -823,9 +1098,12 @@ class ValidatorDispatch(unittest.TestCase):
             raise Stop(arguments)
 
         namespace["run"] = fake_run
-        namespace["validate_gpu_mirror_sdk"] = lambda *arguments: "gpu-mirror evidence"
+        dispatch = mock.Mock(return_value="gpu-mirror evidence")
+        namespace["validate_gpu_mirror_sdk"] = dispatch
         try:
-            result = validator["validate"](Path("a.tar.gz"), Path("SHA256SUMS"), None)
+            result = validator["validate"](Path("a.tar.gz"), Path("SHA256SUMS"), None, **options)
+            if result == "gpu-mirror evidence":
+                self.assertEqual(dispatch.call_args.kwargs, {"android_ndk": options.get("android_ndk")})
         except Stop:
             result = None
         return commands, result
@@ -837,6 +1115,13 @@ class ValidatorDispatch(unittest.TestCase):
                 self.assertEqual(result, "gpu-mirror evidence")
                 self.assertFalse(any("install.sh" in item for command in commands for item in command))
 
+    def test_android_dispatch_requires_the_requested_abi(self):
+        _, result = self.run_validator("android-x86_64", claims_gpu=True,
+                                       android_abi="x86_64", android_ndk=Path("ndk"))
+        self.assertEqual(result, "gpu-mirror evidence")
+        with self.assertRaisesRegex(RuntimeError, "does not match the SDK target"):
+            self.run_validator("android-x86_64", claims_gpu=True, android_abi="arm64-v8a")
+
     def test_the_macos_sdk_and_cli_only_sdks_keep_the_installer_journey(self):
         for target, gpu in (("darwin-arm64", True), ("linux-x64", False)):
             with self.subTest(target=target):
@@ -847,7 +1132,9 @@ class ValidatorDispatch(unittest.TestCase):
     def test_the_sterile_bundle_carries_every_script_the_validator_imports(self):
         import ast
         bundle = runpy.run_path(str(REPO / "scripts/build_sterile_acceptance_bundle.py"))
-        scripts, pending, seen = set(bundle["SCRIPT_FILES"]), ["validate_installed_sdk.py"], set()
+        scripts = set(bundle["SCRIPT_FILES"]) | {path.removeprefix("scripts/") for path in bundle["SUPPORT_FILES"]
+                                                if path.startswith("scripts/")}
+        pending, seen = ["validate_installed_sdk.py"], set()
         while pending:
             name = pending.pop()
             seen.add(name)
