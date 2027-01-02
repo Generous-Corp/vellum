@@ -1,0 +1,10 @@
+{
+  "framework_path": "framework/core/view/src/sdl_quit_hint.hpp",
+  "change": "added",
+  "target": null,
+  "origin": "native",
+  "pulp_path": null,
+  "pulp_commits": [],
+  "framework_blob": null,
+  "reason": "Keeps SDL's process-wide quit hint only while a window's event loop runs. Written for Vellum."
+}
