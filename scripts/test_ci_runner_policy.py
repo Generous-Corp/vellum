@@ -3644,7 +3644,8 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn('journey_tmp="$(cat "$stage/tmpdir")"\n', journey)
         self.assertEqual(re.findall(r'--tmpdir (\S+)', journey), ['"$journey_tmp"'])
         # The baseline holds runner tokens; nothing may upload it.
-        self.assertNotIn("baseline.env", by_name["Retain the in-VM journey evidence"])
+        for private in ("baseline.env", "outside.json", "processes.txt"):
+            self.assertNotIn(private, by_name["Retain the in-VM journey evidence"])
         # sterile-consumer's Mac journey steps all stand down only for a
         # reported proof-VM journey, and the verification steps run only then.
         sterile_job = workflow_jobs(gpu)["sterile-consumer"]
@@ -5641,6 +5642,7 @@ class SterileProofVmWiringTests(unittest.TestCase):
         output.write_text("")
         env = {"MODE": "shadow", "SEAL": "success", "INPUT": "success", "JOURNEY": "success",
                "EVIDENCE": "success", "RESTORE": "success", "RUNNER_TEMP": str(temp),
+               "UNCHANGED": "true", "ARCHIVE_SHA256": "a" * 64,
                "GITHUB_OUTPUT": str(output), "GITHUB_EVENT_NAME": "merge_group", **outcomes}
         completed = run_extracted_step("gpu-macos-arm64", "Record where the sterile-consumer journey ran", env)
         self.assertEqual(completed.returncode, 0, completed.stderr)
@@ -5676,7 +5678,257 @@ class SterileProofVmWiringTests(unittest.TestCase):
                     self.assertEqual(outputs["result"], "success")
                     self.assertNotIn("reported", outputs)
 
+    def test_a_changed_seal_or_an_unknown_archive_keeps_the_separate_vm(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            temp = Path(directory)
+            (temp / "vellum-sterile-vm/out").mkdir(parents=True)
+            for missing in ({"UNCHANGED": ""}, {"UNCHANGED": "false"}, {"ARCHIVE_SHA256": ""}):
+                with self.subTest(missing):
+                    outputs = self.record(temp, MODE="proof-vm", **missing)
+                    self.assertEqual(outputs["result"], "success")
+                    self.assertNotIn("reported", outputs)
+
+    def test_a_download_that_is_not_what_was_compared_is_a_tool_error(self) -> None:
+        name = "Run the complete installed journey without a framework checkout"
+        names = ("vellum-sterile-acceptance.tar.gz", "create_browser_provenance.py", "vellum_browser.py", "sdk.tar.gz")
+        rows = [f"{hashlib.sha256(b'compared').hexdigest()}  {file}\n" for file in names]
+        for case, unchanged, held, record, refused in (
+                ("the compared files", "true", b"compared", rows, False),
+                ("another file", "true", b"other", rows, True),
+                ("no record", "true", b"compared", None, True),
+                ("an empty record", "true", b"compared", [], True),
+                ("a record without one of them", "true", b"compared", rows[1:], True),
+                ("a damaged digest", "true", b"other", [rows[0][1:], *rows[1:]], True),
+                ("a digest that is no digest", "true", b"other", ["x" + rows[0][1:], *rows[1:]], True),
+                ("nothing was compared", "", b"other", None, False)):
+            with self.subTest(case), tempfile.TemporaryDirectory() as directory:
+                stage = Path(directory) / "vellum-sterile-vm"
+                (stage / "input").mkdir(parents=True)
+                (stage / "out").mkdir()
+                (stage / "tmpdir").write_text(directory)
+                for file in names:
+                    (stage / "input" / file).write_bytes(b"compared" if file != names[0] else held)
+                if record is not None:
+                    (stage / "inputs.sha256").write_text("".join(record))
+                # No tool: the first journey command fails, which is not a refusal.
+                completed = run_extracted_step("gpu-macos-arm64", name, {
+                    "RUNNER_TEMP": directory, "VELLUM_RELEASE_ARCHIVE": "sdk.tar.gz", "VELLUM_CHROME_PATH": "/x",
+                    "UNCHANGED": unchanged})
+                self.assertIn("UNCHANGED: ${{ steps.sterile-trust.outputs.unchanged }}\n", gpu_steps("gpu-macos-arm64")[name])
+                self.assertNotEqual(completed.returncode, 0)
+                self.assertEqual((stage / "out/isolation-refused").exists(), refused, completed.stderr)
+
+    def test_the_seal_runs_from_the_commit(self) -> None:
+        steps = gpu_steps("gpu-macos-arm64")
+        for name in ("Record the installed browser for the in-VM sterile journey",
+                     "Seal the checkout and build outputs away from the journey"):
+            self.assertIn('show "$GITHUB_SHA:scripts/sterile_proof_vm.py" > ', steps[name])
+            self.assertNotRegex(steps[name], r"(cp|-I) \S*(GITHUB_WORKSPACE|scripts)/")
+
+    def test_the_seal_the_journey_and_its_inputs_are_compared_with_mains_tip(self) -> None:
+        import build_sterile_acceptance_bundle as bundle
+        import sterile_proof_vm as tool
+        compared = [*tool.JOURNEY_FILES, *bundle.bundle_input_paths()]
+        self.assertIn("scripts/sdk_installed_consumer.py", compared)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo, temp = root / "repo", root / "temp"
+            (temp / "vellum-sterile-vm").mkdir(parents=True)
+            (temp / "sdk.tar.gz").write_bytes(b"archive")
+            sums = temp / "vellum-sterile-vm/inputs.sha256"
+
+            def package() -> None:
+                """What the proof makes from its working files."""
+                subprocess.run([sys.executable, str(repo / "scripts/build_sterile_acceptance_bundle.py"), "--output",
+                                str(temp / tool.JOURNEY_BUNDLE)], check=True, capture_output=True,
+                               env={"PATH": os.environ["PATH"], "PYTHONDONTWRITEBYTECODE": "1"})
+                for name in ("scripts/create_browser_provenance.py", "cli/vellum_browser.py"):
+                    shutil.copyfile(repo / name, temp / Path(name).name)
+
+            def git(*arguments: str) -> str:
+                return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
+                                       "-c", "commit.gpgsign=false", *arguments],
+                                      check=True, capture_output=True, text=True).stdout.strip()
+
+            def commit(name: str) -> str:
+                path = repo / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(path.read_bytes() + b"\n" if path.exists() else b"new")
+                git("add", name)
+                git("commit", "-qm", name)
+                return git("rev-parse", "HEAD")
+
+            def compare(sha: str, *, packaged: bool = False) -> dict[str, str]:
+                if not packaged:
+                    package()
+                sums.unlink(missing_ok=True)
+                output = root / "output"
+                output.write_text("")
+                run_extracted_step("gpu-macos-arm64", "Compare the seal and the journey with main", {
+                    "RUNNER_TEMP": str(temp), "VELLUM_RELEASE_ARCHIVE": "sdk.tar.gz", "GITHUB_SHA": sha,
+                    "GITHUB_OUTPUT": str(output), "GITHUB_WORKSPACE": str(repo), "GIT_DIR": str(repo / ".git")})
+                return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+            repo.mkdir()
+            git("init", "-q")
+            for name in compared:
+                (repo / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / name, repo / name)
+            git("add", ".")
+            git("commit", "-qm", "before")
+            before = git("rev-parse", "HEAD")
+            main, unrelated = commit("main.cpp"), commit("src.cpp")
+            digest = {"archive_sha256": hashlib.sha256(b"archive").hexdigest()}
+            # Without main's tip, or when this commit is main, nothing vouches.
+            self.assertEqual(compare(unrelated), digest)
+            git("update-ref", "refs/remotes/origin/main", main)
+            self.assertEqual(compare(main), digest)
+            self.assertEqual(compare(unrelated), {**digest, "unchanged": "true"})
+            check = ["shasum", "-a", "256", "-c", str(sums)]
+            self.assertEqual(subprocess.run(check, cwd=temp, capture_output=True).returncode, 0)
+            self.assertEqual({line.split()[1] for line in sums.read_text().splitlines()},
+                             {tool.JOURNEY_BUNDLE, "create_browser_provenance.py", "vellum_browser.py", "sdk.tar.gz"})
+            # A step that rewrote a working file changed the proof, not the commit.
+            for name in ("scripts/validate_installed_sdk.py", "scripts/create_browser_provenance.py",
+                         "cli/vellum_browser.py", "web/consumer/index.html"):
+                with self.subTest(f"rewritten {name}"):
+                    (repo / name).write_bytes((repo / name).read_bytes() + b"\n")
+                    self.assertEqual(compare(unrelated), digest)
+                    self.assertFalse(sums.exists())
+                    git("checkout", "-q", "--", name)
+            package()
+            with (temp / "vellum_browser.py").open("a") as stream:
+                stream.write("\n")  # only the copy beside the bundle
+            self.assertEqual(compare(unrelated, packaged=True), digest)
+            for name in (*tool.JOURNEY_FILES, "scripts/sdk_installed_consumer.py", compared[-1]):
+                with self.subTest(name):
+                    git("checkout", "-q", "--detach", main)
+                    self.assertEqual(compare(commit(name)), digest)
+                    # An entry queued behind the change carries it too.
+                    self.assertEqual(compare(commit("src.cpp")), digest)
+            # A commit main's tip is not part of cannot be compared with it.
+            git("checkout", "-q", "--detach", before)
+            self.assertEqual(compare(commit("src.cpp")), digest)
+            # Main's copy decides, not one that vouches for itself; and one
+            # without the comparison vouches for nothing.
+            git("checkout", "-q", "--detach", main)
+            (repo / "scripts/sterile_proof_vm.py").write_text("print('true')\n")
+            self.assertEqual(compare(commit("scripts/sterile_proof_vm.py")), digest)
+            git("checkout", "-q", "--detach", main)
+            (repo / "scripts/sterile_proof_vm.py").write_text("raise SystemExit(2)\n")
+            git("commit", "-qam", "older tool")
+            git("update-ref", "refs/remotes/origin/main", "HEAD")
+            self.assertEqual(compare(commit("src.cpp")), digest)
+
+    @unittest.skipUnless(sys.platform == "darwin", "the step reads macOS's per-user directories")
+    def test_what_lies_outside_the_build_is_recorded_before_checkout(self) -> None:
+        import sterile_proof_vm as tool
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            work = root / "work"
+            temp, tools, home = work / "_temp", work / "_tool", root / "home"
+            for path in (temp / "left", tools / "python/3.12", home / "a\nb", work / "vellum/vellum", root / "_diag"):
+                path.mkdir(parents=True)
+                (path / "file").write_text("x")
+            (home / "link").symlink_to("nowhere")
+            # The machine's own directories are large and change: small ones instead.
+            tools_dir = root / "bin"
+            tools_dir.mkdir()
+            (tools_dir / "getconf").write_text(f"#!/bin/sh\necho {root}/$1\n")
+            (tools_dir / "getconf").chmod(0o755)
+            env = {"RUNNER_TEMP": str(temp), "RUNNER_TOOL_CACHE": str(tools), "HOME": str(home),
+                   "RUNNER_WORKSPACE": str(work / "vellum"), "PATH": f"{tools_dir}:{os.environ['PATH']}"}
+            name = "Record the starting environment for the in-VM sterile journey"
+            completed = run_extracted_step("gpu-macos-arm64", name, {**env, "RUNNER_OS": "macOS"})
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            stage = temp / "vellum-sterile-vm"
+            recorded = json.loads((stage / "outside.json").read_text())
+            self.assertEqual(recorded["roots"], [
+                str(home), f"{root}/DARWIN_USER_CACHE_DIR", f"{root}/DARWIN_USER_TEMP_DIR", "/private/tmp",
+                "/Users/Shared", "/opt/homebrew", str(tools), str(work)])
+            self.assertEqual(recorded["spare"], [str(temp), str(work / "vellum"), str(root / "_diag")])
+            # What the tool itself would record there, so the seal can compare.
+            again = tool.snapshot([home, tools, work], map(Path, recorded["spare"]))["entries"]
+            self.assertEqual({path: value for path, value in recorded["entries"].items()
+                              if path.startswith(str(root) + "/")}, again)
+            self.assertIn(str(home / "a\nb/file"), again)
+            runner, known = tool.read_processes(stage / "processes.txt")
+            self.assertEqual(runner[0], os.getpid())
+            self.assertIn(runner, known)
+            self.assertEqual({path.stat().st_mode & 0o077 for path in stage.iterdir()}, {0})
+            # A run that only reports, on Linux, records no more than before.
+            shutil.rmtree(stage)
+            completed = run_extracted_step("gpu-macos-arm64", name, {**env, "RUNNER_OS": "Linux"})
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertEqual([path.name for path in stage.iterdir()], ["baseline.env"])
+
+    def verify(self, change=lambda evidence: None, **environment: str) -> subprocess.CompletedProcess[str]:
+        """The hosted verification, run on evidence of the shape the seal and the validator write."""
+        journey = gpu_steps("gpu-macos-arm64")["Run the complete installed journey without a framework checkout"]
+        # Every command the journey runs behind the isolation check, in order.
+        code = "\n".join(line for line in journey.splitlines() if not line.lstrip().startswith("#"))
+        commands = re.findall(r"\bsterile ([a-z-]+) ([a-z0-9]+)", code)
+        self.assertEqual(len(commands), len(re.findall(r"\bsterile (?!\()", code)))
+        self.assertEqual(len(commands), len(dict(commands)))
+        evidence = {
+            "out/sdk-installed-validation.json": {
+                "schema": "vellum.installed-sdk-validation.v1", "ok": True, "artifact": "sdk.tar.gz",
+                "artifact_sha256": "a" * 64, "source_commit": "b" * 40, "gpu_claims_required": True,
+                "checks": {"runner_has_no_framework_checkout": True}, "mirror": {"inertness": {"inert": True}}},
+            "out/isolation-checks.json": [
+                {"schema": "vellum.sterile-proof-vm-check.v1", "ok": True, "findings": [], "step": step,
+                 "command": command} for step, command in commands],
+            "quarantine.json": {
+                "schema": "vellum.sterile-proof-vm-receipt.v1", "state": "restored",
+                "moves": [{"source": "/w", "done": True}, {"source": "/t/sdk", "done": True}],
+                "negative_control": [
+                    {"rule": "build-output-reachable", "detail": "/w"},
+                    {"rule": "build-output-reachable", "detail": "/t/sdk"},
+                    {"rule": "checkout-present", "detail": "/w"}, {"rule": "path-differs", "detail": ""},
+                    {"rule": "proof-variable", "detail": "VELLUM_V8_ARCHIVE"}]},
+        }
+        change(evidence)
+        with tempfile.TemporaryDirectory() as directory:
+            for name, value in evidence.items():
+                path = Path(directory) / "in-proof-vm" / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(value))
+            return run_extracted_step("sterile-consumer", "Verify the journey the proof VM ran", {
+                "RUNNER_TEMP": directory, "VELLUM_RELEASE_ARCHIVE": "sdk.tar.gz", "GITHUB_SHA": "b" * 40,
+                "ARCHIVE_SHA256": "a" * 64, **environment})
+
+    def test_the_verification_accepts_exactly_the_journeys_evidence(self) -> None:
+        completed = self.verify()
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        result, checks, receipt = ("out/sdk-installed-validation.json", "out/isolation-checks.json",
+                                   "quarantine.json")
+        cases = {
+            "one check fewer": (lambda e: e[checks].pop(), "isolation check"),
+            "one check more": (lambda e: e[checks].append(dict(e[checks][-1])), "isolation check"),
+            "one Python command twice, another never": (
+                lambda e: e[checks][1].update(step=e[checks][2]["step"]), "isolation check"),
+            "a finding": (lambda e: e[checks][3].update(findings=[{"rule": "x"}]), "isolation check"),
+            "another archive": (lambda e: e[result].update(artifact_sha256="c" * 64), "artifact_sha256"),
+            "no digest in the evidence": (lambda e: e[result].pop("artifact_sha256"), "artifact_sha256"),
+            "a path the control missed": (lambda e: e[receipt]["negative_control"].pop(1), "negative control"),
+            "no variable seen": (lambda e: e[receipt]["negative_control"].pop(), "negative control"),
+            "no PATH seen": (lambda e: e[receipt]["negative_control"].pop(3), "negative control"),
+            "a path not moved": (lambda e: e[receipt]["moves"][1].update(done=False), "every planned path"),
+            "never sealed": (lambda e: e[receipt].update(state="planned"), "never sealed"),
+        }
+        for name, (change, message) in cases.items():
+            with self.subTest(name):
+                completed = self.verify(change)
+                self.assertNotEqual(completed.returncode, 0)
+                self.assertIn(message, completed.stderr)
+        completed = self.verify(lambda e: e[result].update(artifact_sha256=""), ARCHIVE_SHA256="")
+        self.assertIn("a missing digest", completed.stderr)
+
     def test_recording_steps_cannot_turn_a_required_check_red(self) -> None:
+        self.assertIn("\n        continue-on-error: true\n",
+                      gpu_steps("gpu-macos-arm64")["Compare the seal and the journey with main"])
+        self.assertIn("\n        continue-on-error: true\n",
+                      gpu_steps("gpu-macos-arm64")["Record the installed browser for the in-VM sterile journey"])
         self.assertIn("\n        continue-on-error: true\n",
                       gpu_steps("gpu-macos-arm64")["Record where the sterile-consumer journey ran"])
         self.assertIn("\n        continue-on-error: true\n",
@@ -7217,7 +7469,7 @@ class BareBracketGuardTests(unittest.TestCase):
                     self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
                     self.assertNotIn("REACHED", done.stdout)
                     self.assertIn("::error::", done.stdout)
-        self.assertEqual(count, 40)
+        self.assertEqual(count, 41)
 
     def test_the_bare_form_does_not_stop_bash_before_4_1(self) -> None:
         # Why the explicit form exists. Runs only where /bin/bash is older
