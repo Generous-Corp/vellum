@@ -306,6 +306,18 @@ FRAMEWORK_TEST(show_restarts_exhausted_retries_on_an_initially_hidden_window) {
     host.reset();
 }
 
+// Observe completed paints on idle ticks without asking for another repaint.
+// A busy run loop can deliver retries much later than their scheduled delay.
+void expect_paints(WindowHost& host, const Animator& root, int count) {
+    const int target = root.paints + count;
+    host.set_idle_callback([&root, target] {
+        if (root.paints >= target) stop_application();
+    });
+    const int actual = paints_during(10.0, host, root);
+    host.set_idle_callback({});
+    CHECK(actual == count);
+}
+
 FRAMEWORK_TEST(a_resize_gets_its_own_retries) {
     [NSApplication sharedApplication];
     Animator root;
@@ -315,14 +327,14 @@ FRAMEWORK_TEST(a_resize_gets_its_own_retries) {
     root.set_bounds({0, 0, 200, 100});
     start_rejecting(*host);
     host->repaint();
-    paints_during(2.0, *host, root);
+    expect_paints(*host, root, 1 + static_cast<int>(vellum::render::FrameRetry::limit));
     CHECK(paints_during(0.5, *host, root) == 0);  // the retries are used up
 
     rejections_left = 1;
     host->request_content_size(240, 120);
     CHECK(rejections_left == 0);  // the resize drew at once, and that frame was rejected
     CHECK(!host->last_frame_gpu_submission_observed());
-    CHECK(paints_during(1.0, *host, root) >= 1);
+    expect_paints(*host, root, 1);  // only the retry remains
     CHECK(host->last_frame_gpu_submission_observed());
     stop_rejecting();
     host.reset();
