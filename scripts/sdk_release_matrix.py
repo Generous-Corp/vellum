@@ -47,7 +47,7 @@ COMPANION_TARGETS = {
     "linux-x64": ("x86_64", "linux-x64", None),
     "linux-arm64": ("aarch64", "linux-arm64", None),
 }
-LINUX_GPU_RUNTIME_MIN_VERSION = (0, 2, 17)
+LINUX_GPU_RUNTIME_MIN_VERSION = (0, 2, 18)
 WINDOWS_GPU_RUNTIME_MIN_VERSION = (0, 2, 18)
 GPU_RUNTIME_TARGETS = {
     **COMPANION_TARGETS,

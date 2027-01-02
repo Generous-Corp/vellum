@@ -159,7 +159,7 @@ class MeasureTests(unittest.TestCase):
             (root / name).write_text(name)
         with contextlib.suppress(OSError):  # Windows may not allow links; then nothing is there to serve
             (root / "assets/link.mjs").symlink_to("../scene/shared.mjs")
-        served = set()
+        served, kinds = set(), {}
 
         def edit(limit: float) -> float:  # runs before every launch and after the last one
             for name in sources if served else ():
@@ -172,12 +172,15 @@ class MeasureTests(unittest.TestCase):
             self.assertGreater(len(prefix), 40)
             def fetch(path: str, body: dict | None = None) -> str:
                 with urlopen(f"http://{page.netloc}{path}", body and json.dumps(body).encode()) as reply:
+                    self.assertNotIn("x-injected", reply.headers)
+                    kinds[path[len(prefix):]] = reply.headers["content-type"]
                     return reply.read().decode()
             for path in (page.path, urljoin(page.path, query["scene"][0]), prefix + "/scene/shared.mjs",
                          query["assets"][0] + "m.wasm"):
                 served.add((path[len(prefix):], fetch(path)))
             # Announces a body and never sends it: a refusal must not wait for one.
             for method, path, length, status in (
+                    ("GET", prefix + "/bench/page.html%0d%0ax-injected:%201", "0", 404),
                     ("GET", prefix + "/assets/link.mjs", "0", 404), ("GET", prefix + "/scene/../../x", "0", 404),
                     ("GET", "/bench/page.html", "0", 404), ("GET", "/x/bench/page.html", "0", 404),
                     ("POST", "/mark", "9", 404), ("POST", "/x/result", "9", 404),
@@ -196,12 +199,24 @@ class MeasureTests(unittest.TestCase):
         run_bench.launch.side_effect = self.real_launch
         run_bench.check_load.side_effect = edit
         scene = str(root / "scene/a#b.mjs")
-        with self.with_browser(browse, HERE=root / "bench"):
+        real_copy = run_bench.copy_served_files
+
+        def copy_then_break_types(variants: dict, copy: Path) -> None:
+            real_copy(variants, copy)
+            # From here on, a type looked up for a request would add a header of its own.
+            guess = mock.patch.object(run_bench.mimetypes, "guess_type",
+                                      return_value=("text/html\r\nx-injected: 1", None))
+            guess.start()
+            self.addCleanup(guess.stop)
+
+        with self.with_browser(browse, HERE=root / "bench", copy_served_files=copy_then_break_types):
             self.measure(None, "--scene", scene, "--build", str(root / "assets"),
                          "--variant", "other", scene, str(root / "other"))
         self.assertEqual({(root / name).read_text() for name in sources}, {"edited"})
         self.assertEqual(served, {("/" + name.replace("#", "%23"), name) for name in sources[:4]}
                          | {("/assets/m.wasm", "other/m.wasm")})
+        self.assertEqual((kinds["/bench/page.html"], kinds["/assets/m.wasm"]),
+                         ("text/html", "application/wasm"))
         base = {name: hashlib.sha256(name.encode()).hexdigest() for name in sources[:4]}
         other = {**base, "assets/m.wasm": hashlib.sha256(b"other/m.wasm").hexdigest()}
         self.assertEqual(json.loads(self.out.read_text())["sha256"],
