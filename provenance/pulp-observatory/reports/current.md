@@ -6,7 +6,7 @@
 - Overdue events: 0
 - Release blockers: 0
 - Observatory effort: 0.0% of framework effort
-- Automatically classified: 1
+- Automatically classified: 2
 
 ## Events
 
@@ -1258,6 +1258,7 @@
 | `vellum-83b0060d1f67be698325ab7ff687561e05558bc0` | framework-to-Pulp | rendering | framework-only | 2027-01-05T10:16:20Z |
 | `vellum-3dcd57d57b339ba718e75a2ce726b3f788fbc0a3` | framework-to-Pulp | rendering | pending | 2027-01-05T10:31:31Z |
 | `vellum-aa11ec5138ddf5fddecbbe4c1c91ecde5cfa5d89` | framework-to-Pulp | rendering | pending | 2027-01-06T03:05:12Z |
+| `vellum-b224c8ed9ca31b9e007ff9814c2329904570971d` | framework-to-Pulp | correctness | framework-only | 2027-01-06T05:25:24Z |
 
 ## Release blockers
 
