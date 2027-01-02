@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -54,7 +55,7 @@ void check_capture(const Scene& scene, const std::filesystem::path& build_dir) {
         require(error.empty(), error);
         require(frame.width == 32U * scale && frame.height == 24U * scale,
                 "RGBA dimensions must scale with the requested DPR");
-        require(frame.pixels.size() == frame.width * frame.height * 4U,
+        require(frame.pixels.size() == std::size_t{frame.width} * frame.height * 4U,
                 "RGBA must have four tightly packed channels per pixel");
         require(pixel_at(frame, 0, 0) == background, "Capture must paint the scene background");
         require(pixel_at(frame, 4U * scale, 6U * scale) == control,

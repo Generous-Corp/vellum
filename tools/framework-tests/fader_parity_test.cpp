@@ -71,6 +71,50 @@ Fader* find_fader(View* view) {
 
 } // namespace
 
+FRAMEWORK_TEST(an_external_caption_keeps_the_fader_named_without_painting_a_second_label) {
+    DesignIR ir;
+    ir.root.type = "frame";
+    ir.root.style.width = 280.0f;
+    ir.root.style.height = 120.0f;
+    IRNode control;
+    control.type = "frame";
+    control.audio_widget = AudioWidgetType::fader;
+    control.audio_label = "Release";
+    control.style.width = 220.0f;
+    control.style.height = 44.0f;
+    ir.root.children.push_back(control);
+
+    const auto check_label = [&](const char* setting, bool visible) {
+        auto& attrs = ir.root.children[0].attributes;
+        if (setting)
+            attrs["pulpShowInternalLabel"] = setting;
+        else
+            attrs.erase("pulpShowInternalLabel");
+        auto root = build_native_view_tree(ir, ir.asset_manifest, {});
+        auto* fader = find_fader(root.get());
+        require(fader != nullptr);
+        CHECK(fader->access_label() == "Release");
+        CHECK(fader->label() == (visible ? "Release" : ""));
+        fader->set_bounds({0.f, 0.f, 220.f, 44.f});
+        for (float value : {0.f, .5f, 1.f}) {
+            fader->set_value(value);
+            RecordingCanvas canvas;
+            fader->paint(canvas);
+            int captions = 0;
+            for (const auto& cmd : commands_of(canvas, DrawCommand::Type::fill_text))
+                if (cmd.text == "Release") ++captions;
+            CHECK(captions == (visible ? 1 : 0));
+        }
+        const auto cpp = generate_pulp_cpp(ir, ir.asset_manifest, {}).source;
+        CHECK(cpp.find("->set_access_label(\"Release\")") != std::string::npos);
+        CHECK((cpp.find("->set_label(\"Release\")") != std::string::npos) == visible);
+    };
+    check_label(nullptr, true);
+    check_label("true", true);
+    check_label("false", false);
+    check_label("False", false);
+}
+
 FRAMEWORK_TEST(a_stock_rectangle_thumb_travels_inside_the_border) {
     Fader fader;
     fader.set_orientation(Fader::Orientation::horizontal);
