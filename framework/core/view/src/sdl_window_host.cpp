@@ -285,11 +285,18 @@ class SdlWindowHostImpl : public SdlWindowHost {
         const auto alive = alive_;
         struct ResetLoop {
             const bool& alive;
-            bool& running;
+            SdlWindowHostImpl* host;
             ~ResetLoop() {
-                if (alive) running = false;
+                if (!alive || !host->in_loop_) return;
+                // Unregister before draining tasks. A task may release the
+                // owner or throw. Preserve the original callback exception.
+                try {
+                    host->finish_loop();
+                } catch (...) {
+                }
+                if (alive) host->in_loop_ = false;
             }
-        } reset{*alive, in_loop_};
+        } reset{*alive, this};
         in_loop_ = true;
         close_requested_ = false;
         close_reported_ = false;
@@ -335,15 +342,19 @@ class SdlWindowHostImpl : public SdlWindowHost {
         // The loop's window counts as closing until it reports that, so a
         // callback that asks for the close again changes nothing.
         if (!cancel_pointer(/*buttons_lost=*/true)) return;
+        finish_loop();
+        if (!*alive) return;
+        in_loop_ = false;
+        report_close();
+    }
+
+    void finish_loop() {
         SDL_StopTextInput(window_);
         text_input_started_ = false;
 #if VELLUM_SDL_HOST_HAS_ACCESSIBILITY_PROVIDER && !defined(_WIN32)
         accessibility_.release();
 #endif
         shutdown_dispatcher();
-        if (!*alive) return;
-        in_loop_ = false;
-        report_close();
     }
 
     // Both return false when a callback has closed the root view or destroyed
@@ -841,9 +852,9 @@ private:
         return {(window_x - t.tx) / t.scale, (window_y - t.ty) / t.scale};
     }
 
+    // The previous loop released its backend at exit. Registration must
+    // never run tasks left by another invocation.
     void register_dispatcher() {
-        shutdown_dispatcher();
-
         auto queue = std::make_shared<DispatcherQueueState>();
         auto loop_thread_id = std::this_thread::get_id();
         auto token = events::MainThreadDispatcher::register_backend({

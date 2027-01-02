@@ -1552,7 +1552,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET Vellum::MirrorView_core)
         COMMAND vellum-framework-linux-sdl-window-x11-test --scaled)
     set_tests_properties(vellum.framework.linux-sdl-window-x11-scaled PROPERTIES
         ENVIRONMENT "SDL_VIDEO_DRIVER=x11;SDL_VIDEO_X11_SCALING_FACTOR=2;SDL_RENDER_DRIVER=software"
-        LABELS "framework;linux-host" RESOURCE_LOCK vellum-x11-display TIMEOUT 90)
+        SKIP_RETURN_CODE 77 LABELS "framework;linux-host" RESOURCE_LOCK vellum-x11-display TIMEOUT 90)
     # The AT-SPI test's client call is bounded: a call that never returns ends the
     # process with a named failure instead of hanging. This control runs such a
     # call and passes only when the bound fires.
@@ -1671,13 +1671,24 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         COMMAND vellum-framework-sdl-window-lifetime-test --cases unavailable_video_driver_returns_no_host)
     set_tests_properties(vellum.framework.sdl-window-lifetime-no-driver PROPERTIES
         ENVIRONMENT "SDL_VIDEO_DRIVER=no-such-driver" LABELS framework TIMEOUT 60)
-    set_tests_properties(vellum.framework.sdl-window-lifetime PROPERTIES
-        RESOURCE_LOCK windows-desktop TIMEOUT 90)
+    # Check the error as well as the null result. A failed video startup
+    # cannot stand in for a window that opened but has no renderer.
+    add_test(NAME vellum.framework.sdl-window-lifetime-no-renderer
+        COMMAND "${CMAKE_COMMAND}"
+            -DTEST_EXECUTABLE=$<TARGET_FILE:vellum-framework-sdl-window-lifetime-test>
+            -DTEST_ARGUMENT=--no-renderer
+            -DTEST_ENVIRONMENT=SDL_RENDER_DRIVER=no-such-renderer
+            -DEXPECTED_EXIT=0 "-DEXPECTED_OUTPUT=SDL_CreateRenderer failed"
+            -P "${PROJECT_SOURCE_DIR}/cmake/CheckExitAndOutput.cmake")
+    set_tests_properties(vellum.framework.sdl-window-lifetime
+        vellum.framework.sdl-window-lifetime-no-renderer PROPERTIES
+        LABELS framework RESOURCE_LOCK windows-desktop TIMEOUT 90)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         set_property(TEST vellum.framework.sdl-window-lifetime
-            vellum.framework.sdl-window-lifetime-no-driver APPEND PROPERTY LABELS linux-host)
-        set_tests_properties(vellum.framework.sdl-window-lifetime PROPERTIES
-            RESOURCE_LOCK vellum-x11-display)
+            vellum.framework.sdl-window-lifetime-no-driver
+            vellum.framework.sdl-window-lifetime-no-renderer APPEND PROPERTY LABELS linux-host)
+        set_tests_properties(vellum.framework.sdl-window-lifetime
+            vellum.framework.sdl-window-lifetime-no-renderer PROPERTIES RESOURCE_LOCK vellum-x11-display)
     endif()
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES

@@ -5,10 +5,11 @@
 #include <vellum/events/main_thread_dispatcher.hpp>
 #include <vellum/view/sdl_window_host.hpp>
 
+#include <cstring>
+
 #ifdef _WIN32
 #include <vellum/platform/win32_sane.hpp>
 #include <shlobj.h>
-#include <cstring>
 #endif
 
 namespace {
@@ -66,6 +67,7 @@ FRAMEWORK_TEST(a_loop_can_run_again_after_an_idle_callback_throws) {
         caught = true;
     }
     CHECK(caught);
+    CHECK(!MainThreadDispatcher::has_backend());
     int calls = 0;
     host->set_idle_callback([&] {
         ++calls;
@@ -73,6 +75,45 @@ FRAMEWORK_TEST(a_loop_can_run_again_after_an_idle_callback_throws) {
     });
     host->run_event_loop();
     CHECK(calls == 1);
+    CHECK(!MainThreadDispatcher::has_backend());
+}
+
+FRAMEWORK_TEST(unwinding_drains_an_owner_release_before_the_next_loop) {
+    View root;
+    auto host = SdlWindowHost::create(root, {});
+    CHECK(host != nullptr);
+    if (!host) return;
+    struct Stop {};
+    bool caught = false;
+    int calls = 0;
+    host->set_idle_callback([&] {
+        CHECK(MainThreadDispatcher::call_async([&] {
+            CHECK(!MainThreadDispatcher::has_backend());
+            ++calls;
+            host.reset();
+        }));
+        throw Stop{};
+    });
+    try {
+        host->run_event_loop();
+    } catch (const Stop&) {
+        caught = true;
+    }
+    CHECK(caught);
+    CHECK(calls == 1);
+    CHECK(!host);
+    CHECK(!MainThreadDispatcher::has_backend());
+    if (host) return;
+
+    host = SdlWindowHost::create(root, {});
+    CHECK(host != nullptr);
+    if (!host) return;
+    host->set_idle_callback([&] {
+        ++calls;
+        host->request_close();
+    });
+    host->run_event_loop();
+    CHECK(calls == 2);
     CHECK(!MainThreadDispatcher::has_backend());
 }
 
@@ -162,4 +203,10 @@ FRAMEWORK_TEST(unavailable_video_driver_returns_no_host) {
 
 } // namespace
 
-int main(int argc, char** argv) { return framework_test::run_all(argc, argv); }
+int main(int argc, char** argv) {
+    if (argc == 2 && std::strcmp(argv[1], "--no-renderer") == 0) {
+        View root;
+        return SdlWindowHost::create(root, {}) ? 1 : 0;
+    }
+    return framework_test::run_all(argc, argv);
+}

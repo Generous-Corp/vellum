@@ -403,9 +403,10 @@ int main(int argc, char** argv) {
         return 77;
     }
     const bool scaled = argc > 1 && std::strcmp(argv[1], "--scaled") == 0;
-    return framework_test::run_selected([scaled](const std::string& name) {
+    const auto selected = [scaled](const std::string& name) {
         return (name == "scaled_pixels_and_input_agree") == scaled;
-    });
+    };
+    return framework_test::run_selected(selected);
 }
 
 #else

@@ -184,6 +184,7 @@
       "vellum.framework.sdl-quit-hint",
       "vellum.framework.sdl-window-lifetime",
       "vellum.framework.sdl-window-lifetime-no-driver",
+      "vellum.framework.sdl-window-lifetime-no-renderer",
       "vellum.framework.selection-delimiter-only-except-list-fails",
       "vellum.framework.selection-empty-except-list-fails",
       "vellum.framework.selection-without-names-fails",
