@@ -1684,9 +1684,9 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         vellum.framework.sdl-window-lifetime-no-renderer PROPERTIES
         LABELS framework RESOURCE_LOCK windows-desktop TIMEOUT 90)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        set_property(TEST vellum.framework.sdl-window-lifetime
+        set_tests_properties(vellum.framework.sdl-window-lifetime
             vellum.framework.sdl-window-lifetime-no-driver
-            vellum.framework.sdl-window-lifetime-no-renderer APPEND PROPERTY LABELS linux-host)
+            vellum.framework.sdl-window-lifetime-no-renderer PROPERTIES LABELS "framework;linux-host")
         set_tests_properties(vellum.framework.sdl-window-lifetime
             vellum.framework.sdl-window-lifetime-no-renderer PROPERTIES RESOURCE_LOCK vellum-x11-display)
     endif()
