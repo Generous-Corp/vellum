@@ -20,6 +20,7 @@
 #include <vellum/view/pointer_dispatch.hpp>
 #include <vellum/view/ui_components.hpp>
 #include <vellum/view/widget_bridge.hpp>
+#include <vellum/view/window_host.hpp>
 #include <vellum/view/canvas_widget.hpp>
 #include <vellum/canvas/recording_canvas.hpp>
 #include <vellum/view/widgets.hpp>
@@ -1682,6 +1683,45 @@ FRAMEWORK_TEST(codegen_registers_a_font_beside_the_script_by_its_sealed_name) {
     CHECK(woff_js.find("registerFont") == std::string::npos);
 }
 
+FRAMEWORK_TEST(reloadable_reads_still_require_their_capabilities) {
+    Harness h(view::CapabilitySet{});
+    CHECK(h.js_string("typeof storageGetItem") == "undefined");
+    CHECK(h.js_string("typeof __loadAssetSync__") == "undefined");
+    CHECK(h.js_string("typeof loadFont") == "undefined");
+}
+
+FRAMEWORK_TEST(top_level_read_apis_survive_script_reload) {
+    const auto dir = fresh_temp_dir("reload-reads");
+    write_file(dir / "asset.txt", "reload asset");
+    const std::string script =
+        "if (__loadAssetSync__('asset.txt').text !== 'reload asset' || "
+        "    storageGetItem('answer') !== '' || !loadFont('asset.txt') || loadFont('missing.ttf'))"
+        "    throw new Error('unexpected read result');";
+    write_file(dir / "ui.js", script);
+
+    view::View root;
+    vellum::state::StateStore store;
+    view::ScriptedUiOptions options;
+    options.script_path = dir / "ui.js";
+    options.granted_capabilities = view::CapabilitySet::all();
+    options.enable_hot_reload = options.enable_theme_reload = false;
+    view::ScriptedUiSession session(root, store, options);
+    std::string error;
+    CHECK(session.load(&error));
+    write_file(dir / "ui.js", script + "setOpacity('', 0.5);");
+    CHECK(session.reload(&error));
+    CHECK(root.opacity() == 0.5f);
+
+    for (const auto* effect : {"storageSetItem('answer', 'changed')", "storageRemoveItem('answer')",
+                               "registerFont('test', 'asset.txt')"}) {
+        write_file(dir / "ui.js", script + "try { " + effect + "; } catch (e) {}");
+        CHECK(!session.reload(&error));
+        CHECK(error.find("effectful capability") != std::string::npos);
+        CHECK(root.opacity() == 0.5f);
+    }
+    std::filesystem::remove_all(dir);
+}
+
 FRAMEWORK_TEST(native_click_reaches_the_script_toggle_handler) {
     Harness h;
     h.bridge.load_script("globalThis.flips = [];"
@@ -1699,6 +1739,106 @@ FRAMEWORK_TEST(native_click_reaches_the_script_toggle_handler) {
     h.root.simulate_click({50, 55});
     CHECK(!toggle->is_on());
     CHECK(h.js_string("flips.join(',')") == "1,0");
+}
+
+FRAMEWORK_TEST(parameter_callback_repaints_an_unmarked_style_change_once) {
+    int repaints = 0;
+    view::ScriptEngine engine;
+    view::View root;
+    vellum::state::StateStore store;
+    store.add_parameter({.id = 7, .name = "Gain", .range = {0.0f, 1.0f, 0.5f}});
+    view::WidgetBridge bridge(engine, root, store);
+    bridge.load_script("onParamChanged('Gain', function() { setOpacity('', 0.25); });");
+    bridge.set_repaint_callback([&] { ++repaints; });
+    store.set_value(7, 0.75f);
+    store.pump_listeners();
+    bridge.service_frame_callbacks();
+    CHECK(root.opacity() == 0.25f);
+    CHECK(repaints == 1);
+    bridge.service_frame_callbacks();
+    CHECK(repaints == 1);
+}
+
+FRAMEWORK_TEST(event_callback_repaints_once_per_publication) {
+    int repaints = 0;
+    vellum::dataplane::ValueChannelSet channels;
+    auto* events = channels.declare_events("changes");
+    CHECK(events != nullptr);
+    if (!events) return;
+    Harness h;
+    h.bridge.set_value_channels(&channels);
+    h.bridge.load_script("bindEvents('value:changes', function() { setOpacity('', 0.75); });");
+    h.bridge.set_repaint_callback([&] { ++repaints; });
+    const vellum::dataplane::ValueEvent event{};
+    events->publish(&event, 1);
+    h.bridge.service_frame_callbacks();
+    CHECK(h.root.opacity() == 0.75f);
+    CHECK(repaints == 1);
+    h.bridge.service_frame_callbacks();
+    CHECK(repaints == 1);
+}
+
+FRAMEWORK_TEST(timer_repaints_once_and_idle_frames_stay_quiet) {
+    int repaints = 0;
+    Harness h;
+    h.bridge.load_script("setTimeout(function() { setOpacity('', 0.5); }, 0);");
+    h.bridge.set_repaint_callback([&] { ++repaints; });
+    h.bridge.service_frame_callbacks();
+    CHECK(h.root.opacity() == 0.5f);
+    CHECK(repaints == 1);
+    h.bridge.service_frame_callbacks();
+    CHECK(repaints == 1);
+}
+
+FRAMEWORK_TEST(a_frame_request_does_not_cover_an_unmarked_change_on_another_widget) {
+    struct Host final : view::WindowHost {
+        void show() override {}
+        void hide() override {}
+        bool is_visible() const override { return false; }
+        void repaint() override {}
+        void set_close_callback(std::function<void()>) override {}
+        void run_event_loop() override {}
+    } host;
+    Harness h;
+    h.root.set_window_host(&host);
+    h.bridge.load_script(R"(
+        createLabel('second', 120, 30, 50, 20);
+        globalThis.ran = false;
+        setTimeout(function() {
+            setOpacity('second', 0.5);
+            requestAnimationFrame(function() { ran = true; });
+        }, 0);
+    )");
+    host.clear_pending_dirty();
+    host.mark_dirty({0, 0, 20, 20});
+    CHECK(!host.pending_repaint_is_full());
+    h.bridge.service_frame_callbacks();
+    CHECK(h.js_string("ran") == "true");
+    CHECK(h.bridge.widget("second")->opacity() == 0.5f);
+    CHECK(host.pending_repaint_is_full());
+
+    // A frame alone must still preserve bounded damage.
+    host.clear_pending_dirty();
+    host.mark_dirty({0, 0, 20, 20});
+    h.engine.evaluate("requestAnimationFrame(function() {});");
+    h.bridge.service_frame_callbacks();
+    CHECK(!host.pending_repaint_is_full());
+    CHECK(host.has_pending_dirty_bounds());
+    h.root.set_window_host(nullptr);
+}
+
+FRAMEWORK_TEST(timer_closing_the_editor_does_not_request_a_repaint) {
+    int repaints = 0;
+    Harness h;
+    h.engine.register_function("closeEditor", [&](choc::javascript::ArgumentList) {
+        h.engine.close();
+        return choc::value::Value();
+    });
+    h.bridge.load_script("setTimeout(function() { setOpacity('', 0.5); closeEditor(); }, 0);");
+    h.bridge.set_repaint_callback([&] { ++repaints; });
+    h.bridge.service_frame_callbacks();
+    CHECK(h.engine.closed());
+    CHECK(repaints == 0);
 }
 
 FRAMEWORK_TEST(click_outside_the_toggle_does_not_reach_the_handler) {

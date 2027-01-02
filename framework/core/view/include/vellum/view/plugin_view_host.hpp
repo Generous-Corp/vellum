@@ -92,6 +92,10 @@ void set_plugin_editor_display_seam(PluginEditorDisplayResolver resolver,
 /// stopped, and for any other host.
 bool plugin_editor_frame_link_binding(PluginViewHost& host, std::uint32_t& display,
                                       float& nominal_dt);
+#if defined(__APPLE__) && TARGET_OS_OSX
+/// Simulate a display link that cannot open. Call before attaching the editor.
+void disable_plugin_editor_frame_link_for_testing(PluginViewHost& host);
+#endif
 /// Display-link refreshes the host has seen, across every link it has run.
 /// Zero for any other host.
 std::uint64_t plugin_editor_frame_link_refreshes(PluginViewHost& host);

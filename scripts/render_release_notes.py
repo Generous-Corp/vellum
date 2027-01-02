@@ -160,6 +160,8 @@ NEW_SDKS = {
     "v0.2.17": ("New: the first SDKs for Android.", {"Android arm64-v8a", "Android x86_64"}),
 }
 FIXED = {
+    "v0.2.18": "Fixed on macOS: style changes from callbacks appear immediately. "
+               "Scripts can reload after reading assets, checking fonts or reading stored values at the top level.",
     "v0.2.16": "Fixed on macOS: missing dots on imported knobs, edges cut off by opacity, solid blocks where shaders cannot run, "
                "and lost text alignment in imported browser designs (import them again).",
 }
@@ -187,6 +189,12 @@ SHORT_LIMITS = {
                      "cannot delete text in it."),
     ),
 }
+SHORT_LIMITS[(0, 2, 18)] = tuple(
+    (family, text.replace("Do not destroy an editor or close a window inside its own callback: the program can crash. ",
+                          "Use `PluginViewHost::close()` or `WindowHost::close()` inside callbacks. "))
+    if family == "macOS" else (family, text)
+    for family, text in SHORT_LIMITS[(0, 2, 17)]
+)
 PACKAGES = (
     ("vellum-sdk", "Vellum SDK", "the `vellum` CLI and libraries for apps and plug-ins, with Skia and [Dawn](https://dawn.googlesource.com/dawn) for GPU rendering and your own GPU work."),
     ("vellum-gpu-runtime", "GPU runtime", "Dawn with a simple surface and compute API, safe to share across plug-ins in one host. For GPU work without Vellum, such as an audio plug-in that processes on the GPU and has no UI."),

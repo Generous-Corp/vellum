@@ -1557,6 +1557,17 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 namespace vellum::view {
 
 namespace {
+// Destruction inside a callback bypasses windowShouldClose:. Only the
+// primary host running NSApp owns a stop, and a normal close already marks
+// its dispatcher as stopping. The host need not survive [NSApp run].
+void stop_owned_loop(const std::weak_ptr<std::atomic<bool>>& loop) {
+    // A close during show() precedes [NSApp run]. Leave the startup code
+    // a stop signal even when there is no running loop to wake.
+    if (auto alive = loop.lock(); alive && alive->exchange(false, std::memory_order_acq_rel)
+                                     && [NSApp isRunning])
+        mac_lifecycle::request_cocoa_app_stop();
+}
+
 // Shared NSScreen-backed DPI / monitor queries used by BOTH the CPU
 // (MacWindowHost) and GPU (MacGpuWindowHost) window hosts. Before this the CPU
 // host inherited the base-class placeholders — dpi_scale() 1.0 (wrong on every
@@ -1646,6 +1657,7 @@ public:
     }
 
     ~MacWindowHost() override {
+        stop_owned_loop(primary_loop_);
         if (idle_timer_) {
             [idle_timer_ invalidate];
             idle_timer_ = nil;
@@ -1666,14 +1678,27 @@ public:
         // closing it invoked a dangling callback (UAF / pointer-auth crash).
         // Clear the callback + delegate FIRST so close can't re-enter
         // windowShouldClose:/onClose during teardown; releasedWhenClosed=NO so
-        // our ARC strong ref controls the final dealloc.
+        // the host owns the final release.
         delegate_.onClose = nil;
+        delegate_.onResize = nil;
+        view_.rootView = nullptr;
         detach_and_close_window(window_);
         root_.set_window_host(nullptr);
         root_.set_frame_clock(nullptr);
+#if !__has_feature(objc_arc)
+        [delegate_ release];
+        delegate_ = nil;
+        [view_ release];
+        view_ = nil;
+        [window_ release];
+        window_ = nil;
+#endif
     }
 
-    void show() override { [window_ makeKeyAndOrderFront:nil]; }
+    void show() override {
+        const EditorCallScope call;
+        [window_ makeKeyAndOrderFront:nil];
+    }
     void hide() override { [window_ orderOut:nil]; }
     bool is_visible() const override { return [window_ isVisible]; }
     void repaint() override { [view_ setNeedsDisplay:YES]; }
@@ -1731,6 +1756,7 @@ public:
                                        height);
     }
     std::vector<uint8_t> capture_png() override {
+        const EditorCallScope call;
         auto live = vellum::view::mac_capture::capture_window_screencapture_png(window_);
         return !live.empty() ? live : vellum::view::mac_capture::capture_window_content_png(window_, view_);
     }
@@ -1740,6 +1766,7 @@ public:
     // back-buffer, so the deterministic surface is the rasterized content
     // view. Skips screencapture so hidden windows still produce bytes.
     std::vector<uint8_t> capture_back_buffer_png() override {
+        const EditorCallScope call;
         return vellum::view::mac_capture::capture_window_content_png(window_, view_);
     }
     bool supports_back_buffer_capture() const override { return true; }
@@ -1819,17 +1846,23 @@ public:
             vellum::view::mac_lifecycle::register_cocoa_dispatcher_liveness(dispatcher_alive);
             auto dispatcher_token = vellum::events::MainThreadDispatcher::register_backend(
                 vellum::view::mac_lifecycle::make_cocoa_main_thread_backend(dispatcher_alive));
-            // See header for initially_hidden.
-            if (options_initially_hidden_) {
-                [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
-            } else {
-                [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
-                mac_menu::install_application_menu(
-                    menu_commands_, [] { vellum::view::mac_lifecycle::request_cocoa_app_stop(); });
-                show();
-                [NSApp activateIgnoringOtherApps:YES];
+            if (!delegate_.isSecondaryWindow) primary_loop_ = dispatcher_alive;
+            {
+                // show() may close the host in its first paint. Finish all
+                // synchronous host access before releasing that close.
+                const EditorCallScope startup;
+                // See header for initially_hidden.
+                if (options_initially_hidden_) {
+                    [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+                } else {
+                    [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+                    mac_menu::install_application_menu(
+                        menu_commands_, [] { vellum::view::mac_lifecycle::request_cocoa_app_stop(); });
+                    show();
+                    [NSApp activateIgnoringOtherApps:YES];
+                }
             }
-            [NSApp run];
+            if (dispatcher_alive->load(std::memory_order_acquire)) [NSApp run];
             vellum::view::mac_lifecycle::pump_cocoa_main_thread_until(ready_to_return);
             dispatcher_alive->store(false, std::memory_order_release);
             vellum::events::MainThreadDispatcher::unregister_backend(dispatcher_token);
@@ -1844,6 +1877,7 @@ private:
     NSWindow* window_ = nil;
     VellumMirrorView* view_ = nil;
     VellumMirrorWindowDelegate* delegate_ = nil;
+    std::weak_ptr<std::atomic<bool>> primary_loop_;
     NSTimer* idle_timer_ = nil;
     std::function<void()> close_callback_;
     std::function<void()> idle_callback_;
@@ -1942,7 +1976,12 @@ public:
         return gpu_surface_ && skia_surface_ && skia_surface_->is_available();
     }
 
+    render::GpuCacheBytes cache_bytes_for_testing() const {
+        return skia_surface_ ? skia_surface_->gpu_cache_bytes() : render::GpuCacheBytes{};
+    }
+
     ~MacGpuWindowHost() override {
+        stop_owned_loop(primary_loop_);
         if (key_monitor_) { [NSEvent removeMonitor:key_monitor_]; key_monitor_ = nil; }
         app_key_handler_ = nullptr;
         if (render_dispatch_alive_)
@@ -1961,19 +2000,27 @@ public:
         // strong ref controls the final dealloc.
         delegate_.onClose = nil;
         delegate_.onResize = nil;
+        // A retained content view can still receive backing changes after close.
+        // Disconnect callbacks and pending clicks before AppKit tears it down.
+        metal_view_.backingChangedBlock = nil;
+        metal_view_.repaintBlock = nil;
+        metal_view_.pointTransform = nil;
+        [metal_view_ prepareForTeardown];
+        metal_view_.rootView = nullptr;
         detach_and_close_window(window_);
 
         skia_surface_.reset();
         gpu_surface_.reset();
-        // Cancel any queued deferred-click blocks before the
-        // captured View tree / WidgetBridge / ScriptEngine can be freed.
-        // VellumMirrorMetalView inherits -prepareForTeardown from VellumMirrorView.
-        [metal_view_ prepareForTeardown];
-        metal_view_.repaintBlock = nil;
-        metal_view_.pointTransform = nil;
-        metal_view_.rootView = nullptr;
         root_.set_window_host(nullptr);
         root_.set_frame_clock(nullptr);
+#if !__has_feature(objc_arc)
+        [delegate_ release];
+        delegate_ = nil;
+        [metal_view_ release];
+        metal_view_ = nil;
+        [window_ release];
+        window_ = nil;
+#endif
     }
 
     // Promote the process to a regular foreground app exactly once. Ordering a
@@ -1990,7 +2037,10 @@ public:
             menu_commands_, [] { vellum::view::mac_lifecycle::request_cocoa_app_stop(); });
     }
 
+    // Paint may close the owner. Scope each synchronous entry through its
+    // last host access, including the work after render_frame returns.
     void show() override {
+        const EditorCallScope call;
         if (close_state_.reopen()) render_dispatch_queued_.store(false, std::memory_order_release);
         allow_gpu_start();
         // A standalone shows its window before entering the event loop, so the
@@ -2041,7 +2091,14 @@ public:
         // makeFirstResponder is idempotent, so re-showing is harmless.
         [window_ makeFirstResponder:metal_view_];
     }
-    void hide() override { [window_ orderOut:nil]; }
+    void hide() override {
+        // Trimming cannot release resources while the frame owns its canvas.
+        if (frame_depth_ != 0)
+            trim_after_frame_ = true;
+        else if (skia_surface_)
+            skia_surface_->trim_gpu_resources(render::SkiaSurface::TrimLevel::everything());
+        [window_ orderOut:nil];
+    }
     bool is_visible() const override { return [window_ isVisible]; }
 
     void position_beside(WindowHost* other) override {
@@ -2124,6 +2181,7 @@ public:
     }
 
     std::vector<uint8_t> capture_png() override {
+        const EditorCallScope call;
         if (gpu_surface_ && skia_surface_) {
             needs_repaint_.store(true, std::memory_order_relaxed);
             render_frame();
@@ -2159,6 +2217,7 @@ public:
     // existing render_frame(...) path that already powers the
     // capture_png() fallback. Returns {} on failure (no exceptions).
     std::vector<uint8_t> capture_back_buffer_png() override {
+        const EditorCallScope call;
         if (!gpu_surface_ || !skia_surface_) return {};
 
         needs_repaint_.store(true, std::memory_order_relaxed);
@@ -2239,6 +2298,7 @@ public:
         key_monitor_ = [NSEvent addLocalMonitorForEventsMatchingMask:
                             (NSEventMaskKeyDown | NSEventMaskKeyUp)
                         handler:^NSEvent*(NSEvent* event) {
+            const EditorCallScope call;
             vellum::view::KeyEvent ke;
             ke.key = key_code_from_ns(event.keyCode);
             ke.modifiers = modifiers_from_ns_flags(event.modifierFlags);
@@ -2306,36 +2366,42 @@ public:
             vellum::view::mac_lifecycle::register_cocoa_dispatcher_liveness(dispatcher_alive);
             auto dispatcher_token = vellum::events::MainThreadDispatcher::register_backend(
                 vellum::view::mac_lifecycle::make_cocoa_main_thread_backend(dispatcher_alive));
-            // When initially_hidden is set,
-            // skip Dock icon, focus stealing, and the show() call. Window
-            // is created and the run loop still drives the bridge; it just
-            // doesn't put glass on the user's screen. Used by
-            // live-host smoke tests that need to exercise the frame pump
-            // without flashing a window during CI / local validation.
-            if (options_initially_hidden_) {
-                [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
-            } else {
-                adopt_foreground_role();
-            }
+            if (!delegate_.isSecondaryWindow) primary_loop_ = dispatcher_alive;
+            {
+                // show() may close the host in its first paint. Finish all
+                // synchronous host access before releasing that close.
+                const EditorCallScope startup;
+                // When initially_hidden is set,
+                // skip Dock icon, focus stealing, and the show() call. Window
+                // is created and the run loop still drives the bridge; it just
+                // doesn't put glass on the user's screen. Used by
+                // live-host smoke tests that need to exercise the frame pump
+                // without flashing a window during CI / local validation.
+                if (options_initially_hidden_) {
+                    [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+                } else {
+                    adopt_foreground_role();
+                }
 
-            // A hidden CAMetalLayer may receive no display-link ticks in an
-            // unattended/CI WindowServer session. Drive the exact same gated
-            // frame callback from the common run loop in that mode so idle
-            // work, Inspector publication, and frame-delayed capture remain
-            // deterministic. Visible windows stay paced by real vsync.
-            // A window closed earlier drives frames again, and starts its GPU if need be.
-            if (close_state_.reopen()) allow_gpu_start();
-            if (options_initially_hidden_)
-                start_hidden_frame_timer();
-            else
-                start_display_link();
+                // A hidden CAMetalLayer may receive no display-link ticks in an
+                // unattended/CI WindowServer session. Drive the exact same gated
+                // frame callback from the common run loop in that mode so idle
+                // work, Inspector publication, and frame-delayed capture remain
+                // deterministic. Visible windows stay paced by real vsync.
+                // A window closed earlier drives frames again, and starts its GPU if need be.
+                if (close_state_.reopen()) allow_gpu_start();
+                if (options_initially_hidden_)
+                    start_hidden_frame_timer();
+                else
+                    start_display_link();
 
-            if (!options_initially_hidden_) {
-                show();
-                [window_ makeFirstResponder:metal_view_];
-                [NSApp activateIgnoringOtherApps:YES];
+                if (!options_initially_hidden_) {
+                    show();
+                    [window_ makeFirstResponder:metal_view_];
+                    [NSApp activateIgnoringOtherApps:YES];
+                }
             }
-            [NSApp run];
+            if (dispatcher_alive->load(std::memory_order_acquire)) [NSApp run];
             vellum::view::mac_lifecycle::pump_cocoa_main_thread_until(ready_to_return);
             dispatcher_alive->store(false, std::memory_order_release);
             vellum::events::MainThreadDispatcher::unregister_backend(dispatcher_token);
@@ -2462,6 +2528,7 @@ private:
     NSWindow* window_ = nil;
     VellumMirrorMetalView* metal_view_ = nil;
     VellumMirrorWindowDelegate* delegate_ = nil;
+    std::weak_ptr<std::atomic<bool>> primary_loop_;
     std::function<void()> close_callback_;
     id key_monitor_ = nil;                                       // NSEvent app key monitor
     std::function<bool(const vellum::view::KeyEvent&)> app_key_handler_;
@@ -2472,6 +2539,8 @@ private:
 
     std::unique_ptr<render::GpuSurface> gpu_surface_;
     std::unique_ptr<render::SkiaSurface> skia_surface_;
+    unsigned frame_depth_ = 0;
+    bool trim_after_frame_ = false;
     vellum::view::mac_frame_timing::MacDisplayLinkDriver display_link_;
     NSTimer* hidden_frame_timer_ = nil;
     std::atomic<bool> needs_repaint_{true};
@@ -2740,6 +2809,7 @@ private:
     }
 
     void handle_resize(float width, float height) {
+        const EditorCallScope call;
         PULP_TRACE_SCOPE_NAMED("render", "window_resize");
         width_ = width;
         height_ = height;
@@ -2902,9 +2972,23 @@ private:
         if (clip) canvas.restore_to_count(clip_saved);  // close the partial-repaint clip
     }
 
+    struct FrameScope {
+        MacGpuWindowHost& host;
+        explicit FrameScope(MacGpuWindowHost& h) : host(h) { ++host.frame_depth_; }
+        ~FrameScope() {
+            if (--host.frame_depth_ == 0 && host.trim_after_frame_) {
+                host.trim_after_frame_ = false;
+                host.skia_surface_->trim_gpu_resources(render::SkiaSurface::TrimLevel::everything());
+            }
+        }
+    };
+
     bool render_frame(std::vector<uint8_t>* capture_pixels = nullptr,
                       uint32_t* capture_width = nullptr,
                       uint32_t* capture_height = nullptr) {
+        // A nested capture cannot acquire another drawable on this surface.
+        const FrameScope frame(*this);
+        if (frame_depth_ > 1) return false;
         // Top-level frame span for the live host frame handler: one per rendered
         // frame, tagged with the FrameClock's monotonic frame index. This is the
         // real per-frame drive point (layout → paint → submit → present below).
@@ -3004,17 +3088,26 @@ private:
         // while it paints (a view animating by asking for a repaint from
         // paint()) stays set, so the next vsync paints again.
         needs_repaint_.store(false, std::memory_order_relaxed);
-        paint_scene(*canvas, clip);
+        try {
+            paint_scene(*canvas, clip);
 
-        // Env-var one-shot .skp capture: when PULP_SKP_CAPTURE_DIR is set, dump
-        // this frame's draw ops to a backend-independent .skp for offline
-        // inspection (Skia debugger / SVG). Re-runs paint_scene into the capture
-        // canvas so the artifact matches what was just presented; one-shot per
-        // env value, so a live loop writes one file, not one per frame.
-        vellum::render::maybe_capture_skp_from_env(
-            static_cast<int>(width_), static_cast<int>(height_),
-            [this](canvas::Canvas& c) { paint_scene(c); },
-            skia_surface_->graphite_context());
+            // Env-var one-shot .skp capture: when PULP_SKP_CAPTURE_DIR is set, dump
+            // this frame's draw ops to a backend-independent .skp for offline
+            // inspection (Skia debugger / SVG). Re-runs paint_scene into the capture
+            // canvas so the artifact matches what was just presented; one-shot per
+            // env value, so a live loop writes one file, not one per frame.
+            vellum::render::maybe_capture_skp_from_env(
+                static_cast<int>(width_), static_cast<int>(height_),
+                [this](canvas::Canvas& c) { paint_scene(c); },
+                skia_surface_->graphite_context());
+        } catch (...) {
+            // Release the canvas before a deferred trim. Never present a
+            // partially painted drawable or reuse its damage bounds.
+            skia_surface_->end_frame();
+            skia_surface_->present_frame(*gpu_surface_, render::FrameOutcome::failed);
+            tracker_.invalidate_all();
+            throw;
+        }
 
         // THIS IS THE SECOND TREE WALK OF THE FRAME, and it is deliberate.
         // `begin_host_frame` already answered this question at the TOP of the
@@ -3387,6 +3480,12 @@ private:
         frame_pump_.suspend();
     }
 };
+
+// Keep cache instrumentation out of the public WindowHost interface.
+render::GpuCacheBytes detail::mac_window_cache_bytes_for_testing(WindowHost& host) {
+    const auto* gpu = dynamic_cast<const MacGpuWindowHost*>(&host);
+    return gpu ? gpu->cache_bytes_for_testing() : render::GpuCacheBytes{};
+}
 
 #endif // PULP_VIEW_MAC_GPU_HOST
 
