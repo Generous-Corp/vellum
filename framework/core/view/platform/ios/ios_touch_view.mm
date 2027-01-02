@@ -128,9 +128,7 @@ vellum::view::MouseEvent ios_mouse_event_from_touch(
 - (BOOL)routeToOverlay:(vellum::view::Point)point target:(vellum::view::View**)target {
     vellum::view::View* root = self.rootView;
     if (auto* combo = vellum::view::enabled_open_popup_in(*root)) {
-        float x = 0, y = 0, w = 0, h = 0;
-        if (combo->dropdown_window_rect(x, y, w, h) &&
-            vellum::view::Rect{x, y, w, h}.contains(point)) {
+        if (combo->dropdown_contains(point)) {
             *target = combo;
             return YES;
         }

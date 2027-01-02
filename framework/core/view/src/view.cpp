@@ -1,3 +1,5 @@
+#include "view_transform.hpp"
+#include "pointer_dispatch_internal.hpp"
 #include <vellum/view/view.hpp>
 #include "view_raster_cache.hpp"
 #include <vellum/view/view_lifecycle.hpp>
@@ -497,10 +499,13 @@ void View::simulate_click(Point root_pos, const SimulatedPointer& pointer) {
         // menus, and a press on the trigger that opened the overlay toggles it
         // shut without reopening it. A headless test therefore exercises the
         // dismissal behaviour users actually get.
-        const auto overlay_press = route_press_to_active_overlay(*this, root_pos);
-        if (overlay_press.consume_press) return;
-        if (overlay_press.routing == OverlayPressRouting::routed)
-            routed = overlay_press.target;
+        routed = detail::open_popup_at(*this, root_pos);
+        if (!routed) {
+            const auto overlay_press = route_press_to_active_overlay(*this, root_pos);
+            if (overlay_press.consume_press) return;
+            if (overlay_press.routing == OverlayPressRouting::routed)
+                routed = overlay_press.target;
+        }
     } else if (auto* overlay = interaction().active_overlay;
                overlay && !overlay->overlay_contains(root_pos)) {
         // A click on a subtree: `root_pos` is in this subtree's space, which
@@ -1548,31 +1553,16 @@ View* View::hit_test(Point local_point) {
 }
 
 bool View::inverse_scale_transform(Point& point) const noexcept {
-    // Paint composes the scalar transform first and the explicit affine matrix
-    // second (CTM = scalar * matrix). Invert in reverse application order so
-    // imported CSS surfaces use one coordinate contract for paint and input.
+    if (!has_render_transform()) return true;
     if (scale_ == 0.0f) return false;
-    if (scale_ != 1.0f) {
-        const float ox = bounds_.width * origin_x_;
-        const float oy = bounds_.height * origin_y_;
-        point.x = ox + (point.x - ox) / scale_;
-        point.y = oy + (point.y - oy) / scale_;
-    }
     if (has_transform_matrix_) {
-        const float determinant =
-            transform_matrix_a_ * transform_matrix_d_ -
-            transform_matrix_b_ * transform_matrix_c_;
-        if (!std::isfinite(determinant) || std::abs(determinant) < 1.0e-9f)
-            return false;
-        const float ox = origin_explicit_ ? bounds_.width * origin_x_ : 0.0f;
-        const float oy = origin_explicit_ ? bounds_.height * origin_y_ : 0.0f;
-        const float x = point.x - ox - transform_matrix_e_;
-        const float y = point.y - oy - transform_matrix_f_;
-        point.x = ox + (transform_matrix_d_ * x - transform_matrix_c_ * y) /
-                           determinant;
-        point.y = oy + (-transform_matrix_b_ * x + transform_matrix_a_ * y) /
-                           determinant;
+        const float det = transform_matrix_a_ * transform_matrix_d_ -
+                          transform_matrix_b_ * transform_matrix_c_;
+        if (!std::isfinite(det) || std::abs(det) < 1.0e-9f) return false;
     }
+    const auto inverse = detail::paint_transform(*this).inverted();
+    if (!inverse) return false;
+    inverse->transform_point(point.x, point.y);
     return true;
 }
 
@@ -1698,16 +1688,26 @@ void View::dismiss_active_overlay(View& scope) {
     if (dismissed) dismissed();
 }
 
-// Recursively expand a child's painted-bounds contribution
-// up through any `overflow:visible` descendants. Returns the bounding
-// rect (in window coords) of `v` and every transitive descendant whose
-// chain back to `v` is entirely overflow:visible. A descendant inside
-// an `overflow:hidden` ancestor is clipped, so it stops contributing.
-//
-// `parent_abs_x` / `parent_abs_y` are the absolute window-coord origin
-// of `v->parent()`. The function consumes those, applies `v`'s own
-// `bounds().x/y`, and recurses. Declared in view.hpp so ScrollView::hit_test
-// (a separate TU) can share the exact same extent math.
+namespace {
+// Both callers already inverted the overlay's own transform. Descendants
+// can still paint outside it under a different scale or transform origin.
+void include_overflow(const View& v, const AffineTransform& to_overlay,
+                      float& min_x, float& min_y, float& max_x, float& max_y) {
+    const auto box = detail::map_rect(to_overlay, v.local_bounds());
+    min_x = std::min(min_x, box.x);
+    min_y = std::min(min_y, box.y);
+    max_x = std::max(max_x, box.right());
+    max_y = std::max(max_y, box.bottom());
+    if (v.overflow() != View::Overflow::visible) return;
+    for (size_t i = 0; i < v.child_count(); ++i) {
+        const auto& child = *v.child_at(i);
+        if (child.visible())
+            include_overflow(child, detail::to_parent(child).followed_by(to_overlay),
+                             min_x, min_y, max_x, max_y);
+    }
+}
+}  // namespace
+
 void accumulate_overflow_extent(const View* v,
                                 float parent_abs_x,
                                 float parent_abs_y,
@@ -1716,21 +1716,9 @@ void accumulate_overflow_extent(const View* v,
                                 float& max_x,
                                 float& max_y) {
     if (!v) return;
-    const float abs_x = parent_abs_x + v->bounds().x;
-    const float abs_y = parent_abs_y + v->bounds().y;
-    const auto lb = v->local_bounds();
-    if (abs_x < min_x) min_x = abs_x;
-    if (abs_y < min_y) min_y = abs_y;
-    if (abs_x + lb.width > max_x) max_x = abs_x + lb.width;
-    if (abs_y + lb.height > max_y) max_y = abs_y + lb.height;
-    // Only recurse through children whose own overflow is visible —
-    // that's the CSS rule. An `overflow:hidden` child clips its own
-    // descendants, so they don't contribute painted pixels above us.
-    if (v->overflow() != View::Overflow::visible) return;
-    for (size_t i = 0; i < v->child_count(); ++i) {
-        accumulate_overflow_extent(v->child_at(i), abs_x, abs_y,
-                                   min_x, min_y, max_x, max_y);
-    }
+    const auto origin = AffineTransform::translation(parent_abs_x + v->bounds().x,
+                                                     parent_abs_y + v->bounds().y);
+    include_overflow(*v, origin, min_x, min_y, max_x, max_y);
 }
 
 // ── Scrollable overflow ──────────────────────────────────────────────────────
@@ -1843,22 +1831,11 @@ bool View::handle_scroll_wheel(const MouseEvent& event) {
 }
 
 bool View::overlay_contains(Point window_pt) const {
-    // Walk up to compute absolute origin in window/root coords. Same
-    // arithmetic the mac window-host uses for ComboBox::active_popup_.
-    float abs_x = 0.0f, abs_y = 0.0f;
-    const View* v = this;
-    while (v) {
-        abs_x += v->bounds().x;
-        abs_y += v->bounds().y;
-        v = v->parent();
-    }
-    const float w = local_bounds().width;
-    const float h = local_bounds().height;
-    // Fast-path: own painted rect contains the point.
-    if (window_pt.x >= abs_x && window_pt.x <= abs_x + w &&
-        window_pt.y >= abs_y && window_pt.y <= abs_y + h) {
-        return true;
-    }
+    const auto inverse = detail::to_ancestor(*this).inverted();
+    if (!inverse) return false;
+    inverse->transform_point(window_pt.x, window_pt.y);
+    const auto box = local_bounds();
+    if (box.contains(window_pt)) return true;
 
     // Extend the hit area to include the painted bounding box of any
     // `overflow:visible` descendants. CSS `overflow:visible`
@@ -1873,14 +1850,9 @@ bool View::overlay_contains(Point window_pt) const {
     // (otherwise its own clip rect bounds the painted pixels).
     if (overflow() != Overflow::visible) return false;
 
-    // Compute parent_abs_{x,y}: this->bounds().x/y were already added
-    // by the walk above, so subtract them to get the parent origin.
-    const float parent_abs_x = abs_x - bounds().x;
-    const float parent_abs_y = abs_y - bounds().y;
-    float min_x = abs_x, min_y = abs_y;
-    float max_x = abs_x + w, max_y = abs_y + h;
-    accumulate_overflow_extent(this, parent_abs_x, parent_abs_y,
-                               min_x, min_y, max_x, max_y);
+    float min_x = 0, min_y = 0;
+    float max_x = box.width, max_y = box.height;
+    accumulate_overflow_extent(this, -bounds().x, -bounds().y, min_x, min_y, max_x, max_y);
     return window_pt.x >= min_x && window_pt.x <= max_x &&
            window_pt.y >= min_y && window_pt.y <= max_y;
 }
@@ -2649,41 +2621,7 @@ Rect View::painted_bounds_in_root() const {
 }
 
 Rect View::exact_rect_through_own_transform(const Rect& local) const {
-    // Paint applies the scalar transform first and the affine matrix second
-    // (apply_canvas_transforms), so a point in this view's painted space maps
-    // to its box space as scalar(matrix(p)).
-    const float corners[4][2] = {{local.x, local.y},
-                                 {local.x + local.width, local.y},
-                                 {local.x, local.y + local.height},
-                                 {local.x + local.width, local.y + local.height}};
-    const bool scalar =
-        scale_ != 1.0f || rotation_deg_ != 0.0f || translate_x_ != 0.0f || translate_y_ != 0.0f;
-    const float sox = bounds_.width * origin_x_;
-    const float soy = bounds_.height * origin_y_;
-    const float mox = origin_explicit_ ? sox : 0.0f;
-    const float moy = origin_explicit_ ? soy : 0.0f;
-    const float radians = rotation_deg_ * 3.14159265f / 180.0f;
-    const float cs = std::cos(radians), sn = std::sin(radians);
-    float x0 = std::numeric_limits<float>::max(), y0 = x0;
-    float x1 = std::numeric_limits<float>::lowest(), y1 = x1;
-    for (const auto& c : corners) {
-        float x = c[0], y = c[1];
-        if (has_transform_matrix_) {
-            const float px = x - mox, py = y - moy;
-            x = mox + transform_matrix_a_ * px + transform_matrix_c_ * py + transform_matrix_e_;
-            y = moy + transform_matrix_b_ * px + transform_matrix_d_ * py + transform_matrix_f_;
-        }
-        if (scalar) {
-            const float px = (x - sox) * scale_, py = (y - soy) * scale_;
-            x = sox + translate_x_ + cs * px - sn * py;
-            y = soy + translate_y_ + sn * px + cs * py;
-        }
-        x0 = std::min(x0, x);
-        y0 = std::min(y0, y);
-        x1 = std::max(x1, x);
-        y1 = std::max(y1, y);
-    }
-    return {x0, y0, x1 - x0, y1 - y0};
+    return detail::map_rect(detail::paint_transform(*this), local);
 }
 
 bool View::start_file_drag(const FileDragRequest& request) {

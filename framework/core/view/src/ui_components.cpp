@@ -1,3 +1,4 @@
+#include "view_transform.hpp"
 #include <vellum/view/ui_components.hpp>
 #include <vellum/view/widget_painter.hpp>
 #include <vellum/view/animation.hpp>
@@ -156,28 +157,10 @@ void ComboBox::paint(canvas::Canvas& canvas) {
 
     // Dropdown menu: deferred to overlay queue so it paints on top of everything
     if (open_ && !items_.empty()) {
-        // On-screen position, peeling off ScrollView scroll (the overlay paints
-        // at the root with no scroll transform).
-        float abs_x = 0, abs_y = 0, viewport_h = 0, viewport_w = 0;
-        overlay_anchor_(abs_x, abs_y, viewport_h, viewport_w);
-
-        float item_h = 24.0f;
-        // Flip/clamp/scroll-aware geometry — shared with hit_test, hover, mouse
-        // and the platform host's click routing so they always agree.
-        float top_local = 0.0f, dd_h = 0.0f;
-        int first = 0, visible = 0;
-        dropdown_metrics(top_local, dd_h, first, visible);
-        float dd_top = abs_y + top_local;
-
-        // Single width source shared with dropdown_window_rect() (mac click
-        // routing) and hit_test(), so what is painted is exactly what is
-        // clickable — no phantom/dead click zone on the menu's right side.
-        float dd_w = dropdown_width_hint();
-        if (viewport_w > 0.0f) {  // keep a little breathing room from the right edge
-            constexpr float pad = 14.0f;
-            if (abs_x + dd_w > viewport_w - pad)
-                dd_w = std::max(b.width, viewport_w - pad - abs_x);
-        }
+        const auto [transform, menu, first, visible] = dropdown_metrics();
+        const float item_h = 24.0f;
+        const float dd_top = menu.y, dd_w = menu.width, dd_h = menu.height;
+        const float abs_x = menu.x;
 
         const int n = static_cast<int>(items_.size());
         const bool more_above = first > 0;
@@ -195,6 +178,14 @@ void ComboBox::paint(canvas::Canvas& canvas) {
         // the painting root's queue.
         interaction().overlay_queue.push_back({[=](canvas::Canvas& c) {
             c.save();
+            // The overlay queue runs after the view's canvas has been restored.
+            if (transform.b == 0 && transform.c == 0) {
+                c.translate(transform.e, transform.f);
+                c.scale(transform.a, transform.d);
+            } else {
+                c.concat_transform(transform.a, transform.b, transform.c,
+                                   transform.d, transform.e, transform.f);
+            }
             c.set_fill_color(dropdown_bg);
             c.fill_rounded_rect(abs_x, dd_top, dd_w, dd_h, 4);
             c.set_stroke_color(border);
@@ -342,9 +333,7 @@ void ComboBox::open_dropdown() {
     // selection is already in the first page (a menu that fully fits never
     // scrolls, and opening on a late item never hides earlier ones needlessly).
     dropdown_scroll_ = 0;
-    float top = 0.0f, h = 0.0f;
-    int first = 0, visible = 0;
-    dropdown_metrics(top, h, first, visible);
+    const int visible = dropdown_metrics().visible;
     const int n = static_cast<int>(items_.size());
     if (visible > 0 && visible < n && selected_ >= visible)
         dropdown_scroll_ = std::clamp(selected_ - visible + 1, 0, n - visible);
@@ -362,113 +351,95 @@ void ComboBox::close_dropdown() {
     if (active_popup_ == this) active_popup_ = nullptr;
 }
 
-void ComboBox::overlay_anchor_(float& out_x, float& out_y, float& out_viewport_h,
-                              float& out_viewport_w) const {
-    float x = 0.0f, y = 0.0f, viewport_h = 0.0f, viewport_w = 0.0f;
-    const View* v = this;
-    while (v) {
-        // A ScrollView paints its children shifted by -scroll; `this` lives in
-        // that scrolled content, so peel the offset off to get the on-screen
-        // position. Track the nearest scroll viewport's size for flip/clamp logic.
-        if (auto* sv = dynamic_cast<const ScrollView*>(v)) {
-            x -= sv->scroll_x();
-            y -= sv->scroll_y();
-            if (viewport_h <= 0.0f) viewport_h = sv->bounds().height;
-            if (viewport_w <= 0.0f) viewport_w = sv->bounds().width;
-        }
-        x += v->bounds().x;
-        y += v->bounds().y;
-        if (!v->parent() && v != this) {
-            // Root ANCESTOR: its size is the window viewport when no ScrollView
-            // was seen. Guard `v != this` so a parentless/standalone ComboBox does
-            // NOT treat its own field height as the viewport — that would clamp
-            // the menu to ~0 rows. Leaving the viewport at 0 makes dropdown_metrics
-            // fall back to the unbounded (show-all-items-below) path.
-            if (viewport_h <= 0.0f) viewport_h = v->bounds().height;
-            if (viewport_w <= 0.0f) viewport_w = v->bounds().width;
-        }
-        v = v->parent();
-    }
-    out_x = x;
-    out_y = y;
-    out_viewport_h = viewport_h;
-    out_viewport_w = viewport_w;
-}
-
-void ComboBox::dropdown_metrics(float& top_local, float& height,
-                                int& first_row, int& visible_rows) const {
-    constexpr float item_h = 24.0f;
-    const float base_h = std::min(local_bounds().height, 28.0f);
+ComboBox::DropdownMetrics ComboBox::dropdown_metrics() const {
+    constexpr float row = 24.0f;
     const int n = static_cast<int>(items_.size());
-    const float content_h = static_cast<float>(n) * item_h;
+    const float content = n * row;
+    const float below_top = std::min(local_bounds().height, 28.0f) + 2.0f;
+    // Measure from each corner along a menu edge, in local units. A
+    // transformed rectangle fits a viewport if all four corners fit it.
+    // An enclosing axis-aligned box of the inverse viewport can instead
+    // count space outside the window under rotation or shear.
+    auto room = [](Point start, Point step, Rect viewport, float limit) {
+        auto clip = [&](float pos, float delta, float size) {
+            // A parallel edge cannot limit travel along this axis.
+            if (size <= 0 || delta == 0) return;
+            if (pos < 0 || pos > size) limit = 0;
+            else if (delta > 0) limit = std::min(limit, (size - pos) / delta);
+            else if (delta < 0) limit = std::min(limit, -pos / delta);
+        };
+        clip(start.x, step.x, viewport.width);
+        clip(start.y, step.y, viewport.height);
+        return limit;
+    };
+    auto viewports = [&](auto constrain) {
+        auto transform = detail::to_parent(*this);
+        for (auto* v = parent(); v; v = v->parent()) {
+            if (v->is_scroll_container()) constrain(transform, v->local_bounds());
+            transform = transform.followed_by(detail::to_parent(*v));
+            if (!v->parent()) constrain(transform, v->local_bounds());
+        }
+        return transform;
+    };
 
-    float abs_x = 0.0f, abs_y = 0.0f, viewport_h = 0.0f, viewport_w = 0.0f;
-    overlay_anchor_(abs_x, abs_y, viewport_h, viewport_w);
-    constexpr float pad = 4.0f;
-
-    // Room within the visible viewport below and above the field.
-    float avail_below = (viewport_h > 0.0f) ? (viewport_h - (abs_y + base_h + 2.0f) - pad)
-                                            : content_h;
-    float avail_above = (viewport_h > 0.0f) ? (abs_y - 2.0f - pad) : content_h;
-    if (avail_below < 0.0f) avail_below = 0.0f;
-    if (avail_above < 0.0f) avail_above = 0.0f;
-
-    // Prefer below if the whole list fits; else flip up if it fits; else take the
-    // side with more room and scroll the overflow.
-    bool below;
-    float avail;
-    if (viewport_h <= 0.0f || content_h <= avail_below) { below = true;  avail = content_h; }
-    else if (content_h <= avail_above)                  { below = false; avail = avail_above; }
-    else { below = (avail_below >= avail_above); avail = below ? avail_below : avail_above; }
-
-    int max_rows = (viewport_h > 0.0f) ? static_cast<int>(avail / item_h) : n;
-    if (max_rows < 1) max_rows = 1;
-    visible_rows = std::min(n < 1 ? 0 : n, max_rows);
-    height = static_cast<float>(visible_rows) * item_h;
-
-    first_row = std::clamp(dropdown_scroll_, 0, std::max(0, n - visible_rows));
-    top_local = below ? (base_h + 2.0f) : -(height + 2.0f);
+    float below = content, above = content;
+    const auto window = viewports([&](const AffineTransform& t, Rect viewport) {
+        for (float x : {0.0f, bounds().width}) {
+            const auto down = t.transform_point({x, below_top});
+            const auto up = t.transform_point({x, -2});
+            below = std::min(below, room({down.x, down.y}, {t.c, t.d}, viewport, content + 4) - 4);
+            above = std::min(above, room({up.x, up.y}, {-t.c, -t.d}, viewport, content + 4) - 4);
+        }
+    });
+    const bool flip = above > below;
+    const float available = std::max(0.0f, std::max(above, below));
+    const int visible = std::min(n, std::max(1, static_cast<int>(available / row)));
+    const int first = std::clamp(dropdown_scroll_, 0, n - visible);
+    const float height = visible * row;
+    const float top = flip ? -height - 2 : below_top;
+    float width = dropdown_width_hint();
+    if (width > bounds().width) {
+        viewports([&](const AffineTransform& t, Rect viewport) {
+            for (float y : {top, top + height}) {
+                const auto left = t.transform_point({0, y});
+                const float space = room({left.x, left.y}, {t.a, t.b}, viewport, width + 14);
+                width = std::max(bounds().width, std::min(width, space - 14));
+            }
+        });
+    }
+    return {window, {0, top, width, height}, first, visible};
 }
 
 float ComboBox::dropdown_local_top() const {
-    float top = 0.0f, height = 0.0f;
-    int first = 0, visible = 0;
-    dropdown_metrics(top, height, first, visible);
-    return top;
+    return dropdown_metrics().menu.y;
 }
 
 bool ComboBox::dropdown_window_rect(float& x, float& y, float& w, float& h) const {
     if (!open_ || items_.empty()) return false;
-    float abs_x = 0.0f, abs_y = 0.0f, viewport_h = 0.0f, viewport_w = 0.0f;
-    overlay_anchor_(abs_x, abs_y, viewport_h, viewport_w);
-    float top_local = 0.0f, height = 0.0f;
-    int first = 0, visible = 0;
-    dropdown_metrics(top_local, height, first, visible);
-    float dd_w = dropdown_width_hint();
-    if (viewport_w > 0.0f) {  // keep a little breathing room from the right edge
-        constexpr float pad = 14.0f;
-        if (abs_x + dd_w > viewport_w - pad)
-            dd_w = std::max(bounds().width, viewport_w - pad - abs_x);
-    }
-    x = abs_x;
-    y = abs_y + top_local;
-    w = dd_w;
-    h = height;
+    const auto metrics = dropdown_metrics();
+    if (metrics.to_window.is_singular()) return false;
+    const Rect rect = detail::map_rect(metrics.to_window, metrics.menu);
+    x = rect.x;
+    y = rect.y;
+    w = rect.width;
+    h = rect.height;
     return true;
+}
+
+bool ComboBox::dropdown_contains(Point window_point) const {
+    if (!open_ || items_.empty()) return false;
+    const auto metrics = dropdown_metrics();
+    const auto inverse = metrics.to_window.inverted();
+    if (!inverse) return false;
+    inverse->transform_point(window_point.x, window_point.y);
+    return metrics.menu.contains(window_point);
 }
 
 View* ComboBox::hit_test(Point local_point) {
     // When open, the menu overlay lives outside this view's own bounds (below, or above when
     // flipped). Claim hits over it so hover/click reach us regardless of flip direction.
     if (open_ && !items_.empty() && visible() && !hit_test_blocked_by_disabled()) {
-        float top = 0.0f, dd_h = 0.0f;
-        int first = 0, visible = 0;
-        dropdown_metrics(top, dd_h, first, visible);
-        // Claim the full menu width (same source as paint + routing), not just
-        // the header width, so hover and non-mac hit-testing cover the whole menu.
-        if (local_point.x >= 0.0f && local_point.x <= dropdown_width_hint() &&
-            local_point.y >= std::min(top, 0.0f) &&
-            local_point.y <= std::max(top + dd_h, local_bounds().height))
+        if (dropdown_metrics().menu.contains(local_point))
             return this;
     }
     return View::hit_test(local_point);
@@ -489,9 +460,7 @@ void ComboBox::move_hover(int delta) {
     // Keep the highlighted row inside the (possibly clamped) visible window so
     // keyboard navigation never highlights — or commits — a row scrolled out of
     // view.
-    float top = 0.0f, h = 0.0f;
-    int first = 0, visible = 0;
-    dropdown_metrics(top, h, first, visible);
+    const int visible = dropdown_metrics().visible;
     if (visible > 0 && visible < n) {
         if (idx < dropdown_scroll_)
             dropdown_scroll_ = idx;
@@ -513,9 +482,7 @@ void ComboBox::move_hover_to_edge(bool last) {
     if (idx < 0 || idx >= n) return;
     hover_index_ = idx;
 
-    float top = 0.0f, height = 0.0f;
-    int first = 0, visible = 0;
-    dropdown_metrics(top, height, first, visible);
+    const int visible = dropdown_metrics().visible;
     if (visible > 0 && visible < n)
         dropdown_scroll_ = last ? std::max(0, n - visible) : 0;
     request_repaint();
@@ -527,11 +494,11 @@ void ComboBox::on_hover_move(Point local_pos) {
     // is updated here. hit_test() already claims the dropdown region, so this
     // fires for hovers over the menu even though it's outside our own bounds.
     if (!open_ || items_.empty()) return;
-    float top = 0.0f, dd_h = 0.0f;
-    int first = 0, visible = 0;
-    dropdown_metrics(top, dd_h, first, visible);
+    const auto metrics = dropdown_metrics();
+    const int first = metrics.first, visible = metrics.visible;
+    const float top = metrics.menu.y;
     int next = -1;
-    if (local_pos.y >= top && local_pos.y < top + dd_h) {
+    if (metrics.menu.contains(local_pos)) {
         const int row = static_cast<int>((local_pos.y - top) / 24.0f);
         const int i = first + row;
         if (row >= 0 && row < visible && i >= 0 && i < static_cast<int>(items_.size())) next = i;
@@ -542,11 +509,11 @@ void ComboBox::on_hover_move(Point local_pos) {
 void ComboBox::on_mouse_event(const MouseEvent& event) {
     // Menu geometry in local coords — shared with paint/hit_test so hover/click
     // line up with what's drawn, including the flipped-up and scrolled cases.
-    float top = 0.0f, dd_h = 0.0f;
-    int first = 0, visible = 0;
-    dropdown_metrics(top, dd_h, first, visible);
+    const auto metrics = dropdown_metrics();
+    const int first = metrics.first, visible = metrics.visible;
+    const float top = metrics.menu.y;
     const int n = static_cast<int>(items_.size());
-    const bool in_menu = event.position.y >= top && event.position.y < top + dd_h;
+    const bool in_menu = metrics.menu.contains(event.position);
     auto row_to_index = [&](float y) -> int {
         const int row = static_cast<int>((y - top) / 24.0f);
         const int i = first + row;
@@ -1257,13 +1224,7 @@ void ScrollView::paint_all(canvas::Canvas& canvas) {
     auto b = bounds();
     canvas.save();
     canvas.translate(b.x, b.y);
-    if (scale() != 1.0f) {
-        const float ox = b.width * transform_origin_x();
-        const float oy = b.height * transform_origin_y();
-        canvas.translate(ox, oy);
-        canvas.scale(scale(), scale());
-        canvas.translate(-ox, -oy);
-    }
+    apply_canvas_transforms(canvas);
 
     // Clip to viewport
     canvas.clip_rect(0, 0, b.width, b.height);

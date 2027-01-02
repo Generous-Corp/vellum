@@ -163,8 +163,7 @@ void WebInputRouter::contact_down(const PointerInput& page_input, int clicks) {
     bool overlay_owns = false;
     bool in_popup = false;
     if (auto* combo = enabled_open_popup_in(root_)) {
-        float x = 0, y = 0, w = 0, h = 0;
-        if (combo->dropdown_window_rect(x, y, w, h) && Rect{x, y, w, h}.contains(input.position)) {
+        if (combo->dropdown_contains(input.position)) {
             target = combo;
             overlay_owns = in_popup = true;
         }

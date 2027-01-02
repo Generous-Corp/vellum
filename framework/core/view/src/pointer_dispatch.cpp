@@ -32,22 +32,13 @@ Point point_to_local(Point root_pos, View* target, View* root) {
 
     if (!root->inverse_scale_transform(local)) return {};
 
-    // `root_pos` is already root-local, so root's own bounds offset is NOT
-    // subtracted — but a root ScrollView still paints its children shifted by
-    // -scroll (and ScrollView::hit_test adds +scroll), so peel that off too.
-    // Missing this made a widget jump on drag once the page was scrolled.
-    if (auto* root_sv = dynamic_cast<ScrollView*>(root)) {
-        local.x += root_sv->scroll_x();
-        local.y += root_sv->scroll_y();
-    }
+    // Scroll and sticky offsets belong to the edge, in the parent's
+    // coordinates, before inverting the child's own transform.
     for (auto* v : chain) {
+        if (auto* parent = v->parent()) local = local - parent->child_paint_offset(*v);
         local.x -= v->bounds().x;
         local.y -= v->bounds().y;
         if (!v->inverse_scale_transform(local)) return {};
-        if (auto* sv = dynamic_cast<ScrollView*>(v)) {
-            local.x += sv->scroll_x();
-            local.y += sv->scroll_y();
-        }
     }
     return local;
 }
@@ -606,15 +597,12 @@ bool HostPointerSession::press(Point root_pt, MouseButton button, uint16_t modif
     held_ |= button_bit(button);
     if (button_ != MouseButton::none) return false;
     point_ = root_pt;
-    if (auto* combo = enabled_open_popup_in(root)) {
-        float x = 0, y = 0, w = 0, h = 0;
-        if (combo->dropdown_window_rect(x, y, w, h) && Rect{x, y, w, h}.contains(point_)) {
-            capture_.set(combo);
-            button_ = button;
-            click_count_ = click_count;
-            deliver_mouse_down(root, combo, root_pt, modifiers, click_count, true, button);
-            return !session_gone(alive);
-        }
+    if (auto* combo = detail::open_popup_at(root, point_)) {
+        capture_.set(combo);
+        button_ = button;
+        click_count_ = click_count;
+        deliver_mouse_down(root, combo, root_pt, modifiers, click_count, true, button);
+        return !session_gone(alive);
     }
     const auto overlay = route_press_to_active_overlay(root, root_pt);
     if (session_gone(alive) || overlay.consume_press) return false;
@@ -1137,6 +1125,11 @@ ComboBox* enabled_open_popup_in(View& root) {
     return combo;
 }
 
+ComboBox* detail::open_popup_at(View& root, Point pt) {
+    auto* combo = enabled_open_popup_in(root);
+    return combo && combo->dropdown_contains(pt) ? combo : nullptr;
+}
+
 void deliver_mouse_wheel(View& root, Point root_pt,
                          float scroll_delta_x, float scroll_delta_y,
                          const WheelHost& host) {
@@ -1165,23 +1158,18 @@ void deliver_mouse_wheel(View& root, Point root_pt, float scroll_delta_x, float 
     // THIS root's popup, never the process-wide mirror: a second editor in the
     // same host process must not eat this one's wheel just because it opened a
     // dropdown whose rect happens to overlap the pointer.
-    if (auto* combo = enabled_open_popup_in(root)) {
-        float ddx = 0, ddy = 0, ddw = 0, ddh = 0;
-        if (combo->dropdown_window_rect(ddx, ddy, ddw, ddh) &&
-            root_pt.x >= ddx && root_pt.x <= ddx + ddw &&
-            root_pt.y >= ddy && root_pt.y <= ddy + ddh) {
-            MouseEvent me;
-            me.position = point_to_local(root_pt, combo, &root);
-            me.window_position = root_pt;
-            me.modifiers = modifiers;
-            me.scroll_precise = attributes.precise;
-            me.is_wheel = true;
-            me.scroll_delta_x = scroll_delta_x;
-            me.scroll_delta_y = scroll_delta_y;
-            combo->on_mouse_event(me);
-            repaint();
-            return;
-        }
+    if (auto* combo = detail::open_popup_at(root, root_pt)) {
+        MouseEvent me;
+        me.position = point_to_local(root_pt, combo, &root);
+        me.window_position = root_pt;
+        me.modifiers = modifiers;
+        me.scroll_precise = attributes.precise;
+        me.is_wheel = true;
+        me.scroll_delta_x = scroll_delta_x;
+        me.scroll_delta_y = scroll_delta_y;
+        combo->on_mouse_event(me);
+        repaint();
+        return;
     }
 
     // Open overlays answer before the tree: a wheel over a dialog scrolls the

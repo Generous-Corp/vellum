@@ -1,3 +1,4 @@
+#include "view_transform.hpp"
 #include <vellum/view/context_menu.hpp>
 #include <vellum/view/widget_painter.hpp>
 
@@ -636,7 +637,7 @@ ContextMenu* ContextMenu::show(View* root, Point pos, std::vector<Item> items,
     ContextMenu* raw = menu.get();
     raw->set_items(std::move(items));
     raw->set_anchor(pos);
-    raw->set_bounds(root->local_bounds());
+    raw->set_bounds(detail::overlay_bounds(*root, *raw));
     raw->set_focusable(true);
 
     // Wrap the caller's callback so it ALSO removes the menu from root. The

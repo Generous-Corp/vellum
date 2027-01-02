@@ -116,6 +116,29 @@ void drawn_and_gone(bool gpu, float scale) {
     CHECK(!differs(menu_pixel(editor, scale), closed));
 }
 
+FRAMEWORK_TEST(a_scaled_field_draws_its_menu_at_the_scaled_row_and_picks_it) {
+    for (bool gpu : {false, true}) {
+        for (float scale : {0.71f, 1.5f}) {
+            Editor editor(gpu, 1);
+            CHECK(editor.ready(gpu));
+            if (!editor.ready(gpu)) return;
+            editor.combo->set_transform_origin(0, 0);
+            editor.combo->set_scale(scale);
+            // The right side of row two, clear of the words and check mark.
+            const float x = 20 + 144 * scale;
+            const float y = 20 + (30 + 36) * scale;
+            const auto before = colour_at(*editor.host, x, y);
+            editor.root.simulate_click({20 + 80 * scale, 20 + 14 * scale});
+            CHECK(editor.combo->is_open());
+            const auto open = colour_at(*editor.host, x, y);
+            CHECK(before.r >= 0 && open.r >= 0 && differs(before, open));
+            editor.root.simulate_click({x, y});
+            CHECK(editor.combo->selected() == 1);
+            CHECK(!editor.combo->is_open());
+        }
+    }
+}
+
 FRAMEWORK_TEST(an_open_menu_is_drawn_and_gone_after_closing) {
     for (const bool gpu : {false, true}) {
         drawn_and_gone(gpu, 1.0f);

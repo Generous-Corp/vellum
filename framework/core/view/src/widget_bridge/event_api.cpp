@@ -4,6 +4,7 @@
 #include "api_registry.hpp"
 #include "bridge_dispatch.hpp"
 #include "../pointer_dispatch_internal.hpp"
+#include "../view_transform.hpp"
 #include <vellum/view/pointer_dispatch.hpp>
 
 #include <vellum/view/gesture.hpp>
@@ -22,16 +23,8 @@ namespace vellum::view {
 
 namespace {
 
-Point local_to_root(const View* view, Point point) {
-    for (auto* cur = view; cur; cur = cur->parent()) {
-        point.x += cur->bounds().x;
-        point.y += cur->bounds().y;
-    }
-    return point;
-}
-
 std::string point_payload(const View* owner, Point local) {
-    const Point root = local_to_root(owner, local);
+    const Point root = owner ? detail::map_point(*owner, local) : local;
     return "clientX:" + std::to_string(root.x) + "," +
            "clientY:" + std::to_string(root.y) + "," +
            "offsetX:" + std::to_string(local.x) + "," +

@@ -149,6 +149,53 @@ FRAMEWORK_TEST(candidate_attachment_failure_keeps_the_old_bridge_usable) {
     throwing->fail = false;
 }
 
+FRAMEWORK_TEST(a_retained_canvas_relays_the_drawn_menu_point_to_its_owner) {
+    Harness h;
+    h.bridge.load_script(R"(
+        createCanvas('target', ''); setAnchor('target', 'surface');
+        createCanvas('source', '');
+        if (!bindCanvasBehaviorAt('surface', 'source', 0, 'source'))
+            throw Error('relay did not bind');
+    )");
+    auto* source = h.bridge.widget("source");
+    auto* target = h.bridge.widget("target");
+    source->set_bounds({10, 20, 100, 100});
+    source->set_transform_origin(0, 0);
+    source->set_scale(0.5f);
+    target->set_bounds({20, 30, 100, 100});
+    target->set_transform_origin(0, 0);
+    target->set_scale(1.5f);
+    view::Point received{};
+    source->on_context_menu = [&](view::Point p) { received = p; };
+    target->on_context_menu({12, 20});
+    CHECK(std::abs(received.x - 56) < 0.01f);
+    CHECK(std::abs(received.y - 80) < 0.01f);
+}
+
+FRAMEWORK_TEST(a_tap_reports_where_it_landed_in_the_window_through_scroll_and_scale) {
+    Harness h;
+    h.bridge.load_script(R"(
+        createCol('pane', ''); createCol('target', 'pane'); createCol('tail', 'pane');
+        var tap = null;
+        registerTapGesture('target');
+        on('target', 'tap', function(e) { tap = [e.clientX, e.clientY, e.offsetX, e.offsetY].map(Math.round); });
+    )");
+    auto* pane = h.bridge.widget("pane");
+    pane->set_bounds({30, 50, 200, 150});
+    pane->set_transform_origin(0, 0);
+    pane->set_scale(1.5f);
+    pane->set_overflow(view::View::Overflow::scroll);
+    h.bridge.widget("target")->set_bounds({40, 60, 100, 50});
+    h.bridge.widget("tail")->set_bounds({0, 300, 10, 10});
+    CHECK(pane->set_scroll_offset(0, 20));
+    // (10, 8) in the target: x is 30 + 1.5 * (40 + 10), y is 50 + 1.5 * (60 - 20 + 8).
+    const view::Point at{105, 122};
+    view::HostPointerSession session(h.root);
+    session.press(at, view::MouseButton::left, 0, 1);
+    session.release(at, view::MouseButton::left, 0);
+    CHECK(h.js_string("tap") == "105,122,10,8");
+}
+
 FRAMEWORK_TEST(published_named_root_keeps_frame_callbacks_and_canvas_input_routes) {
     Harness live;
     live.root.set_id("editor");

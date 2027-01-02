@@ -120,6 +120,10 @@ public:
     /// when the menu is closed.
     bool dropdown_window_rect(float& x, float& y, float& w, float& h) const;
 
+    /// Exact hit inside the painted menu. A rotated or sheared menu leaves
+    /// empty corners in dropdown_window_rect().
+    bool dropdown_contains(Point window_point) const;
+
     /// Close the process-global active ComboBox shim.
     static void close_active_popup();
     /// Close only the active ComboBox owned by `root`.
@@ -156,22 +160,12 @@ private:
     // negative (above the field) when flipped up because it would spill past the window.
     // Shared by paint, hit_test, and mouse hover so they always agree.
     float dropdown_local_top() const;
-    // Flip/clamp/scroll-aware menu geometry in this combo's LOCAL coords, shared
-    // by paint, hit_test, hover and mouse so they always agree. `top_local` is the
-    // menu top relative to the field (negative = flipped above). `height` is the
-    // painted menu height (clamped so the menu never spills past the window).
-    // `first_row`/`visible_rows` select which items are drawn when the full list is
-    // taller than the available space (scrolling via dropdown_scroll_).
-    void dropdown_metrics(float& top_local, float& height,
-                          int& first_row, int& visible_rows) const;
-    // On-screen (overlay-space) geometry of the field: top-left x/y and the
-    // height AND width of the nearest scroll viewport (root window when none).
-    // The dropdown overlay paints at the root canvas with NO scroll translation,
-    // so every ScrollView ancestor's scroll offset must be peeled off here —
-    // otherwise the menu renders at the unscrolled position once the page is
-    // scrolled, and the flip/clamp decisions compare against the wrong viewport.
-    void overlay_anchor_(float& out_x, float& out_y, float& out_viewport_h,
-                         float& out_viewport_w) const;
+    struct DropdownMetrics {
+        AffineTransform to_window;
+        Rect menu;
+        int first, visible;
+    };
+    DropdownMetrics dropdown_metrics() const;
     void move_hover(int delta);  // keyboard: move the highlighted row, skipping separators
     void move_hover_to_edge(bool last);
 
