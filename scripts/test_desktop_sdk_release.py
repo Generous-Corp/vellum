@@ -777,10 +777,14 @@ class ProducerHelper(unittest.TestCase):
             producer.renderer_coordinates({**lock, "builder": {"repository": "https://example.invalid/x"}}, "linux-x64")
 
     def test_a_download_with_other_bytes_is_refused(self) -> None:
+        def wrong_bytes(args, **kwargs):
+            Path(args[args.index("--output") + 1]).write_bytes(b"x")
+            return subprocess.CompletedProcess(args, 0, "200")
         with tempfile.TemporaryDirectory() as temp, \
-                mock.patch.object(producer, "download_with_retry", side_effect=lambda _, path: path.write_bytes(b"x")), \
-                self.assertRaisesRegex(ValueError, "does not match its lock row"):
-            producer.fetch_renderer("windows-x64", Path(temp) / "renderer")
+                mock.patch.object(subprocess, "run", side_effect=wrong_bytes):
+            with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                producer.fetch_renderer("windows-x64", Path(temp) / "renderer")
+            self.assertEqual(list((Path(temp) / "renderer").iterdir()), [])
 
     def image(self, platform: str) -> bytes:
         if platform.startswith("windows-"):
@@ -1059,14 +1063,15 @@ class PinnedCompiler(unittest.TestCase):
                 (root / "served" / name).write_bytes(data)
             (root / "linux_x64_gcc13.sha256").write_text(rows)
             (root / "os-release").write_text('ID=ubuntu\nVERSION_ID="22.04"\n')
+            (root / "release_download.py").write_bytes((ROOT / "scripts/release_download.py").read_bytes())
             script = (ROOT / "scripts/select_gcc13.sh").read_text()
             self.assertEqual(script.count(". /etc/os-release"), 1)
             (root / "select.sh").write_text(script.replace(". /etc/os-release", f'. "{root}/os-release"'))
             for name, body in (
                     ("sudo", 'exec "$@"'), ("apt-get", ":"), ("update-alternatives", ":"), ("dpkg-query", ":"),
                     ("dpkg", f'for file in "$@"; do echo "${{file##*/}}" >> "{root}/installed"; done'),
-                    # select_gcc13.sh ends its curl call with `-o FILE ADDRESS`.
-                    ("curl", f'address="${{@: -1}}"; cp "{root}/served/${{address##*/}}" "${{@: -2:1}}"'),
+                    # The helper ends its curl call with `--output FILE --url ADDRESS`.
+                    ("curl", f'echo 200; address="${{@: -1}}"; cp "{root}/served/${{address##*/}}" "${{@: -3:1}}"'),
                     ("cc", "echo 13.4.0"), ("c++", "echo 13.4.0"),
                     ("sha256sum", "exec shasum -a 256 --check --status")):
                 (root / "bin" / name).write_text(f"#!/bin/bash\n{body}\n")
@@ -1243,6 +1248,9 @@ class Workflows(unittest.TestCase):
         self.assertNotRegex(check, r"docker\.sock|--privileged|GH_TOKEN|GITHUB_TOKEN")
         self.assertEqual(re.findall(r'--volume "\$[1-9]:\$[1-9]"', check), [])
         image = (ROOT / "scripts/linux_x64_sdk_check.Dockerfile").read_text()
+        before_setup = image.split("bash /setup/install_linux_sdk_deps.sh")[0]
+        self.assertRegex(before_setup, r"(?m)^COPY .*release_download.py /setup/$")
+        self.assertIn("ln -s /usr/bin/python3.11 /usr/local/bin/python3", before_setup)
         self.assertRegex(image, r"(?m)^FROM ubuntu:22\.04@sha256:[0-9a-f]{64} AS untouched$")
 
     def test_the_container_check_covers_the_producer_too(self) -> None:

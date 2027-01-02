@@ -835,15 +835,7 @@ jobs:
           [[ "$url" =~ ^https://github\.com/danielraffel/skia-builder/releases/download/chrome/m[0-9]+(-attested\.[0-9]+)?/[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || { echo "::error::url has an unexpected form"; exit 1; }
           [[ "$sha256" =~ ^[0-9a-f]{64}$ && "$asset" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || { echo "::error::sha256 or asset have an unexpected form"; exit 1; }
           archive="$RUNNER_TEMP/$asset"
-          # Resumable, with curl's own exponential backoff (a fixed retry
-          # delay would turn it off) inside the same three-minute budget as
-          # tools/mirror/retrying_download.py: release-CDN 504s last minutes.
-          curl --fail --location --silent --show-error \
-            --retry 12 --retry-max-time 180 --retry-all-errors \
-            --continue-at - \
-            "$url" \
-            --output "$archive"
-          printf '%s  %s\n' "$sha256" "$archive" | shasum -a 256 -c -
+          python3 -I scripts/release_download.py "$url" "$archive" "$sha256"
           printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$archive" >> "$GITHUB_ENV"
           # One digest-checked fetch of the mirror's pinned dependencies serves
           # the GPU build and both reproducible SDK builds.
@@ -876,12 +868,7 @@ jobs:
           [[ "$url" =~ ^https://github\.com/danielraffel/v8-builder/releases/download/v8-m[0-9]+-[0-9.]+-[0-9a-f]+/v8-mac-arm64-[A-Za-z0-9._-]+\.zip$ ]] || { echo "::error::url has an unexpected form"; exit 1; }
           [[ "$sha256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::sha256 has an unexpected form"; exit 1; }
           archive="$RUNNER_TEMP/$asset"
-          curl --fail --location --silent --show-error \
-            --retry 12 --retry-max-time 180 --retry-all-errors \
-            --continue-at - \
-            "$url" \
-            --output "$archive"
-          printf '%s  %s\n' "$sha256" "$archive" | shasum -a 256 -c -
+          python3 -I scripts/release_download.py "$url" "$archive" "$sha256"
           printf 'VELLUM_V8_ARCHIVE=%s\n' "$archive" >> "$GITHUB_ENV"
 
       - name: Set up the authoring toolchain
@@ -891,6 +878,33 @@ jobs:
           node-version: 20
           cache: npm
           cache-dependency-path: packages/vellum-ui/package-lock.json
+
+      - name: Fetch Node for the universal payload
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/tags/v* || "$GITHUB_REF" == refs/tags/dry-run/v* ]] || exit 0
+          version=20.20.2
+          case "$(uname -m)" in
+            arm64) arch=arm64 ;;
+            x86_64) arch=x64 ;;
+            *) exit 1 ;;
+          esac
+          dist="node-v$version-darwin-$arch"
+          url="https://nodejs.org/dist/v$version/$dist.tar.gz"
+          versions=("$version")
+          if [ "$arch" = arm64 ]; then
+            sdk_version="$(node -p 'process.versions.node')"
+            if [ "$sdk_version" != "$version" ]; then versions+=("$sdk_version"); fi
+          fi
+          for v in "${versions[@]}"; do
+            python3 -I scripts/release_download.py --node-sums "https://nodejs.org/dist/v$v/SHASUMS256.txt" \
+              "$RUNNER_TEMP/node-$v.sums" "node-v$v-darwin-$arch.tar.gz"
+          done
+          expected="$(awk -v name="$dist.tar.gz" '$2 == name { print $1 }' "$RUNNER_TEMP/node-$version.sums")"
+          python3 -I scripts/release_download.py "$url" "$RUNNER_TEMP/$dist.tar.gz" "$expected"
+          echo "$dist $arch $url $expected" > "$RUNNER_TEMP/universal-node.txt"
 
       - name: Start the exact release source contract
         if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''
@@ -2378,16 +2392,7 @@ jobs:
             refs/tags/dry-run/v*) ;;
             *) exit 0 ;;
           esac
-          version=20.20.2
-          case "$(uname -m)" in
-            arm64) arch=arm64 ;;
-            x86_64) arch=x64 ;;
-            *) exit 1 ;;
-          esac
-          dist="node-v$version-darwin-$arch"
-          url="https://nodejs.org/dist/v$version/$dist.tar.gz"
-          curl -fsSL "$url" -o "$RUNNER_TEMP/$dist.tar.gz"
-          expected="$(curl -fsSL "https://nodejs.org/dist/v$version/SHASUMS256.txt" | awk -v name="$dist.tar.gz" '$2 == name { print $1 }')"
+          read -r dist arch url expected < "$RUNNER_TEMP/universal-node.txt"
           test "$(shasum -a 256 "$RUNNER_TEMP/$dist.tar.gz" | awk '{print $1}')" = "$expected"
           tar -xzf "$RUNNER_TEMP/$dist.tar.gz" -C "$RUNNER_TEMP"
           export PATH="$RUNNER_TEMP/$dist/bin:$PATH"
@@ -2728,6 +2733,14 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Fetch Node for the universal payload
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I scripts/extract_workflow_step.py --workflow .github/workflows/gpu-macos.yml --job gpu-macos-arm64 \
+            --step "Fetch Node for the universal payload" --output "$RUNNER_TEMP/fetch-node.sh"
+          bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/fetch-node.sh"
 
       - name: Verify the locked renderer archive
         shell: bash
