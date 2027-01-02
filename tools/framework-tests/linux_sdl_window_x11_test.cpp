@@ -29,6 +29,7 @@
 
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
+#include <X11/Xutil.h>
 #include <X11/extensions/XTest.h>
 
 #include "x11_display.hpp"
@@ -314,6 +315,73 @@ FRAMEWORK_TEST(each_of_two_windows_gets_its_own_click_and_close) {
     XCloseDisplay(display);
 }
 
+// A separate process sets the X11 scale before SDL opens its first window.
+// Read back both the painted square and untouched background from the server.
+FRAMEWORK_TEST(scaled_pixels_and_input_agree) {
+    struct Root final : view::View {
+        int downs = 0;
+        view::Point at{};
+        void on_mouse_down(view::Point p) override {
+            ++downs;
+            at = p;
+        }
+        void paint(vellum::canvas::Canvas& canvas) override {
+            canvas.set_fill_color(vellum::canvas::Color::hex(0xE02010));
+            canvas.fill_rect(40, 30, 20, 20);
+        }
+    } root;
+    Display* display = framework_test::open_x_display();
+    CHECK(display != nullptr);
+    if (!display) return;
+    view::SdlWindowHost::Options options;
+    options.width = 240;
+    options.height = 160;
+    options.min_width = 180;
+    options.min_height = 120;
+    options.background_rgb = 0x204080;
+    auto host = view::SdlWindowHost::create(root, options);
+    CHECK(host != nullptr);
+    if (!host) {
+        XCloseDisplay(display);
+        return;
+    }
+    const Window window = reinterpret_cast<Window>(host->native_content_view_handle());
+    int tick = 0;
+    host->set_idle_callback([&] {
+        ++tick;
+        if (tick == 8) {
+            CHECK(host->dpi_scale() == 2.0f);
+            const auto size = read_geometry(display, window);
+            CHECK(size.viewable && size.width == 480 && size.height == 320);
+            CHECK(host->content_width() == 240 && host->content_height() == 160);
+            CHECK(root.bounds().width == 240 && root.bounds().height == 160);
+            if (size.viewable && size.width > 150 && size.height > 80) {
+                XImage* image = XGetImage(display, window, 0, 0, 151, 81, AllPlanes, ZPixmap);
+                CHECK(image != nullptr);
+                if (image) {
+                    CHECK((XGetPixel(image, 100, 80) & 0xffffff) == 0xE02010);
+                    CHECK((XGetPixel(image, 150, 80) & 0xffffff) == 0x204080);
+                    XDestroyImage(image);
+                }
+                click_at(display, window, 100, 80);
+            }
+        } else if (tick == 16) {
+            CHECK(root.downs == 1);
+            CHECK(root.at.x == 50 && root.at.y == 40);
+            host->request_content_size(90, 60);
+        } else if (tick == 24) {
+            const auto size = read_geometry(display, window);
+            CHECK(size.width == 360 && size.height == 240);
+            CHECK(host->content_width() == 180 && host->content_height() == 120);
+            host->request_close();
+        }
+    });
+    host->run_event_loop();
+    CHECK(tick >= 24);
+    host.reset();
+    XCloseDisplay(display);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -334,7 +402,10 @@ int main(int argc, char** argv) {
         std::printf("SKIP the X server has no XTest extension\n");
         return 77;
     }
-    return framework_test::run_all();
+    const bool scaled = argc > 1 && std::strcmp(argv[1], "--scaled") == 0;
+    return framework_test::run_selected([scaled](const std::string& name) {
+        return (name == "scaled_pixels_and_input_agree") == scaled;
+    });
 }
 
 #else

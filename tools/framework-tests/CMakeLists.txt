@@ -1548,6 +1548,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET Vellum::MirrorView_core)
     target_link_libraries(vellum-framework-linux-sdl-window-x11-test PRIVATE X11::X11 X11::Xtst)
     add_test(NAME vellum.framework.linux-sdl-window-x11-control
         COMMAND vellum-framework-linux-sdl-window-x11-test --control)
+    add_test(NAME vellum.framework.linux-sdl-window-x11-scaled
+        COMMAND vellum-framework-linux-sdl-window-x11-test --scaled)
+    set_tests_properties(vellum.framework.linux-sdl-window-x11-scaled PROPERTIES
+        ENVIRONMENT "SDL_VIDEO_DRIVER=x11;SDL_VIDEO_X11_SCALING_FACTOR=2;SDL_RENDER_DRIVER=software"
+        LABELS "framework;linux-host" RESOURCE_LOCK vellum-x11-display TIMEOUT 90)
     # The AT-SPI test's client call is bounded: a call that never returns ends the
     # process with a named failure instead of hanging. This control runs such a
     # call and passes only when the bound fires.
@@ -1655,6 +1660,28 @@ else()
         windows_accessibility_test.cpp windows_editor_pointer_test.cpp
         windows_editor_overlays_test.cpp
         windows_editor_keyboard_test.cpp windows_editor_frames_test.cpp windows_popup_window_test.cpp)
+endif()
+
+if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    vellum_add_framework_test(sdl-window-lifetime
+        SOURCES sdl_window_lifetime_test.cpp
+        UNITS Vellum::MirrorView_core
+        ARGS --except unavailable_video_driver_returns_no_host)
+    add_test(NAME vellum.framework.sdl-window-lifetime-no-driver
+        COMMAND vellum-framework-sdl-window-lifetime-test --cases unavailable_video_driver_returns_no_host)
+    set_tests_properties(vellum.framework.sdl-window-lifetime-no-driver PROPERTIES
+        ENVIRONMENT "SDL_VIDEO_DRIVER=no-such-driver" LABELS framework TIMEOUT 60)
+    set_tests_properties(vellum.framework.sdl-window-lifetime PROPERTIES
+        RESOURCE_LOCK windows-desktop TIMEOUT 90)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set_property(TEST vellum.framework.sdl-window-lifetime
+            vellum.framework.sdl-window-lifetime-no-driver APPEND PROPERTY LABELS linux-host)
+        set_tests_properties(vellum.framework.sdl-window-lifetime PROPERTIES
+            RESOURCE_LOCK vellum-x11-display)
+    endif()
+else()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+        sdl_window_lifetime_test.cpp)
 endif()
 
 if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")

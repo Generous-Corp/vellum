@@ -280,6 +280,16 @@ class SdlWindowHostImpl : public SdlWindowHost {
         const SdlNoQuitOnLastWindow no_quit;
         if (!options_.initially_hidden)
             show();
+        // A callback can throw out of the loop, or delete the host. Only a
+        // surviving host has a loop flag to reset during stack unwinding.
+        const auto alive = alive_;
+        struct ResetLoop {
+            const bool& alive;
+            bool& running;
+            ~ResetLoop() {
+                if (alive) running = false;
+            }
+        } reset{*alive, in_loop_};
         in_loop_ = true;
         close_requested_ = false;
         close_reported_ = false;
@@ -292,7 +302,6 @@ class SdlWindowHostImpl : public SdlWindowHost {
         accessibility_ = AccessibilityRegistration(init_accessibility(root_, nullptr));
 #endif
 
-        const auto alive = alive_;
         needs_repaint_ = true;
 
         while (!close_requested_) {
@@ -305,7 +314,7 @@ class SdlWindowHostImpl : public SdlWindowHost {
                 auto* host = open_window(SDL_GetWindowID(SDL_GetWindowFromEvent(&event)));
                 const bool intact = !host || host->handle_event(event);
                 if (!*alive) return;
-                if (!intact && host == this) return leave_loop();
+                if (!intact && host == this) return;
             }
 
             run_tasks(dispatcher_queue_);
@@ -317,7 +326,7 @@ class SdlWindowHostImpl : public SdlWindowHost {
                 if (!host || (host != this && !host->is_visible())) continue;
                 const bool intact = host->run_frame();
                 if (!*alive) return;
-                if (!intact && host == this) return leave_loop();
+                if (!intact && host == this) return;
             }
 
             SDL_Delay(16); // ~60fps
@@ -333,11 +342,9 @@ class SdlWindowHostImpl : public SdlWindowHost {
 #endif
         shutdown_dispatcher();
         if (!*alive) return;
-        leave_loop();
+        in_loop_ = false;
         report_close();
     }
-
-    void leave_loop() { in_loop_ = false; }
 
     // Both return false when a callback has closed the root view or destroyed
     // this host; *alive_ tells the two apart.
@@ -521,6 +528,7 @@ class SdlWindowHostImpl : public SdlWindowHost {
 #endif
 #if VELLUM_SDL_HOST_HAS_ACCESSIBILITY_PROVIDER
         accessibility_pump(accessibility_.get());
+        if (!*alive) return false;
 #endif
 
         // A callback may destroy this host, and the clock with it.
